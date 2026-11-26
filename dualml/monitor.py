@@ -1,0 +1,122 @@
+"""Overall status of the game's Master League and automatic save backup."""
+import datetime
+import os
+from dataclasses import dataclass
+from typing import Callable
+
+from . import backups, blockmap, config, process
+
+NO_GAME = "gioco non avviato"
+NO_ML = "nessuna Master League caricata"
+BAD_LAYOUT = "struttura non riconosciuta"
+LOADED = "Master League caricata"
+
+
+@dataclass(frozen=True)
+class Status:
+    state: str
+    role: str = ""
+    club: blockmap.Club | None = None
+    date: datetime.date | None = None
+    roster: tuple[blockmap.Player, ...] = ()
+
+
+class Monitor:
+    def __init__(self, cfg: config.Config,
+                 pid_finder: Callable[[], int | None] = process.find_pid):
+        self._cfg = cfg
+        self._find_pid = pid_finder
+        self._pid: int | None = None
+        self._proc: process.GameProcess | None = None
+        self._base: int | None = None
+
+    def _drop(self) -> None:
+        if self._proc is not None:
+            self._proc.close()
+        self._proc = None
+        self._pid = None
+        self._base = None
+
+    def poll(self) -> Status:
+        pid = self._find_pid()
+        if pid is None:
+            self._drop()
+            return Status(NO_GAME)
+        if pid != self._pid or self._proc is None:
+            self._drop()
+            try:
+                self._proc = process.GameProcess(pid)
+            except process.ProcessGone:
+                return Status(NO_GAME)
+            self._pid = pid
+        if not self._proc.alive():
+            self._drop()
+            return Status(NO_GAME)
+
+        block = None
+        if self._base is not None:
+            block = self._proc.read_block(self._base)
+            if block is None:
+                self._base = None  # no longer valid: search again
+        if block is None:
+            self._base = self._proc.find_block()
+            if self._base is None:
+                return Status(NO_ML)
+            block = self._proc.read_block(self._base)
+            if block is None:
+                self._base = None
+                return Status(NO_ML)
+
+        if not blockmap.is_consistent(block):
+            return Status(BAD_LAYOUT)
+        token = blockmap.user_club_token(block)
+        return Status(
+            LOADED,
+            role=config.role_of(self._cfg, token),
+            club=blockmap.clubs(block)[token],
+            date=blockmap.current_date(block),
+            roster=tuple(blockmap.roster(block, token)),
+        )
+
+    def game_running(self) -> bool:
+        return self._find_pid() is not None
+
+    def close(self) -> None:
+        self._drop()
+
+
+def _signature(paths: tuple[str, str]) -> tuple:
+    sig = []
+    for path in paths:
+        try:
+            st = os.stat(path)
+            sig.append((st.st_size, st.st_mtime_ns))
+        except OSError:
+            sig.append(None)
+    return tuple(sig)
+
+
+class SaveWatcher:
+    def __init__(self, store: backups.BackupStore, paths: tuple[str, str]):
+        self._store = store
+        self._paths = paths
+        self._started = False
+        self._previous: tuple | None = None
+        self._handled: tuple | None = None  # signature of the last version attempt
+
+    def check(self) -> backups.Version | None:
+        sig = _signature(self._paths)
+        if not self._started:
+            self._started = True
+            self._previous = sig
+            return None
+        stable = sig == self._previous
+        self._previous = sig
+        if not stable or sig == self._handled:
+            return None
+        try:
+            version = self._store.create("automatico")
+        except OSError:
+            return None  # retry on a later check
+        self._handled = sig  # also when create returned None (same content)
+        return version
