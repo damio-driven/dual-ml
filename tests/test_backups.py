@@ -113,3 +113,25 @@ class BackupTest(unittest.TestCase):
                 self.store.restore(1, game_running=False)
         self.assertEqual((self.read(1), self.read(2)), (b"roma-2", b"fros-2"))
         self.assertEqual([n for n in os.listdir(self.save) if n.startswith(".dualml")], [])
+
+    def test_restore_staged_copy_hash_mismatch_touches_nothing(self):
+        self.store.create("a")
+        self.write(1, b"roma-2"); self.write(2, b"fros-2")
+        real = backups._copy_hashing
+        def bad_stage(src, dst):
+            h = real(src, dst)
+            return "0" * 64 if ".dualml-restore-" in dst else h
+        with mock.patch.object(backups, "_copy_hashing", bad_stage):
+            with self.assertRaises(ValueError):
+                self.store.restore(1, game_running=False)
+        self.assertEqual((self.read(1), self.read(2)), (b"roma-2", b"fros-2"))
+        self.assertEqual([n for n in os.listdir(self.save) if n.startswith(".dualml")], [])
+
+    def test_discard_removes_version(self):
+        self.store.create("a")
+        self.write(1, b"roma-2")
+        self.store.create("b")
+        self.store.discard(2)
+        self.assertEqual([v.number for v in self.store.list()], [1])
+        self.store.discard(2)  # already gone: no error
+        self.assertEqual([v.number for v in self.store.list()], [1])

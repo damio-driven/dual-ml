@@ -25,6 +25,7 @@ class App(tk.Tk):
         self._roster_shown: tuple | None = None
         self._versions_shown: tuple | None = None
         self._versions: list = []
+        self._copy_error_shown: str | None = None
 
         self.title("Dual Master League")
         self.status_var = tk.StringVar(value=DASH)
@@ -141,6 +142,13 @@ class App(tk.Tk):
             version = self.watcher.check()
             if version is not None:
                 self.log("Copia automatica n. %d" % version.number)
+            err = getattr(self.watcher, "last_error", None)
+            if err is None:
+                self._copy_error_shown = None
+            elif err != self._copy_error_shown:
+                self._copy_error_shown = err
+                self.log("Copia automatica non riuscita: i salvataggi non sono "
+                         "protetti. Dettaglio: %s" % err)
         except Exception as e:
             self.log("Errore nella copia automatica: %s" % e)
         try:

@@ -1,4 +1,5 @@
 import datetime, os, tempfile, time, unittest
+from unittest import mock
 from dualml import backups, config, monitor
 from tests.test_process import start, stop, DUMP
 
@@ -103,3 +104,81 @@ class SaveWatcherTest(unittest.TestCase):
         self.touch(self.a, b"a2-more")
         self.assertIsNone(self.w.check())
         self.assertEqual(len(self.store.list()), 0)
+
+
+class FakeProc:
+    """Stands in for process.GameProcess: serves blocks by base address."""
+    def __init__(self, blocks, found):
+        self.blocks, self.found, self.finds = blocks, found, 0
+    def alive(self): return True
+    def close(self): pass
+    def find_block(self):
+        self.finds += 1
+        return self.found
+    def read_block(self, base): return self.blocks.get(base)
+
+
+class StaleBaseTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = config.register(config.default_config("."), "master", ROMA, "AS Roma")
+        with open(DUMP, "rb") as f:
+            self.good = f.read()
+        bad = bytearray(self.good)
+        bad[0x1642A34:0x1642A38] = bytes([255] * 4)
+        self.bad = bytes(bad)
+
+    def monitor(self, proc):
+        m = monitor.Monitor(self.cfg, pid_finder=lambda: 4242)
+        patcher = mock.patch.object(monitor.process, "GameProcess", lambda pid: proc)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return m
+
+    def test_cached_base_with_inconsistent_block_searches_again(self):
+        proc = FakeProc({100: self.bad}, found=100)
+        m = self.monitor(proc)
+        self.assertEqual(m.poll().state, monitor.BAD_LAYOUT)
+        self.assertEqual(proc.finds, 1)
+        proc.blocks[200] = self.good   # the game moved the block
+        proc.found = 200
+        self.assertEqual(m.poll().state, monitor.LOADED)
+        self.assertEqual(proc.finds, 2)
+
+    def test_bad_layout_searches_at_most_once_per_poll(self):
+        proc = FakeProc({100: self.bad}, found=100)
+        m = self.monitor(proc)
+        for i in range(1, 4):
+            self.assertEqual(m.poll().state, monitor.BAD_LAYOUT)
+            self.assertEqual(proc.finds, i)
+
+
+class WatcherErrorTest(unittest.TestCase):
+    setUp, tearDown, touch = SaveWatcherTest.setUp, SaveWatcherTest.tearDown, SaveWatcherTest.touch
+
+    def test_create_error_is_kept_and_cleared(self):
+        self.w.check()
+        self.touch(self.a, b"a2")
+        self.assertIsNone(self.w.check())
+        with mock.patch.object(self.store, "create", side_effect=PermissionError("locked")):
+            self.assertIsNone(self.w.check())
+            self.assertIn("locked", self.w.last_error)
+        self.assertIsNotNone(self.w.check())
+        self.assertIsNone(self.w.last_error)
+
+    def test_save_changing_during_copy_makes_no_version(self):
+        self.w.check()
+        self.touch(self.a, b"a2")
+        self.assertIsNone(self.w.check())
+        real = self.store.create
+        def racing(reason):
+            v = real(reason)
+            self.touch(self.a, b"a3-written-during-copy")
+            return v
+        with mock.patch.object(self.store, "create", racing):
+            self.assertIsNone(self.w.check())
+        self.assertEqual(self.store.list(), [])
+        v = self.w.check()   # stable again: clean version
+        self.assertIsNotNone(v)
+        with open(os.path.join(v.path, "ML00000000"), "rb") as f:
+            self.assertEqual(f.read(), b"a3-written-during-copy")
+        self.assertEqual(len(self.store.list()), 1)

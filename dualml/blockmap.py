@@ -94,7 +94,7 @@ def clubs(block: bytes) -> dict[int, Club]:
         if off + _CLUB_NAME_OFF + _CLUB_NAME_MAX > len(block):
             break
         token = struct.unpack_from("<I", block, off)[0]
-        if token & 0x3FFF != i:
+        if token == 0 or token & 0x3FFF != i:
             break
         name = _cstr(block, off + _CLUB_NAME_OFF, _CLUB_NAME_MAX)
         result[token] = Club(token, token >> 14, token & 0x3FFF, name)
@@ -131,6 +131,8 @@ def roster(block: bytes, club_token: int) -> list[Player]:
 def is_consistent(block: bytes) -> bool:
     if len(block) < SIZE:
         return False
+    token = user_club_token(block)
     return (looks_like_block_head(block[:HEAD_LEN])
             and current_date(block) is not None
-            and user_club_token(block) in clubs(block))
+            and token != 0
+            and token in clubs(block))

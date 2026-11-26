@@ -120,3 +120,32 @@ class ErrorTextTest(unittest.TestCase):
         a.cfg = config.register(a.cfg, "slave", club.token, club.name)
         a._register_world("master")
         self.assertTrue(self.last_log(a).endswith("Questo club è già registrato come l'altro mondo."))
+
+
+class ErroringWatcher:
+    def __init__(self): self.last_error = None
+    def check(self): return None
+
+
+class WatcherErrorLogTest(unittest.TestCase):
+    def test_copy_error_logged_once_per_distinct_error(self):
+        w = ErroringWatcher()
+        try:
+            a = app.App(StubMonitor(monitor.Status(monitor.NO_GAME)), w, StubStore(),
+                        config.default_config("."), "unused.json", poll_ms=10**9)
+        except tkinter.TclError:
+            self.skipTest("nessuno schermo disponibile")
+        self.addCleanup(a.destroy)
+        def lines():
+            return [a.log_list.get(i) for i in range(a.log_list.size())]
+        a.refresh()
+        self.assertEqual(lines(), [])
+        w.last_error = "[Errno 13] locked"
+        a.refresh(); a.refresh()
+        self.assertEqual(len(lines()), 1)
+        self.assertIn("Copia automatica non riuscita", lines()[0])
+        self.assertIn("locked", lines()[0])
+        w.last_error = "[Errno 28] disk full"
+        a.refresh()
+        self.assertEqual(len(lines()), 2)
+        self.assertIn("disk full", lines()[1])

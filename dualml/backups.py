@@ -147,6 +147,11 @@ class BackupStore:
             self._rotate()
         return Version(number, created, reason, tuple(present), missing, final)
 
+    def discard(self, number: int) -> None:
+        """Remove one version folder (no error if it is already gone)."""
+        if number in self._numbers():
+            shutil.rmtree(self._folder(number), ignore_errors=True)
+
     def _rotate(self, protect: int | None = None) -> None:
         """Delete the oldest versions beyond KEEP, never the `protect` one."""
         numbers = self._numbers()
@@ -184,7 +189,9 @@ class BackupStore:
         try:
             # Stage everything first, so the replaces below run back to back.
             for n in version.files:
-                _copy_hashing(os.path.join(version.path, n), new[n])
+                if _copy_hashing(os.path.join(version.path, n), new[n]) != sha.get(n):
+                    raise ValueError("backup version %d changed while staging (%s)"
+                                     % (number, n))
                 cur = os.path.join(self.save_dir, n)
                 if os.path.isfile(cur):
                     undo[n] = os.path.join(self.save_dir, ".dualml-undo-" + n)

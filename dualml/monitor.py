@@ -56,6 +56,8 @@ class Monitor:
         block = None
         if self._base is not None:
             block = self._proc.read_block(self._base)
+            if block is not None and not blockmap.is_consistent(block):
+                block = None  # cached base no longer holds the block
             if block is None:
                 self._base = None  # no longer valid: search again
         if block is None:
@@ -66,9 +68,9 @@ class Monitor:
             if block is None:
                 self._base = None
                 return Status(NO_ML)
+            if not blockmap.is_consistent(block):
+                return Status(BAD_LAYOUT)  # fresh search found it: really unrecognised
 
-        if not blockmap.is_consistent(block):
-            return Status(BAD_LAYOUT)
         token = blockmap.user_club_token(block)
         return Status(
             LOADED,
@@ -103,6 +105,7 @@ class SaveWatcher:
         self._started = False
         self._previous: tuple | None = None
         self._handled: tuple | None = None  # signature of the last version attempt
+        self.last_error: str | None = None  # last failed automatic copy, None if fine
 
     def check(self) -> backups.Version | None:
         sig = _signature(self._paths)
@@ -116,7 +119,14 @@ class SaveWatcher:
             return None
         try:
             version = self._store.create("automatico")
-        except OSError:
+        except OSError as e:
+            self.last_error = "%s" % e
             return None  # retry on a later check
+        self.last_error = None
+        if version is not None and _signature(self._paths) != sig:
+            # A save started while copying: the version may mix old and new.
+            self._store.discard(version.number)
+            self._previous = _signature(self._paths)
+            return None  # signature stays unhandled: a stable check copies again
         self._handled = sig  # also when create returned None (same content)
         return version

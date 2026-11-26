@@ -62,5 +62,17 @@ class BlockmapTest(unittest.TestCase):
         self.assertFalse(bm.is_consistent(bytes(broken)))
         self.assertFalse(bm.is_consistent(bytes(bm.SIZE)))
 
+    def test_blank_club_table_is_empty(self):
+        self.assertEqual(bm.clubs(bytes(bm.SIZE)), {})
+
+    def test_blank_club_table_with_token_zero_is_not_consistent(self):
+        blank = bytearray(bm.SIZE)
+        blank[:bm.HEAD_LEN] = self.roma[:bm.HEAD_LEN]
+        blank[0x1642A34:0x1642A38] = self.roma[0x1642A34:0x1642A38]
+        self.assertTrue(bm.looks_like_block_head(bytes(blank[:bm.HEAD_LEN])))
+        self.assertIsNotNone(bm.current_date(bytes(blank)))
+        self.assertEqual(bm.user_club_token(bytes(blank)), 0)
+        self.assertFalse(bm.is_consistent(bytes(blank)))
+
 if __name__ == "__main__":
     unittest.main()
