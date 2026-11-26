@@ -157,7 +157,10 @@ class App(tk.Tk):
         try:
             new_cfg = config.register(self.cfg, role, st.club.token, st.club.name)
             config.save(new_cfg, self.cfg_path)
-        except (ValueError, OSError) as e:
+        except ValueError:
+            self.log("Questo club è già registrato come l'altro mondo.")
+            return
+        except OSError as e:
             self.log("Registrazione non riuscita: %s" % e)
             return
         self.cfg = new_cfg
@@ -195,8 +198,19 @@ class App(tk.Tk):
             self.log(msg)
             messagebox.showwarning("Ripristina", msg)
         except backups.RestoreFailed as e:
-            self.log(str(e))
-            messagebox.showerror("Ripristina", str(e))
+            msg = ("Ripristino non riuscito. Lo stato precedente è nella copia "
+                   "\"prima del ripristino\". Dettaglio: %s" % e)
+            self.log(msg)
+            messagebox.showerror("Ripristina", msg)
+        except ValueError:
+            msg = ("La copia n. %d è rovinata: ripristino annullato, "
+                   "salvataggi non toccati." % number)
+            self.log(msg)
+            messagebox.showerror("Ripristina", msg)
+        except KeyError:
+            msg = "La copia n. %d non esiste più." % number
+            self.log(msg)
+            messagebox.showerror("Ripristina", msg)
         except Exception as e:
             msg = "Ripristino non riuscito: %s" % (e,)
             self.log(msg)
