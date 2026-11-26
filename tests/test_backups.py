@@ -1,0 +1,86 @@
+import os, tempfile, unittest
+from dualml import backups
+
+class BackupTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.save = os.path.join(self.tmp.name, "save"); os.mkdir(self.save)
+        self.root = os.path.join(self.tmp.name, "backups")
+        self.write(1, b"roma-1"); self.write(2, b"fros-1")
+        self.store = backups.BackupStore(self.root, self.save, (1, 2))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, slot, data):
+        with open(os.path.join(self.save, backups.slot_filename(slot)), "wb") as f:
+            f.write(data)
+
+    def read(self, slot):
+        with open(os.path.join(self.save, backups.slot_filename(slot)), "rb") as f:
+            return f.read()
+
+    def test_slot_filename(self):
+        self.assertEqual(backups.slot_filename(1), "ML00000000")
+        self.assertEqual(backups.slot_filename(3), "ML00000002")
+        with self.assertRaises(ValueError):
+            backups.slot_filename(0)
+
+    def test_create_and_list(self):
+        v = self.store.create("manuale")
+        self.assertEqual((v.number, v.reason), (1, "manuale"))
+        self.assertEqual(set(v.files), {"ML00000000", "ML00000001"})
+        self.assertEqual([x.number for x in self.store.list()], [1])
+
+    def test_unchanged_files_make_no_version(self):
+        self.store.create("a")
+        self.assertIsNone(self.store.create("b"))
+        self.assertEqual(len(self.store.list()), 1)
+
+    def test_rotation_keeps_ten(self):
+        for i in range(13):
+            self.write(1, b"roma-%d" % (i + 2))
+            self.store.create("auto")
+        nums = [v.number for v in self.store.list()]
+        self.assertEqual(nums, list(range(13, 3, -1)))
+        self.assertEqual(len(os.listdir(self.root)), 10)
+
+    def test_missing_file_is_recorded(self):
+        os.remove(os.path.join(self.save, "ML00000001"))
+        v = self.store.create("manuale")
+        self.assertEqual(v.files, ("ML00000000",))
+        self.assertEqual(v.missing, ("ML00000001",))
+
+    def test_both_missing(self):
+        os.remove(os.path.join(self.save, "ML00000000"))
+        os.remove(os.path.join(self.save, "ML00000001"))
+        self.assertIsNone(self.store.create("manuale"))
+
+    def test_restore(self):
+        self.store.create("a")
+        self.write(1, b"roma-2"); self.write(2, b"fros-2")
+        self.store.restore(1, game_running=False)
+        self.assertEqual((self.read(1), self.read(2)), (b"roma-1", b"fros-1"))
+        latest = self.store.list()[0]
+        self.assertEqual(latest.reason, "prima del ripristino")
+        with open(os.path.join(latest.path, "ML00000000"), "rb") as f:
+            self.assertEqual(f.read(), b"roma-2")
+
+    def test_restore_refused_while_game_runs(self):
+        self.store.create("a")
+        self.write(1, b"roma-2")
+        with self.assertRaises(backups.RestoreRefused):
+            self.store.restore(1, game_running=True)
+        self.assertEqual(self.read(1), b"roma-2")
+
+    def test_restore_unknown_version(self):
+        with self.assertRaises(KeyError):
+            self.store.restore(99, game_running=False)
+
+    def test_numbers_survive_reopen_and_stale_tmp_is_removed(self):
+        self.store.create("a")
+        os.mkdir(os.path.join(self.root, ".tmp-000002"))
+        store2 = backups.BackupStore(self.root, self.save, (1, 2))
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".tmp-000002")))
+        self.write(1, b"roma-9")
+        self.assertEqual(store2.create("b").number, 2)
