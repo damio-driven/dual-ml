@@ -127,6 +127,135 @@ class BackupTest(unittest.TestCase):
         self.assertEqual((self.read(1), self.read(2)), (b"roma-2", b"fros-2"))
         self.assertEqual([n for n in os.listdir(self.save) if n.startswith(".dualml")], [])
 
+    def test_restore_failure_carries_facts(self):
+        self.store.create("a")
+        self.write(1, b"roma-2"); self.write(2, b"fros-2")
+        real = os.replace
+        calls = []
+        def flaky(src, dst):
+            calls.append(dst)
+            if len(calls) == 2:
+                raise PermissionError("locked")
+            return real(src, dst)
+        with mock.patch.object(backups.os, "replace", flaky):
+            with self.assertRaises(backups.RestoreFailed) as cm:
+                self.store.restore(1, game_running=False)
+        e = cm.exception
+        self.assertEqual((e.version, e.safety_version, e.rolled_back), (1, 2, True))
+        self.assertIn("rimessi a posto", str(e))
+        self.assertIn("versione 2", str(e))
+
+    def test_restore_failure_without_safety_and_rollback_failed(self):
+        self.store.create("a")   # files identical to version 1: no safety copy
+        real = os.replace
+        def flaky(src, dst):
+            if ".dualml-restore-ML00000001" in src:
+                raise PermissionError("locked")
+            if ".dualml-undo-" in src:
+                raise PermissionError("undo locked")
+            return real(src, dst)
+        self.write(1, b"roma-2")  # differs -> safety copy exists; revert it
+        self.write(1, b"roma-1")
+        with mock.patch.object(backups.os, "replace", flaky):
+            with self.assertRaises(backups.RestoreFailed) as cm:
+                self.store.restore(1, game_running=False)
+        e = cm.exception
+        self.assertEqual((e.version, e.safety_version, e.rolled_back), (1, None, False))
+        self.assertIn("incoerenti", str(e))
+        self.assertIn("Nessuna copia", str(e))
+
+    def test_restore_success_records_safety_version(self):
+        self.store.create("a")
+        self.store.restore(1, game_running=False)
+        self.assertIsNone(self.store.last_safety_version)
+        self.write(1, b"roma-2")
+        self.store.restore(1, game_running=False)
+        self.assertEqual(self.store.last_safety_version, 2)
+
+    def test_staging_oserror_touches_nothing(self):
+        self.store.create("a")
+        self.write(1, b"roma-2"); self.write(2, b"fros-2")
+        real = backups._copy_hashing
+        def failing(src, dst):
+            if ".dualml-restore-" in dst:
+                raise OSError("disk full")
+            return real(src, dst)
+        with mock.patch.object(backups, "_copy_hashing", failing):
+            with self.assertRaises(backups.RestoreNotStarted) as cm:
+                self.store.restore(1, game_running=False)
+        self.assertIsInstance(cm.exception, OSError)
+        self.assertIn("non sono stati toccati", str(cm.exception))
+        self.assertEqual((self.read(1), self.read(2)), (b"roma-2", b"fros-2"))
+        self.assertEqual([n for n in os.listdir(self.save) if n.startswith(".dualml")], [])
+
+    def test_stale_temp_files_removed_at_restore(self):
+        self.store.create("a")
+        stale = [".dualml-restore-ML00000000", ".dualml-undo-ML00000001"]
+        keep = [".dualml-other", "notes.txt", "ML00000009"]
+        for n in stale + keep:
+            with open(os.path.join(self.save, n), "wb") as f:
+                f.write(b"x")
+        with self.assertRaises(backups.RestoreRefused):
+            self.store.restore(1, game_running=True)
+        self.assertTrue(all(os.path.exists(os.path.join(self.save, n)) for n in stale))
+        self.store.restore(1, game_running=False)
+        self.assertFalse(any(os.path.exists(os.path.join(self.save, n)) for n in stale))
+        self.assertTrue(all(os.path.exists(os.path.join(self.save, n)) for n in keep))
+
+    def test_broken_meta_is_not_listed_nor_counted_nor_deleted(self):
+        self.store.create("a")
+        broken = os.path.join(self.root, "000002")
+        os.mkdir(broken)                      # no meta.json
+        bad = os.path.join(self.root, "000003")
+        os.mkdir(bad)
+        with open(os.path.join(bad, "meta.json"), "w") as f:
+            f.write("{not json")
+        self.assertEqual([v.number for v in self.store.list()], [1])
+        with self.assertRaises(KeyError):
+            self.store.restore(2, game_running=False)
+        for i in range(backups.KEEP):
+            self.write(1, b"roma-%d" % (i + 10))
+            self.store.create("auto")
+        nums = [v.number for v in self.store.list()]
+        self.assertEqual(len(nums), backups.KEEP)       # broken ones did not count
+        self.assertEqual(nums[0], 4 + backups.KEEP - 1)  # numbering skipped broken folders
+        self.assertTrue(os.path.isdir(broken) and os.path.isdir(bad))
+
+    def test_restore_version_with_missing_file(self):
+        os.remove(os.path.join(self.save, "ML00000001"))
+        v = self.store.create("a")
+        self.assertEqual(v.missing, ("ML00000001",))
+        self.write(1, b"roma-2"); self.write(2, b"fros-2")
+        self.store.restore(1, game_running=False)
+        self.assertEqual((self.read(1), self.read(2)), (b"roma-1", b"fros-2"))
+
+    def test_restore_corrupted_version_raises_value_error(self):
+        v = self.store.create("a")
+        self.write(1, b"roma-2")
+        with open(os.path.join(v.path, "ML00000000"), "wb") as f:
+            f.write(b"tampered")
+        with self.assertRaises(ValueError):
+            self.store.restore(1, game_running=False)
+        self.assertEqual(self.read(1), b"roma-2")
+        self.assertEqual(len(self.store.list()), 1)   # no safety copy either
+
+    def test_truncated_backup_does_not_block_new_copy(self):
+        v = self.store.create("a")
+        with open(os.path.join(v.path, "ML00000000"), "wb") as f:
+            f.write(b"ro")                    # truncated, meta hashes unchanged
+        v2 = self.store.create("b")
+        self.assertIsNotNone(v2)
+        with open(os.path.join(v2.path, "ML00000000"), "rb") as f:
+            self.assertEqual(f.read(), b"roma-1")
+
+    def test_discard_reports_failure(self):
+        self.store.create("a")
+        with mock.patch.object(backups.shutil, "rmtree", side_effect=PermissionError("locked")):
+            self.assertFalse(self.store.discard(1))
+        self.assertEqual([v.number for v in self.store.list()], [1])
+        self.assertTrue(self.store.discard(1))
+        self.assertTrue(self.store.discard(1))   # already gone: True
+
     def test_discard_removes_version(self):
         self.store.create("a")
         self.write(1, b"roma-2")

@@ -16,9 +16,52 @@ class RestoreRefused(Exception):
     pass
 
 
+def _safety_text(safety_version: int | None) -> str:
+    if safety_version is None:
+        return ("Nessuna copia \"prima del ripristino\" creata: "
+                "lo stato precedente era gi\u00e0 in una versione esistente.")
+    return "Lo stato precedente \u00e8 nella versione %d (\"prima del ripristino\")." % safety_version
+
+
 class RestoreFailed(Exception):
-    """Restore failed while replacing the save files; the message says whether
-    the previous state was rolled back or the pair may be left mismatched."""
+    """Restore failed while replacing the save files.
+
+    Attributes: version (the version being restored), safety_version (number of
+    the "prima del ripristino" copy, None if none was created because the
+    content was identical to an existing version), rolled_back (True if the
+    original files were put back, False if the pair may be left mismatched).
+    The message is in Italian and states these facts."""
+
+    def __init__(self, message: str, version: int | None = None,
+                 safety_version: int | None = None, rolled_back: bool = False):
+        super().__init__(message)
+        self.version = version
+        self.safety_version = safety_version
+        self.rolled_back = rolled_back
+
+    @classmethod
+    def build(cls, version: int, safety_version: int | None, rolled_back: bool,
+              cause: object) -> "RestoreFailed":
+        """Make the exception with its Italian message."""
+        if rolled_back:
+            text = ("Ripristino della versione %d non riuscito (%s): "
+                    "i salvataggi originali sono stati rimessi a posto. %s"
+                    % (version, cause, _safety_text(safety_version)))
+        else:
+            text = ("Ripristino della versione %d non riuscito (%s) e il ritorno allo "
+                    "stato precedente \u00e8 fallito: i due salvataggi potrebbero essere "
+                    "incoerenti. %s" % (version, cause, _safety_text(safety_version)))
+        return cls(text, version, safety_version, rolled_back)
+
+
+class RestoreNotStarted(OSError):
+    """An I/O error happened while preparing a restore, before any save file
+    was replaced: the real saves were not touched."""
+
+    def __init__(self, version: int, cause: object):
+        self.version = version
+        super().__init__("Ripristino della versione %d non avviato (%s): "
+                         "i salvataggi non sono stati toccati." % (version, cause))
 
 
 def slot_filename(slot: int) -> str:
@@ -62,6 +105,8 @@ class BackupStore:
         self.root = root
         self.save_dir = save_dir
         self.names = tuple(slot_filename(s) for s in slots)
+        # Safety version made by the last restore() (None: none was needed).
+        self.last_safety_version: int | None = None
         if os.path.isdir(root):
             for entry in os.listdir(root):
                 if entry.startswith(".tmp-"):
@@ -74,6 +119,10 @@ class BackupStore:
             return []
         return sorted(int(e) for e in os.listdir(self.root)
                       if _NUM_RE.match(e) and os.path.isdir(os.path.join(self.root, e)))
+
+    def _valid_numbers(self) -> list[int]:
+        """Version folder numbers whose meta.json is readable."""
+        return [n for n in self._numbers() if self._read_meta(n) is not None]
 
     def _folder(self, number: int) -> str:
         return os.path.join(self.root, "%06d" % number)
@@ -127,7 +176,8 @@ class BackupStore:
             for n in reversed(numbers):
                 last = self._read_meta(n)
                 if last is not None:
-                    if last[1] == sha and set(last[0].files) == set(present):
+                    if (last[1] == sha and set(last[0].files) == set(present)
+                            and self._sizes_match(last[0], tmp)):
                         shutil.rmtree(tmp, ignore_errors=True)
                         return None
                     break
@@ -147,31 +197,71 @@ class BackupStore:
             self._rotate()
         return Version(number, created, reason, tuple(present), missing, final)
 
-    def discard(self, number: int) -> None:
-        """Remove one version folder (no error if it is already gone)."""
-        if number in self._numbers():
-            shutil.rmtree(self._folder(number), ignore_errors=True)
+    @staticmethod
+    def _sizes_match(version: Version, fresh_dir: str) -> bool:
+        """The stored copy on disk has the same file sizes as the fresh copy
+        (the stored hashes alone would trust a truncated backup)."""
+        try:
+            return all(os.path.getsize(os.path.join(version.path, n))
+                       == os.path.getsize(os.path.join(fresh_dir, n))
+                       for n in version.files)
+        except OSError:
+            return False
+
+    def discard(self, number: int) -> bool:
+        """Remove one version folder. Return True if it is gone afterwards
+        (also when it did not exist), False if the removal failed (no exception)."""
+        if number not in self._numbers():
+            return True
+        try:
+            shutil.rmtree(self._folder(number))
+        except OSError:
+            return not os.path.exists(self._folder(number))
+        return True
 
     def _rotate(self, protect: int | None = None) -> None:
-        """Delete the oldest versions beyond KEEP, never the `protect` one."""
-        numbers = self._numbers()
+        """Delete the oldest versions beyond KEEP, never the `protect` one.
+        Folders with broken meta are neither counted nor deleted."""
+        numbers = self._valid_numbers()
         for n in numbers[:-KEEP] if len(numbers) > KEEP else []:
             if n != protect:
                 shutil.rmtree(self._folder(n), ignore_errors=True)
 
     # -- restoring -------------------------------------------------------
+    def _clean_stale_temp(self) -> None:
+        """Remove .dualml-restore-* / .dualml-undo-* files left in the save
+        folder by a crashed restore. Nothing else is touched."""
+        try:
+            entries = os.listdir(self.save_dir)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.startswith((".dualml-restore-", ".dualml-undo-")):
+                path = os.path.join(self.save_dir, entry)
+                if os.path.isfile(path):
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+
     def restore(self, number: int, game_running: bool) -> Version:
         """Restore a version into the save folder and return it.
 
+        The "prima del ripristino" safety version made on the way (None when
+        the current state was already saved) is left in self.last_safety_version.
+
         Raises RestoreRefused if the game runs, KeyError if the version does
         not exist, ValueError if the version's files fail their sha256 check
-        (raised before anything is touched), RestoreFailed if replacing the
-        save files fails midway (previous contents are rolled back when possible).
-        The restored version is never rotated away by this call (the folder may
-        briefly hold KEEP+1 versions until the next create).
+        (raised before anything is touched), RestoreNotStarted (an OSError) if
+        preparing the copies fails before any save is replaced, RestoreFailed if
+        replacing the save files fails midway (previous contents are rolled back
+        when possible). The restored version is never rotated away by this call
+        (the folder may briefly hold KEEP+1 versions until the next create).
         """
         if game_running:
             raise RestoreRefused("the game is running")
+        self.last_safety_version = None
+        self._clean_stale_temp()
         r = self._read_meta(number) if number in self._numbers() else None
         if r is None:
             raise KeyError(number)
@@ -183,19 +273,27 @@ class BackupStore:
                 raise ValueError("backup version %d is corrupted (%s)" % (number, n))
         # Safety version of the current state first (None means it is already
         # saved). No rotation yet: it could delete the version being restored.
-        self._create("prima del ripristino", rotate=False)
+        try:
+            safety = self._create("prima del ripristino", rotate=False)
+        except OSError as e:
+            raise RestoreNotStarted(number, e) from e
+        safety_no = safety.number if safety is not None else None
+        self.last_safety_version = safety_no
         new = {n: os.path.join(self.save_dir, ".dualml-restore-" + n) for n in version.files}
         undo = {}
         try:
             # Stage everything first, so the replaces below run back to back.
-            for n in version.files:
-                if _copy_hashing(os.path.join(version.path, n), new[n]) != sha.get(n):
-                    raise ValueError("backup version %d changed while staging (%s)"
-                                     % (number, n))
-                cur = os.path.join(self.save_dir, n)
-                if os.path.isfile(cur):
-                    undo[n] = os.path.join(self.save_dir, ".dualml-undo-" + n)
-                    shutil.copyfile(cur, undo[n])
+            try:
+                for n in version.files:
+                    if _copy_hashing(os.path.join(version.path, n), new[n]) != sha.get(n):
+                        raise ValueError("backup version %d changed while staging (%s)"
+                                         % (number, n))
+                    cur = os.path.join(self.save_dir, n)
+                    if os.path.isfile(cur):
+                        undo[n] = os.path.join(self.save_dir, ".dualml-undo-" + n)
+                        shutil.copyfile(cur, undo[n])
+            except OSError as e:
+                raise RestoreNotStarted(number, e) from e
             done = []
             try:
                 for n in version.files:
@@ -210,10 +308,9 @@ class BackupStore:
                         else:
                             os.remove(dst)
                 except OSError as e2:
-                    raise RestoreFailed("partial restore: %s; rollback failed: %s; "
-                                        "the safety version holds the previous state"
-                                        % (e, e2)) from e
-                raise RestoreFailed("restore failed (%s); previous state rolled back" % e) from e
+                    raise RestoreFailed.build(number, safety_no, False,
+                                        "%s; rollback: %s" % (e, e2)) from e
+                raise RestoreFailed.build(number, safety_no, True, e) from e
         finally:
             for p in list(new.values()) + list(undo.values()):
                 if os.path.exists(p):
