@@ -141,6 +141,8 @@ class BackupStore:
         self.names = tuple(slot_filename(s) for s in slots)
         # Safety version made by the last restore() (None: none was needed).
         self.last_safety_version: int | None = None
+        # folder where stale undo files were rescued by the last restore (or None)
+        self.last_rescue_dir: str | None = None
         if os.path.isdir(root):
             for entry in os.listdir(root):
                 if entry.startswith(".tmp-"):
@@ -235,7 +237,9 @@ class BackupStore:
             for n in reversed(numbers):
                 last = self._read_meta(n)
                 if last is not None:
-                    if (not force and last[1] == sha and set(last[0].files) == set(present)
+                    # an incomplete latest version is no proof the saves are backed up
+                    if (not force and not last[0].incomplete
+                            and last[1] == sha and set(last[0].files) == set(present)
                             and self._sizes_match(last[0], tmp)):
                         shutil.rmtree(tmp, ignore_errors=True)
                         return None
@@ -273,6 +277,8 @@ class BackupStore:
             r = self._read_meta(n)
             if r is not None:
                 v, sha = r
+                if v.incomplete:
+                    return False
                 for f in v.files:
                     p = os.path.join(v.path, f)
                     if not os.path.isfile(p) or _sha256(p) != sha.get(f):
@@ -320,7 +326,9 @@ class BackupStore:
             dst = os.path.join(folder, "%s.%d" % (name, k))
         part = dst + ".part"
         try:
-            if _copy_hashing(src, part) != _sha256(src):
+            _copy_hashing(src, part)
+            # compare what is really on disk, not the bytes seen in memory
+            if _sha256(part) != _sha256(src):
                 raise OSError("copia di recupero non identica all'originale")
             os.replace(part, dst)
             os.remove(src)
@@ -365,6 +373,8 @@ class BackupStore:
                                         entry[len(".dualml-undo-"):])
                 except OSError:
                     left.append(entry)
+            if len(left) < len(undo):
+                self.last_rescue_dir = folder
         if left:
             raise RestoreNotStarted(number, (
                 "file di recupero ancora nella cartella dei salvataggi: %s"
@@ -415,6 +425,7 @@ class BackupStore:
         if game_running:
             raise RestoreRefused("the game is running")
         self.last_safety_version = None
+        self.last_rescue_dir = None
         self._clean_stale_temp(number)
         r = self._read_meta(number) if number in self._numbers() else None
         if r is None:

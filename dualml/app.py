@@ -296,8 +296,11 @@ class App(tk.Tk):
             self.store.restore(number, game_running=running)
         except backups.RestoreRefused:
             unreadable = getattr(self.mon, "process_list_unreadable", None)
-            if (callable(unreadable) and unreadable()) or (
-                    self._status is not None and self._status.state == monitor.NO_LIST):
+            if callable(unreadable):
+                no_list = bool(unreadable())
+            else:   # test doubles without the method
+                no_list = self._status is not None and self._status.state == monitor.NO_LIST
+            if no_list:
                 msg = "Elenco dei processi non leggibile: ripristino non consentito, riprova."
             else:
                 msg = "Chiudi il gioco prima di ripristinare."
@@ -340,6 +343,9 @@ class App(tk.Tk):
                 self.log("Errore nel segnare i salvataggi come gestiti: %s" % e)
             self.log(msg)
             messagebox.showinfo("Ripristina", msg)
+        rescue = getattr(self.store, "last_rescue_dir", None)
+        if rescue:
+            self.log("File di recupero di un ripristino interrotto spostati in: %s" % rescue)
         self.refresh()
 
 

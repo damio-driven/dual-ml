@@ -430,3 +430,62 @@ class IncompleteVersionTest(BackupTest):
         self.assertIn("incompleta", str(cm.exception))
         self.assertEqual(self.read(1), b"roma-2")
         self.assertEqual(len(self.store.list()), 1)
+
+
+class IncompleteIsNotProofTest(BackupTest):
+    def test_incomplete_latest_is_not_identical(self):
+        self.store.create("a")
+        self.write(1, b"roma-2")
+        v = self.store.create("b")
+        self.assertTrue(self.store.mark_incomplete(v.number))
+        again = self.store.create("c")   # saves unchanged since the incomplete copy
+        self.assertIsNotNone(again)
+        self.assertEqual(again.number, v.number + 1)
+        self.assertFalse(self.store.list()[0].incomplete)
+
+    def test_restore_makes_fresh_safety_when_latest_incomplete(self):
+        self.store.create("a")
+        self.write(1, b"roma-2")
+        v = self.store.create("b")
+        self.store.mark_incomplete(v.number)
+        self.store.restore(1, game_running=False)
+        safety = self.store.last_safety_version
+        self.assertIsNotNone(safety)
+        self.assertGreater(safety, v.number)
+        by_no = {x.number: x for x in self.store.list()}
+        self.assertFalse(by_no[safety].incomplete)
+        self.assertEqual(self.read(1), b"roma-1")
+
+    def test_latest_intact_false_when_incomplete(self):
+        v = self.store.create("a")
+        self.assertTrue(self.store._latest_intact())
+        self.store.mark_incomplete(v.number)
+        self.assertFalse(self.store._latest_intact())
+
+
+class RescueDirTest(UndoSafetyTest):
+    def test_last_rescue_dir_set_and_reset(self):
+        self.store.create("a")
+        self.assertIsNone(self.store.last_rescue_dir)
+        self.put_undo()
+        self.store.restore(1, game_running=False)
+        d = self.store.last_rescue_dir
+        self.assertTrue(d and os.path.isdir(d))
+        self.assertTrue(os.path.basename(d).startswith("recupero-"))
+        self.store.restore(1, game_running=False)
+        self.assertIsNone(self.store.last_rescue_dir)
+
+    def test_part_verified_from_disk(self):
+        os.makedirs(self.root, exist_ok=True)
+        src = self.put_undo()
+        real = backups._copy_hashing
+        def lying(s, d):
+            h = real(s, d)
+            with open(d, "r+b") as f:
+                f.write(b"X")   # disk differs from what was hashed in memory
+            return h
+        with mock.patch.object(backups, "_copy_hashing", side_effect=lying):
+            with self.assertRaises(OSError):
+                backups.BackupStore._move_verified(src, self.root, "ML00000000")
+        self.assertTrue(os.path.exists(src))
+        self.assertEqual(os.listdir(self.root), [])

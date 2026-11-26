@@ -155,6 +155,36 @@ class ErrorTextTest(unittest.TestCase):
         self.assertEqual(w.call_args[0][1],
                          "Elenco dei processi non leggibile: ripristino non consentito, riprova.")
 
+    def test_restore_refused_stale_no_list_but_game_running(self):
+        class Store(RaisingStore):
+            def restore(self, number, game_running): raise backups.RestoreRefused("x")
+        class Mon(StubMonitor):
+            def process_list_unreadable(self): return False
+        a = self.make(Store(None), monitor.Status(monitor.NO_LIST))
+        a.mon = Mon(monitor.Status(monitor.NO_GAME))
+        a.versions_list.selection_set(0)
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
+                mock.patch("tkinter.messagebox.showwarning") as w:
+            a._restore()
+        self.assertEqual(w.call_args[0][1], "Chiudi il gioco prima di ripristinare.")
+
+    def test_restore_logs_rescue_dir_on_success_and_failure(self):
+        for exc in (None, backups.RestoreNotStarted(12, "x")):
+            class Store(RaisingStore):
+                last_safety_version = None
+                last_rescue_dir = r"C:\bk\recupero-1"
+                def restore(self, number, game_running):
+                    if exc: raise exc
+            a = self.make(Store(None))
+            a.versions_list.selection_set(0)
+            with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
+                    mock.patch("tkinter.messagebox.showinfo"), \
+                    mock.patch("tkinter.messagebox.showerror"):
+                a._restore()
+            logs = "\n".join(a.log_list.get(0, "end"))
+            self.assertIn(r"C:\bk\recupero-1", logs)
+            self.assertIn("recuper", logs)
+
     def test_restore_success_message_and_handled(self):
         class Store(RaisingStore):
             last_safety_version = 13
