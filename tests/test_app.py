@@ -141,6 +141,20 @@ class ErrorTextTest(unittest.TestCase):
             a._restore()
         self.assertEqual(calls, [True])
 
+    def test_restore_refused_list_unreadable_message(self):
+        class Store(RaisingStore):
+            def restore(self, number, game_running): raise backups.RestoreRefused("x")
+        class Mon(StubMonitor):
+            def process_list_unreadable(self): return True
+        a = self.make(Store(None), monitor.Status(monitor.NO_LIST))
+        a.mon = Mon(monitor.Status(monitor.NO_LIST))
+        a.versions_list.selection_set(0)
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
+                mock.patch("tkinter.messagebox.showwarning") as w:
+            a._restore()
+        self.assertEqual(w.call_args[0][1],
+                         "Elenco dei processi non leggibile: ripristino non consentito, riprova.")
+
     def test_restore_success_message_and_handled(self):
         class Store(RaisingStore):
             last_safety_version = 13
@@ -334,6 +348,16 @@ class ResolveBackupDirTest(unittest.TestCase):
         self.assertTrue(c.persist)
         self.assertIsNone(c.error)
         self.assertIn("non esiste", c.note)
+
+    def test_custom_named_folder_fallback_is_session_only(self):
+        import os
+        app_dir = os.path.join(self.d, "app")
+        os.makedirs(os.path.join(app_dir, "backups"))
+        old = os.path.join(self.d, "gone", "mie-copie")
+        c = app.resolve_backup_dir(old, app_dir)
+        self.assertEqual(c.path, os.path.join(app_dir, "backups"))
+        self.assertFalse(c.persist)
+        self.assertIn("solo per questa sessione", c.note)
 
     def test_new_install_keeps_configured(self):
         import os

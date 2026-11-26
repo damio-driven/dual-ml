@@ -338,3 +338,95 @@ class RestoreSafetyTest(BackupTest):
         self.store.create("a")
         self.store.restore(1, game_running=False)
         self.assertIsNone(self.store.last_safety_version)
+
+
+class UndoSafetyTest(BackupTest):
+    def put_undo(self, data=b"precious"):
+        p = os.path.join(self.save, ".dualml-undo-ML00000000")
+        with open(p, "wb") as f:
+            f.write(data)
+        return p
+
+    def test_stale_undo_is_moved_not_deleted(self):
+        self.store.create("a")
+        p = self.put_undo()
+        self.store.restore(1, game_running=False)
+        self.assertFalse(os.path.exists(p))
+        rescue = [d for d in os.listdir(self.root) if d.startswith("recupero-")]
+        self.assertEqual(len(rescue), 1)
+        with open(os.path.join(self.root, rescue[0], "ML00000000"), "rb") as f:
+            self.assertEqual(f.read(), b"precious")
+
+    def test_stale_undo_move_failure_blocks_restore(self):
+        self.store.create("a")
+        self.write(1, b"roma-2")
+        p = self.put_undo()
+        with mock.patch.object(backups.BackupStore, "_move_verified",
+                               side_effect=OSError("disk full")):
+            with self.assertRaises(backups.RestoreNotStarted) as cm:
+                self.store.restore(1, game_running=False)
+        self.assertIn(p, str(cm.exception))
+        self.assertIn("recupero", str(cm.exception))
+        self.assertTrue(os.path.exists(p))
+        self.assertEqual(self.read(1), b"roma-2")
+
+    def test_move_verified_cleans_part_and_keeps_source(self):
+        os.makedirs(self.root, exist_ok=True)
+        src = self.put_undo()
+        with mock.patch.object(backups.os, "replace", side_effect=OSError("x")):
+            with self.assertRaises(OSError):
+                backups.BackupStore._move_verified(src, self.root, "ML00000000")
+        self.assertTrue(os.path.exists(src))
+        self.assertEqual([n for n in os.listdir(self.root) if n.endswith(".part")], [])
+
+    def test_move_verified_hash_mismatch(self):
+        os.makedirs(self.root, exist_ok=True)
+        src = self.put_undo()
+        def bad_copy(s, d):
+            open(d, "wb").close()
+            return "bad"
+        with mock.patch.object(backups, "_copy_hashing", side_effect=bad_copy):
+            with self.assertRaises(OSError):
+                backups.BackupStore._move_verified(src, self.root, "ML00000000")
+        self.assertTrue(os.path.exists(src))
+        self.assertEqual(os.listdir(self.root), [])
+
+    def test_failed_rescue_lists_left_paths(self):
+        self.store.create("a")
+        self.write(1, b"roma-2"); self.write(2, b"fros-2")
+        real = os.replace
+        def flaky(src, dst):
+            if ".dualml-restore-ML00000001" in src:
+                raise PermissionError("locked")
+            if ".dualml-undo-" in src:
+                raise PermissionError("undo locked")
+            return real(src, dst)
+        with mock.patch.object(backups.os, "replace", flaky), \
+             mock.patch.object(backups.time, "sleep"), \
+             mock.patch.object(backups.BackupStore, "_move_verified",
+                               side_effect=OSError("no")):
+            with self.assertRaises(backups.RestoreFailed) as cm:
+                self.store.restore(1, game_running=False)
+        p = os.path.join(self.save, ".dualml-undo-ML00000000")
+        self.assertIn(p, str(cm.exception))
+        self.assertTrue(os.path.exists(p))
+
+
+class IncompleteVersionTest(BackupTest):
+    def test_mark_and_list(self):
+        v = self.store.create("a")
+        self.assertFalse(self.store.list()[0].incomplete)
+        self.assertTrue(self.store.mark_incomplete(v.number))
+        self.assertTrue(self.store.list()[0].incomplete)
+        self.assertFalse(self.store.mark_incomplete(99))
+
+    def test_restore_incomplete_refused_before_writes(self):
+        self.store.create("a")
+        self.store.mark_incomplete(1)
+        self.write(1, b"roma-2")
+        with self.assertRaises(backups.IncompleteVersion) as cm:
+            self.store.restore(1, game_running=False)
+        self.assertIsInstance(cm.exception, ValueError)
+        self.assertIn("incompleta", str(cm.exception))
+        self.assertEqual(self.read(1), b"roma-2")
+        self.assertEqual(len(self.store.list()), 1)

@@ -39,8 +39,9 @@ def resolve_backup_dir(configured: str, app_dir: str) -> BackupDirChoice:
     - configured folder exists: use it.
     - missing and its drive is unreachable: error, no fallback (a drive not
       mounted now must not split the copies in two folders).
-    - missing, drive present and <app_dir>\backups exists (the program folder
-      was moved): use the latter and ask to persist it.
+    - missing, drive present and <app_dir>\backups exists: use the latter for
+      this session; persist it only if the configured folder is named
+      "backups" (default layout: the program folder was moved).
     - otherwise (new install): the configured folder, created as before."""
     if os.path.isdir(configured):
         return BackupDirChoice(configured)
@@ -50,8 +51,12 @@ def resolve_backup_dir(configured: str, app_dir: str) -> BackupDirChoice:
             "Collega l'unità e riavvia: nessuna copia o ripristino senza di essa." % configured))
     local = os.path.join(app_dir, "backups")
     if os.path.isdir(local):
+        if os.path.basename(os.path.normpath(configured)).lower() == "backups":
+            return BackupDirChoice(local, "La cartella delle copie %s non esiste: uso %s "
+                                   "e lo salvo nelle impostazioni." % (configured, local), True)
         return BackupDirChoice(local, "La cartella delle copie %s non esiste: uso %s "
-                               "e lo salvo nelle impostazioni." % (configured, local), True)
+                               "solo per questa sessione (impostazioni non modificate)."
+                               % (configured, local))
     return BackupDirChoice(configured)
 
 
@@ -173,8 +178,9 @@ class App(tk.Tk):
 
     def _show_versions(self) -> None:
         versions = list(self.store.list())
-        rows = tuple("%4d  %s  %s" % (v.number, v.created.strftime("%d/%m %H:%M"),
-                                      REASON_TEXT.get(v.reason, v.reason))
+        rows = tuple("%4d  %s  %s%s" % (v.number, v.created.strftime("%d/%m %H:%M"),
+                                        REASON_TEXT.get(v.reason, v.reason),
+                                        " (incompleta)" if getattr(v, "incomplete", False) else "")
                      for v in versions)
         self._versions = versions
         if rows == self._versions_shown:
@@ -289,10 +295,19 @@ class App(tk.Tk):
         try:
             self.store.restore(number, game_running=running)
         except backups.RestoreRefused:
-            msg = "Chiudi il gioco prima di ripristinare."
+            unreadable = getattr(self.mon, "process_list_unreadable", None)
+            if (callable(unreadable) and unreadable()) or (
+                    self._status is not None and self._status.state == monitor.NO_LIST):
+                msg = "Elenco dei processi non leggibile: ripristino non consentito, riprova."
+            else:
+                msg = "Chiudi il gioco prima di ripristinare."
             self.log(msg)
             messagebox.showwarning("Ripristina", msg)
         except (backups.RestoreFailed, backups.RestoreNotStarted) as e:
+            msg = str(e)   # Italian message built by the backend
+            self.log(msg)
+            messagebox.showerror("Ripristina", msg)
+        except backups.IncompleteVersion as e:
             msg = str(e)   # Italian message built by the backend
             self.log(msg)
             messagebox.showerror("Ripristina", msg)

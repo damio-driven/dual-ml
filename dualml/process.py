@@ -14,6 +14,7 @@ PROCESS_QUERY_INFORMATION = 0x0400
 PROCESS_VM_READ = 0x0010
 STILL_ACTIVE = 259
 ERROR_ACCESS_DENIED = 5
+ERROR_NO_MORE_FILES = 18
 TH32CS_SNAPPROCESS = 0x00000002
 MEM_COMMIT = 0x1000
 PAGE_NOACCESS = 0x01
@@ -94,6 +95,10 @@ def find_pid(exe_name: str = GAME_EXE) -> int | None:
             if entry.szExeFile.lower() == exe_name.lower():
                 return entry.th32ProcessID
             ok = _k32.Process32NextW(snap, ctypes.byref(entry))
+        err = ctypes.get_last_error()
+        if err != ERROR_NO_MORE_FILES:
+            # the list ended with a real failure, not at its end: unknown
+            raise ctypes.WinError(err)
         return None
     finally:
         _k32.CloseHandle(snap)

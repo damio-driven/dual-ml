@@ -106,3 +106,23 @@ class FindPidSnapshotFailureTest(unittest.TestCase):
         with mock.patch.object(process, "_k32", fake):
             with self.assertRaises(OSError):
                 process.find_pid()
+
+
+class FindPidListFailureTest(unittest.TestCase):
+    def fake(self, nxt_ok):
+        fake = mock.Mock()
+        fake.CreateToolhelp32Snapshot.return_value = 77
+        fake.Process32FirstW.return_value = True
+        fake.Process32NextW.return_value = nxt_ok
+        return fake
+
+    def test_midlist_failure_raises(self):
+        with mock.patch.object(process, "_k32", self.fake(False)), \
+                mock.patch.object(process.ctypes, "get_last_error", return_value=5):
+            with self.assertRaises(OSError):
+                process.find_pid()
+
+    def test_normal_end_of_list_is_none(self):
+        with mock.patch.object(process, "_k32", self.fake(False)), \
+                mock.patch.object(process.ctypes, "get_last_error", return_value=18):
+            self.assertIsNone(process.find_pid())

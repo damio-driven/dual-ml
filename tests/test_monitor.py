@@ -367,3 +367,24 @@ class DiscardFailureTest(unittest.TestCase):
             self.assertIsNone(self.w.check())
         self.assertIn("incompleta", self.w.last_error)
         self.assertIn("n. 1", self.w.last_error)
+
+    def test_failed_discard_marks_version_incomplete(self):
+        self.w.check()
+        self.touch(self.a, b"a2")
+        self.w.check()
+        real = self.store.create
+        def create_then_change(reason):
+            v = real(reason)
+            self.touch(self.a, b"a3-changed-while-copying")
+            return v
+        with mock.patch.object(self.store, "create", create_then_change), \
+             mock.patch.object(self.store, "discard", return_value=False):
+            self.w.check()
+        self.assertTrue(self.store.list()[0].incomplete)
+
+    def test_monitor_reports_unreadable_list(self):
+        def boom(): raise OSError("snapshot")
+        m = monitor.Monitor(config.default_config("."), pid_finder=boom)
+        self.assertFalse(m.process_list_unreadable())
+        self.assertTrue(m.game_running())
+        self.assertTrue(m.process_list_unreadable())

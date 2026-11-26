@@ -31,6 +31,11 @@ class Monitor:
         self._pid: int | None = None
         self._proc: process.GameProcess | None = None
         self._base: int | None = None
+        self._list_unreadable = False
+
+    def process_list_unreadable(self) -> bool:
+        """True if the latest process-list query (poll or game_running) failed."""
+        return self._list_unreadable
 
     def set_config(self, cfg: config.Config) -> None:
         """Use a new configuration from the next poll on."""
@@ -46,7 +51,9 @@ class Monitor:
     def poll(self) -> Status:
         try:
             pid = self._find_pid()
+            self._list_unreadable = False
         except OSError:
+            self._list_unreadable = True
             self._drop()
             return Status(NO_LIST)  # cannot tell whether the game runs
         if pid is None:
@@ -107,8 +114,11 @@ class Monitor:
         """True if the game runs. Also True when the process list cannot be
         read: unknown counts as running (fail closed, no restore)."""
         try:
-            return self._find_pid() is not None
+            running = self._find_pid() is not None
+            self._list_unreadable = False
+            return running
         except OSError:
+            self._list_unreadable = True
             return True
 
     def close(self) -> None:
@@ -162,6 +172,10 @@ class SaveWatcher:
         if version is not None and _signature(self._paths) != sig:
             # A save started while copying: the version may mix old and new.
             if not self._store.discard(version.number):
+                try:   # best effort: keep it, but flagged so it is never restored
+                    self._store.mark_incomplete(version.number)
+                except Exception:
+                    pass
                 self.last_error = ("La copia n. %d potrebbe essere incompleta e non è "
                                    "stato possibile rimuoverla." % version.number)
             self._previous = _signature(self._paths)

@@ -62,7 +62,8 @@ class RestoreFailed(Exception):
 
     @classmethod
     def build(cls, version: int, safety_version: int | None, rolled_back: bool,
-              cause: object, rescue_dir: str | None = None) -> "RestoreFailed":
+              cause: object, rescue_dir: str | None = None,
+              left: list[str] | None = None) -> "RestoreFailed":
         """Make the exception with its Italian message."""
         if rolled_back:
             text = ("Ripristino della versione %d non riuscito (%s): "
@@ -75,7 +76,15 @@ class RestoreFailed(Exception):
             if rescue_dir:
                 text += (" I salvataggi originali sono stati messi in %s: "
                          "copiali a mano nella cartella dei salvataggi." % rescue_dir)
+            if left:
+                text += (" Alcuni file originali non si sono potuti spostare e sono "
+                         "rimasti nella cartella dei salvataggi: %s." % ", ".join(left))
         return cls(text, version, safety_version, rolled_back)
+
+
+class IncompleteVersion(ValueError):
+    """The version was flagged "incompleta" (it may mix old and new bytes):
+    it is not restorable. Raised before anything is touched."""
 
 
 class RestoreNotStarted(OSError):
@@ -102,6 +111,7 @@ class Version:
     files: tuple[str, ...]
     missing: tuple[str, ...]
     path: str
+    incomplete: bool = False
 
 
 def _copy_hashing(src: str, dst: str) -> str:
@@ -164,6 +174,7 @@ class BackupStore:
                 files=tuple(m["files"]),
                 missing=tuple(m["missing"]),
                 path=path,
+                incomplete=m.get("incompleta") is True,
             )
             sha = {str(k): str(v) for k, v in m["sha256"].items()}
             return version, sha
@@ -177,6 +188,30 @@ class BackupStore:
             if r is not None:
                 out.append(r[0])
         return out
+
+    def mark_incomplete(self, number: int) -> bool:
+        """Best effort: flag version `number` as "incompleta" in its meta.json
+        (it may mix old and new bytes) so it is shown as such and never
+        restored. Return True if the flag was written, False otherwise
+        (no exception)."""
+        meta = os.path.join(self._folder(number), "meta.json")
+        tmp = meta + ".tmp"
+        try:
+            with open(meta, "r", encoding="utf-8") as f:
+                m = json.load(f)
+            m["incompleta"] = True
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(m, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            _retry_rename(tmp, meta, rename=os.replace)
+            return True
+        except (OSError, ValueError, TypeError):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return False
 
     # -- creating --------------------------------------------------------
     def create(self, reason: str) -> Version | None:
@@ -265,48 +300,103 @@ class BackupStore:
                 shutil.rmtree(self._folder(n), ignore_errors=True)
 
     # -- restoring -------------------------------------------------------
-    def _clean_stale_temp(self) -> None:
-        """Remove .dualml-restore-* / .dualml-undo-* files left in the save
-        folder by a crashed restore. Nothing else is touched."""
+    def _rescue_folder(self) -> str:
+        """Create (or reuse) <root>/recupero-<timestamp> and return it."""
+        folder = os.path.join(self.root, "recupero-" + datetime.datetime.now()
+                              .strftime("%Y%m%d-%H%M%S"))
+        os.makedirs(folder, exist_ok=True)
+        return folder
+
+    @staticmethod
+    def _move_verified(src: str, folder: str, name: str) -> None:
+        """Move src into folder as `name` without ever leaving a partial file:
+        copy to <name>.part, compare sha256 with the source, rename to the
+        final name, only then delete the source. On any error the .part is
+        removed, the source stays in place and the error is raised."""
+        dst = os.path.join(folder, name)
+        k = 1
+        while os.path.exists(dst):   # never overwrite an earlier rescue
+            k += 1
+            dst = os.path.join(folder, "%s.%d" % (name, k))
+        part = dst + ".part"
+        try:
+            if _copy_hashing(src, part) != _sha256(src):
+                raise OSError("copia di recupero non identica all'originale")
+            os.replace(part, dst)
+            os.remove(src)
+        except BaseException:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            raise
+
+    def _clean_stale_temp(self, number: int = 0) -> None:
+        """Remove .dualml-restore-* files left in the save folder by a crashed
+        restore. .dualml-undo-* files may be the only copy of the player's
+        saves: they are never deleted but moved into a recupero-<timestamp>
+        folder (RestoreNotStarted if that fails). Nothing else is touched."""
         try:
             entries = os.listdir(self.save_dir)
         except OSError:
             return
+        undo = []
         for entry in entries:
-            if entry.startswith((".dualml-restore-", ".dualml-undo-")):
-                path = os.path.join(self.save_dir, entry)
+            path = os.path.join(self.save_dir, entry)
+            if entry.startswith(".dualml-restore-"):
                 if os.path.isfile(path):
                     try:
                         os.remove(path)
                     except OSError:
                         pass
-
-    def _rescue_undo(self, undo: dict) -> str | None:
-        """Rollback failed: move the original saves kept as undo files to
-        <root>/recupero-<timestamp>/<save name> (a name stale cleanup never
-        touches) and return that folder. Files that cannot be moved stay where
-        they are and are removed from `undo`, so they are not deleted either."""
-        folder = os.path.join(self.root, "recupero-" + datetime.datetime.now()
-                              .strftime("%Y%m%d-%H%M%S"))
-        moved = False
+            elif entry.startswith(".dualml-undo-") and os.path.isfile(path):
+                undo.append(entry)
+        if not undo:
+            return
+        left = []
         try:
-            os.makedirs(folder, exist_ok=True)
+            folder = self._rescue_folder()
+        except OSError:
+            left = list(undo)
+        else:
+            for entry in undo:
+                try:
+                    self._move_verified(os.path.join(self.save_dir, entry), folder,
+                                        entry[len(".dualml-undo-"):])
+                except OSError:
+                    left.append(entry)
+        if left:
+            raise RestoreNotStarted(number, (
+                "file di recupero ancora nella cartella dei salvataggi: %s"
+                % ", ".join(os.path.join(self.save_dir, n) for n in left)))
+
+    def _rescue_undo(self, undo: dict) -> "tuple[str | None, list[str]]":
+        """Rollback failed: move the original saves kept as undo files to
+        <root>/recupero-<timestamp>/<save name> and return (that folder or
+        None if nothing moved, paths left in the save folder). Files that
+        cannot be moved stay where they are and are removed from `undo`, so
+        they are not deleted either."""
+        try:
+            folder = self._rescue_folder()
         except OSError:
             folder = None
+        moved = False
+        left = []
         for n in list(undo):
             p = undo[n]
             if os.path.isfile(p):
                 if folder is not None:
                     try:
-                        shutil.move(p, os.path.join(folder, n))
+                        self._move_verified(p, folder, n)
                         moved = True
                     except OSError:
                         pass
                     else:
                         del undo[n]
                         continue
+                left.append(p)
                 del undo[n]   # keep the file where it is
-        return folder if moved else None
+        return (folder if moved else None), left
 
     def restore(self, number: int, game_running: bool) -> Version:
         """Restore a version into the save folder and return it.
@@ -325,11 +415,15 @@ class BackupStore:
         if game_running:
             raise RestoreRefused("the game is running")
         self.last_safety_version = None
-        self._clean_stale_temp()
+        self._clean_stale_temp(number)
         r = self._read_meta(number) if number in self._numbers() else None
         if r is None:
             raise KeyError(number)
         version, sha = r
+        if version.incomplete:
+            raise IncompleteVersion(
+                "La copia n. %d è segnata come incompleta (potrebbe mescolare "
+                "salvataggi vecchi e nuovi): non si può ripristinare." % number)
         # Verify the backup is intact before touching anything.
         for n in version.files:
             p = os.path.join(version.path, n)
@@ -380,9 +474,9 @@ class BackupStore:
                         else:
                             os.remove(dst)
                 except OSError as e2:
-                    rescue = self._rescue_undo(undo)
+                    rescue, left = self._rescue_undo(undo)
                     raise RestoreFailed.build(number, safety_no, False,
-                                        "%s; rollback: %s" % (e, e2), rescue) from e
+                                        "%s; rollback: %s" % (e, e2), rescue, left) from e
                 raise RestoreFailed.build(number, safety_no, True, e) from e
         finally:
             for p in list(new.values()) + list(undo.values()):
