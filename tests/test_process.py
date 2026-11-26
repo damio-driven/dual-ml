@@ -11,7 +11,7 @@ def start(*args):
     return p
 
 def stop(p):
-    p.stdin.close(); p.wait(timeout=10)
+    p.stdin.close(); p.wait(timeout=10); p.stdout.close()
 
 class ProcessTest(unittest.TestCase):
     def test_find_pid_missing(self):
