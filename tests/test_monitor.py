@@ -55,6 +55,21 @@ class MonitorTest(unittest.TestCase):
         finally:
             stop(p)
 
+    def test_main_menu_template_is_no_ml(self):
+        template = os.path.join(self.tmp.name, "template.bin")
+        with open(DUMP, "rb") as f:
+            data = bytearray(f.read())
+        data[0x1642A3C:0x1642A40] = b"\xff\xff\xff\xff"
+        with open(template, "wb") as f:
+            f.write(data)
+        p = start(template)
+        try:
+            m = monitor.Monitor(self.cfg, pid_finder=lambda: p.pid)
+            self.assertEqual(m.poll().state, monitor.NO_ML)
+            m.close()
+        finally:
+            stop(p)
+
     def test_game_closes_then_reopens(self):
         p = start(DUMP)
         pid = [p.pid]
@@ -150,6 +165,18 @@ class StaleBaseTest(unittest.TestCase):
         for i in range(1, 4):
             self.assertEqual(m.poll().state, monitor.BAD_LAYOUT)
             self.assertEqual(proc.finds, i)
+
+    def test_template_keeps_base_then_loads(self):
+        tpl = bytearray(self.good)
+        tpl[0x1642A3C:0x1642A40] = b"\xff\xff\xff\xff"
+        proc = FakeProc({100: bytes(tpl)}, found=100)
+        m = self.monitor(proc)
+        for _ in range(3):
+            self.assertEqual(m.poll().state, monitor.NO_ML)
+        self.assertEqual(proc.finds, 1)
+        proc.blocks[100] = self.good
+        self.assertEqual(m.poll().state, monitor.LOADED)
+        self.assertEqual(proc.finds, 1)
 
 
 class WatcherErrorTest(unittest.TestCase):

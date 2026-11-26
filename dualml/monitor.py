@@ -56,6 +56,8 @@ class Monitor:
         block = None
         if self._base is not None:
             block = self._proc.read_block(self._base)
+            if block is not None and blockmap.is_unloaded(block):
+                return Status(NO_ML)  # main-menu template: keep the base
             if block is not None and not blockmap.is_consistent(block):
                 block = None  # cached base no longer holds the block
             if block is None:
@@ -68,6 +70,8 @@ class Monitor:
             if block is None:
                 self._base = None
                 return Status(NO_ML)
+            if blockmap.is_unloaded(block):
+                return Status(NO_ML)  # main-menu template: keep the base
             if not blockmap.is_consistent(block):
                 return Status(BAD_LAYOUT)  # fresh search found it: really unrecognised
 

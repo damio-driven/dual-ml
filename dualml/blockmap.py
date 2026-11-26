@@ -78,6 +78,13 @@ def looks_like_block_head(head: bytes) -> bool:
             and _record_ok(head, _PLAYERS_OFF + _PLAYER_STRIDE))
 
 
+def is_unloaded(block: bytes) -> bool:
+    """Template block of the main menu: valid head, no user club yet."""
+    if len(block) < SIZE or not looks_like_block_head(block[:HEAD_LEN]):
+        return False
+    return user_club_token(block) == 0xFFFFFFFF
+
+
 def current_date(block: bytes) -> datetime.date | None:
     return _date_at(block, _DATE_OFF)
 
