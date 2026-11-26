@@ -1,4 +1,4 @@
-import os, tempfile, unittest
+import json, os, tempfile, unittest
 from dualml import config
 
 ROMA, FROS = 0x001F4023, 0x04228019
@@ -37,6 +37,65 @@ class ConfigTest(unittest.TestCase):
             config.register(c, "slave", ROMA, "AS Roma")
         with self.assertRaises(ValueError):
             config.register(c, "altro", FROS, "Frosinone Calcio")
+
+    def test_role_of_none_is_unknown(self):
+        c = config.default_config(self.tmp.name)  # both club tokens are None
+        self.assertEqual(config.role_of(c, None), "sconosciuto")
+
+    def test_bom_file_loads(self):
+        c = config.register(config.default_config(self.tmp.name), "master", ROMA, "AS Roma")
+        config.save(c, self.path)
+        with open(self.path, "rb") as f:
+            data = f.read()
+        with open(self.path, "wb") as f:
+            f.write(b"\xef\xbb\xbf" + data)
+        c2 = config.load(self.path, self.tmp.name)
+        self.assertEqual(c2.master.club_token, ROMA)
+        self.assertFalse(os.path.exists(self.path + ".rotto"))
+
+    def test_wrong_shape_json_is_corrupt(self):
+        for text in ("[1, 2]", "42", '{"save_dir": "x"}', "null"):
+            with self.subTest(text=text):
+                with open(self.path, "w") as f:
+                    f.write(text)
+                c = config.load(self.path, self.tmp.name)
+                self.assertEqual((c.master.slot, c.slave.slot), (1, 2))
+                self.assertTrue(os.path.exists(self.path + ".rotto"))
+                self.assertFalse(os.path.exists(self.path))
+                os.remove(self.path + ".rotto")
+
+    def test_bad_slot_is_corrupt(self):
+        for slot in (0, -3, "2", 1.5, True):
+            with self.subTest(slot=slot):
+                c = config.default_config(self.tmp.name)
+                config.save(c, self.path)
+                with open(self.path, encoding="utf-8") as f:
+                    d = json.load(f)
+                d["slave"]["slot"] = slot
+                with open(self.path, "w", encoding="utf-8") as f:
+                    json.dump(d, f)
+                loaded = config.load(self.path, self.tmp.name)
+                self.assertEqual(loaded.slave.slot, 2)
+                self.assertTrue(os.path.exists(self.path + ".rotto"))
+                os.remove(self.path + ".rotto")
+
+    def test_non_ascii_club_name_round_trip(self):
+        name = "Atl\u00e9tico Madrid \u00d6zil \u2013 \u65e5\u672c"
+        c = config.register(config.default_config(self.tmp.name), "slave", FROS, name)
+        config.save(c, self.path)
+        self.assertEqual(config.load(self.path, self.tmp.name).slave.club_name, name)
+
+    def test_register_does_not_mutate_input(self):
+        c = config.default_config(self.tmp.name)
+        c2 = config.register(c, "master", ROMA, "AS Roma")
+        self.assertIsNone(c.master.club_token)
+        self.assertEqual(c.master.club_name, "")
+        self.assertEqual(c2.master.club_token, ROMA)
+        self.assertIsNot(c2, c)
+
+    def test_save_leaves_no_temp_file(self):
+        config.save(config.default_config(self.tmp.name), self.path)
+        self.assertEqual(os.listdir(self.tmp.name), ["dualml.json"])
 
     def test_corrupt_file_falls_back(self):
         with open(self.path, "w") as f:

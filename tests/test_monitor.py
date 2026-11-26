@@ -141,6 +141,74 @@ class SaveWatcherTest(unittest.TestCase):
         self.assertEqual(len(self.store.list()), 0)
 
 
+class WatcherMoreTest(unittest.TestCase):
+    setUp, tearDown, touch = SaveWatcherTest.setUp, SaveWatcherTest.tearDown, SaveWatcherTest.touch
+
+    def test_initial_version_after_two_stable_checks(self):
+        self.assertIsNone(self.w.check())
+        v = self.w.check()
+        self.assertEqual(v.reason, "automatico")
+        self.assertIsNone(self.w.check())
+
+    def test_stat_oserror_is_tolerated_and_retried(self):
+        self.w.check()
+        self.w.check()  # initial version made
+        self.touch(self.a, b"a2")
+        real = os.stat
+        def failing(path, *a, **k):
+            if str(path) == self.a:
+                raise OSError("busy")
+            return real(path, *a, **k)
+        with mock.patch.object(monitor.os, "stat", failing):
+            self.assertIsNone(self.w.check())      # no crash, state changed: wait
+        self.assertIsNone(self.w.check())          # stat works again: changed, wait
+        self.assertIsNotNone(self.w.check())       # stable: copied
+
+    def test_create_oserror_sets_last_error_and_retries(self):
+        self.w.check()
+        with mock.patch.object(self.store, "create", side_effect=OSError("disk")):
+            self.assertIsNone(self.w.check())
+            self.assertIn("disk", self.w.last_error)
+            self.assertIsNone(self.w.check())          # still failing, still retried
+            self.assertIn("disk", self.w.last_error)
+        self.assertIsNotNone(self.w.check())
+        self.assertIsNone(self.w.last_error)
+
+    def test_create_none_marks_signature_handled(self):
+        self.w.check()
+        calls = []
+        def none_create(reason):
+            calls.append(reason)
+            return None
+        with mock.patch.object(self.store, "create", none_create):
+            self.assertIsNone(self.w.check())
+            self.assertIsNone(self.w.check())
+            self.assertIsNone(self.w.check())
+        self.assertEqual(len(calls), 1)
+
+    def test_missing_file(self):
+        os.remove(self.b)
+        self.w.check()
+        v = self.w.check()
+        self.assertEqual(v.missing, ("ML00000001",))
+        self.assertIsNone(self.w.check())
+        self.touch(self.b, b"b2")   # the file reappears
+        self.assertIsNone(self.w.check())
+        self.assertIsNotNone(self.w.check())
+
+    def test_mark_current_as_handled_skips_restored_files(self):
+        self.w.check()
+        self.w.check()  # initial version
+        self.touch(self.a, b"a-restored")
+        self.w.mark_current_as_handled()
+        self.assertIsNone(self.w.check())
+        self.assertIsNone(self.w.check())
+        self.assertEqual(len(self.store.list()), 1)
+        self.touch(self.a, b"a-new")   # a later change is still picked up
+        self.assertIsNone(self.w.check())
+        self.assertIsNotNone(self.w.check())
+
+
 class FakeProc:
     """Stands in for process.GameProcess: serves blocks by base address."""
     def __init__(self, blocks, found):

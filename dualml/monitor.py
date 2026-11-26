@@ -125,6 +125,14 @@ class SaveWatcher:
         self._handled: tuple | None = None  # signature of the last version attempt
         self.last_error: str | None = None  # last failed automatic copy, None if fine
 
+    def mark_current_as_handled(self) -> None:
+        """Record the files as they are now as already handled (call after a
+        successful restore, so the restored files do not get an automatic copy)."""
+        sig = _signature(self._paths)
+        self._started = True
+        self._previous = sig
+        self._handled = sig
+
     def check(self) -> backups.Version | None:
         sig = _signature(self._paths)
         if not self._started:

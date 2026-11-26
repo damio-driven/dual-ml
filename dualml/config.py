@@ -36,6 +36,8 @@ def _world_from_dict(d: dict) -> World:
     slot, token, name = d["slot"], d["club_token"], d["club_name"]
     if not isinstance(slot, int) or isinstance(slot, bool):
         raise TypeError("slot must be an int")
+    if slot < 1:
+        raise ValueError("slot must be >= 1")
     if token is not None and (not isinstance(token, int) or isinstance(token, bool)):
         raise TypeError("club_token must be an int or null")
     if not isinstance(name, str):
@@ -61,7 +63,7 @@ def load(path: str, app_dir: str) -> Config:
     if not os.path.exists(path):
         return default_config(app_dir)
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             return _config_from_dict(json.load(f))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         try:
@@ -89,7 +91,9 @@ def save(cfg: Config, path: str) -> None:
         raise
 
 
-def role_of(cfg: Config, club_token: int) -> str:
+def role_of(cfg: Config, club_token: int | None) -> str:
+    if club_token is None:
+        return "sconosciuto"  # an unset slot (None) must never match an unset club
     if cfg.master.club_token == club_token:
         return "master"
     if cfg.slave.club_token == club_token:
