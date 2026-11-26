@@ -13,6 +13,7 @@ GAME_EXE = "FL_2027.exe"
 PROCESS_QUERY_INFORMATION = 0x0400
 PROCESS_VM_READ = 0x0010
 STILL_ACTIVE = 259
+ERROR_ACCESS_DENIED = 5
 TH32CS_SNAPPROCESS = 0x00000002
 MEM_COMMIT = 0x1000
 PAGE_NOACCESS = 0x01
@@ -71,7 +72,12 @@ _k32.Process32NextW.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
 
 
 class ProcessGone(Exception):
-    """The game process cannot be opened (not running, or access denied)."""
+    """The game process cannot be opened (not running or already exited)."""
+
+
+class AccessDenied(Exception):
+    """The game process exists but may not be opened (error 5): typically the
+    game runs elevated and this program does not."""
 
 
 def find_pid(exe_name: str = GAME_EXE) -> int | None:
@@ -97,7 +103,10 @@ class GameProcess:
         self.access_mask = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ
         self._h = _k32.OpenProcess(self.access_mask, False, pid)
         if not self._h:
-            raise ProcessGone(f"OpenProcess({pid}) failed: error {ctypes.get_last_error()}")
+            err = ctypes.get_last_error()
+            if err == ERROR_ACCESS_DENIED:
+                raise AccessDenied(f"OpenProcess({pid}) failed: access denied")
+            raise ProcessGone(f"OpenProcess({pid}) failed: error {err}")
 
     def __enter__(self) -> "GameProcess":
         return self

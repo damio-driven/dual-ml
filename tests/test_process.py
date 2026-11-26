@@ -1,4 +1,5 @@
 import os, subprocess, sys, unittest
+from unittest import mock
 from dualml import blockmap as bm, process
 
 HERE = os.path.dirname(__file__)
@@ -59,20 +60,38 @@ class ProcessTest(unittest.TestCase):
             with process.GameProcess(p.pid) as g:
                 bases = g.find_blocks()
                 self.assertEqual(len(bases), 2)
-                self.assertEqual(bases, sorted(bases))
+                self.assertLess(bases[0], bases[1])  # distinct, ascending
                 self.assertIsNone(g.find_block())
         finally:
             stop(p)
 
     def test_process_exit(self):
         p = start(DUMP)
-        g = process.GameProcess(p.pid)
-        base = g.find_block()
-        stop(p)
-        self.assertFalse(g.alive())
-        self.assertIsNone(g.read(base, 16))
-        self.assertIsNone(g.find_block())
-        g.close()
+        g = None
+        try:
+            g = process.GameProcess(p.pid)
+            base = g.find_block()
+            self.assertIsNotNone(base)
+            stop(p)
+            self.assertFalse(g.alive())
+            self.assertIsNone(g.read(base, 16))
+            self.assertIsNone(g.find_block())
+        finally:
+            if g is not None:
+                g.close()
+            if p.poll() is None:
+                stop(p)
+
+    def test_access_denied_is_distinct_from_gone(self):
+        self.assertFalse(issubclass(process.AccessDenied, process.ProcessGone))
+        with mock.patch.object(process._k32, "OpenProcess", return_value=None), \
+                mock.patch.object(process.ctypes, "get_last_error", return_value=5):
+            with self.assertRaises(process.AccessDenied):
+                process.GameProcess(1234)
+        with mock.patch.object(process._k32, "OpenProcess", return_value=None), \
+                mock.patch.object(process.ctypes, "get_last_error", return_value=87):
+            with self.assertRaises(process.ProcessGone):
+                process.GameProcess(1234)
 
     def test_bad_pid(self):
         with self.assertRaises(process.ProcessGone):

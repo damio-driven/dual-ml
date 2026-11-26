@@ -35,26 +35,22 @@ def alloc_region() -> int:
 def main() -> None:
     flags = {a for a in sys.argv[1:] if a.startswith("--")}
     paths = [a for a in sys.argv[1:] if not a.startswith("--")]
-    regions = []
     if "--empty" not in flags:
         if len(paths) != 1:
-            sys.exit("usage: fake_game.py BLOCK_FILE [--two] | --empty")
+            sys.exit("usage: fake_game.py BLOCK_FILE [--two] [--template] | --empty")
         first = alloc_region()
         # Read straight into the region: no second SIZE-byte copy in the heap.
         view = (ctypes.c_char * SIZE).from_address(first)
         with open(paths[0], "rb") as f:
             if f.readinto(memoryview(view).cast("B")) != SIZE:
                 sys.exit("block file shorter than SIZE")
-        regions.append(first)
         if "--two" in flags:
             second = alloc_region()
             ctypes.memmove(second, first, SIZE)
-            regions.append(second)
         if "--template" in flags:
             tpl = alloc_region()
             ctypes.memmove(tpl, first, SIZE)
             ctypes.memset(tpl + _USER_CLUB_OFF, 0xFF, 4)
-            regions.append(tpl)
     print("READY", flush=True)
     sys.stdin.read()
 

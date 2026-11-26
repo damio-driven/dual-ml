@@ -1,9 +1,10 @@
 import datetime, os, tempfile, time, unittest
 from unittest import mock
-from dualml import backups, config, monitor
+from dualml import backups, blockmap, config, monitor, process
 from tests.test_process import start, stop, DUMP
 
 ROMA = 0x001F4023
+UOFF = blockmap._USER_CLUB_OFF
 
 class MonitorTest(unittest.TestCase):
     def setUp(self):
@@ -59,7 +60,7 @@ class MonitorTest(unittest.TestCase):
         template = os.path.join(self.tmp.name, "template.bin")
         with open(DUMP, "rb") as f:
             data = bytearray(f.read())
-        data[0x1642A3C:0x1642A40] = b"\xff\xff\xff\xff"
+        data[UOFF:UOFF + 4] = b"\xff\xff\xff\xff"
         with open(template, "wb") as f:
             f.write(data)
         p = start(template)
@@ -152,6 +153,53 @@ class FakeProc:
     def read_block(self, base): return self.blocks.get(base)
 
 
+class MonitorExtraTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with open(DUMP, "rb") as f:
+            cls.good = f.read()
+
+    def test_access_denied_then_retries(self):
+        cfg = config.register(config.default_config("."), "master", ROMA, "AS Roma")
+        m = monitor.Monitor(cfg, pid_finder=lambda: 4242)
+        calls = []
+        def opener(pid):
+            calls.append(pid)
+            if len(calls) == 1:
+                raise process.AccessDenied("denied")
+            return FakeProc({100: self.good}, [100])
+        with mock.patch.object(monitor.process, "GameProcess", opener):
+            self.assertEqual(m.poll().state, monitor.NO_ACCESS)
+            self.assertEqual(m.poll().state, monitor.LOADED)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("amministratore", monitor.NO_ACCESS)
+
+    def test_set_config_changes_role(self):
+        cfg = config.register(config.default_config("."), "master", ROMA, "AS Roma")
+        m = monitor.Monitor(cfg, pid_finder=lambda: 4242)
+        with mock.patch.object(monitor.process, "GameProcess",
+                               lambda pid: FakeProc({100: self.good}, [100])):
+            self.assertEqual(m.poll().role, "master")
+            m.set_config(config.register(config.default_config("."), "slave", ROMA, "AS Roma"))
+            self.assertEqual(m.poll().role, "slave")
+
+    def test_unloaded_plus_unrecognised_is_no_ml(self):
+        tpl = bytearray(self.good)
+        tpl[UOFF:UOFF + 4] = b"\xff\xff\xff\xff"
+        bad = bytearray(self.good)
+        bad[0x1642A34:0x1642A38] = bytes([255] * 4)
+        proc = FakeProc({100: bytes(tpl), 200: bytes(bad)}, [100, 200])
+        m = monitor.Monitor(config.default_config("."), pid_finder=lambda: 4242)
+        with mock.patch.object(monitor.process, "GameProcess", lambda pid: proc):
+            self.assertEqual(m.poll().state, monitor.NO_ML)
+
+    def test_every_read_block_none_is_no_ml(self):
+        proc = FakeProc({}, [100, 200])
+        m = monitor.Monitor(config.default_config("."), pid_finder=lambda: 4242)
+        with mock.patch.object(monitor.process, "GameProcess", lambda pid: proc):
+            self.assertEqual(m.poll().state, monitor.NO_ML)
+
+
 class StaleBaseTest(unittest.TestCase):
     def setUp(self):
         self.cfg = config.register(config.default_config("."), "master", ROMA, "AS Roma")
@@ -187,7 +235,7 @@ class StaleBaseTest(unittest.TestCase):
 
     def test_template_never_cached_then_loads_among_templates(self):
         tpl = bytearray(self.good)
-        tpl[0x1642A3C:0x1642A40] = b"\xff\xff\xff\xff"
+        tpl[UOFF:UOFF + 4] = b"\xff\xff\xff\xff"
         proc = FakeProc({100: bytes(tpl)}, found=[100])
         m = self.monitor(proc)
         for i in range(1, 4):

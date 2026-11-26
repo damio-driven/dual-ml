@@ -7,6 +7,7 @@ from typing import Callable
 from . import backups, blockmap, config, process
 
 NO_GAME = "gioco non avviato"
+NO_ACCESS = "gioco avviato come amministratore: avvia DualML come amministratore"
 NO_ML = "nessuna Master League caricata"
 BAD_LAYOUT = "struttura non riconosciuta"
 LOADED = "Master League caricata"
@@ -30,6 +31,10 @@ class Monitor:
         self._proc: process.GameProcess | None = None
         self._base: int | None = None
 
+    def set_config(self, cfg: config.Config) -> None:
+        """Use a new configuration from the next poll on."""
+        self._cfg = cfg
+
     def _drop(self) -> None:
         if self._proc is not None:
             self._proc.close()
@@ -46,6 +51,8 @@ class Monitor:
             self._drop()
             try:
                 self._proc = process.GameProcess(pid)
+            except process.AccessDenied:
+                return Status(NO_ACCESS)  # nothing cached: opening is retried next poll
             except process.ProcessGone:
                 return Status(NO_GAME)
             self._pid = pid
@@ -61,24 +68,26 @@ class Monitor:
             if block is None:
                 self._base = None  # no longer valid: search again
         if block is None:
-            loaded, unloaded, other = [], 0, 0
+            loaded_count, first, unloaded, other = 0, None, 0, 0
             for base in self._proc.find_blocks():
                 candidate = self._proc.read_block(base)
                 if candidate is None:
                     continue
                 if blockmap.is_consistent(candidate):
-                    loaded.append((base, candidate))
+                    loaded_count += 1
+                    if first is None:
+                        first = (base, candidate)  # keep one block only: they are 25.7 MB each
                 elif blockmap.is_unloaded(candidate):
                     unloaded += 1  # main-menu template: never cached
                 else:
                     other += 1
-            if len(loaded) > 1:
+            if loaded_count > 1:
                 return Status(BAD_LAYOUT)  # several loaded worlds: do not guess
-            if not loaded:
+            if loaded_count == 0:
                 if unloaded or not other:
                     return Status(NO_ML)
                 return Status(BAD_LAYOUT)  # fresh search found it: really unrecognised
-            self._base, block = loaded[0]
+            self._base, block = first
 
         token = blockmap.user_club_token(block)
         return Status(

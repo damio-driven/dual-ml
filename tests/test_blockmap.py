@@ -76,13 +76,20 @@ class BlockmapTest(unittest.TestCase):
 
     def test_is_unloaded(self):
         template = bytearray(self.roma)
-        template[0x1642A3C:0x1642A40] = b"\xff\xff\xff\xff"
+        template[bm._USER_CLUB_OFF:bm._USER_CLUB_OFF + 4] = b"\xff\xff\xff\xff"
         self.assertTrue(bm.is_unloaded(bytes(template)))
         self.assertFalse(bm.is_unloaded(self.roma))
         self.assertFalse(bm.is_unloaded(b"short"))
         self.assertFalse(bm.is_unloaded(bytes(template[:bm.SIZE - 1])))
-        template[0x1642A3C:0x1642A40] = bytes(4)
+        template[bm._USER_CLUB_OFF:bm._USER_CLUB_OFF + 4] = bytes(4)
         self.assertFalse(bm.is_unloaded(bytes(template)))
+
+    def test_bad_head_with_ffff_token_is_not_unloaded(self):
+        block = bytearray(self.roma)
+        block[:bm.HEAD_LEN] = bytes(bm.HEAD_LEN)
+        block[bm._USER_CLUB_OFF:bm._USER_CLUB_OFF + 4] = b"\xff\xff\xff\xff"
+        self.assertFalse(bm.looks_like_block_head(bytes(block[:bm.HEAD_LEN])))
+        self.assertFalse(bm.is_unloaded(bytes(block)))
 
 
 if __name__ == "__main__":
