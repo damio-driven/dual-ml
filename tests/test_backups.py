@@ -1,4 +1,5 @@
 import os, tempfile, unittest
+from unittest import mock
 from dualml import backups
 
 class BackupTest(unittest.TestCase):
@@ -84,3 +85,31 @@ class BackupTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.root, ".tmp-000002")))
         self.write(1, b"roma-9")
         self.assertEqual(store2.create("b").number, 2)
+
+    def test_restore_oldest_of_keep_versions(self):
+        self.store.create("auto")
+        for i in range(backups.KEEP - 1):
+            self.write(1, b"roma-%d" % (i + 2))
+            self.store.create("auto")
+        self.assertEqual([v.number for v in self.store.list()], list(range(backups.KEEP, 0, -1)))
+        self.write(1, b"roma-changed")
+        v = self.store.restore(1, game_running=False)
+        self.assertEqual(v.number, 1)
+        self.assertEqual((self.read(1), self.read(2)), (b"roma-1", b"fros-1"))
+        self.assertIn(1, [x.number for x in self.store.list()])
+
+    def test_restore_failure_midway_rolls_back(self):
+        self.store.create("a")
+        self.write(1, b"roma-2"); self.write(2, b"fros-2")
+        real = os.replace
+        calls = []
+        def flaky(src, dst):
+            calls.append(dst)
+            if len(calls) == 2:
+                raise PermissionError("locked")
+            return real(src, dst)
+        with mock.patch.object(backups.os, "replace", flaky):
+            with self.assertRaises(backups.RestoreFailed):
+                self.store.restore(1, game_running=False)
+        self.assertEqual((self.read(1), self.read(2)), (b"roma-2", b"fros-2"))
+        self.assertEqual([n for n in os.listdir(self.save) if n.startswith(".dualml")], [])

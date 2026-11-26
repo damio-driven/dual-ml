@@ -16,6 +16,11 @@ class RestoreRefused(Exception):
     pass
 
 
+class RestoreFailed(Exception):
+    """Restore failed while replacing the save files; the message says whether
+    the previous state was rolled back or the pair may be left mismatched."""
+
+
 def slot_filename(slot: int) -> str:
     if slot < 1:
         raise ValueError("slot must be >= 1")
@@ -102,6 +107,9 @@ class BackupStore:
 
     # -- creating --------------------------------------------------------
     def create(self, reason: str) -> Version | None:
+        return self._create(reason, rotate=True)
+
+    def _create(self, reason: str, rotate: bool) -> Version | None:
         present = [n for n in self.names if os.path.isfile(os.path.join(self.save_dir, n))]
         if not present:
             return None
@@ -135,16 +143,28 @@ class BackupStore:
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
-        self._rotate()
+        if rotate:
+            self._rotate()
         return Version(number, created, reason, tuple(present), missing, final)
 
-    def _rotate(self) -> None:
+    def _rotate(self, protect: int | None = None) -> None:
+        """Delete the oldest versions beyond KEEP, never the `protect` one."""
         numbers = self._numbers()
         for n in numbers[:-KEEP] if len(numbers) > KEEP else []:
-            shutil.rmtree(self._folder(n), ignore_errors=True)
+            if n != protect:
+                shutil.rmtree(self._folder(n), ignore_errors=True)
 
     # -- restoring -------------------------------------------------------
     def restore(self, number: int, game_running: bool) -> Version:
+        """Restore a version into the save folder and return it.
+
+        Raises RestoreRefused if the game runs, KeyError if the version does
+        not exist, ValueError if the version's files fail their sha256 check
+        (raised before anything is touched), RestoreFailed if replacing the
+        save files fails midway (previous contents are rolled back when possible).
+        The restored version is never rotated away by this call (the folder may
+        briefly hold KEEP+1 versions until the next create).
+        """
         if game_running:
             raise RestoreRefused("the game is running")
         r = self._read_meta(number) if number in self._numbers() else None
@@ -156,15 +176,43 @@ class BackupStore:
             p = os.path.join(version.path, n)
             if not os.path.isfile(p) or _sha256(p) != sha.get(n):
                 raise ValueError("backup version %d is corrupted (%s)" % (number, n))
-        # Safety version of the current state first (None means it is already saved).
-        self.create("prima del ripristino")
-        for n in version.files:
-            dst = os.path.join(self.save_dir, n)
-            tmp = os.path.join(self.save_dir, ".dualml-restore-" + n)
+        # Safety version of the current state first (None means it is already
+        # saved). No rotation yet: it could delete the version being restored.
+        self._create("prima del ripristino", rotate=False)
+        new = {n: os.path.join(self.save_dir, ".dualml-restore-" + n) for n in version.files}
+        undo = {}
+        try:
+            # Stage everything first, so the replaces below run back to back.
+            for n in version.files:
+                _copy_hashing(os.path.join(version.path, n), new[n])
+                cur = os.path.join(self.save_dir, n)
+                if os.path.isfile(cur):
+                    undo[n] = os.path.join(self.save_dir, ".dualml-undo-" + n)
+                    shutil.copyfile(cur, undo[n])
+            done = []
             try:
-                _copy_hashing(os.path.join(version.path, n), tmp)
-                os.replace(tmp, dst)
-            finally:
-                if os.path.exists(tmp):
-                    os.remove(tmp)
+                for n in version.files:
+                    os.replace(new[n], os.path.join(self.save_dir, n))
+                    done.append(n)
+            except OSError as e:
+                try:
+                    for n in done:
+                        dst = os.path.join(self.save_dir, n)
+                        if n in undo:
+                            os.replace(undo[n], dst)
+                        else:
+                            os.remove(dst)
+                except OSError as e2:
+                    raise RestoreFailed("partial restore: %s; rollback failed: %s; "
+                                        "the safety version holds the previous state"
+                                        % (e, e2)) from e
+                raise RestoreFailed("restore failed (%s); previous state rolled back" % e) from e
+        finally:
+            for p in list(new.values()) + list(undo.values()):
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+        self._rotate(protect=number)
         return version
