@@ -130,6 +130,7 @@ class FindPidListFailureTest(unittest.TestCase):
     def test_first_failure_raises(self):
         fake = self.fake(False)
         fake.Process32FirstW.return_value = False
-        with mock.patch.object(process, "_k32", fake),                 mock.patch.object(process.ctypes, "get_last_error", return_value=24):
+        with mock.patch.object(process, "_k32", fake), \
+                mock.patch.object(process.ctypes, "get_last_error", return_value=24):
             with self.assertRaises(OSError):
                 process.find_pid()

@@ -326,11 +326,11 @@ class BackupStore:
             dst = os.path.join(folder, "%s.%d" % (name, k))
         part = dst + ".part"
         try:
-            _copy_hashing(src, part)
+            src_hash = _copy_hashing(src, part)
             # compare what is really on disk, not the bytes seen in memory
-            if _sha256(part) != _sha256(src):
+            if _sha256(part) != src_hash:
                 raise OSError("copia di recupero non identica all'originale")
-            os.replace(part, dst)
+            _retry_rename(part, dst, rename=os.replace)
             os.remove(src)
         except BaseException:
             try:
@@ -422,10 +422,10 @@ class BackupStore:
         when possible). The restored version is never rotated away by this call
         (the folder may briefly hold KEEP+1 versions until the next create).
         """
-        if game_running:
-            raise RestoreRefused("the game is running")
         self.last_safety_version = None
         self.last_rescue_dir = None
+        if game_running:
+            raise RestoreRefused("the game is running")
         self._clean_stale_temp(number)
         r = self._read_meta(number) if number in self._numbers() else None
         if r is None:
@@ -458,6 +458,7 @@ class BackupStore:
         self.last_safety_version = safety_no
         new = {n: os.path.join(self.save_dir, ".dualml-restore-" + n) for n in version.files}
         undo = {}
+        ok = False
         try:
             # Stage everything first, so the replaces below run back to back.
             try:
@@ -474,7 +475,7 @@ class BackupStore:
             done = []
             try:
                 for n in version.files:
-                    os.replace(new[n], os.path.join(self.save_dir, n))
+                    _retry_rename(new[n], os.path.join(self.save_dir, n), rename=os.replace)
                     done.append(n)
             except OSError as e:
                 try:
@@ -489,11 +490,16 @@ class BackupStore:
                     raise RestoreFailed.build(number, safety_no, False,
                                         "%s; rollback: %s" % (e, e2), rescue, left) from e
                 raise RestoreFailed.build(number, safety_no, True, e) from e
+            ok = True
         finally:
             for p in list(new.values()) + list(undo.values()):
                 if os.path.exists(p):
                     try:
-                        os.remove(p)
+                        if ok:
+                            # after a good restore, ride out a transient lock
+                            _retry_rename(p, p, rename=lambda a, b: os.remove(a))
+                        else:
+                            os.remove(p)
                     except OSError:
                         pass
         self._rotate(protect=number)

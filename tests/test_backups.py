@@ -102,13 +102,11 @@ class BackupTest(unittest.TestCase):
         self.store.create("a")
         self.write(1, b"roma-2"); self.write(2, b"fros-2")
         real = os.replace
-        calls = []
         def flaky(src, dst):
-            calls.append(dst)
-            if len(calls) == 2:
+            if ".dualml-restore-ML00000001" in src:
                 raise PermissionError("locked")
             return real(src, dst)
-        with mock.patch.object(backups.os, "replace", flaky):
+        with mock.patch.object(backups.os, "replace", flaky),              mock.patch.object(backups.time, "sleep"):
             with self.assertRaises(backups.RestoreFailed):
                 self.store.restore(1, game_running=False)
         self.assertEqual((self.read(1), self.read(2)), (b"roma-2", b"fros-2"))
@@ -131,19 +129,33 @@ class BackupTest(unittest.TestCase):
         self.store.create("a")
         self.write(1, b"roma-2"); self.write(2, b"fros-2")
         real = os.replace
-        calls = []
         def flaky(src, dst):
-            calls.append(dst)
-            if len(calls) == 2:
+            if ".dualml-restore-ML00000001" in src:
                 raise PermissionError("locked")
             return real(src, dst)
-        with mock.patch.object(backups.os, "replace", flaky):
+        with mock.patch.object(backups.os, "replace", flaky),              mock.patch.object(backups.time, "sleep"):
             with self.assertRaises(backups.RestoreFailed) as cm:
                 self.store.restore(1, game_running=False)
         e = cm.exception
         self.assertEqual((e.version, e.safety_version, e.rolled_back), (1, 2, True))
         self.assertIn("rimessi a posto", str(e))
         self.assertIn("versione 2", str(e))
+
+    def test_restore_forward_replace_retries_transient_lock(self):
+        self.store.create("a")
+        self.write(1, b"roma-2"); self.write(2, b"fros-2")
+        real = os.replace
+        hits = []
+        def flaky(src, dst):
+            if ".dualml-restore-ML00000001" in src and not hits:
+                hits.append(1)
+                raise PermissionError("locked")
+            return real(src, dst)
+        with mock.patch.object(backups.os, "replace", flaky),              mock.patch.object(backups.time, "sleep"):
+            self.store.restore(1, game_running=False)
+        self.assertEqual(hits, [1])
+        self.assertEqual((self.read(1), self.read(2)), (b"roma-1", b"fros-1"))
+        self.assertEqual([n for n in os.listdir(self.save) if n.startswith(".dualml")], [])
 
     def test_restore_failure_without_safety_and_rollback_failed(self):
         self.store.create("a")   # files identical to version 1: no safety copy
@@ -474,6 +486,28 @@ class RescueDirTest(UndoSafetyTest):
         self.assertTrue(os.path.basename(d).startswith("recupero-"))
         self.store.restore(1, game_running=False)
         self.assertIsNone(self.store.last_rescue_dir)
+        self.store.last_rescue_dir = d
+        self.store.last_safety_version = 7
+        with self.assertRaises(backups.RestoreRefused):
+            self.store.restore(1, game_running=True)
+        self.assertIsNone(self.store.last_rescue_dir)
+        self.assertIsNone(self.store.last_safety_version)
+
+    def test_move_verified_retries_transient_lock(self):
+        os.makedirs(self.root, exist_ok=True)
+        src = self.put_undo()
+        real = os.replace
+        hits = []
+        def flaky(a, b):
+            if not hits:
+                hits.append(1)
+                raise PermissionError("locked")
+            return real(a, b)
+        with mock.patch.object(backups.os, "replace", flaky),              mock.patch.object(backups.time, "sleep"):
+            backups.BackupStore._move_verified(src, self.root, "ML00000000")
+        self.assertEqual(hits, [1])
+        self.assertFalse(os.path.exists(src))
+        self.assertEqual(os.listdir(self.root), ["ML00000000"])
 
     def test_part_verified_from_disk(self):
         os.makedirs(self.root, exist_ok=True)
