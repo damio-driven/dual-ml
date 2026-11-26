@@ -1,14 +1,47 @@
 """Window of Dual Master League: shows the monitor state and wires the buttons."""
+import dataclasses
 import datetime
 import os
-import sys
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 
 from . import backups, config, monitor
 
 LOG_MAX = 200
 DASH = "—"
+READ_ERROR = "errore di lettura"
+NAME_WIDTH = 40   # fixed width of the name column (names up to 40 characters exist)
+REASON_TEXT = {"manuale": "manuale", "automatico": "automatica",
+               "prima del ripristino": "prima del ripristino"}
+# folder of the program: parent of the package folder, wherever the program is started from
+APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def resolve_backup_dir(configured: str, app_dir: str) -> tuple[str, str | None]:
+    """Return the backup folder to use and an Italian note (or None).
+    If the configured folder is gone but <app_dir>\\backups exists (the program
+    folder was moved), the latter is used."""
+    local = os.path.join(app_dir, "backups")
+    if not os.path.isdir(configured) and os.path.isdir(local):
+        return local, "La cartella delle copie %s non esiste: uso %s" % (configured, local)
+    return configured, None
+
+
+def _fit(text: str, width: int) -> str:
+    """Pad to a fixed width, or cut with an ellipsis."""
+    if len(text) > width:
+        return text[:width - 1] + "…"
+    return text.ljust(width)
+
+
+def _mono_font(root) -> tkfont.Font:
+    try:
+        if "Consolas" in tkfont.families(root):
+            return tkfont.Font(root=root, family="Consolas", size=10)
+    except tk.TclError:
+        pass
+    return tkfont.nametofont("TkFixedFont", root=root)
 
 
 def _fmt_date(d: datetime.date | None) -> str:
@@ -26,13 +59,15 @@ class App(tk.Tk):
         self._versions_shown: tuple | None = None
         self._versions: list = []
         self._copy_error_shown: str | None = None
+        self._poll_error_shown: str | None = None
 
         self.title("Dual Master League")
         self.status_var = tk.StringVar(value=DASH)
         self.world_var = tk.StringVar(value=DASH)
         self.date_var = tk.StringVar(value=DASH)
+        self.mono = _mono_font(self)
         self._build()
-        self.after(self.poll_ms, self._tick)
+        self._tick()   # first refresh now, then every poll_ms
 
     # -- layout ----------------------------------------------------------
     def _build(self) -> None:
@@ -60,11 +95,13 @@ class App(tk.Tk):
         mid.rowconfigure(0, weight=1)
         self.roster_frame = ttk.LabelFrame(mid, text="Rosa")
         self.roster_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
-        self.roster_list = tk.Listbox(self.roster_frame, width=40, height=14, exportselection=False)
+        self.roster_list = tk.Listbox(self.roster_frame, width=52, height=14,
+                                      exportselection=False, font=self.mono)
         self.roster_list.pack(fill="both", expand=True, padx=4, pady=4)
         vf = ttk.LabelFrame(mid, text="Copie di sicurezza")
         vf.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
-        self.versions_list = tk.Listbox(vf, width=40, height=12, exportselection=False)
+        self.versions_list = tk.Listbox(vf, width=40, height=12,
+                                        exportselection=False, font=self.mono)
         self.versions_list.pack(fill="both", expand=True, padx=4, pady=4)
         vbar = ttk.Frame(vf)
         vbar.pack(anchor="w", padx=4, pady=(0, 4))
@@ -84,13 +121,21 @@ class App(tk.Tk):
             self.log_list.delete(0)
         self.log_list.see("end")
 
-    def _set_buttons(self, enabled: bool) -> None:
-        state = "normal" if enabled else "disabled"
-        self.master_btn.configure(state=state)
-        self.slave_btn.configure(state=state)
+    def _set_buttons(self, loaded: bool, role: str = "") -> None:
+        """Enable a register button only when a world is loaded and is not
+        already registered under that role."""
+        self.master_btn.configure(state="normal" if loaded and role != "master" else "disabled")
+        self.slave_btn.configure(state="normal" if loaded and role != "slave" else "disabled")
+
+    def _clear_world(self) -> None:
+        self.world_var.set(DASH)
+        self.date_var.set(DASH)
+        self._show_roster(())
+        self._set_buttons(False)
 
     def _show_roster(self, roster) -> None:
-        rows = tuple("%-24s %s" % (p.name, _fmt_date(p.contract_end)) for p in roster)
+        rows = tuple("%s %s" % (_fit(p.name, NAME_WIDTH), _fmt_date(p.contract_end))
+                     for p in roster)
         if rows == self._roster_shown:
             return
         self._roster_shown = rows
@@ -101,7 +146,8 @@ class App(tk.Tk):
 
     def _show_versions(self) -> None:
         versions = list(self.store.list())
-        rows = tuple("%d  %s  %s" % (v.number, v.created.strftime("%d/%m %H:%M"), v.reason)
+        rows = tuple("%4d  %s  %s" % (v.number, v.created.strftime("%d/%m %H:%M"),
+                                      REASON_TEXT.get(v.reason, v.reason))
                      for v in versions)
         self._versions = versions
         if rows == self._versions_shown:
@@ -130,14 +176,17 @@ class App(tk.Tk):
                     self.world_var.set("%s (non registrato)" % status.club.name)
                 self.date_var.set(_fmt_date(status.date))
                 self._show_roster(status.roster)
-                self._set_buttons(True)
+                self._set_buttons(True, status.role)
             else:
-                self.world_var.set(DASH)
-                self.date_var.set(DASH)
-                self._show_roster(())
-                self._set_buttons(False)
+                self._clear_world()
+            self._poll_error_shown = None
         except Exception as e:
-            self.log("Errore: %s" % e)
+            self._status = None
+            self.status_var.set(READ_ERROR)
+            self._clear_world()
+            if str(e) != self._poll_error_shown:
+                self._poll_error_shown = str(e)
+                self.log("Errore di lettura del gioco: %s" % e)
         try:
             version = self.watcher.check()
             if version is not None:
@@ -162,6 +211,9 @@ class App(tk.Tk):
         if st is None or st.state != monitor.LOADED or st.club is None:
             self.log("Nessuna Master League caricata: impossibile registrare.")
             return
+        if st.role == role:
+            self.log("Questo club è già registrato come %s." % role)
+            return
         try:
             new_cfg = config.register(self.cfg, role, st.club.token, st.club.name)
             config.save(new_cfg, self.cfg_path)
@@ -171,9 +223,14 @@ class App(tk.Tk):
         except OSError as e:
             self.log("Registrazione non riuscita: %s" % e)
             return
+        except Exception as e:
+            self.log("Registrazione non riuscita per un errore imprevisto: %s" % e)
+            return
         self.cfg = new_cfg
-        if hasattr(self.mon, "_cfg"):   # Monitor keeps its own reference for the role
-            self.mon._cfg = new_cfg
+        try:
+            self.mon.set_config(new_cfg)
+        except Exception as e:
+            self.log("Errore nell'aggiornare il monitor: %s" % e)
         self.log("%s registrato come %s" % (st.club.name, role))
         self.refresh()
 
@@ -199,15 +256,17 @@ class App(tk.Tk):
                                    "Ripristinare la copia n. %d? I salvataggi attuali "
                                    "verranno sostituiti." % number):
             return
+        # NO_ACCESS means the game is running but cannot be inspected
+        running = self.mon.game_running() or (
+            self._status is not None and self._status.state == monitor.NO_ACCESS)
         try:
-            self.store.restore(number, game_running=self.mon.game_running())
+            self.store.restore(number, game_running=running)
         except backups.RestoreRefused:
             msg = "Chiudi il gioco prima di ripristinare."
             self.log(msg)
             messagebox.showwarning("Ripristina", msg)
-        except backups.RestoreFailed as e:
-            msg = ("Ripristino non riuscito. Lo stato precedente è nella copia "
-                   "\"prima del ripristino\". Dettaglio: %s" % e)
+        except (backups.RestoreFailed, backups.RestoreNotStarted) as e:
+            msg = str(e)   # Italian message built by the backend
             self.log(msg)
             messagebox.showerror("Ripristina", msg)
         except ValueError:
@@ -219,19 +278,36 @@ class App(tk.Tk):
             msg = "La copia n. %d non esiste più." % number
             self.log(msg)
             messagebox.showerror("Ripristina", msg)
+        except OSError as e:
+            msg = "Ripristino non riuscito per un errore del sistema: %s" % e
+            self.log(msg)
+            messagebox.showerror("Ripristina", msg)
         except Exception as e:
             msg = "Ripristino non riuscito: %s" % (e,)
             self.log(msg)
             messagebox.showerror("Ripristina", msg)
         else:
-            self.log("Ripristinata la copia n. %d" % number)
+            msg = "Ripristinata la copia n. %d." % number
+            safety = getattr(self.store, "last_safety_version", None)
+            if safety is not None:
+                msg += (" I salvataggi precedenti sono stati conservati come "
+                        "copia n. %d (prima del ripristino)." % safety)
+            try:
+                self.watcher.mark_current_as_handled()   # no extra "automatica" copy
+            except Exception as e:
+                self.log("Errore nel segnare i salvataggi come gestiti: %s" % e)
+            self.log(msg)
+            messagebox.showinfo("Ripristina", msg)
         self.refresh()
 
 
 def main() -> None:
-    app_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
+    app_dir = APP_DIR
     cfg_path = os.path.join(app_dir, "dualml.json")
     cfg = config.load(cfg_path, app_dir)
+    backup_dir, note = resolve_backup_dir(cfg.backup_dir, app_dir)
+    if note:
+        cfg = dataclasses.replace(cfg, backup_dir=backup_dir)
     try:
         store = backups.BackupStore(cfg.backup_dir, cfg.save_dir,
                                     (cfg.master.slot, cfg.slave.slot))
@@ -245,6 +321,8 @@ def main() -> None:
         return
     mon = monitor.Monitor(cfg)
     win = App(mon, monitor.SaveWatcher(store, paths), store, cfg, cfg_path)
+    if note:
+        win.log(note)
 
     def on_close():
         try:

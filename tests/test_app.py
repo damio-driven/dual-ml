@@ -9,7 +9,9 @@ class StubMonitor:
     def close(self): pass
 
 class StubWatcher:
+    handled = 0
     def check(self): return None
+    def mark_current_as_handled(self): self.handled += 1
 
 class StubStore:
     def list(self): return []
@@ -106,12 +108,74 @@ class ErrorTextTest(unittest.TestCase):
         self.assertTrue(self.last_log(a).endswith("La copia n. 12 non esiste più."))
 
     def test_restore_failed(self):
-        a, shown = self.restore_with(backups.RestoreFailed("restore failed (x); previous state rolled back"))
+        # the window shows the backend's Italian message as it is
+        text = ("Ripristino della versione 12 non riuscito (x): "
+                "i salvataggi originali sono stati rimessi a posto.")
+        a, shown = self.restore_with(backups.RestoreFailed(text, 12, 13, True))
+        self.assertEqual(shown, [text])
+        self.assertTrue(self.last_log(a).endswith(text))
+
+    def test_restore_not_started_before_oserror(self):
+        exc = backups.RestoreNotStarted(12, "disco pieno")
+        a, shown = self.restore_with(exc)
+        self.assertEqual(shown, [str(exc)])
+
+    def test_restore_other_oserror(self):
+        a, shown = self.restore_with(OSError("[Errno 13] negato"))
         self.assertEqual(len(shown), 1)
-        self.assertTrue(shown[0].startswith("Ripristino non riuscito."))
-        self.assertIn("prima del ripristino", shown[0])
-        self.assertIn("restore failed (x)", shown[0])
-        self.assertIn("Ripristino non riuscito.", self.last_log(a))
+        self.assertTrue(shown[0].startswith("Ripristino non riuscito per un errore del sistema"))
+        self.assertIn("negato", shown[0])
+
+    def test_restore_refused_when_no_access(self):
+        calls = []
+        class Store(RaisingStore):
+            def restore(self, number, game_running):
+                calls.append(game_running)
+                raise backups.RestoreRefused("x")
+        class Mon(StubMonitor):
+            def game_running(self): return False   # even if the monitor said no
+        a = self.make(Store(None), monitor.Status(monitor.NO_ACCESS))
+        a.mon = Mon(monitor.Status(monitor.NO_ACCESS))
+        a.versions_list.selection_set(0)
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
+             mock.patch("tkinter.messagebox.showwarning"):
+            a._restore()
+        self.assertEqual(calls, [True])
+
+    def test_restore_success_message_and_handled(self):
+        class Store(RaisingStore):
+            last_safety_version = 13
+            def restore(self, number, game_running): return None
+        a = self.make(Store(None))
+        a.versions_list.selection_set(0)
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
+             mock.patch("tkinter.messagebox.showinfo") as info:
+            a._restore()
+        text = info.call_args.args[1]
+        self.assertIn("copia n. 12", text)
+        self.assertIn("copia n. 13 (prima del ripristino)", text)
+        self.assertEqual(a.watcher.handled, 1)
+        self.assertIn("copia n. 12", self.last_log(a))
+
+    def test_restore_success_without_safety(self):
+        class Store(RaisingStore):
+            last_safety_version = None
+            def restore(self, number, game_running): return None
+        a = self.make(Store(None))
+        a.versions_list.selection_set(0)
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
+             mock.patch("tkinter.messagebox.showinfo") as info:
+            a._restore()
+        self.assertNotIn("prima del ripristino", info.call_args.args[1])
+
+    def test_register_unexpected_exception_logged(self):
+        club = bm.Club(0x001F4023, 125, 35, "AS Roma")
+        st = monitor.Status(monitor.LOADED, "sconosciuto", club, datetime.date(2026, 8, 1), ())
+        a = self.make(StubStore(), st)
+        with mock.patch("dualml.config.register", side_effect=RuntimeError("boom")):
+            a._register_world("master")
+        self.assertIn("Registrazione non riuscita", self.last_log(a))
+        self.assertIn("boom", self.last_log(a))
 
     def test_register_duplicate_club(self):
         club = bm.Club(0x001F4023, 125, 35, "AS Roma")
@@ -149,3 +213,110 @@ class WatcherErrorLogTest(unittest.TestCase):
         a.refresh()
         self.assertEqual(len(lines()), 2)
         self.assertIn("disk full", lines()[1])
+
+
+class WindowStateTest(unittest.TestCase):
+    CLUB = bm.Club(0x001F4023, 125, 35, "AS Roma")
+
+    def make(self, status, mon=None):
+        try:
+            a = app.App(mon or StubMonitor(status), StubWatcher(), StubStore(),
+                        config.default_config("."), "unused.json", poll_ms=10**9)
+        except tkinter.TclError:
+            self.skipTest("nessuno schermo disponibile")
+        self.addCleanup(a.destroy)
+        return a
+
+    def loaded(self, role, roster=()):
+        return monitor.Status(monitor.LOADED, role, self.CLUB, datetime.date(2026, 8, 1), roster)
+
+    def btn(self, a):
+        return str(a.master_btn.cget("state")), str(a.slave_btn.cget("state"))
+
+    def test_first_refresh_at_startup(self):
+        a = self.make(self.loaded("sconosciuto"))
+        self.assertEqual(a.world_var.get(), "AS Roma (non registrato)")
+
+    def test_no_access(self):
+        a = self.make(monitor.Status(monitor.NO_ACCESS))
+        self.assertEqual(a.status_var.get(), monitor.NO_ACCESS)
+        self.assertEqual(a.world_var.get(), "—")
+        self.assertEqual(self.btn(a), ("disabled", "disabled"))
+
+    def test_buttons_by_role(self):
+        for role, want in (("master", ("disabled", "normal")),
+                           ("slave", ("normal", "disabled")),
+                           ("sconosciuto", ("normal", "normal"))):
+            a = self.make(self.loaded(role))
+            self.assertEqual(self.btn(a), want, role)
+        a = self.make(monitor.Status(monitor.NO_ML))
+        self.assertEqual(self.btn(a), ("disabled", "disabled"))
+
+    def test_poll_failure_clears_world_and_logs_once(self):
+        class Flaky(StubMonitor):
+            fail = False
+            def poll(self):
+                if self.fail: raise RuntimeError("lettura fallita")
+                return self.status
+        m = Flaky(self.loaded("master"))
+        a = self.make(None, m)
+        self.assertEqual(a.world_var.get(), "AS Roma (master)")
+        m.fail = True
+        a.refresh(); a.refresh()
+        self.assertEqual(a.status_var.get(), "errore di lettura")
+        self.assertEqual(a.world_var.get(), "—")
+        self.assertEqual(a.date_var.get(), "—")
+        self.assertEqual(self.btn(a), ("disabled", "disabled"))
+        lines = [a.log_list.get(i) for i in range(a.log_list.size())]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("lettura fallita", lines[0])
+        m.fail = False
+        a.refresh()
+        self.assertEqual(a.world_var.get(), "AS Roma (master)")
+
+    def test_register_uses_set_config(self):
+        class Mon(StubMonitor):
+            got = None
+            def set_config(self, cfg): self.got = cfg
+        m = Mon(self.loaded("sconosciuto"))
+        a = self.make(None, m)
+        with mock.patch("dualml.config.save"):
+            a._register_world("master")
+        self.assertIs(m.got, a.cfg)
+        self.assertEqual(a.cfg.master.club_token, self.CLUB.token)
+
+    def test_columns_align_and_truncate(self):
+        long = "X" * 60
+        pls = tuple(bm.Player(i, i, n, self.CLUB.token, datetime.date(2030, 8, 31), None)
+                    for i, n in enumerate(("Al", "Paulo Dybala", long)))
+        a = self.make(self.loaded("master", pls))
+        rows = [a.roster_list.get(i) for i in range(3)]
+        self.assertEqual({len(r) for r in rows}, {app.NAME_WIDTH + 11})
+        self.assertTrue(rows[2].startswith("X" * (app.NAME_WIDTH - 1) + "…"))
+        self.assertTrue(all(r.endswith("31/08/2030") for r in rows))
+
+    def test_game_running_counts_no_access(self):
+        mon = monitor.Monitor(config.default_config("."), pid_finder=lambda: 4242)
+        self.assertTrue(mon.game_running())
+
+
+class ResolveBackupDirTest(unittest.TestCase):
+    def test_cases(self):
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            app_dir = os.path.join(d, "app")
+            os.makedirs(os.path.join(app_dir, "backups"))
+            old = os.path.join(d, "gone", "backups")
+            path, note = app.resolve_backup_dir(old, app_dir)
+            self.assertEqual(path, os.path.join(app_dir, "backups"))
+            self.assertIn("non esiste", note)
+            existing = os.path.join(d, "elsewhere")
+            os.makedirs(existing)
+            self.assertEqual(app.resolve_backup_dir(existing, app_dir), (existing, None))
+            bare = os.path.join(d, "bare")
+            os.makedirs(bare)
+            self.assertEqual(app.resolve_backup_dir(old, bare), (old, None))
+
+    def test_app_dir_from_package_file(self):
+        import os
+        self.assertTrue(os.path.isfile(os.path.join(app.APP_DIR, "DualML.pyw")))

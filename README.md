@@ -1,12 +1,13 @@
 # Dual Master League
 
 Programma di appoggio per tenere due Master League (due salvataggi) in
-SP Football Life 2027. Questa e' la fase 1: base e sicurezza.
+SP Football Life 2027. Questa è la fase 1: base e sicurezza.
 
 ## Cosa fa
 
-- Guarda il gioco mentre e' aperto e mostra lo stato: gioco non avviato,
+- Guarda il gioco mentre è aperto e mostra lo stato: gioco non avviato,
   nessuna Master League caricata, oppure Master League caricata.
+  Nel menu principale del gioco lo stato è `nessuna Master League caricata`.
 - Con una Master League caricata mostra il club, la data e la rosa
   con la scadenza dei contratti.
 - Ti fa registrare il club attuale come "master" o come "slave"
@@ -19,8 +20,16 @@ SP Football Life 2027. Questa e' la fase 1: base e sicurezza.
 
 ## Come si avvia
 
-Doppio clic su `DualML.pyw`. Serve Python 3.13 installato. Non serve
-installare altro.
+Il gioco gira come amministratore, quindi DualML deve essere avviato da un
+terminale come amministratore, nella cartella di DualML:
+
+    pythonw DualML.pyw
+
+Se avvii DualML senza i diritti di amministratore, la finestra mostra il
+messaggio "gioco avviato come amministratore: avvia DualML come
+amministratore" e non può leggere il gioco.
+
+Serve Python 3.13 installato. Non serve installare altro.
 
 ## Dove stanno le copie
 
