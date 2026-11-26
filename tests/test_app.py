@@ -108,12 +108,11 @@ class ErrorTextTest(unittest.TestCase):
         self.assertTrue(self.last_log(a).endswith("La copia n. 12 non esiste più."))
 
     def test_restore_failed(self):
-        # the window shows the backend's Italian message as it is
-        text = ("Ripristino della versione 12 non riuscito (x): "
-                "i salvataggi originali sono stati rimessi a posto.")
-        a, shown = self.restore_with(backups.RestoreFailed(text, 12, 13, True))
-        self.assertEqual(shown, [text])
-        self.assertTrue(self.last_log(a).endswith(text))
+        exc = backups.RestoreFailed.build(12, 13, True, "x")
+        a, shown = self.restore_with(exc)
+        self.assertEqual(shown, [str(exc)])
+        self.assertIn("versione 13", shown[0])
+        self.assertTrue(self.last_log(a).endswith(str(exc)))
 
     def test_restore_not_started_before_oserror(self):
         exc = backups.RestoreNotStarted(12, "disco pieno")
@@ -296,26 +295,72 @@ class WindowStateTest(unittest.TestCase):
         self.assertTrue(all(r.endswith("31/08/2030") for r in rows))
 
     def test_game_running_counts_no_access(self):
+        # the game runs but cannot be opened: poll says NO_ACCESS, game_running True
         mon = monitor.Monitor(config.default_config("."), pid_finder=lambda: 4242)
+        with mock.patch.object(monitor.process, "GameProcess",
+                               side_effect=monitor.process.AccessDenied("denied")):
+            self.assertEqual(mon.poll().state, monitor.NO_ACCESS)
         self.assertTrue(mon.game_running())
+
+    def test_process_list_unreadable_fails_closed(self):
+        def boom(): raise OSError("snapshot")
+        mon = monitor.Monitor(config.default_config("."), pid_finder=boom)
+        self.assertTrue(mon.game_running())
+        self.assertEqual(mon.poll().state, monitor.NO_LIST)
 
 
 class ResolveBackupDirTest(unittest.TestCase):
-    def test_cases(self):
-        import os, tempfile
-        with tempfile.TemporaryDirectory() as d:
-            app_dir = os.path.join(d, "app")
-            os.makedirs(os.path.join(app_dir, "backups"))
-            old = os.path.join(d, "gone", "backups")
-            path, note = app.resolve_backup_dir(old, app_dir)
-            self.assertEqual(path, os.path.join(app_dir, "backups"))
-            self.assertIn("non esiste", note)
-            existing = os.path.join(d, "elsewhere")
-            os.makedirs(existing)
-            self.assertEqual(app.resolve_backup_dir(existing, app_dir), (existing, None))
-            bare = os.path.join(d, "bare")
-            os.makedirs(bare)
-            self.assertEqual(app.resolve_backup_dir(old, bare), (old, None))
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_existing_configured_is_used(self):
+        import os
+        app_dir = os.path.join(self.d, "app")
+        os.makedirs(os.path.join(app_dir, "backups"))
+        existing = os.path.join(self.d, "elsewhere")
+        os.makedirs(existing)
+        self.assertEqual(app.resolve_backup_dir(existing, app_dir), app.BackupDirChoice(existing))
+
+    def test_moved_app_falls_back_and_persists(self):
+        import os
+        app_dir = os.path.join(self.d, "app")
+        os.makedirs(os.path.join(app_dir, "backups"))
+        old = os.path.join(self.d, "gone", "backups")   # drive present, folder gone
+        c = app.resolve_backup_dir(old, app_dir)
+        self.assertEqual(c.path, os.path.join(app_dir, "backups"))
+        self.assertTrue(c.persist)
+        self.assertIsNone(c.error)
+        self.assertIn("non esiste", c.note)
+
+    def test_new_install_keeps_configured(self):
+        import os
+        bare = os.path.join(self.d, "bare")
+        os.makedirs(bare)
+        old = os.path.join(self.d, "gone", "backups")
+        self.assertEqual(app.resolve_backup_dir(old, bare), app.BackupDirChoice(old))
+
+    def test_unreachable_drive_is_an_error_without_fallback(self):
+        import os
+        app_dir = os.path.join(self.d, "app")
+        os.makedirs(os.path.join(app_dir, "backups"))
+        gone = os.path.join(self.d, "gone", "backups")
+        with mock.patch.object(app, "_drive_present", return_value=False):
+            c = app.resolve_backup_dir(gone, app_dir)
+        self.assertEqual(c.path, gone)
+        self.assertFalse(c.persist)
+        self.assertIn("non è raggiungibile", c.error)
+
+    def test_drive_present_real(self):
+        import os
+        self.assertTrue(app._drive_present(self.d))
+        used = os.path.splitdrive(os.path.abspath(self.d))[0].upper()
+        free = [c for c in "ZYXWVUTSRQPONMLKJIHGFED"
+                if c + ":" != used and not os.path.isdir(c + ":\\")]
+        if free:
+            self.assertFalse(app._drive_present(free[0] + ":\\backups"))
 
     def test_app_dir_from_package_file(self):
         import os

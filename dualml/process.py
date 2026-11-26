@@ -81,9 +81,11 @@ class AccessDenied(Exception):
 
 
 def find_pid(exe_name: str = GAME_EXE) -> int | None:
+    """Pid of the game, None if it is not running. Raises OSError when the
+    process list itself cannot be read (then nobody knows if it runs)."""
     snap = _k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if not snap or snap == INVALID_HANDLE_VALUE:
-        return None
+        raise ctypes.WinError(ctypes.get_last_error())
     try:
         entry = PROCESSENTRY32W()
         entry.dwSize = ctypes.sizeof(entry)

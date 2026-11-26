@@ -8,6 +8,7 @@ from . import backups, blockmap, config, process
 
 NO_GAME = "gioco non avviato"
 NO_ACCESS = "gioco avviato come amministratore: avvia DualML come amministratore"
+NO_LIST = "elenco dei processi non leggibile"
 NO_ML = "nessuna Master League caricata"
 BAD_LAYOUT = "struttura non riconosciuta"
 LOADED = "Master League caricata"
@@ -43,7 +44,11 @@ class Monitor:
         self._base = None
 
     def poll(self) -> Status:
-        pid = self._find_pid()
+        try:
+            pid = self._find_pid()
+        except OSError:
+            self._drop()
+            return Status(NO_LIST)  # cannot tell whether the game runs
         if pid is None:
             self._drop()
             return Status(NO_GAME)
@@ -99,7 +104,12 @@ class Monitor:
         )
 
     def game_running(self) -> bool:
-        return self._find_pid() is not None
+        """True if the game runs. Also True when the process list cannot be
+        read: unknown counts as running (fail closed, no restore)."""
+        try:
+            return self._find_pid() is not None
+        except OSError:
+            return True
 
     def close(self) -> None:
         self._drop()
@@ -151,7 +161,9 @@ class SaveWatcher:
         self.last_error = None
         if version is not None and _signature(self._paths) != sig:
             # A save started while copying: the version may mix old and new.
-            self._store.discard(version.number)
+            if not self._store.discard(version.number):
+                self.last_error = ("La copia n. %d potrebbe essere incompleta e non è "
+                                   "stato possibile rimuoverla." % version.number)
             self._previous = _signature(self._paths)
             return None  # signature stays unhandled: a stable check copies again
         self._handled = sig  # also when create returned None (same content)

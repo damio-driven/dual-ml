@@ -6,10 +6,31 @@ import json
 import os
 import re
 import shutil
+import time
 
 KEEP = 10
 _CHUNK = 1024 * 1024
 _NUM_RE = re.compile(r"^\d{6}$")
+
+
+RENAME_ATTEMPTS = 10
+
+
+def _retry_rename(src: str, dst: str, rename=os.rename, sleep=None,
+                  attempts: int = RENAME_ATTEMPTS) -> None:
+    """rename(src, dst), retried on PermissionError: antivirus or indexer often
+    hold a just-written file open for a moment on Windows. The sleeps grow
+    (50 ms, 100 ms, ...); after the last attempt the error is raised."""
+    if sleep is None:
+        sleep = time.sleep
+    for attempt in range(1, attempts + 1):
+        try:
+            rename(src, dst)
+            return
+        except PermissionError:
+            if attempt == attempts:
+                raise
+            sleep(0.05 * attempt)
 
 
 class RestoreRefused(Exception):
@@ -41,7 +62,7 @@ class RestoreFailed(Exception):
 
     @classmethod
     def build(cls, version: int, safety_version: int | None, rolled_back: bool,
-              cause: object) -> "RestoreFailed":
+              cause: object, rescue_dir: str | None = None) -> "RestoreFailed":
         """Make the exception with its Italian message."""
         if rolled_back:
             text = ("Ripristino della versione %d non riuscito (%s): "
@@ -51,6 +72,9 @@ class RestoreFailed(Exception):
             text = ("Ripristino della versione %d non riuscito (%s) e il ritorno allo "
                     "stato precedente \u00e8 fallito: i due salvataggi potrebbero essere "
                     "incoerenti. %s" % (version, cause, _safety_text(safety_version)))
+            if rescue_dir:
+                text += (" I salvataggi originali sono stati messi in %s: "
+                         "copiali a mano nella cartella dei salvataggi." % rescue_dir)
         return cls(text, version, safety_version, rolled_back)
 
 
@@ -158,7 +182,7 @@ class BackupStore:
     def create(self, reason: str) -> Version | None:
         return self._create(reason, rotate=True)
 
-    def _create(self, reason: str, rotate: bool) -> Version | None:
+    def _create(self, reason: str, rotate: bool, force: bool = False) -> Version | None:
         present = [n for n in self.names if os.path.isfile(os.path.join(self.save_dir, n))]
         if not present:
             return None
@@ -176,7 +200,7 @@ class BackupStore:
             for n in reversed(numbers):
                 last = self._read_meta(n)
                 if last is not None:
-                    if (last[1] == sha and set(last[0].files) == set(present)
+                    if (not force and last[1] == sha and set(last[0].files) == set(present)
                             and self._sizes_match(last[0], tmp)):
                         shutil.rmtree(tmp, ignore_errors=True)
                         return None
@@ -189,7 +213,7 @@ class BackupStore:
                 f.flush()
                 os.fsync(f.fileno())
             final = self._folder(number)
-            os.rename(tmp, final)
+            _retry_rename(tmp, final)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
@@ -207,6 +231,19 @@ class BackupStore:
                        for n in version.files)
         except OSError:
             return False
+
+    def _latest_intact(self) -> bool:
+        """The newest readable version has all its files on disk matching its hashes."""
+        for n in reversed(self._numbers()):
+            r = self._read_meta(n)
+            if r is not None:
+                v, sha = r
+                for f in v.files:
+                    p = os.path.join(v.path, f)
+                    if not os.path.isfile(p) or _sha256(p) != sha.get(f):
+                        return False
+                return True
+        return False
 
     def discard(self, number: int) -> bool:
         """Remove one version folder. Return True if it is gone afterwards
@@ -244,6 +281,33 @@ class BackupStore:
                     except OSError:
                         pass
 
+    def _rescue_undo(self, undo: dict) -> str | None:
+        """Rollback failed: move the original saves kept as undo files to
+        <root>/recupero-<timestamp>/<save name> (a name stale cleanup never
+        touches) and return that folder. Files that cannot be moved stay where
+        they are and are removed from `undo`, so they are not deleted either."""
+        folder = os.path.join(self.root, "recupero-" + datetime.datetime.now()
+                              .strftime("%Y%m%d-%H%M%S"))
+        moved = False
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except OSError:
+            folder = None
+        for n in list(undo):
+            p = undo[n]
+            if os.path.isfile(p):
+                if folder is not None:
+                    try:
+                        shutil.move(p, os.path.join(folder, n))
+                        moved = True
+                    except OSError:
+                        pass
+                    else:
+                        del undo[n]
+                        continue
+                del undo[n]   # keep the file where it is
+        return folder if moved else None
+
     def restore(self, number: int, game_running: bool) -> Version:
         """Restore a version into the save folder and return it.
 
@@ -277,6 +341,14 @@ class BackupStore:
             safety = self._create("prima del ripristino", rotate=False)
         except OSError as e:
             raise RestoreNotStarted(number, e) from e
+        if safety is None:
+            # "Identical to the latest version" was decided from stored hashes:
+            # make sure that version's files on disk really hold those bytes.
+            try:
+                if not self._latest_intact():
+                    safety = self._create("prima del ripristino", rotate=False, force=True)
+            except OSError as e:
+                raise RestoreNotStarted(number, e) from e
         safety_no = safety.number if safety is not None else None
         self.last_safety_version = safety_no
         new = {n: os.path.join(self.save_dir, ".dualml-restore-" + n) for n in version.files}
@@ -304,12 +376,13 @@ class BackupStore:
                     for n in done:
                         dst = os.path.join(self.save_dir, n)
                         if n in undo:
-                            os.replace(undo[n], dst)
+                            _retry_rename(undo[n], dst, rename=os.replace)
                         else:
                             os.remove(dst)
                 except OSError as e2:
+                    rescue = self._rescue_undo(undo)
                     raise RestoreFailed.build(number, safety_no, False,
-                                        "%s; rollback: %s" % (e, e2)) from e
+                                        "%s; rollback: %s" % (e, e2), rescue) from e
                 raise RestoreFailed.build(number, safety_no, True, e) from e
         finally:
             for p in list(new.values()) + list(undo.values()):

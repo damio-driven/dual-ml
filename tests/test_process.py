@@ -96,3 +96,13 @@ class ProcessTest(unittest.TestCase):
     def test_bad_pid(self):
         with self.assertRaises(process.ProcessGone):
             process.GameProcess(0x7FFFFFF0)
+
+
+class FindPidSnapshotFailureTest(unittest.TestCase):
+    def test_snapshot_failure_raises_oserror(self):
+        from unittest import mock
+        fake = mock.Mock()
+        fake.CreateToolhelp32Snapshot.return_value = process.INVALID_HANDLE_VALUE
+        with mock.patch.object(process, "_k32", fake):
+            with self.assertRaises(OSError):
+                process.find_pid()

@@ -348,3 +348,22 @@ class WatcherErrorTest(unittest.TestCase):
         with open(os.path.join(v.path, "ML00000000"), "rb") as f:
             self.assertEqual(f.read(), b"a3-written-during-copy")
         self.assertEqual(len(self.store.list()), 1)
+
+
+class DiscardFailureTest(unittest.TestCase):
+    setUp, tearDown, touch = SaveWatcherTest.setUp, SaveWatcherTest.tearDown, SaveWatcherTest.touch
+
+    def test_failed_discard_sets_last_error(self):
+        self.w.check()
+        self.touch(self.a, b"a2")
+        self.w.check()
+        real = self.store.create
+        def create_then_change(reason):
+            v = real(reason)
+            self.touch(self.a, b"a3-changed-while-copying")
+            return v
+        with mock.patch.object(self.store, "create", create_then_change), \
+             mock.patch.object(self.store, "discard", return_value=False):
+            self.assertIsNone(self.w.check())
+        self.assertIn("incompleta", self.w.last_error)
+        self.assertIn("n. 1", self.w.last_error)

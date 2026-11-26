@@ -18,14 +18,41 @@ REASON_TEXT = {"manuale": "manuale", "automatico": "automatica",
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def resolve_backup_dir(configured: str, app_dir: str) -> tuple[str, str | None]:
-    """Return the backup folder to use and an Italian note (or None).
-    If the configured folder is gone but <app_dir>\\backups exists (the program
-    folder was moved), the latter is used."""
+@dataclasses.dataclass(frozen=True)
+class BackupDirChoice:
+    """Outcome of resolve_backup_dir: path to use; note (Italian log line or
+    None); persist (True: save the new path in the settings once); error
+    (Italian text: the folder cannot be used, do not start copies)."""
+    path: str
+    note: str | None = None
+    persist: bool = False
+    error: str | None = None
+
+
+def _drive_present(path: str) -> bool:
+    drive = os.path.splitdrive(os.path.abspath(path))[0]
+    return os.path.isdir(drive + os.sep) if drive else True
+
+
+def resolve_backup_dir(configured: str, app_dir: str) -> BackupDirChoice:
+    """Decide the backup folder.
+    - configured folder exists: use it.
+    - missing and its drive is unreachable: error, no fallback (a drive not
+      mounted now must not split the copies in two folders).
+    - missing, drive present and <app_dir>\backups exists (the program folder
+      was moved): use the latter and ask to persist it.
+    - otherwise (new install): the configured folder, created as before."""
+    if os.path.isdir(configured):
+        return BackupDirChoice(configured)
+    if not _drive_present(configured):
+        return BackupDirChoice(configured, error=(
+            "La cartella delle copie %s non è raggiungibile (unità non collegata?). "
+            "Collega l'unità e riavvia: nessuna copia o ripristino senza di essa." % configured))
     local = os.path.join(app_dir, "backups")
-    if not os.path.isdir(configured) and os.path.isdir(local):
-        return local, "La cartella delle copie %s non esiste: uso %s" % (configured, local)
-    return configured, None
+    if os.path.isdir(local):
+        return BackupDirChoice(local, "La cartella delle copie %s non esiste: uso %s "
+                               "e lo salvo nelle impostazioni." % (configured, local), True)
+    return BackupDirChoice(configured)
 
 
 def _fit(text: str, width: int) -> str:
@@ -305,9 +332,20 @@ def main() -> None:
     app_dir = APP_DIR
     cfg_path = os.path.join(app_dir, "dualml.json")
     cfg = config.load(cfg_path, app_dir)
-    backup_dir, note = resolve_backup_dir(cfg.backup_dir, app_dir)
-    if note:
-        cfg = dataclasses.replace(cfg, backup_dir=backup_dir)
+    choice = resolve_backup_dir(cfg.backup_dir, app_dir)
+    if choice.error:
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror("Dual Master League", choice.error)
+        root.destroy()
+        return
+    note = choice.note
+    if choice.persist:
+        cfg = dataclasses.replace(cfg, backup_dir=choice.path)
+        try:
+            config.save(cfg, cfg_path)
+        except OSError as e:
+            note += " Impossibile salvare le impostazioni: %s" % e
     try:
         store = backups.BackupStore(cfg.backup_dir, cfg.save_dir,
                                     (cfg.master.slot, cfg.slave.slot))

@@ -156,7 +156,8 @@ class BackupTest(unittest.TestCase):
             return real(src, dst)
         self.write(1, b"roma-2")  # differs -> safety copy exists; revert it
         self.write(1, b"roma-1")
-        with mock.patch.object(backups.os, "replace", flaky):
+        with mock.patch.object(backups.os, "replace", flaky), \
+             mock.patch.object(backups.time, "sleep"):
             with self.assertRaises(backups.RestoreFailed) as cm:
                 self.store.restore(1, game_running=False)
         e = cm.exception
@@ -264,3 +265,76 @@ class BackupTest(unittest.TestCase):
         self.assertEqual([v.number for v in self.store.list()], [1])
         self.store.discard(2)  # already gone: no error
         self.assertEqual([v.number for v in self.store.list()], [1])
+
+
+class RetryRenameTest(unittest.TestCase):
+    def test_retries_then_succeeds(self):
+        calls, sleeps = [], []
+        def rename(a, b):
+            calls.append((a, b))
+            if len(calls) <= 3:
+                raise PermissionError("busy")
+        backups._retry_rename("x", "y", rename=rename, sleep=sleeps.append)
+        self.assertEqual(len(calls), 4)
+        self.assertEqual([round(x, 2) for x in sleeps], [0.05, 0.10, 0.15])
+
+    def test_exhaustion_raises(self):
+        calls, sleeps = [], []
+        def rename(a, b):
+            calls.append(1)
+            raise PermissionError("busy")
+        with self.assertRaises(PermissionError):
+            backups._retry_rename("x", "y", rename=rename, sleep=sleeps.append)
+        self.assertEqual(len(calls), backups.RENAME_ATTEMPTS)
+        self.assertLess(sum(sleeps), 3)
+        self.assertGreater(sum(sleeps), 1.5)
+
+    def test_other_errors_not_retried(self):
+        calls = []
+        def rename(a, b):
+            calls.append(1)
+            raise FileNotFoundError("x")
+        with self.assertRaises(FileNotFoundError):
+            backups._retry_rename("x", "y", rename=rename, sleep=lambda s: None)
+        self.assertEqual(len(calls), 1)
+
+
+class RestoreSafetyTest(BackupTest):
+    def test_failed_rollback_moves_originals_to_recupero(self):
+        self.store.create("a")
+        self.write(1, b"roma-2"); self.write(2, b"fros-2")
+        real = os.replace
+        def flaky(src, dst):
+            if ".dualml-restore-ML00000001" in src:
+                raise PermissionError("locked")
+            if ".dualml-undo-" in src:
+                raise PermissionError("undo locked")
+            return real(src, dst)
+        with mock.patch.object(backups.os, "replace", flaky), \
+             mock.patch.object(backups.time, "sleep"):
+            with self.assertRaises(backups.RestoreFailed) as cm:
+                self.store.restore(1, game_running=False)
+        e = cm.exception
+        self.assertFalse(e.rolled_back)
+        rescue = [d for d in os.listdir(self.root) if d.startswith("recupero-")]
+        self.assertEqual(len(rescue), 1)
+        self.assertIn(rescue[0], str(e))
+        with open(os.path.join(self.root, rescue[0], "ML00000000"), "rb") as f:
+            self.assertEqual(f.read(), b"roma-2")
+        self.assertEqual([n for n in os.listdir(self.save) if n.startswith(".dualml-undo")], [])
+
+    def test_identical_latest_but_damaged_forces_safety_copy(self):
+        self.store.create("a")
+        self.write(1, b"roma-2")
+        v2 = self.store.create("b")
+        with open(os.path.join(v2.path, "ML00000000"), "wb") as f:   # same size, other bytes
+            f.write(b"roma-Y")
+        # saves still equal v2's recorded hashes, but v2's stored file is damaged
+        self.store.restore(1, game_running=False)
+        self.assertEqual(self.store.last_safety_version, 3)
+        self.assertEqual(self.read(1), b"roma-1")
+
+    def test_identical_latest_intact_makes_no_safety_copy(self):
+        self.store.create("a")
+        self.store.restore(1, game_running=False)
+        self.assertIsNone(self.store.last_safety_version)
