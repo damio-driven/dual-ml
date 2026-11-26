@@ -1,0 +1,6 @@
+dumps/
+save_backup/
+backups/
+__pycache__/
+*.pyc
+dualml.json
