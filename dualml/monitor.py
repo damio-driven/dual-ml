@@ -56,24 +56,29 @@ class Monitor:
         block = None
         if self._base is not None:
             block = self._proc.read_block(self._base)
-            if block is not None and blockmap.is_unloaded(block):
-                return Status(NO_ML)  # main-menu template: keep the base
             if block is not None and not blockmap.is_consistent(block):
-                block = None  # cached base no longer holds the block
+                block = None  # cached base no longer holds the loaded world
             if block is None:
                 self._base = None  # no longer valid: search again
         if block is None:
-            self._base = self._proc.find_block()
-            if self._base is None:
-                return Status(NO_ML)
-            block = self._proc.read_block(self._base)
-            if block is None:
-                self._base = None
-                return Status(NO_ML)
-            if blockmap.is_unloaded(block):
-                return Status(NO_ML)  # main-menu template: keep the base
-            if not blockmap.is_consistent(block):
+            loaded, unloaded, other = [], 0, 0
+            for base in self._proc.find_blocks():
+                candidate = self._proc.read_block(base)
+                if candidate is None:
+                    continue
+                if blockmap.is_consistent(candidate):
+                    loaded.append((base, candidate))
+                elif blockmap.is_unloaded(candidate):
+                    unloaded += 1  # main-menu template: never cached
+                else:
+                    other += 1
+            if len(loaded) > 1:
+                return Status(BAD_LAYOUT)  # several loaded worlds: do not guess
+            if not loaded:
+                if unloaded or not other:
+                    return Status(NO_ML)
                 return Status(BAD_LAYOUT)  # fresh search found it: really unrecognised
+            self._base, block = loaded[0]
 
         token = blockmap.user_club_token(block)
         return Status(

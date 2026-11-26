@@ -53,6 +53,17 @@ class ProcessTest(unittest.TestCase):
         finally:
             stop(p)
 
+    def test_find_blocks_lists_every_candidate(self):
+        p = start(DUMP, "--two")
+        try:
+            with process.GameProcess(p.pid) as g:
+                bases = g.find_blocks()
+                self.assertEqual(len(bases), 2)
+                self.assertEqual(bases, sorted(bases))
+                self.assertIsNone(g.find_block())
+        finally:
+            stop(p)
+
     def test_process_exit(self):
         p = start(DUMP)
         g = process.GameProcess(p.pid)

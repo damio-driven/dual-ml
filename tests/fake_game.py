@@ -1,11 +1,12 @@
 """Fake game for the process tests.
 
-Usage: python fake_game.py [BLOCK_FILE] [--empty] [--two]   (any order)
+Usage: python fake_game.py [BLOCK_FILE] [--empty] [--two] [--template]   (any order)
 
 Commits exactly blockmap.SIZE bytes with VirtualAlloc (MEM_COMMIT|MEM_RESERVE,
 PAGE_READWRITE), fills them from BLOCK_FILE, prints READY and waits until
 stdin is closed. --empty allocates nothing; --two allocates two identical
-regions.
+regions; --template also allocates a main-menu template (the block with the
+user club token set to 0xFFFFFFFF).
 """
 import ctypes
 import ctypes.wintypes as wt
@@ -13,7 +14,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from dualml.blockmap import SIZE  # noqa: E402
+from dualml.blockmap import SIZE, _USER_CLUB_OFF  # noqa: E402
 
 MEM_COMMIT = 0x1000
 MEM_RESERVE = 0x2000
@@ -49,6 +50,11 @@ def main() -> None:
             second = alloc_region()
             ctypes.memmove(second, first, SIZE)
             regions.append(second)
+        if "--template" in flags:
+            tpl = alloc_region()
+            ctypes.memmove(tpl, first, SIZE)
+            ctypes.memset(tpl + _USER_CLUB_OFF, 0xFF, 4)
+            regions.append(tpl)
     print("READY", flush=True)
     sys.stdin.read()
 

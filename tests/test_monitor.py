@@ -70,6 +70,25 @@ class MonitorTest(unittest.TestCase):
         finally:
             stop(p)
 
+    def test_loaded_wins_over_template(self):
+        p = start(DUMP, "--template")
+        try:
+            m = monitor.Monitor(self.cfg, pid_finder=lambda: p.pid)
+            s = m.poll()
+            self.assertEqual((s.state, s.role, s.club.name), (monitor.LOADED, "master", "AS Roma"))
+            m.close()
+        finally:
+            stop(p)
+
+    def test_two_loaded_blocks_is_bad_layout(self):
+        p = start(DUMP, "--two")
+        try:
+            m = monitor.Monitor(self.cfg, pid_finder=lambda: p.pid)
+            self.assertEqual(m.poll().state, monitor.BAD_LAYOUT)
+            m.close()
+        finally:
+            stop(p)
+
     def test_game_closes_then_reopens(self):
         p = start(DUMP)
         pid = [p.pid]
@@ -127,9 +146,9 @@ class FakeProc:
         self.blocks, self.found, self.finds = blocks, found, 0
     def alive(self): return True
     def close(self): pass
-    def find_block(self):
+    def find_blocks(self):
         self.finds += 1
-        return self.found
+        return list(self.found)
     def read_block(self, base): return self.blocks.get(base)
 
 
@@ -150,33 +169,37 @@ class StaleBaseTest(unittest.TestCase):
         return m
 
     def test_cached_base_with_inconsistent_block_searches_again(self):
-        proc = FakeProc({100: self.bad}, found=100)
+        proc = FakeProc({100: self.bad}, found=[100])
         m = self.monitor(proc)
         self.assertEqual(m.poll().state, monitor.BAD_LAYOUT)
         self.assertEqual(proc.finds, 1)
         proc.blocks[200] = self.good   # the game moved the block
-        proc.found = 200
+        proc.found = [200]
         self.assertEqual(m.poll().state, monitor.LOADED)
         self.assertEqual(proc.finds, 2)
 
     def test_bad_layout_searches_at_most_once_per_poll(self):
-        proc = FakeProc({100: self.bad}, found=100)
+        proc = FakeProc({100: self.bad}, found=[100])
         m = self.monitor(proc)
         for i in range(1, 4):
             self.assertEqual(m.poll().state, monitor.BAD_LAYOUT)
             self.assertEqual(proc.finds, i)
 
-    def test_template_keeps_base_then_loads(self):
+    def test_template_never_cached_then_loads_among_templates(self):
         tpl = bytearray(self.good)
         tpl[0x1642A3C:0x1642A40] = b"\xff\xff\xff\xff"
-        proc = FakeProc({100: bytes(tpl)}, found=100)
+        proc = FakeProc({100: bytes(tpl)}, found=[100])
         m = self.monitor(proc)
-        for _ in range(3):
+        for i in range(1, 4):
             self.assertEqual(m.poll().state, monitor.NO_ML)
-        self.assertEqual(proc.finds, 1)
-        proc.blocks[100] = self.good
+            self.assertEqual(proc.finds, i)
+        proc.blocks[100] = self.good   # the world loads in the old template region
+        proc.blocks[200] = bytes(tpl)  # and a new template appears
+        proc.found = [100, 200]
         self.assertEqual(m.poll().state, monitor.LOADED)
-        self.assertEqual(proc.finds, 1)
+        self.assertEqual(proc.finds, 4)
+        self.assertEqual(m.poll().state, monitor.LOADED)
+        self.assertEqual(proc.finds, 4)  # base cached: no search
 
 
 class WatcherErrorTest(unittest.TestCase):

@@ -142,7 +142,7 @@ class GameProcess:
                 yield base, size
             addr = base + size
 
-    def find_block(self) -> int | None:
+    def find_blocks(self) -> list[int]:
         found = []
         for base, size in self._writable_regions():
             if size != SIZE:
@@ -150,6 +150,10 @@ class GameProcess:
             head = self.read(base, HEAD_LEN)
             if head is not None and looks_like_block_head(head):
                 found.append(base)
+        return found
+
+    def find_block(self) -> int | None:
+        found = self.find_blocks()
         return found[0] if len(found) == 1 else None
 
     def read_block(self, base: int) -> bytes | None:
