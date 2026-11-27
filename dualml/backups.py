@@ -143,6 +143,8 @@ class BackupStore:
         self.last_safety_version: int | None = None
         # folder where stale undo files were rescued by the last restore (or None)
         self.last_rescue_dir: str | None = None
+        # file name -> sha256 whose newest version is never rotated away
+        self.keep: dict[str, str] = {}
         if os.path.isdir(root):
             for entry in os.listdir(root):
                 if entry.startswith(".tmp-"):
@@ -313,12 +315,29 @@ class BackupStore:
             return not os.path.exists(self._folder(number))
         return True
 
+    def _pinned(self, numbers) -> "set[int]":
+        """Numbers of the newest valid non-incomplete version holding each file
+        of `keep` with the pinned hash."""
+        pinned = set()
+        for name, sha in self.keep.items():
+            for n in reversed(numbers):
+                r = self._read_meta(n)
+                if (r is not None and not r[0].incomplete and name in r[0].files
+                        and r[1].get(name) == sha):
+                    pinned.add(n)
+                    break
+        return pinned
+
     def _rotate(self, protect: int | None = None) -> None:
-        """Delete the oldest versions beyond KEEP, never the `protect` one.
-        Folders with broken meta are neither counted nor deleted."""
+        """Delete the oldest versions beyond KEEP, never the `protect` one nor
+        the versions pinned by `keep`. Folders with broken meta are neither
+        counted nor deleted."""
         numbers = self._valid_numbers()
-        for n in numbers[:-KEEP] if len(numbers) > KEEP else []:
-            if n != protect:
+        if len(numbers) <= KEEP:
+            return
+        pinned = self._pinned(numbers)
+        for n in numbers[:-KEEP]:
+            if n != protect and n not in pinned:
                 shutil.rmtree(self._folder(n), ignore_errors=True)
 
     # -- restoring -------------------------------------------------------

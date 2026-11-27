@@ -59,6 +59,10 @@ class SlotTracker:
         except OSError:
             return None
 
+    def changing(self) -> tuple[str, ...]:
+        """Roles whose file is changing right now (a change waiting to settle)."""
+        return tuple(r for r in self._paths if self._pending[r])
+
     def check(self, status: monitor.Status | None) -> list[SlotEvent]:
         events: list[SlotEvent] = []
         if not self._started:
@@ -75,7 +79,7 @@ class SlotTracker:
             self._sig[role] = sig
             if sig is None:
                 self.current[role] = None
-                self._pending[role] = False
+                # a pending change stays pending: the game may save by delete+create
                 continue
             if sig != previous:
                 self.current[role] = None
@@ -88,6 +92,8 @@ class SlotTracker:
             sha = self._hash(role)
             if sha is None:
                 continue  # retry on a later check
+            if _signature(path) != sig:
+                continue  # the file changed while it was hashed: discard the hash
             self.current[role] = sha
             if self._pending[role]:
                 self._pending[role] = False

@@ -46,6 +46,45 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(nums, list(range(13, 3, -1)))
         self.assertEqual(len(os.listdir(self.root)), 10)
 
+    def _sha1(self):
+        import hashlib
+        return hashlib.sha256(b"roma-1").hexdigest()
+
+    def test_pinned_hash_survives_rotation(self):
+        self.store.create("auto")
+        self.store.keep = {"ML00000000": self._sha1()}
+        for i in range(12):
+            self.write(1, b"roma-x%d" % i)
+            self.store.create("auto")
+        self.assertEqual(self.store.find_version("ML00000000", self._sha1()), 1)
+        self.assertEqual(len(self.store.list()), 11)
+
+    def test_without_pin_old_version_is_rotated_away(self):
+        self.store.create("auto")
+        for i in range(12):
+            self.write(1, b"roma-x%d" % i)
+            self.store.create("auto")
+        self.assertIsNone(self.store.find_version("ML00000000", self._sha1()))
+        self.assertEqual(len(self.store.list()), 10)
+
+    def test_pin_with_unknown_hash_changes_nothing(self):
+        self.store.create("auto")
+        self.store.keep = {"ML00000000": "f" * 64}
+        for i in range(12):
+            self.write(1, b"roma-x%d" % i)
+            self.store.create("auto")
+        self.assertEqual(len(self.store.list()), 10)
+
+    def test_pin_keeps_newest_of_equal_versions(self):
+        self.store.create("auto")
+        self.write(1, b"roma-y"); self.store.create("auto")
+        self.write(1, b"roma-1"); self.store.create("auto")     # same content as v1
+        self.store.keep = {"ML00000000": self._sha1()}
+        for i in range(12):
+            self.write(1, b"roma-x%d" % i)
+            self.store.create("auto")
+        self.assertEqual(self.store.find_version("ML00000000", self._sha1()), 3)
+
     def test_missing_file_is_recorded(self):
         os.remove(os.path.join(self.save, "ML00000001"))
         v = self.store.create("manuale")

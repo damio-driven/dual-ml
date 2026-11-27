@@ -15,6 +15,16 @@ class WorldStateTest(unittest.TestCase):
         self.assertIsNone(ws.content_of(s, "b" * 64))
         self.assertIsNone(ws.content_of(s, None))
 
+    def test_forget_role_removes_only_that_role(self):
+        s = ws.remember(ws.State(), "a" * 64, "master", D(2026, 8, 4))
+        s = ws.remember(s, "b" * 64, "slave", D(2026, 8, 5))
+        s = ws.set_last_good(s, "master", "a" * 64)
+        s = ws.set_last_good(s, "slave", "b" * 64)
+        s2 = ws.forget_role(s, "slave")
+        self.assertEqual(s2.known, (("a" * 64, ws.Content("master", D(2026, 8, 4))),))
+        self.assertEqual(s2.last_good, (("master", "a" * 64),))
+        self.assertEqual(len(s.known), 2)        # input unchanged
+
     def test_remember_does_not_change_input(self):
         s0 = ws.State()
         ws.remember(s0, "a" * 64, "master", D(2026, 8, 4))

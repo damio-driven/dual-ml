@@ -86,13 +86,67 @@ class SlotTrackerTest(unittest.TestCase):
         t.check(st); self.write("master", b"m1"); t.check(st)
         self.assertEqual(t.check(st), [])       # hash fallito
         self.assertIsNone(t.current["master"])
-        self.assertEqual(len(t.check(st)), 1)   # riprovato
+        ev = t.check(st)                        # riprovato
+        self.assertEqual(len(ev), 1)
+        self.assertEqual((ev[0].loaded_role, ev[0].date), ("master", D(2026, 8, 4)))
 
     def test_missing_file(self):
         os.remove(self.paths["slave"])
         t = slots.SlotTracker(self.paths)
         self.assertEqual(t.check(None), [])
         self.assertIsNone(t.current["slave"])
+
+    def test_missing_file_while_pending_keeps_pending_and_world(self):
+        st = loaded("master", D(2026, 8, 4))
+        self.t.check(st)
+        self.write("master", b"m1"); self.t.check(st)
+        self.assertEqual(self.t.changing(), ("master",))
+        os.remove(self.paths["master"])
+        self.t.check(loaded("master", D(2026, 8, 7)))
+        self.assertEqual(self.t.changing(), ("master",))
+        self.assertIsNone(self.t.current["master"])
+        self.write("master", b"m2")
+        self.t.check(loaded("master", D(2026, 8, 7)))
+        ev = self.t.check(loaded("master", D(2026, 8, 7)))
+        self.assertEqual(len(ev), 1)
+        self.assertEqual((ev[0].loaded_role, ev[0].date), (None, None))   # world at first change was 4/8
+        self.assertEqual(self.t.changing(), ())
+
+    def test_missing_file_without_pending_stays_idle(self):
+        self.t.check(None)
+        os.remove(self.paths["slave"])
+        self.t.check(None)
+        self.assertEqual(self.t.changing(), ())
+
+    def test_changing_lists_roles_being_written(self):
+        st = loaded("master", D(2026, 8, 4))
+        self.t.check(st)
+        self.assertEqual(self.t.changing(), ())
+        self.write("master", b"m1"); self.write("slave", b"s1")
+        self.t.check(st)
+        self.assertEqual(self.t.changing(), ("master", "slave"))
+        self.t.check(st)
+        self.assertEqual(self.t.changing(), ())
+
+    def test_signature_change_during_hash_discards_it(self):
+        state = {"n": 0}
+        def hasher(path):
+            state["n"] += 1
+            if state["n"] == 3:                  # first hash after the two of startup
+                self.write("master", b"m-changed-during-hash")
+            return "%064x" % state["n"]
+        t = slots.SlotTracker(self.paths, hasher=hasher)
+        st = loaded("master", D(2026, 8, 4))
+        t.check(st); self.write("master", b"m1"); t.check(st)
+        self.assertEqual(t.check(st), [])        # hash discarded
+        self.assertIsNone(t.current["master"])
+        self.assertEqual(t.changing(), ("master",))
+        self.assertEqual(t.check(st), [])        # new change noticed
+        ev = t.check(st)                         # settled now
+        self.assertEqual(len(ev), 1)
+        self.assertEqual(ev[0].loaded_role, "master")
+        self.assertEqual(t.current["master"], ev[0].sha256)
+
 
 class ApplyTest(unittest.TestCase):
     def test_right_slot_sets_last_good(self):

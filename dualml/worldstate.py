@@ -58,6 +58,12 @@ def set_last_good(state: State, role: str, sha256: str) -> State:
     return dataclasses.replace(state, last_good=tuple(pairs))
 
 
+def forget_role(state: State, role: str) -> State:
+    """Drop everything known about one role (its club was replaced)."""
+    return State(known=tuple((sha, c) for sha, c in state.known if c.role != role),
+                 last_good=tuple((r, sha) for r, sha in state.last_good if r != role))
+
+
 def _state_from_dict(d: dict) -> State:
     if not isinstance(d, dict):
         raise TypeError("state must be an object")
