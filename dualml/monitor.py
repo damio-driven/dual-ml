@@ -110,6 +110,16 @@ class Monitor:
             roster=tuple(blockmap.roster(block, token)),
         )
 
+    def read_loaded_block(self) -> bytes | None:
+        """The loaded block at the cached base, or None. Does not search
+        and does not change the cache."""
+        if self._proc is None or self._base is None:
+            return None
+        block = self._proc.read_block(self._base)
+        if block is None or not blockmap.is_consistent(block):
+            return None
+        return block
+
     def game_running(self) -> bool:
         """True if the game runs. Also True when the process list cannot be
         read: unknown counts as running (fail closed, no restore)."""

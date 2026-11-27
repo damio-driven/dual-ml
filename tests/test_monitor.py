@@ -324,6 +324,18 @@ class StaleBaseTest(unittest.TestCase):
         self.assertEqual(proc.finds, 4)  # base cached: no search
 
 
+    def test_read_loaded_block(self):
+        proc = FakeProc({100: self.good}, found=[100])
+        m = self.monitor(proc)
+        self.assertIsNone(m.read_loaded_block())          # nessuna base prima del primo poll
+        m.poll()
+        self.assertEqual(m.read_loaded_block(), self.good)
+        finds = proc.finds
+        proc.blocks[100] = self.bad                       # non più coerente
+        self.assertIsNone(m.read_loaded_block())
+        self.assertEqual(proc.finds, finds)                # nessuna ricerca
+
+
 class WatcherErrorTest(unittest.TestCase):
     setUp, tearDown, touch = SaveWatcherTest.setUp, SaveWatcherTest.tearDown, SaveWatcherTest.touch
 
