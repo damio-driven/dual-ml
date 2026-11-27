@@ -452,6 +452,12 @@ In `tests/test_monitor.py`, accanto ai test di `SaveWatcher` esistenti (stesso f
      - `t == O`: se non `salvato` → `SAVE`, `role=L`, testo `Passaggio a {club O}: salva nello slot {slot L}.`; se non `protected` → `WAIT_COPY`, `role=L`, testo `Attendo la copia di sicurezza…`; altrimenti `LOAD`, `role=O`, testo `Passaggio: torna al menu principale e carica lo slot {slot O} ({club O}).`
   5. Nessun mondo caricato (`status` è `None` o altro stato): se un contenuto è sconosciuto → `LEARN` per il primo ruolo sconosciuto (master prima), testo `Slot {slot} non ancora rilevato: caricalo e salvalo subito nello stesso slot.`; altrimenti `LOAD`, `role=t`, testo `Carica lo slot {slot t} ({club t}).` con `t = target_role` sulle date dei due contenuti.
 - Nomi dei club: `cfg.master.club_name`, `cfg.slave.club_name`.
+- **Correzioni dopo la revisione del Task 4** (lacune di questo elenco, prevalgono su quanto sopra):
+  - La regola 5 vale solo con `status` `None`, `NO_GAME` o `NO_ML`. Ogni altro stato non caricato (`NO_ACCESS`, `NO_LIST`, `BAD_LAYOUT`) → `BLIND = "cieco"`, testo `Stato del gioco non leggibile: nessun consiglio finché non torna leggibile.` Nel gioco potrebbe esserci un mondo con progressi non salvati.
+  - Regola 4, subito dopo `WAIT`: se il contenuto dello slot di L ha ruolo L e data **successiva** a `status.date` → `OLD_SAVE = "vecchio"`, `role=L`: è stato caricato un salvataggio più vecchio di quello nello slot; mai consigliare di salvarci sopra.
+  - Regola 2, il testo dipende dal mondo caricato: quello finito nello slot sbagliato (testo sopra); quello sovrascritto (`Salva subito {club R} nello slot {slot R}: lo rimette a posto.`); altro (`Chiudi il gioco e recupera lo slot {slot R}.`).
+  - `WAIT_COPY` ha sempre `role=L`. Nome di club vuoto → `slot {n}`.
+  - Limite accettato: "salvato" confronta solo la data. Modifiche fatte nello stesso giorno di gioco dopo il salvataggio non si vedono; chi carica l'altro slot senza risalvare le perde, come in ogni gioco.
 
 - [ ] **Step 1: Scrivere i test (falliscono)**
 
