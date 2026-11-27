@@ -39,8 +39,11 @@ cartella numerata con i file dei salvataggi.
 ## Il gioco non viene toccato
 
 Il programma legge soltanto la memoria del gioco e non ci scrive mai.
-Scrive solo nella sua cartella (`dualml.json`, `backups`) e, quando premi
-"Ripristina" a gioco chiuso, nei file di salvataggio.
+Scrive solo nella sua cartella e, quando premi
+"Ripristina" a gioco chiuso, nei file di salvataggio. Nella sua cartella ci
+sono `dualml.json` (le impostazioni), `backups` (le copie di sicurezza),
+`stato.json` (cosa contiene ogni slot e l'ultimo salvataggio giusto di ogni
+mondo) e `snapshots\` (le copie del mondo salvato).
 
 ## Passaggio tra mondi
 
@@ -63,11 +66,20 @@ il consiglio. Si gioca sempre il mondo più indietro nel tempo. I consigli:
 - "Torna al menu principale e carica lo slot N": passa all'altro mondo.
 - "Slot N non ancora rilevato": carica quello slot e salvalo subito nello
   stesso slot, così il programma impara cosa contiene.
+- "Registra entrambi i mondi": manca la registrazione di master o slave.
+- "Stato del gioco non leggibile": nessun consiglio finché il gioco non torna
+  leggibile.
+- "Lettura della data in corso": attendi qualche secondo.
 - "Il mondo caricato non è registrato": quel mondo non viene seguito.
 - "Il mondo caricato è più indietro del salvataggio nello slot": hai caricato
-  un salvataggio vecchio; non salvare nello slot.
+  un salvataggio vecchio; non salvare nello slot, torna al menu principale e
+  carica lo slot giusto (avviso "salvataggio vecchio caricato").
 - "ATTENZIONE: lo slot N contiene ...": nello slot c'è il mondo sbagliato.
   Segui il consiglio (di solito: non salvare, chiudi il gioco e recupera).
+
+Limite accettato: il programma confronta le date, quindi le modifiche fatte
+nello stesso giorno di gioco dopo il salvataggio non vengono notate: salva di
+nuovo prima di caricare l'altro slot.
 
 Con alcuni consigli (salva, carica, slot sbagliato, salvataggio vecchio) il
 programma emette anche un suono.

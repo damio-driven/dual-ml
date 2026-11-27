@@ -341,7 +341,13 @@ class App(tk.Tk):
         old = self.state
         self.state = slots.apply(self.state, event)
         if event.loaded_role is None:
-            self.log("Lo slot %d è cambiato: contenuto non rilevato." % slot)
+            known = worldstate.content_of(self.state, event.sha256)
+            if known is not None:
+                self.log("Lo slot %d ora contiene %s al %s."
+                         % (slot, self._world_of(known.role).club_name or known.role,
+                            _fmt_date(known.date)))
+            else:
+                self.log("Lo slot %d è cambiato: contenuto non rilevato." % slot)
             return
         if self.state != old and self.state_path:
             try:
@@ -359,13 +365,23 @@ class App(tk.Tk):
                 self.log("Copia del mondo non riuscita: %s" % e)
 
     def _recover_slot(self) -> None:
+        self.refresh()   # the advice may be stale
         advice = self._advice
         if advice is None or advice.kind != advisor.WRONG_SLOT:
+            msg = "Non c'è più nessuno slot da recuperare."
+            self.log(msg)
+            messagebox.showinfo("Recupera slot", msg)
             return
         w = self._world_of(advice.role)
         name = backups.slot_filename(w.slot)
         good = worldstate.last_good_of(self.state, advice.role)
-        number = self.store.find_version(name, good) if good is not None else None
+        try:
+            number = self.store.find_version(name, good) if good is not None else None
+        except OSError as e:
+            msg = "Impossibile leggere le copie di sicurezza: %s" % e
+            self.log(msg)
+            messagebox.showerror("Recupera slot", msg)
+            return
         if number is None:
             msg = "Nessuna copia contiene lo slot %d com'era prima." % w.slot
             self.log(msg)

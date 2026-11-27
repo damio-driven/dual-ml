@@ -549,14 +549,26 @@ class SwitchPanelTest(unittest.TestCase):
         self.assertIn("Lo slot 2 è cambiato: contenuto non rilevato.", self.logs(a))
         self.assertFalse(os.path.exists(self.state_path))
 
+    def test_recovered_slot_logged_as_known(self):
+        t = FakeTracker()
+        a = self.make(loaded("master", D(2026, 8, 4)),
+                      known((SHA_S, "slave", D(2026, 8, 3))), tracker=t)
+        t.queue = [slots.SlotEvent("slave", "ML00000001", SHA_S, None, None)]
+        a.refresh()
+        self.assertIn("Lo slot 2 ora contiene Frosinone al 03/08/2026.", self.logs(a))
+        self.assertNotIn("contenuto non rilevato", self.logs(a))
+
     def test_state_save_error_keeps_memory(self):
         t = FakeTracker()
         a = self.make(loaded("master", D(2026, 8, 4)), tracker=t)
         t.queue = [slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 4))]
         with mock.patch("dualml.worldstate.save", side_effect=OSError("disco pieno")):
             a.refresh()
-        self.assertIn("disco pieno", self.logs(a))
-        self.assertIsNotNone(worldstate.content_of(a.state, SHA_M))
+        self.assertIn("Impossibile salvare lo stato dei mondi: disco pieno", self.logs(a))
+        self.assertIn("Salvataggio rilevato", self.logs(a))
+        self.assertNotIn("Errore nel passaggio tra mondi", self.logs(a))
+        self.assertEqual(worldstate.content_of(a.state, SHA_M),
+                         worldstate.Content("master", D(2026, 8, 4)))
 
     def snap_app(self, snaps, block_date):
         mon = PanelMonitor(loaded("master", D(2026, 8, 4)))
@@ -587,8 +599,9 @@ class SwitchPanelTest(unittest.TestCase):
         a, t, p = self.snap_app(snaps, D(2026, 8, 4))
         t.queue = [slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 4))]
         with p: a.refresh()
-        self.assertIn("snapshot negato", self.logs(a))
-        self.assertNotEqual(a.advice_var.get(), "")
+        self.assertIn("Copia del mondo non riuscita: snapshot negato", self.logs(a))
+        self.assertNotIn("Errore nel passaggio tra mondi", self.logs(a))
+        self.assertIn("Salva nello slot 1", a.advice_var.get())
 
     def test_notify_once_per_change(self):
         notified = []
@@ -617,6 +630,13 @@ class SwitchPanelTest(unittest.TestCase):
         a.tracker.current = {"master": SHA_M, "slave": None}
         a.state = known((SHA_M, "master", D(2026, 8, 4)))
         a.refresh()
+        self.assertEqual(a.recover_btn.winfo_manager(), "")
+        self.assertEqual(a._advice.kind, advisor.LEARN)
+        a.mon.status = loaded("master", D(2026, 8, 3))
+        a.tracker.current = {"master": SHA_M, "slave": SHA_S}
+        a.state = known((SHA_M, "master", D(2026, 8, 3)), (SHA_S, "slave", D(2026, 8, 5)))
+        a.refresh()
+        self.assertEqual(a._advice.kind, advisor.PLAY)
         self.assertEqual(a.recover_btn.winfo_manager(), "")
 
     def test_wrong_slot_text_change_logged_and_notified(self):
@@ -662,6 +682,43 @@ class SwitchPanelTest(unittest.TestCase):
         _, shown = self.recover(a)
         self.assertEqual(shown, ["Chiudi il gioco prima di ripristinare."])
         self.assertFalse(a.watcher.marked)
+
+    def test_recover_refused_passes_game_running_true(self):
+        class Store(PanelStore):
+            def restore(self, number, game_running, only=None):
+                self.flag = game_running
+                if game_running:
+                    raise backups.RestoreRefused("x")
+                self.restored.append(number)
+        store = Store(7)
+        a = self.wrong_slot_app(store=store)
+        a.mon.game_running = lambda: True
+        _, shown = self.recover(a)
+        self.assertTrue(store.flag)
+        self.assertEqual(store.restored, [])
+        self.assertEqual(shown, ["Chiudi il gioco prima di ripristinare."])
+
+    def test_recover_stale_advice(self):
+        store = PanelStore(7)
+        a = self.wrong_slot_app(store=store)
+        a.refresh()
+        a.tracker.current = {"master": SHA_M, "slave": SHA_S}   # nel frattempo risolto
+        a.state = known((SHA_M, "master", D(2026, 8, 4)), (SHA_S, "slave", D(2026, 8, 3)))
+        with mock.patch("tkinter.messagebox.askyesno") as ask, \
+             mock.patch("tkinter.messagebox.showinfo") as info:
+            a._recover_slot()
+        ask.assert_not_called()
+        self.assertEqual(store.restored, [])
+        self.assertIn("Non c'è più nessuno slot da recuperare.", self.logs(a))
+        self.assertEqual(info.call_args.args[1], "Non c'è più nessuno slot da recuperare.")
+
+    def test_recover_find_version_oserror(self):
+        class Store(PanelStore):
+            def find_version(self, name, sha): raise OSError("disco")
+        a = self.wrong_slot_app(store=Store())
+        _, shown = self.recover(a)
+        self.assertEqual(shown, ["Impossibile leggere le copie di sicurezza: disco"])
+        self.assertIn("Impossibile leggere le copie di sicurezza: disco", self.logs(a))
 
     def test_exception_in_panel_does_not_break_refresh(self):
         a = self.make(monitor.Status(monitor.NO_GAME))
