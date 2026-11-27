@@ -44,23 +44,26 @@ def _paren(w: config.World) -> str:
 def _wrong_slot_text(cfg, state, current, r, x, status, protected) -> str:
     w, other = _world(cfg, r), _world(cfg, x)
     head = "ATTENZIONE: lo slot %d contiene %s, non %s. " % (w.slot, _club(other), _club(w))
-    live = (status is not None and status.state == monitor.LOADED
-            and status.date is not None)
-    if live and status.role == r:
-        good = worldstate.content_of(state, worldstate.last_good_of(state, r))
-        if good is None or status.date >= good.date:
-            return head + "Salva subito %s nello slot %d: lo rimette a posto." % (_club(w), w.slot)
-    if live and status.role == x:
-        own = worldstate.content_of(state, current.get(x))
-        if own is None or own.role != x or own.date < status.date:
+    loaded = (status is not None and status.state == monitor.LOADED
+              and status.role in (r, x))
+    if loaded and not protected:
+        return head + "Non salvare ancora: attendi la copia di sicurezza."
+    live = status.date if loaded else None
+    own_x = worldstate.content_of(state, current.get(x))
+    if loaded and status.role == x and live is not None:
+        if own_x is None or (own_x.role == x and own_x.date < live):
             return head + ("Salva subito %s nello slot %d, poi chiudi il gioco e recupera lo slot %d."
                            % (_club(other), other.slot, w.slot))
-        if not protected and own == worldstate.Content(x, status.date):
-            return head + ("Attendi la copia di sicurezza, poi chiudi il gioco e recupera lo slot %d."
-                           % w.slot)
+    if loaded and status.role == r and live is not None:
+        good = worldstate.content_of(state, worldstate.last_good_of(state, r))
+        stray = worldstate.content_of(state, current.get(r))
+        redundant = (own_x is not None and own_x.role == x and stray is not None
+                     and own_x.date >= stray.date)
+        if (good is None or live >= good.date) and redundant:
+            return head + "Salva subito %s nello slot %d: lo rimette a posto." % (_club(w), w.slot)
     if status is not None and status.state == monitor.NO_GAME:
         return head + "Recupera lo slot %d." % w.slot
-    return head + "Chiudi il gioco e recupera lo slot %d." % w.slot
+    return head + "Non salvare nello slot %d. Chiudi il gioco e recupera lo slot %d." % (w.slot, w.slot)
 
 
 def advise(cfg: config.Config, state: worldstate.State,
@@ -113,7 +116,7 @@ def advise(cfg: config.Config, state: worldstate.State,
         return Advice(LOAD, "Passaggio: torna al menu principale e carica lo slot %d%s."
                       % (ow.slot, _paren(ow)), orr)
 
-    if status is not None and status.state not in (monitor.NO_GAME, monitor.NO_ML):
+    if status is None or status.state not in (monitor.NO_GAME, monitor.NO_ML):
         return Advice(BLIND, "Stato del gioco non leggibile: nessun consiglio finché "
                       "non torna leggibile.")
     for r in config.ROLES:
