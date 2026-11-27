@@ -60,24 +60,30 @@ def _wrong_slot(cfg, state, current, r, x, status, protected) -> tuple[str, bool
                 % (w.slot, other.slot, _club(other), w.slot, _club(w), other.slot,
                    w.slot, other.slot, w.slot, other.slot)), False
     recover = own_x is not None and own_x.role == x and own_x.date >= stray.date
-    # recovering restores R's last good file: never bring back an older save of R
-    good_r = worldstate.content_of(state, worldstate.last_good_of(state, r))
-    dates_r = [c.date for _, c in state.known if c.role == r]
+    # recovering restores R's last good file: never bring back an older save of R.
+    # Only the saves of R recorded after that file count: earlier ones were left behind on purpose.
+    lg = worldstate.last_good_of(state, r)
+    pos = next((i for i, (sha, _) in enumerate(state.known) if sha == lg), None) if lg else None
+    good_r = state.known[pos][1] if pos is not None else None
+    later = state.known[pos + 1:] if pos is not None else state.known
+    dates_r = [c.date for _, c in later if c.role == r]
     newest_r = max(dates_r) if dates_r else None
-    stale = recover and newest_r is not None and (good_r is None or good_r.date < newest_r)
-    if stale:
-        recover = False
+    stale = newest_r is not None and (good_r is None or good_r.date < newest_r)
+    recover_ok = recover and not stale
+    save_x = (loaded and status.role == x and live is not None and live >= stray.date
+              and (own_x is None or own_x.date < live))
     if loaded and not protected:
-        return head + WAIT_COPY_PHRASE, recover
-    if stale:
-        if loaded and status.role == r and live is not None and live >= newest_r:
+        return head + WAIT_COPY_PHRASE, recover_ok
+    if stale and (recover or save_x):
+        if recover and loaded and status.role == r and live is not None and live >= newest_r:
             return head + "Salva subito %s nello slot %d: lo rimette a posto." % (_club(w), w.slot), False
+        lead = "Salva subito %s nello slot %d. " % (_club(other), other.slot) if save_x else ""
         tail = ("Il salvataggio più recente di %s (%s) non è nello slot %d: se lo hai in un altro "
                 "slot del gioco, caricalo e salvalo nello slot %d. Non recuperare lo slot %d"
                 % (_club(w), newest_r.strftime("%d/%m/%Y"), w.slot, w.slot, w.slot))
         if good_r is not None:
             tail += ": tornerebbe al %s" % good_r.date.strftime("%d/%m/%Y")
-        return head + tail + ".", False
+        return head + lead + tail + ".", False
     if recover:
         if loaded and status.role == x and live is not None and own_x.date < live:
             return head + ("Salva subito %s nello slot %d, poi chiudi il gioco e recupera lo slot %d."

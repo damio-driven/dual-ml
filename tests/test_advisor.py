@@ -123,7 +123,10 @@ class FixTest(unittest.TestCase):
         a = self._wrong(loaded("master", D(2026, 8, 4)))
         self.assertEqual(a.kind, ad.WRONG_SLOT)
         self.assertTrue(a.text.startswith("ATTENZIONE: lo slot 2 contiene AS Roma, non Frosinone. "))
-        self.assertIn("Salva subito AS Roma nello slot 1, poi chiudi il gioco e recupera lo slot 2.", a.text)
+        # no last good for the slave and a slave save is known: recovery would be refused
+        self.assertIn("Salva subito AS Roma nello slot 1. ", a.text)
+        self.assertIn("Non recuperare lo slot 2", a.text)
+        self.assertNotIn("poi chiudi il gioco e recupera", a.text)
 
     def test_wrong_slot_text_when_overwritten_world_loaded(self):
         s = ws.remember(state(D(2026, 8, 4), D(2026, 8, 1)), X, "master", D(2026, 8, 4))
@@ -390,9 +393,14 @@ class WrongSlotRulesTest(unittest.TestCase):
                                     continue
                                 r = a.role
                                 if a.recover:
-                                    gr = ws.content_of(sl, ws.last_good_of(sl, r))
-                                    for d in known_dates[r]:
-                                        self.assertTrue(gr is not None and gr.date >= d, (a.text, d))
+                                    lg = ws.last_good_of(sl, r)
+                                    order = [h for h, _ in sl.known]
+                                    gr = ws.content_of(sl, lg)
+                                    after = order[order.index(lg) + 1:] if lg in order else order
+                                    for h in after:
+                                        c = ws.content_of(sl, h)
+                                        if c.role == r:
+                                            self.assertTrue(gr is not None and gr.date >= c.date, (a.text, c))
                                 o_r = "slave" if r == "master" else "master"
                                 says_now = ("Recupera lo slot %d." % slot[r] in a.text
                                             or ". Chiudi il gioco e recupera lo slot %d" % slot[r] in a.text)
@@ -478,3 +486,45 @@ class SwapProcedureTest(unittest.TestCase):
         self.assertEqual(a.kind, ad.WRONG_SLOT)
         self.assertTrue(a.recover)
         self.assertTrue(a.text.endswith(" Recupera lo slot 2."), a.text)
+
+
+class AbandonedLineTest(unittest.TestCase):
+    S5, S2, S3, M6, M6B = "1" * 64, "2" * 64, "3" * 64, "4" * 64, "5" * 64
+
+    def _scenario(self):
+        s = ws.remember(ws.State(), self.S5, "slave", D(2026, 8, 5))
+        s = ws.set_last_good(s, "slave", self.S5)
+        s = ws.remember(s, self.S2, "slave", D(2026, 8, 2))      # older own file restored
+        s = ws.set_last_good(s, "slave", self.S2)
+        s = ws.remember(s, self.S3, "slave", D(2026, 8, 3))      # own line continues
+        s = ws.set_last_good(s, "slave", self.S3)
+        s = ws.remember(s, self.M6, "master", D(2026, 8, 6))     # master saved into slot 2 by mistake
+        return ws.remember(s, self.M6B, "master", D(2026, 8, 6))  # and then into slot 1
+
+    def test_abandoned_save_does_not_block_recovery(self):
+        s = self._scenario()
+        cur = {"master": self.M6B, "slave": self.M6}
+        for st in (monitor.Status(monitor.NO_GAME), None):
+            a = ad.advise(CFG, s, cur, st, True)
+            self.assertEqual(a.kind, ad.WRONG_SLOT)
+            self.assertTrue(a.recover, a.text)
+            self.assertIn("ecupera lo slot 2", a.text)
+            self.assertNotIn("Non recuperare", a.text)
+
+    def test_unknown_last_good_sha_counts_as_none(self):
+        s = dataclasses.replace(self._scenario(), last_good=(("slave", "9" * 64),))
+        a = ad.advise(CFG, s, {"master": self.M6B, "slave": self.M6}, monitor.Status(monitor.NO_GAME), True)
+        self.assertFalse(a.recover)
+
+    def test_stale_with_x_loaded_saves_first_then_refuses(self):
+        s = ws.remember(ws.State(), B, "slave", D(2026, 8, 1))
+        s = ws.set_last_good(s, "slave", B)
+        s = ws.remember(s, "d" * 64, "slave", D(2026, 8, 5))     # newer, recorded after the last good
+        s = ws.remember(s, A, "master", D(2026, 8, 3))
+        s = ws.remember(s, X, "master", D(2026, 8, 6))
+        a = ad.advise(CFG, s, {"master": A, "slave": X}, loaded("master", D(2026, 8, 7)), True)
+        self.assertEqual(a.kind, ad.WRONG_SLOT)
+        self.assertFalse(a.recover)
+        self.assertIn("Salva subito AS Roma nello slot 1.", a.text)
+        self.assertIn("Non recuperare", a.text)
+        self.assertNotIn("poi chiudi il gioco e recupera", a.text)

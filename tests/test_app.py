@@ -953,7 +953,8 @@ class SwitchPanelTest(unittest.TestCase):
         a = self.wrong_slot_app()
         a.refresh()
         a.tracker.busy = ("slave",)
-        with mock.patch("tkinter.messagebox.askyesno") as ask,              mock.patch("tkinter.messagebox.showinfo") as info:
+        with mock.patch("tkinter.messagebox.askyesno") as ask, \
+             mock.patch("tkinter.messagebox.showinfo") as info:
             a._recover_slot()
         ask.assert_not_called()
         self.assertEqual(info.call_args.args[1], "Salvataggio in corso: riprova tra poco.")
@@ -979,17 +980,89 @@ class SwitchPanelTest(unittest.TestCase):
         t = FakeTracker()
         a = self.make(loaded("master", D(2026, 8, 4)), tracker=t)
         t.queue = [slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 4))]
-        real = worldstate.save
-        with mock.patch("dualml.worldstate.save", side_effect=OSError("disco pieno")) as sv:
-            a.refresh(); a.refresh(); a.refresh()
-            self.assertGreaterEqual(sv.call_count, 3)
-        self.assertEqual(self.logs(a).count("Impossibile salvare lo stato dei mondi: disco pieno"), 1)
-        self.assertFalse(os.path.exists(self.state_path))
-        with mock.patch("dualml.worldstate.save", side_effect=OSError("altro errore")):
+        with mock.patch("dualml.worldstate.save", side_effect=OSError(28, "disco pieno")) as sv:
             a.refresh()
-        self.assertEqual(self.logs(a).count("altro errore"), 1)
-        a.refresh()                                       # disk is fine again
+            self.assertEqual(sv.call_count, 1)
+            for _ in range(10):
+                a.refresh()
+            self.assertEqual(sv.call_count, 1)            # not every tick
+            n = 0
+            while sv.call_count < 2 and n < 60:
+                a.refresh(); n += 1
+            self.assertEqual(sv.call_count, 2)
+            self.assertLessEqual(n + 11, app.STATE_RETRY_TICKS + 1)
+        self.assertEqual(self.logs(a).count("Impossibile salvare lo stato dei mondi"), 1)
+        self.assertFalse(os.path.exists(self.state_path))
+        with mock.patch("dualml.worldstate.save", side_effect=PermissionError(13, "negato")):
+            a.flush_on_close()
+        self.assertEqual(self.logs(a).count("Impossibile salvare lo stato dei mondi"), 2)
+        for _ in range(app.STATE_RETRY_TICKS + 1):        # disk is fine again
+            a.refresh()
         self.assertEqual(worldstate.load(self.state_path), a.state)
         with mock.patch("dualml.worldstate.save") as sv:
             a.refresh()
         sv.assert_not_called()                            # nothing left to save
+
+    def test_state_error_dedupe_ignores_message_text(self):
+        t = FakeTracker()
+        a = self.make(loaded("master", D(2026, 8, 4)), tracker=t)
+        t.queue = [slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 4))]
+        with mock.patch("dualml.worldstate.save", side_effect=OSError(28, "tmp .dualml-aaa.tmp")):
+            a.refresh()
+        with mock.patch("dualml.worldstate.save", side_effect=OSError(28, "tmp .dualml-bbb.tmp")):
+            a.flush_on_close()
+        self.assertEqual(self.logs(a).count("Impossibile salvare lo stato dei mondi"), 1)
+
+    def test_flush_on_close_writes_pending_state(self):
+        t = FakeTracker()
+        a = self.make(loaded("master", D(2026, 8, 4)), tracker=t)
+        t.queue = [slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 4))]
+        with mock.patch("dualml.worldstate.save", side_effect=OSError(28, "x")):
+            a.refresh()
+        self.assertFalse(os.path.exists(self.state_path))
+        a.flush_on_close()
+        self.assertEqual(worldstate.load(self.state_path), a.state)
+
+    def test_missing_slot_file_replaces_learn_advice(self):
+        t = FakeTracker({"master": SHA_M, "slave": None})
+        a = self.make(monitor.Status(monitor.NO_GAME), known((SHA_M, "master", D(2026, 8, 4))), t)
+        t.gone = ("slave",)
+        a.refresh()
+        self.assertEqual(a._advice.kind, advisor.LEARN)
+        want = ("Il file dello slot 2 non c'è: crea o salva nel gioco la Master League di "
+                "Frosinone nello slot 2.")
+        self.assertEqual(a.advice_var.get(), want)
+        self.assertNotIn("salvalo subito", a.advice_var.get())
+
+    def test_unreadable_slot_file_replaces_learn_advice(self):
+        t = FakeTracker({"master": SHA_M, "slave": None})
+        a = self.make(loaded("master", D(2026, 8, 4)), known((SHA_M, "master", D(2026, 8, 4))), t)
+        t.bad = ("slave",)
+        a.refresh()
+        self.assertEqual(a._advice.kind, advisor.LEARN)
+        self.assertEqual(a.advice_var.get(), "Il file dello slot 2 non è leggibile.")
+
+    def test_readable_unknown_slot_keeps_learn_advice(self):
+        t = FakeTracker({"master": SHA_M, "slave": SHA_X})
+        a = self.make(monitor.Status(monitor.NO_GAME), known((SHA_M, "master", D(2026, 8, 4))), t)
+        self.assertIn("caricalo e salvalo subito", a.advice_var.get())
+
+    def test_unattributed_restore_of_older_own_file_moves_it_last(self):
+        t = FakeTracker()
+        st = known((SHA_S, "slave", D(2026, 8, 2)), (SHA_X, "slave", D(2026, 8, 5)),
+                   (SHA_M, "master", D(2026, 8, 4)))
+        st = worldstate.set_last_good(st, "slave", SHA_X)
+        a = self.make(loaded("master", D(2026, 8, 4)), st, tracker=t)
+        t.queue = [slots.SlotEvent("slave", "ML00000001", SHA_S, None, None)]
+        a.refresh()
+        self.assertEqual(a.state.known[-1][0], SHA_S)
+        self.assertEqual(worldstate.last_good_of(a.state, "slave"), SHA_S)
+        self.assertEqual(worldstate.load(self.state_path).known[-1][0], SHA_S)
+
+    def test_startup_moves_last_good_to_end_of_known(self):
+        st = known((SHA_S, "slave", D(2026, 8, 2)), (SHA_X, "slave", D(2026, 8, 5)))
+        st = worldstate.set_last_good(st, "slave", SHA_X)
+        a = self.make(monitor.Status(monitor.NO_GAME), st,
+                      FakeTracker({"master": None, "slave": SHA_S}))
+        self.assertEqual(a.state.known[-1][0], SHA_S)
+        self.assertEqual(worldstate.last_good_of(a.state, "slave"), SHA_S)

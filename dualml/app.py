@@ -14,6 +14,7 @@ except ImportError:   # not Windows
 from . import advisor, backups, blockmap, config, monitor, slots, snapshots, worldstate
 
 LOG_MAX = 200
+STATE_RETRY_TICKS = 30   # ticks between two attempts to write the state file after a failure
 DASH = "—"
 SAVING_TEXT = "Salvataggio in corso…"
 COPY_FAILED_TEXT = " Copia non riuscita: vedi il Registro."
@@ -127,7 +128,8 @@ class App(tk.Tk):
         self._switch_error_shown: str | None = None
         self._startup_synced = False
         self._state_dirty = False
-        self._state_error_shown: str | None = None
+        self._state_error_shown: tuple | None = None
+        self._state_wait = 0
 
         self.title("Dual Master League")
         self.status_var = tk.StringVar(value=DASH)
@@ -320,22 +322,44 @@ class App(tk.Tk):
     def _save_state(self, old: worldstate.State) -> None:
         if self.state != old and self.state_path:
             self._state_dirty = True
-        self._flush_state()
+        self._flush_state(force=True)
 
-    def _flush_state(self) -> None:
-        """Write the state file if it is out of date; a failure is retried on
-        later ticks and logged once per distinct error text."""
+    def _flush_state(self, force: bool = False) -> None:
+        """Write the state file if it is out of date; after a failure it is
+        retried every STATE_RETRY_TICKS ticks and logged once per distinct error
+        kind (the text holds a random temp name, so it is not compared)."""
         if not self._state_dirty or not self.state_path:
+            return
+        if not force and self._state_wait > 0:
+            self._state_wait -= 1
             return
         try:
             worldstate.save(self.state, self.state_path)
         except OSError as e:
-            if str(e) != self._state_error_shown:
-                self._state_error_shown = str(e)
+            self._state_wait = STATE_RETRY_TICKS
+            key = (type(e), getattr(e, "winerror", None), e.errno)
+            if key != self._state_error_shown:
+                self._state_error_shown = key
                 self.log("Impossibile salvare lo stato dei mondi: %s" % e)
             return
         self._state_dirty = False
         self._state_error_shown = None
+        self._state_wait = 0
+
+    def _set_last_good(self, role: str, sha: str, content: worldstate.Content) -> None:
+        """Last good set from something other than a fresh attributed save: the
+        file becomes the newest known save of its world (a restored older file is
+        the world's own line again)."""
+        if worldstate.last_good_of(self.state, role) != sha:
+            self.state = worldstate.remember(self.state, sha, content.role, content.date)
+        self.state = worldstate.set_last_good(self.state, role, sha)
+
+    def flush_on_close(self) -> None:
+        """One last attempt to write the state file when the window closes."""
+        try:
+            self._flush_state(force=True)
+        except Exception:
+            pass
 
     def _sync_startup(self) -> None:
         """Once, at startup: a slot already holding its own world's save is
@@ -345,7 +369,7 @@ class App(tk.Tk):
             sha = self.tracker.current.get(role)
             content = worldstate.content_of(self.state, sha)
             if content is not None and content.role == role:
-                self.state = worldstate.set_last_good(self.state, role, sha)
+                self._set_last_good(role, sha, content)
         self._save_state(old)
 
     def _update_switch(self) -> None:
@@ -373,6 +397,7 @@ class App(tk.Tk):
             return
         advice = advisor.advise(self.cfg, self.state, self.tracker.current, self._status,
                                 self.watcher.is_current_protected())
+        advice = self._slot_file_hint(advice)
         self._advice = advice
         if advice.kind != self._advice_kind:
             self._advice_kind = advice.kind
@@ -391,6 +416,21 @@ class App(tk.Tk):
                 self.recover_btn.pack(anchor="w", padx=4, pady=(0, 4))
         elif self.recover_btn.winfo_manager():
             self.recover_btn.pack_forget()
+
+    def _slot_file_hint(self, advice: advisor.Advice) -> advisor.Advice:
+        """A slot whose file is missing or unreadable cannot be loaded and saved
+        to be learned: say what is wrong instead."""
+        if advice.kind != advisor.LEARN or advice.role not in config.ROLES:
+            return advice
+        w = self._world_of(advice.role)
+        if advice.role in self.tracker.unreadable():
+            text = "Il file dello slot %d non è leggibile." % w.slot
+        elif advice.role in self.tracker.missing():
+            text = ("Il file dello slot %d non c'è: crea o salva nel gioco la Master League di %s "
+                    "nello slot %d." % (w.slot, w.club_name or "slot %d" % w.slot, w.slot))
+        else:
+            return advice
+        return dataclasses.replace(advice, text=text)
 
     def _world_line(self, role: str) -> str:
         w = self._world_of(role)
@@ -418,7 +458,7 @@ class App(tk.Tk):
             known = worldstate.content_of(self.state, event.sha256)
             if known is not None and known.role == event.role:
                 # the slot is back to its own world's save: it is the last good one
-                self.state = worldstate.set_last_good(self.state, event.role, event.sha256)
+                self._set_last_good(event.role, event.sha256, known)
                 self._save_state(old)
             if known is not None:
                 self.log("Lo slot %d ora contiene %s al %s."
@@ -655,6 +695,7 @@ def main() -> None:
 
     def on_close():
         try:
+            win.flush_on_close()
             mon.close()
         finally:
             win.destroy()
