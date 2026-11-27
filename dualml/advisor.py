@@ -23,6 +23,7 @@ class Advice:
     kind: str
     text: str
     role: str = ""
+    recover: bool = False   # WRONG_SLOT only: recovering the slot loses nothing
 
 
 def target_role(master_date: datetime.date, slave_date: datetime.date) -> str:
@@ -41,35 +42,54 @@ def _paren(w: config.World) -> str:
     return " (%s)" % w.club_name if w.club_name else ""
 
 
-def _wrong_slot_text(cfg, state, current, r, x, status, protected) -> str:
+def _wrong_slot(cfg, state, current, r, x, status, protected) -> tuple[str, bool]:
+    """Text and `recover` flag for slot r holding the content of world x."""
     w, other = _world(cfg, r), _world(cfg, x)
     head = "ATTENZIONE: lo slot %d contiene %s, non %s. " % (w.slot, _club(other), _club(w))
     loaded = (status is not None and status.state == monitor.LOADED
               and status.role in (r, x))
-    if loaded and not protected:
-        return head + "Non salvare ancora: attendi la copia di sicurezza."
     live = status.date if loaded else None
     own_x = worldstate.content_of(state, current.get(x))
-    if loaded and status.role == x and live is not None:
-        if own_x is None or (own_x.role == x and own_x.date < live):
+    stray = worldstate.content_of(state, current.get(r))
+    if own_x is not None and own_x.role == r:
+        return ("ATTENZIONE: gli slot %d e %d sono scambiati (%s nello slot %d, %s nello slot %d). "
+                "Non salvare su questi due slot e non recuperare. Usa un terzo slot libero del "
+                "gioco: carica lo slot %d e salvalo nel terzo slot; carica lo slot %d e salvalo "
+                "nello slot %d; carica il terzo slot e salvalo nello slot %d."
+                % (w.slot, other.slot, _club(other), w.slot, _club(w), other.slot,
+                   w.slot, other.slot, w.slot, other.slot)), False
+    recover = own_x is not None and own_x.role == x and own_x.date >= stray.date
+    if loaded and not protected:
+        return head + "Non salvare ancora: attendi la copia di sicurezza.", recover
+    if recover:
+        if loaded and status.role == x and live is not None and own_x.date < live:
             return head + ("Salva subito %s nello slot %d, poi chiudi il gioco e recupera lo slot %d."
-                           % (_club(other), other.slot, w.slot))
-    if loaded and status.role == r and live is not None:
-        good = worldstate.content_of(state, worldstate.last_good_of(state, r))
-        stray = worldstate.content_of(state, current.get(r))
-        redundant = (own_x is not None and own_x.role == x and stray is not None
-                     and own_x.date >= stray.date)
-        if (good is None or live >= good.date) and redundant:
-            return head + "Salva subito %s nello slot %d: lo rimette a posto." % (_club(w), w.slot)
-    if status is not None and status.state == monitor.NO_GAME:
-        return head + "Recupera lo slot %d." % w.slot
-    return head + "Non salvare nello slot %d. Chiudi il gioco e recupera lo slot %d." % (w.slot, w.slot)
+                           % (_club(other), other.slot, w.slot)), True
+        if loaded and status.role == r and live is not None:
+            good = worldstate.content_of(state, worldstate.last_good_of(state, r))
+            if good is None or live >= good.date:
+                return head + "Salva subito %s nello slot %d: lo rimette a posto." % (_club(w), w.slot), True
+        if status is not None and status.state == monitor.NO_GAME:
+            return head + "Recupera lo slot %d." % w.slot, True
+        return head + "Non salvare nello slot %d. Chiudi il gioco e recupera lo slot %d." % (w.slot, w.slot), True
+    if (loaded and status.role == x and live is not None and live >= stray.date
+            and (own_x is None or own_x.date < live)):
+        return head + ("Salva subito %s nello slot %d, poi chiudi il gioco e recupera lo slot %d."
+                       % (_club(other), other.slot, w.slot)), False
+    return head + ("Lo slot %d contiene il salvataggio più recente di %s. Prima mettilo al sicuro: "
+                   "carica lo slot %d e salva %s nello slot %d. Poi chiudi il gioco e recupera "
+                   "lo slot %d." % (w.slot, _club(other), w.slot, _club(other), other.slot, w.slot)), False
 
 
 def advise(cfg: config.Config, state: worldstate.State,
            current: dict[str, str | None], status: monitor.Status | None,
            protected: bool) -> Advice:
-    if cfg.master.club_token is None or cfg.slave.club_token is None:
+    missing = [r for r in config.ROLES if _world(cfg, r).club_token is None]
+    if len(missing) == 1:
+        r = missing[0]
+        return Advice(UNREGISTERED, "Registra la %s: carica lo slot %d e premi «Registra come %s»."
+                      % (r, _world(cfg, r).slot, r))
+    if missing:
         return Advice(UNREGISTERED, "Registra entrambi i mondi: carica ogni "
                       "slot e premi il pulsante di registrazione.")
     content = {r: worldstate.content_of(state, current.get(r)) for r in config.ROLES}
@@ -77,7 +97,8 @@ def advise(cfg: config.Config, state: worldstate.State,
     for r in config.ROLES:
         c = content[r]
         if c is not None and c.role != r:
-            return Advice(WRONG_SLOT, _wrong_slot_text(cfg, state, current, r, c.role, status, protected), r)
+            text, recover = _wrong_slot(cfg, state, current, r, c.role, status, protected)
+            return Advice(WRONG_SLOT, text, r, recover)
 
     if status is not None and status.state == monitor.LOADED:
         if status.role not in config.ROLES:
