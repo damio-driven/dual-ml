@@ -87,3 +87,77 @@ class AdviseTest(unittest.TestCase):
     def test_date_not_readable_yet(self):
         a = ad.advise(CFG, state(D(2026, 8, 1), D(2026, 8, 1)), CUR, loaded("master", None), True)
         self.assertEqual(a.kind, ad.WAIT)
+
+
+class FixTest(unittest.TestCase):
+    def test_unreadable_states_give_no_load_advice(self):
+        s = state(D(2026, 8, 4), D(2026, 8, 1))
+        for stt in (monitor.NO_ACCESS, monitor.NO_LIST, monitor.BAD_LAYOUT):
+            a = ad.advise(CFG, s, CUR, monitor.Status(stt), True)
+            self.assertEqual((a.kind, a.role), (ad.BLIND, ""))
+        for st in (monitor.Status(monitor.NO_GAME), monitor.Status(monitor.NO_ML), None):
+            self.assertEqual(ad.advise(CFG, s, CUR, st, True).kind, ad.LOAD)
+
+    def test_older_save_loaded_warns_and_never_says_save(self):
+        s = state(D(2026, 8, 4), D(2026, 8, 1))
+        a = ad.advise(CFG, s, CUR, loaded("master", D(2026, 8, 1)), True)
+        self.assertEqual((a.kind, a.role), (ad.OLD_SAVE, "master"))
+        self.assertIn("04/08/2026", a.text); self.assertIn("01/08/2026", a.text)
+        s = state(D(2026, 8, 4), D(2026, 8, 2))
+        a = ad.advise(CFG, s, CUR, loaded("master", D(2026, 8, 3)), True)
+        self.assertEqual(a.kind, ad.OLD_SAVE)
+
+    def _wrong(self, status):
+        s = ws.remember(state(D(2026, 8, 1), D(2026, 8, 1)), X, "master", D(2026, 8, 4))
+        return ad.advise(CFG, s, {"master": A, "slave": X}, status, True)
+
+    def test_wrong_slot_text_when_misplaced_world_loaded(self):
+        a = self._wrong(loaded("master", D(2026, 8, 4)))
+        self.assertEqual(a.kind, ad.WRONG_SLOT)
+        self.assertTrue(a.text.startswith("ATTENZIONE: lo slot 2 contiene AS Roma, non Frosinone. "))
+        self.assertIn("Salva subito AS Roma nello slot 1, poi chiudi il gioco e recupera lo slot 2.", a.text)
+
+    def test_wrong_slot_text_when_overwritten_world_loaded(self):
+        a = self._wrong(loaded("slave", D(2026, 8, 1)))
+        self.assertEqual(a.kind, ad.WRONG_SLOT)
+        self.assertIn("lo rimette a posto", a.text)
+        self.assertIn("Salva subito Frosinone nello slot 2", a.text)
+        self.assertNotIn("chiudi il gioco", a.text.lower())
+
+    def test_wrong_slot_text_when_nothing_loaded(self):
+        for st in (None, monitor.Status(monitor.NO_ACCESS), loaded("sconosciuto", D(2026, 8, 1))):
+            a = self._wrong(st)
+            self.assertEqual(a.kind, ad.WRONG_SLOT)
+            self.assertIn("Chiudi il gioco e recupera lo slot 2", a.text)
+            self.assertNotIn("Salva subito", a.text)
+
+    def test_unregistered_wins_over_wrong_slot(self):
+        cfg = config.Config("s", "b", config.World(1, 0x1F4023, "AS Roma"), config.World(2))
+        s = ws.remember(state(D(2026, 8, 1), D(2026, 8, 1)), X, "master", D(2026, 8, 4))
+        a = ad.advise(cfg, s, {"master": A, "slave": X}, None, True)
+        self.assertEqual(a.kind, ad.UNREGISTERED)
+
+    def test_wrong_slot_wins_over_foreign(self):
+        a = self._wrong(loaded("sconosciuto", D(2026, 8, 1)))
+        self.assertEqual(a.kind, ad.WRONG_SLOT)
+
+    def test_wrong_slot_wins_over_blind(self):
+        a = self._wrong(monitor.Status(monitor.BAD_LAYOUT))
+        self.assertEqual(a.kind, ad.WRONG_SLOT)
+
+    def test_wait_copy_role_when_other_unknown(self):
+        s = ws.remember(ws.State(), A, "master", D(2026, 8, 1))
+        a = ad.advise(CFG, s, {"master": A, "slave": X}, loaded("master", D(2026, 8, 1)), False)
+        self.assertEqual((a.kind, a.role), (ad.WAIT_COPY, "master"))
+
+    def test_empty_club_name_falls_back_to_slot(self):
+        cfg = config.Config("save", "bk", config.World(1, 0x1F4023, ""), config.World(2, 0x04228019, ""))
+        s = state(D(2026, 8, 4), D(2026, 8, 1))
+        texts = [ad.advise(cfg, s, CUR, loaded("slave", D(2026, 8, 2)), True),
+                 ad.advise(cfg, s, CUR, None, True),
+                 ad.advise(cfg, s, CUR, loaded("master", D(2026, 8, 4)), True)]
+        self.assertEqual([t.kind for t in texts], [ad.PLAY, ad.LOAD, ad.LOAD])
+        for t in texts:
+            self.assertNotIn("()", t.text); self.assertNotIn("  ", t.text)
+        self.assertEqual(texts[1].text, "Carica lo slot 2.")
+        self.assertEqual(texts[0].text, "Gioca con slot 2.")
