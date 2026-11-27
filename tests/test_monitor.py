@@ -140,6 +140,12 @@ class SaveWatcherTest(unittest.TestCase):
         self.assertIsNone(self.w.check())
         self.assertEqual(len(self.store.list()), 0)
 
+    def test_is_current_protected(self):
+        self.w.check(); self.assertFalse(self.w.is_current_protected())
+        self.w.check(); self.assertTrue(self.w.is_current_protected())     # copia iniziale fatta
+        self.touch(self.a, b"a2")                    # il file cambia
+        self.assertFalse(self.w.is_current_protected())
+
 
 class WatcherMoreTest(unittest.TestCase):
     setUp, tearDown, touch = SaveWatcherTest.setUp, SaveWatcherTest.tearDown, SaveWatcherTest.touch

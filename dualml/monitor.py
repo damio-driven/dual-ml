@@ -153,6 +153,10 @@ class SaveWatcher:
         self._previous = sig
         self._handled = sig
 
+    def is_current_protected(self) -> bool:
+        """True if the files as they are now already have a copy and the last copy did not fail."""
+        return _signature(self._paths) == self._handled and self.last_error is None
+
     def check(self) -> backups.Version | None:
         sig = _signature(self._paths)
         if not self._started:
