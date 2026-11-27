@@ -41,16 +41,25 @@ def _paren(w: config.World) -> str:
     return " (%s)" % w.club_name if w.club_name else ""
 
 
-def _wrong_slot_text(cfg, r, x, status) -> str:
+def _wrong_slot_text(cfg, state, current, r, x, status, protected) -> str:
     w, other = _world(cfg, r), _world(cfg, x)
     head = "ATTENZIONE: lo slot %d contiene %s, non %s. " % (w.slot, _club(other), _club(w))
-    loaded_role = (status.role if status is not None and status.state == monitor.LOADED
-                   else None)
-    if loaded_role == x:
-        return head + ("Salva subito %s nello slot %d, poi chiudi il gioco e recupera lo slot %d."
-                       % (_club(other), other.slot, w.slot))
-    if loaded_role == r:
-        return head + "Salva subito %s nello slot %d: lo rimette a posto." % (_club(w), w.slot)
+    live = (status is not None and status.state == monitor.LOADED
+            and status.date is not None)
+    if live and status.role == r:
+        good = worldstate.content_of(state, worldstate.last_good_of(state, r))
+        if good is None or status.date >= good.date:
+            return head + "Salva subito %s nello slot %d: lo rimette a posto." % (_club(w), w.slot)
+    if live and status.role == x:
+        own = worldstate.content_of(state, current.get(x))
+        if own is None or own.role != x or own.date < status.date:
+            return head + ("Salva subito %s nello slot %d, poi chiudi il gioco e recupera lo slot %d."
+                           % (_club(other), other.slot, w.slot))
+        if not protected and own == worldstate.Content(x, status.date):
+            return head + ("Attendi la copia di sicurezza, poi chiudi il gioco e recupera lo slot %d."
+                           % w.slot)
+    if status is not None and status.state == monitor.NO_GAME:
+        return head + "Recupera lo slot %d." % w.slot
     return head + "Chiudi il gioco e recupera lo slot %d." % w.slot
 
 
@@ -65,7 +74,7 @@ def advise(cfg: config.Config, state: worldstate.State,
     for r in config.ROLES:
         c = content[r]
         if c is not None and c.role != r:
-            return Advice(WRONG_SLOT, _wrong_slot_text(cfg, r, c.role, status), r)
+            return Advice(WRONG_SLOT, _wrong_slot_text(cfg, state, current, r, c.role, status, protected), r)
 
     if status is not None and status.state == monitor.LOADED:
         if status.role not in config.ROLES:

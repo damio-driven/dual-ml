@@ -1,4 +1,4 @@
-import datetime, unittest
+import dataclasses, datetime, unittest
 from dualml import advisor as ad, blockmap, config, monitor, worldstate as ws
 
 D = datetime.date
@@ -95,6 +95,8 @@ class FixTest(unittest.TestCase):
         for stt in (monitor.NO_ACCESS, monitor.NO_LIST, monitor.BAD_LAYOUT):
             a = ad.advise(CFG, s, CUR, monitor.Status(stt), True)
             self.assertEqual((a.kind, a.role), (ad.BLIND, ""))
+            self.assertEqual(a.text, "Stato del gioco non leggibile: nessun consiglio finché "
+                                     "non torna leggibile.")
         for st in (monitor.Status(monitor.NO_GAME), monitor.Status(monitor.NO_ML), None):
             self.assertEqual(ad.advise(CFG, s, CUR, st, True).kind, ad.LOAD)
 
@@ -103,6 +105,7 @@ class FixTest(unittest.TestCase):
         a = ad.advise(CFG, s, CUR, loaded("master", D(2026, 8, 1)), True)
         self.assertEqual((a.kind, a.role), (ad.OLD_SAVE, "master"))
         self.assertIn("04/08/2026", a.text); self.assertIn("01/08/2026", a.text)
+        self.assertIn("non salvare nello slot 1", a.text); self.assertIn("AS Roma", a.text)
         s = state(D(2026, 8, 4), D(2026, 8, 2))
         a = ad.advise(CFG, s, CUR, loaded("master", D(2026, 8, 3)), True)
         self.assertEqual(a.kind, ad.OLD_SAVE)
@@ -157,7 +160,63 @@ class FixTest(unittest.TestCase):
                  ad.advise(cfg, s, CUR, None, True),
                  ad.advise(cfg, s, CUR, loaded("master", D(2026, 8, 4)), True)]
         self.assertEqual([t.kind for t in texts], [ad.PLAY, ad.LOAD, ad.LOAD])
-        for t in texts:
+        extra = [ad.advise(cfg, s, {"master": A, "slave": X},
+                           loaded("master", D(2026, 8, 4)), True)]
+        s2 = ws.remember(state(D(2026, 8, 1), D(2026, 8, 1)), X, "master", D(2026, 8, 4))
+        wrong = ad.advise(cfg, s2, {"master": A, "slave": X}, None, True)
+        self.assertEqual(wrong.kind, ad.WRONG_SLOT)
+        self.assertTrue(wrong.text.startswith("ATTENZIONE: lo slot 2 contiene slot 1, non slot 2. "))
+        save = ad.advise(cfg, state(D(2026, 8, 1), D(2026, 8, 1)), CUR, loaded("slave", D(2026, 8, 4)), True)
+        self.assertEqual(save.kind, ad.SAVE)
+        self.assertIn("Passaggio a slot 1: salva", save.text)
+        old = ad.advise(cfg, s, CUR, loaded("master", D(2026, 8, 1)), True)
+        self.assertEqual(old.kind, ad.OLD_SAVE)
+        for t in texts + extra + [wrong, save, old]:
             self.assertNotIn("()", t.text); self.assertNotIn("  ", t.text)
         self.assertEqual(texts[1].text, "Carica lo slot 2.")
         self.assertEqual(texts[0].text, "Gioca con slot 2.")
+
+
+class WrongSlotTailTest(unittest.TestCase):
+    TAIL2 = "Chiudi il gioco e recupera lo slot 2."
+
+    def _good_slave(self, slave_date=D(2026, 8, 5)):
+        s = state(D(2026, 8, 4), slave_date)
+        s = ws.remember(s, X, "master", D(2026, 8, 4))
+        return dataclasses.replace(s, last_good=(("slave", B),))
+
+    def test_wrong_slot_R_loaded_but_older_than_last_good(self):
+        s = self._good_slave()
+        for d in (D(2026, 8, 1), None):
+            a = ad.advise(CFG, s, {"master": A, "slave": X}, loaded("slave", d), True)
+            self.assertEqual(a.kind, ad.WRONG_SLOT)
+            self.assertTrue(a.text.endswith(self.TAIL2), a.text)
+            self.assertNotIn("Salva subito", a.text)
+
+    def test_wrong_slot_R_loaded_newer_than_last_good(self):
+        a = ad.advise(CFG, self._good_slave(), {"master": A, "slave": X},
+                      loaded("slave", D(2026, 8, 6)), True)
+        self.assertIn("lo rimette a posto", a.text)
+
+    def test_wrong_slot_stray_older_copy_loaded(self):
+        s = ws.remember(state(D(2026, 8, 6), D(2026, 8, 1)), X, "master", D(2026, 8, 4))
+        a = ad.advise(CFG, s, {"master": A, "slave": X}, loaded("master", D(2026, 8, 4)), True)
+        self.assertEqual(a.kind, ad.WRONG_SLOT)
+        self.assertTrue(a.text.endswith(self.TAIL2), a.text)
+        self.assertNotIn("Salva subito", a.text)
+
+    def test_wrong_slot_X_saved_waits_for_copy(self):
+        s = ws.remember(state(D(2026, 8, 4), D(2026, 8, 1)), X, "master", D(2026, 8, 4))
+        cur = {"master": A, "slave": X}
+        st = loaded("master", D(2026, 8, 4))
+        a = ad.advise(CFG, s, cur, st, False)
+        self.assertEqual(a.kind, ad.WRONG_SLOT)
+        self.assertIn("Attendi la copia di sicurezza", a.text)
+        a = ad.advise(CFG, s, cur, st, True)
+        self.assertTrue(a.text.endswith(self.TAIL2), a.text)
+
+    def test_wrong_slot_game_not_running(self):
+        s = ws.remember(state(D(2026, 8, 1), D(2026, 8, 1)), X, "master", D(2026, 8, 4))
+        a = ad.advise(CFG, s, {"master": A, "slave": X}, monitor.Status(monitor.NO_GAME), True)
+        self.assertTrue(a.text.endswith(" Recupera lo slot 2."), a.text)
+        self.assertNotIn("Chiudi il gioco", a.text)
