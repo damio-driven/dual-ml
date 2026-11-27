@@ -455,7 +455,13 @@ In `tests/test_monitor.py`, accanto ai test di `SaveWatcher` esistenti (stesso f
 - **Correzioni dopo la revisione del Task 4** (lacune di questo elenco, prevalgono su quanto sopra):
   - La regola 5 vale solo con `status` `None`, `NO_GAME` o `NO_ML`. Ogni altro stato non caricato (`NO_ACCESS`, `NO_LIST`, `BAD_LAYOUT`) → `BLIND = "cieco"`, testo `Stato del gioco non leggibile: nessun consiglio finché non torna leggibile.` Nel gioco potrebbe esserci un mondo con progressi non salvati.
   - Regola 4, subito dopo `WAIT`: se il contenuto dello slot di L ha ruolo L e data **successiva** a `status.date` → `OLD_SAVE = "vecchio"`, `role=L`: è stato caricato un salvataggio più vecchio di quello nello slot; mai consigliare di salvarci sopra.
-  - Regola 2, il testo dipende dal mondo caricato: quello finito nello slot sbagliato (testo sopra); quello sovrascritto (`Salva subito {club R} nello slot {slot R}: lo rimette a posto.`); altro (`Chiudi il gioco e recupera lo slot {slot R}.`).
+  - `status is None` → `BLIND`, non regola 5: la finestra passa `None` quando la lettura del gioco fallisce.
+  - Regola 2, la coda del testo segue un principio: nello stato "slot sbagliato" si dice "salva" solo se i file correnti hanno già una copia (`protected`) e il salvataggio non sostituisce nulla di più recente. Slot R contiene il mondo X; prima regola che vale:
+    1. mondo registrato caricato e `protected` falso → `Non salvare ancora: attendi la copia di sicurezza.`
+    2. X caricato, e lo slot di X è sconosciuto oppure contiene X più vecchio della data viva → `Salva subito {club X} nello slot {slot X}, poi chiudi il gioco e recupera lo slot {slot R}.`
+    3. R caricato, non più vecchio dell'ultimo file buono di R, e la copia di X finita nello slot R è superflua (lo slot di X contiene X almeno altrettanto recente) → `Salva subito {club R} nello slot {slot R}: lo rimette a posto.`
+    4. gioco non avviato → `Recupera lo slot {slot R}.`
+    5. tutto il resto (scambio dei due slot compreso) → `Non salvare nello slot {slot R}. Chiudi il gioco e recupera lo slot {slot R}.`
   - `WAIT_COPY` ha sempre `role=L`. Nome di club vuoto → `slot {n}`.
   - Limite accettato: "salvato" confronta solo la data. Modifiche fatte nello stesso giorno di gioco dopo il salvataggio non si vedono; chi carica l'altro slot senza risalvare le perde, come in ogni gioco.
 
