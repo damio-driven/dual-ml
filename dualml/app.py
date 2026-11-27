@@ -6,7 +6,12 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 
-from . import backups, config, monitor
+try:
+    import winsound
+except ImportError:   # not Windows
+    winsound = None
+
+from . import advisor, backups, blockmap, config, monitor, slots, snapshots, worldstate
 
 LOG_MAX = 200
 DASH = "—"
@@ -80,8 +85,24 @@ def _fmt_date(d: datetime.date | None) -> str:
     return d.strftime("%d/%m/%Y") if d else DASH
 
 
+NOTIFY_KINDS = (advisor.SAVE, advisor.LOAD, advisor.WRONG_SLOT, advisor.OLD_SAVE)
+
+
+def default_notify(kind: str) -> None:
+    """System sound for an advice that needs attention. Never raises."""
+    try:
+        if winsound is None:
+            return
+        loud = kind in (advisor.WRONG_SLOT, advisor.OLD_SAVE)
+        winsound.MessageBeep(winsound.MB_ICONHAND if loud else winsound.MB_ICONASTERISK)
+    except Exception:
+        pass
+
+
 class App(tk.Tk):
-    def __init__(self, mon, watcher, store, cfg, cfg_path, poll_ms: int = 1000):
+    def __init__(self, mon, watcher, store, cfg, cfg_path, poll_ms: int = 1000, *,
+                 tracker=None, state=None, state_path: str | None = None,
+                 snaps=None, notify=None):
         super().__init__()
         self.mon, self.watcher, self.store = mon, watcher, store
         self.cfg, self.cfg_path = cfg, cfg_path
@@ -92,6 +113,16 @@ class App(tk.Tk):
         self._versions: list = []
         self._copy_error_shown: str | None = None
         self._poll_error_shown: str | None = None
+        # switch panel: exists only with a tracker
+        self.tracker = tracker
+        self.state = state if state is not None else worldstate.State()
+        self.state_path = state_path
+        self.snaps = snaps
+        self.notify = notify or default_notify
+        self._advice: advisor.Advice | None = None
+        self._advice_kind: str | None = None
+        self._advice_text_logged: str | None = None
+        self._switch_error_shown: str | None = None
 
         self.title("Dual Master League")
         self.status_var = tk.StringVar(value=DASH)
@@ -120,6 +151,9 @@ class App(tk.Tk):
         self.master_btn.pack(side="left", padx=(0, 6))
         self.slave_btn.pack(side="left")
 
+        if self.tracker is not None:
+            self._build_switch_panel()
+
         mid = ttk.Frame(self, padding=(8, 0))
         mid.pack(fill="both", expand=True)
         mid.columnconfigure(0, weight=1)
@@ -145,6 +179,22 @@ class App(tk.Tk):
         self.log_list = tk.Listbox(lf, height=5, exportselection=False)
         self.log_list.pack(fill="x", padx=4, pady=4)
         self._set_buttons(False)
+
+    def _build_switch_panel(self) -> None:
+        frame = ttk.LabelFrame(self, text="Passaggio tra mondi")
+        frame.pack(fill="x", padx=8, pady=(0, 8))
+        self.world_vars: dict[str, tk.StringVar] = {}
+        for role in config.ROLES:
+            self.world_vars[role] = tk.StringVar(value=DASH)
+            ttk.Label(frame, textvariable=self.world_vars[role]).pack(anchor="w", padx=4)
+        self.advice_var = tk.StringVar(value=DASH)
+        bold = tkfont.nametofont("TkDefaultFont", root=self).copy()
+        bold.configure(weight="bold")
+        self._bold_font = bold   # keep a reference
+        ttk.Label(frame, textvariable=self.advice_var, font=bold, wraplength=560,
+                  justify="left").pack(anchor="w", padx=4, pady=(4, 2))
+        self.recover_btn = ttk.Button(frame, text="Recupera slot", command=self._recover_slot)
+        # shown only while the advice is WRONG_SLOT
 
     # -- helpers ---------------------------------------------------------
     def log(self, text: str) -> None:
@@ -233,10 +283,101 @@ class App(tk.Tk):
                          "protetti. Dettaglio: %s" % err)
         except Exception as e:
             self.log("Errore nella copia automatica: %s" % e)
+        if self.tracker is not None:
+            try:
+                self._update_switch()
+                self._switch_error_shown = None
+            except Exception as e:
+                if str(e) != self._switch_error_shown:
+                    self._switch_error_shown = str(e)
+                    self.log("Errore nel passaggio tra mondi: %s" % e)
         try:
             self._show_versions()
         except Exception as e:
             self.log("Errore nell'elenco copie: %s" % e)
+
+    # -- switch panel ----------------------------------------------------
+    def _world_of(self, role: str) -> config.World:
+        return self.cfg.master if role == "master" else self.cfg.slave
+
+    def _update_switch(self) -> None:
+        for event in self.tracker.check(self._status):
+            self._handle_event(event)
+        advice = advisor.advise(self.cfg, self.state, self.tracker.current, self._status,
+                                self.watcher.is_current_protected())
+        self._advice = advice
+        if advice.kind != self._advice_kind:
+            self._advice_kind = advice.kind
+            if advice.kind in NOTIFY_KINDS:
+                self.notify(advice.kind)
+        if advice.text != self._advice_text_logged:
+            self._advice_text_logged = advice.text
+            self.log("Consiglio: %s" % advice.text)
+        self.advice_var.set(advice.text)
+        for role in config.ROLES:
+            self.world_vars[role].set(self._world_line(role))
+        if advice.kind == advisor.WRONG_SLOT:
+            if not self.recover_btn.winfo_manager():
+                self.recover_btn.pack(anchor="w", padx=4, pady=(0, 4))
+        elif self.recover_btn.winfo_manager():
+            self.recover_btn.pack_forget()
+
+    def _world_line(self, role: str) -> str:
+        w = self._world_of(role)
+        label = role.capitalize()
+        if w.club_token is None:
+            return "%s: non registrato" % label
+        content = worldstate.content_of(self.state, self.tracker.current.get(role))
+        if content is None:
+            what = "non rilevata"
+        elif content.role != role:
+            what = "contiene %s" % (self._world_of(content.role).club_name or content.role)
+        else:
+            what = "salvata al %s" % _fmt_date(content.date)
+        return "%s: %s — slot %d — %s" % (label, w.club_name, w.slot, what)
+
+    def _handle_event(self, event: slots.SlotEvent) -> None:
+        slot = self._world_of(event.role).slot
+        old = self.state
+        self.state = slots.apply(self.state, event)
+        if event.loaded_role is None:
+            self.log("Lo slot %d è cambiato: contenuto non rilevato." % slot)
+            return
+        if self.state != old and self.state_path:
+            try:
+                worldstate.save(self.state, self.state_path)
+            except OSError as e:
+                self.log("Impossibile salvare lo stato dei mondi: %s" % e)
+        self.log("Salvataggio rilevato: %s al %s nello slot %d."
+                 % (self._world_of(event.loaded_role).club_name, _fmt_date(event.date), slot))
+        if event.loaded_role == event.role and self.snaps is not None:
+            try:
+                block = self.mon.read_loaded_block()
+                if block is not None and blockmap.current_date(block) == event.date:
+                    self.snaps.save(event.role, block, event.date, event.sha256)
+            except Exception as e:
+                self.log("Copia del mondo non riuscita: %s" % e)
+
+    def _recover_slot(self) -> None:
+        advice = self._advice
+        if advice is None or advice.kind != advisor.WRONG_SLOT:
+            return
+        w = self._world_of(advice.role)
+        name = backups.slot_filename(w.slot)
+        good = worldstate.last_good_of(self.state, advice.role)
+        number = self.store.find_version(name, good) if good is not None else None
+        if number is None:
+            msg = "Nessuna copia contiene lo slot %d com'era prima." % w.slot
+            self.log(msg)
+            messagebox.showinfo("Recupera slot", msg)
+            return
+        if not messagebox.askyesno("Recupera slot",
+                                   "Recuperare lo slot %d (%s) dalla copia n. %d? "
+                                   "L'altro slot non viene toccato."
+                                   % (w.slot, w.club_name or DASH, number)):
+            return
+        self._run_restore(number, only=(name,), title="Recupera slot",
+                          done="Recuperato lo slot %d dalla copia n. %d." % (w.slot, number))
 
     # -- buttons ---------------------------------------------------------
     def _register_world(self, role: str) -> None:
@@ -289,11 +430,20 @@ class App(tk.Tk):
                                    "Ripristinare la copia n. %d? I salvataggi attuali "
                                    "verranno sostituiti." % number):
             return
+        self._run_restore(number)
+
+    def _run_restore(self, number: int, only=None, title: str = "Ripristina",
+                     done: str | None = None) -> None:
+        """Shared by Ripristina and Recupera slot: refuse while the game runs,
+        run the restore, report the outcome in the log and a message box."""
         # NO_ACCESS means the game is running but cannot be inspected
         running = self.mon.game_running() or (
             self._status is not None and self._status.state == monitor.NO_ACCESS)
         try:
-            self.store.restore(number, game_running=running)
+            if only is None:
+                self.store.restore(number, game_running=running)
+            else:
+                self.store.restore(number, game_running=running, only=only)
         except backups.RestoreRefused:
             unreadable = getattr(self.mon, "process_list_unreadable", None)
             if callable(unreadable):
@@ -305,34 +455,34 @@ class App(tk.Tk):
             else:
                 msg = "Chiudi il gioco prima di ripristinare."
             self.log(msg)
-            messagebox.showwarning("Ripristina", msg)
+            messagebox.showwarning(title, msg)
         except (backups.RestoreFailed, backups.RestoreNotStarted) as e:
             msg = str(e)   # Italian message built by the backend
             self.log(msg)
-            messagebox.showerror("Ripristina", msg)
+            messagebox.showerror(title, msg)
         except backups.IncompleteVersion as e:
             msg = str(e)   # Italian message built by the backend
             self.log(msg)
-            messagebox.showerror("Ripristina", msg)
+            messagebox.showerror(title, msg)
         except ValueError:
             msg = ("La copia n. %d è rovinata: ripristino annullato, "
                    "salvataggi non toccati." % number)
             self.log(msg)
-            messagebox.showerror("Ripristina", msg)
+            messagebox.showerror(title, msg)
         except KeyError:
             msg = "La copia n. %d non esiste più." % number
             self.log(msg)
-            messagebox.showerror("Ripristina", msg)
+            messagebox.showerror(title, msg)
         except OSError as e:
             msg = "Ripristino non riuscito per un errore del sistema: %s" % e
             self.log(msg)
-            messagebox.showerror("Ripristina", msg)
+            messagebox.showerror(title, msg)
         except Exception as e:
             msg = "Ripristino non riuscito: %s" % (e,)
             self.log(msg)
-            messagebox.showerror("Ripristina", msg)
+            messagebox.showerror(title, msg)
         else:
-            msg = "Ripristinata la copia n. %d." % number
+            msg = done or "Ripristinata la copia n. %d." % number
             safety = getattr(self.store, "last_safety_version", None)
             if safety is not None:
                 msg += (" I salvataggi precedenti sono stati conservati come "
@@ -342,7 +492,7 @@ class App(tk.Tk):
             except Exception as e:
                 self.log("Errore nel segnare i salvataggi come gestiti: %s" % e)
             self.log(msg)
-            messagebox.showinfo("Ripristina", msg)
+            messagebox.showinfo(title, msg)
         rescue = getattr(self.store, "last_rescue_dir", None)
         if rescue:
             self.log("File di recupero di un ripristino interrotto spostati in: %s" % rescue)
@@ -379,7 +529,11 @@ def main() -> None:
         root.destroy()
         return
     mon = monitor.Monitor(cfg)
-    win = App(mon, monitor.SaveWatcher(store, paths), store, cfg, cfg_path)
+    state_path = os.path.join(app_dir, "stato.json")
+    tracker = slots.SlotTracker({"master": paths[0], "slave": paths[1]})
+    win = App(mon, monitor.SaveWatcher(store, paths), store, cfg, cfg_path,
+              tracker=tracker, state=worldstate.load(state_path), state_path=state_path,
+              snaps=snapshots.SnapshotStore(os.path.join(app_dir, "snapshots")))
     if note:
         win.log(note)
 

@@ -41,3 +41,41 @@ cartella numerata con i file dei salvataggi.
 Il programma legge soltanto la memoria del gioco e non ci scrive mai.
 Scrive solo nella sua cartella (`dualml.json`, `backups`) e, quando premi
 "Ripristina" a gioco chiuso, nei file di salvataggio.
+
+## Passaggio tra mondi
+
+Il riquadro "Passaggio tra mondi" segue i due mondi (master e slave), ognuno
+nel proprio slot di salvataggio, e ti dice quale giocare e quando salvare o
+caricare.
+
+Preparazione, una volta sola:
+
+1. Carica lo slot 1, premi "Registra come master" e salva nello slot 1.
+2. Carica lo slot 2, premi "Registra come slave" e salva nello slot 2.
+
+Il riquadro mostra una riga per mondo (club, slot, data del salvataggio;
+"non rilevata" se il contenuto dello slot non è ancora noto) e, in grassetto,
+il consiglio. Si gioca sempre il mondo più indietro nel tempo. I consigli:
+
+- "Gioca con ...": il mondo caricato è quello da giocare.
+- "Salva nello slot N": salva prima di passare all'altro mondo.
+- "Attendo la copia di sicurezza": non salvare e non caricare ancora.
+- "Torna al menu principale e carica lo slot N": passa all'altro mondo.
+- "Slot N non ancora rilevato": carica quello slot e salvalo subito nello
+  stesso slot, così il programma impara cosa contiene.
+- "Il mondo caricato non è registrato": quel mondo non viene seguito.
+- "Il mondo caricato è più indietro del salvataggio nello slot": hai caricato
+  un salvataggio vecchio; non salvare nello slot.
+- "ATTENZIONE: lo slot N contiene ...": nello slot c'è il mondo sbagliato.
+  Segui il consiglio (di solito: non salvare, chiudi il gioco e recupera).
+
+Con alcuni consigli (salva, carica, slot sbagliato, salvataggio vecchio) il
+programma emette anche un suono.
+
+Recupero dello slot: quando lo slot contiene il mondo sbagliato compare il
+pulsante "Recupera slot". A gioco chiuso rimette nello slot l'ultimo
+salvataggio giusto di quel mondo, prendendolo dalle copie di sicurezza, e non
+tocca l'altro slot. Se nessuna copia lo contiene, il programma lo dice.
+
+Lo stato dei mondi sta in `stato.json` e le copie dei mondi in `snapshots`,
+accanto a `DualML.pyw`; compaiono al primo salvataggio riconosciuto.
