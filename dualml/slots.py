@@ -7,6 +7,8 @@ import os
 
 from . import config, monitor, worldstate
 
+PENDING_LIMIT = 30   # checks a change may stay unresolved (missing/unhashable) before it counts as unreadable
+
 
 @dataclasses.dataclass(frozen=True)
 class SlotEvent:
@@ -51,6 +53,7 @@ class SlotTracker:
         self._sig: dict[str, tuple | None] = {}
         self._pending: dict[str, bool] = {r: False for r in paths}   # cambio in attesa di stabilizzarsi
         self._world: dict[str, tuple | None] = {r: None for r in paths}  # mondo al primo cambio
+        self._stuck: dict[str, int] = {r: 0 for r in paths}   # controlli consecutivi con il cambio irrisolto
         self.current: dict[str, str | None] = {r: None for r in paths}
 
     def _hash(self, role: str) -> str | None:
@@ -61,7 +64,17 @@ class SlotTracker:
 
     def changing(self) -> tuple[str, ...]:
         """Roles whose file is changing right now (a change waiting to settle)."""
-        return tuple(r for r in self._paths if self._pending[r])
+        return tuple(r for r in self._paths
+                     if self._pending[r] and self._stuck[r] <= PENDING_LIMIT)
+
+    def unreadable(self) -> tuple[str, ...]:
+        """Roles whose pending change stays missing or unhashable for too long."""
+        return tuple(r for r in self._paths
+                     if self._pending[r] and self._stuck[r] > PENDING_LIMIT)
+
+    def missing(self) -> tuple[str, ...]:
+        """Roles whose file does not exist."""
+        return tuple(r for r in self._paths if self._started and self._sig.get(r) is None)
 
     def check(self, status: monitor.Status | None) -> list[SlotEvent]:
         events: list[SlotEvent] = []
@@ -80,9 +93,12 @@ class SlotTracker:
             if sig is None:
                 self.current[role] = None
                 # a pending change stays pending: the game may save by delete+create
+                if self._pending[role]:
+                    self._stuck[role] += 1
                 continue
             if sig != previous:
                 self.current[role] = None
+                self._stuck[role] = 0
                 if not self._pending[role]:
                     self._pending[role] = True
                     self._world[role] = now
@@ -91,12 +107,15 @@ class SlotTracker:
                 continue
             sha = self._hash(role)
             if sha is None:
+                if self._pending[role]:
+                    self._stuck[role] += 1
                 continue  # retry on a later check
             if _signature(path) != sig:
                 continue  # the file changed while it was hashed: discard the hash
             self.current[role] = sha
             if self._pending[role]:
                 self._pending[role] = False
+                self._stuck[role] = 0
                 same = now is not None and now == self._world[role]
                 events.append(SlotEvent(role, os.path.basename(path), sha,
                                         now[0] if same else None,

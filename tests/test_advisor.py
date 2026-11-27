@@ -206,14 +206,16 @@ class WrongSlotTailTest(unittest.TestCase):
         self.assertIn("lo rimette a posto", a.text)
 
     def test_wrong_slot_stray_older_copy_loaded(self):
-        s = ws.remember(state(D(2026, 8, 6), D(2026, 8, 1)), X, "master", D(2026, 8, 4))
+        s = ws.set_last_good(ws.remember(state(D(2026, 8, 6), D(2026, 8, 1)), X, "master", D(2026, 8, 4)),
+                             "slave", B)
         a = ad.advise(CFG, s, {"master": A, "slave": X}, loaded("master", D(2026, 8, 4)), True)
         self.assertEqual(a.kind, ad.WRONG_SLOT)
         self.assertTrue(a.text.endswith(self.TAIL2), a.text)
         self.assertNotIn("Salva subito", a.text)
 
     def test_wrong_slot_X_saved_waits_for_copy(self):
-        s = ws.remember(state(D(2026, 8, 4), D(2026, 8, 1)), X, "master", D(2026, 8, 4))
+        s = ws.set_last_good(ws.remember(state(D(2026, 8, 4), D(2026, 8, 1)), X, "master", D(2026, 8, 4)),
+                             "slave", B)
         cur = {"master": A, "slave": X}
         st = loaded("master", D(2026, 8, 4))
         a = ad.advise(CFG, s, cur, st, False)
@@ -228,7 +230,8 @@ class WrongSlotTailTest(unittest.TestCase):
         self.assertTrue(a.text.endswith("Poi chiudi il gioco e recupera lo slot 2."), a.text)
         self.assertNotIn(" Recupera lo slot 2.", a.text)
         self.assertFalse(a.recover)
-        s = ws.remember(state(D(2026, 8, 4), D(2026, 8, 1)), X, "master", D(2026, 8, 4))   # stray redundant
+        s = ws.set_last_good(ws.remember(state(D(2026, 8, 4), D(2026, 8, 1)), X, "master", D(2026, 8, 4)),
+                             "slave", B)   # stray redundant
         a = ad.advise(CFG, s, {"master": A, "slave": X}, monitor.Status(monitor.NO_GAME), True)
         self.assertTrue(a.text.endswith(" Recupera lo slot 2."), a.text)
         self.assertTrue(a.recover)
@@ -362,6 +365,12 @@ class WrongSlotRulesTest(unittest.TestCase):
         s = ws.State()
         for c, h in sha.items():
             s = ws.remember(s, h, c[0], c[1])
+        known_dates = {"master": [], "slave": []}
+        for c in combos:
+            if c:
+                known_dates[c[0]].append(c[1])
+        goods = {w: [None] + [sha[c] for c in combos if c and c[0] == w] for w in ("master", "slave")}
+        lg_cases = [(m, sl) for m in goods["master"] for sl in goods["slave"]]
         club = {"master": "AS Roma", "slave": "Frosinone"}
         slot = {"master": 1, "slave": 2}
         hits = 0
@@ -370,13 +379,20 @@ class WrongSlotRulesTest(unittest.TestCase):
                 for prot in (True, False):
                     for cm in combos:
                         for cs in combos:
-                            with self.subTest(lr=lr, live=live, prot=prot, cm=cm, cs=cs):
+                          for lgm, lgs in lg_cases:
+                            with self.subTest(lr=lr, live=live, prot=prot, cm=cm, cs=cs, lg=(lgm, lgs)):
                                 cur = {"master": sha.get(cm), "slave": sha.get(cs)}
                                 contents = {"master": cm, "slave": cs}
-                                a = ad.advise(CFG, s, cur, loaded(lr, live), prot)
+                                sl = dataclasses.replace(s, last_good=tuple(
+                                    (w, h) for w, h in (("master", lgm), ("slave", lgs)) if h))
+                                a = ad.advise(CFG, sl, cur, loaded(lr, live), prot)
                                 if a.kind != ad.WRONG_SLOT:
                                     continue
                                 r = a.role
+                                if a.recover:
+                                    gr = ws.content_of(sl, ws.last_good_of(sl, r))
+                                    for d in known_dates[r]:
+                                        self.assertTrue(gr is not None and gr.date >= d, (a.text, d))
                                 o_r = "slave" if r == "master" else "master"
                                 says_now = ("Recupera lo slot %d." % slot[r] in a.text
                                             or ". Chiudi il gioco e recupera lo slot %d" % slot[r] in a.text)
@@ -400,3 +416,65 @@ class WrongSlotRulesTest(unittest.TestCase):
                                     self.assertEqual(c[0], o)
                                     self.assertTrue(co is not None and co[0] == o and co[1] >= c[1])
         self.assertGreater(hits, 0)
+
+
+class SwapProcedureTest(unittest.TestCase):
+    """The documented swapped-slots procedure, step by step."""
+    SA, MB, S0, M0, C = "1" * 64, "2" * 64, "3" * 64, "4" * 64, "5" * 64
+
+    def _start(self):
+        s = ws.remember(ws.State(), self.S0, "slave", D(2026, 8, 2))
+        s = ws.remember(s, self.M0, "master", D(2026, 8, 3))
+        s = ws.remember(s, self.SA, "slave", D(2026, 8, 5))
+        s = ws.remember(s, self.MB, "master", D(2026, 8, 6))
+        s = ws.set_last_good(s, "slave", self.S0)
+        return ws.set_last_good(s, "master", self.M0)
+
+    def _step2(self):
+        s = ws.remember(self._start(), self.C, "master", D(2026, 8, 6))
+        s = ws.set_last_good(s, "master", self.C)
+        return s, {"master": self.C, "slave": self.MB}
+
+    def test_step2_never_says_recover_now(self):
+        s, cur = self._step2()
+        for st in (monitor.Status(monitor.NO_GAME), monitor.Status(monitor.NO_ML),
+                   loaded("master", D(2026, 8, 6)), loaded("slave", D(2026, 8, 5))):
+            a = ad.advise(CFG, s, cur, st, True)
+            self.assertEqual(a.kind, ad.WRONG_SLOT)
+            self.assertFalse(a.recover, st)
+            self.assertNotIn("Recupera lo slot", a.text)
+            self.assertNotIn("e recupera lo slot", a.text)
+        a = ad.advise(CFG, s, cur, monitor.Status(monitor.NO_GAME), True)
+        self.assertTrue(a.text.endswith(
+            "Il salvataggio più recente di Frosinone (05/08/2026) non è nello slot 2: se lo hai "
+            "in un altro slot del gioco, caricalo e salvalo nello slot 2. "
+            "Non recuperare lo slot 2: tornerebbe al 02/08/2026."), a.text)
+        a = ad.advise(CFG, s, cur, loaded("slave", D(2026, 8, 5)), True)
+        self.assertTrue(a.text.endswith("Salva subito Frosinone nello slot 2: lo rimette a posto."), a.text)
+
+    def test_step2_unknown_last_good_ends_plainly(self):
+        s, cur = self._step2()
+        s = dataclasses.replace(s, last_good=(("master", self.C),))
+        a = ad.advise(CFG, s, cur, monitor.Status(monitor.NO_GAME), True)
+        self.assertTrue(a.text.endswith("Non recuperare lo slot 2."), a.text)
+        self.assertFalse(a.recover)
+
+    def test_step1_unchanged_and_step3_is_normal(self):
+        s = self._start()
+        a = ad.advise(CFG, s, {"master": self.SA, "slave": self.MB}, None, True)
+        self.assertEqual(a.kind, ad.WRONG_SLOT)
+        s3 = ws.set_last_good(self._step2()[0], "slave", self.SA)
+        cur = {"master": self.C, "slave": self.SA}
+        for st in (monitor.Status(monitor.NO_GAME), loaded("master", D(2026, 8, 6)),
+                   loaded("slave", D(2026, 8, 5))):
+            self.assertIn(ad.advise(CFG, s3, cur, st, True).kind, (ad.PLAY, ad.LOAD))
+
+    def test_plain_wrong_slot_with_newest_last_good_recovers(self):
+        s = ws.remember(ws.State(), self.SA, "slave", D(2026, 8, 5))
+        s = ws.remember(s, self.C, "master", D(2026, 8, 6))
+        s = ws.remember(s, self.MB, "master", D(2026, 8, 6))
+        s = ws.set_last_good(ws.set_last_good(s, "slave", self.SA), "master", self.C)
+        a = ad.advise(CFG, s, {"master": self.C, "slave": self.MB}, monitor.Status(monitor.NO_GAME), True)
+        self.assertEqual(a.kind, ad.WRONG_SLOT)
+        self.assertTrue(a.recover)
+        self.assertTrue(a.text.endswith(" Recupera lo slot 2."), a.text)

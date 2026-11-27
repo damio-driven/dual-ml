@@ -16,6 +16,7 @@ LOAD = "carica"
 LEARN = "rileva"              # slot dal contenuto sconosciuto
 BLIND = "cieco"               # stato del gioco non leggibile
 OLD_SAVE = "vecchio"          # caricato un salvataggio più vecchio dello slot
+WAIT_COPY_PHRASE = "Non salvare ancora: attendi la copia di sicurezza."
 
 
 @dataclasses.dataclass(frozen=True)
@@ -59,8 +60,24 @@ def _wrong_slot(cfg, state, current, r, x, status, protected) -> tuple[str, bool
                 % (w.slot, other.slot, _club(other), w.slot, _club(w), other.slot,
                    w.slot, other.slot, w.slot, other.slot)), False
     recover = own_x is not None and own_x.role == x and own_x.date >= stray.date
+    # recovering restores R's last good file: never bring back an older save of R
+    good_r = worldstate.content_of(state, worldstate.last_good_of(state, r))
+    dates_r = [c.date for _, c in state.known if c.role == r]
+    newest_r = max(dates_r) if dates_r else None
+    stale = recover and newest_r is not None and (good_r is None or good_r.date < newest_r)
+    if stale:
+        recover = False
     if loaded and not protected:
-        return head + "Non salvare ancora: attendi la copia di sicurezza.", recover
+        return head + WAIT_COPY_PHRASE, recover
+    if stale:
+        if loaded and status.role == r and live is not None and live >= newest_r:
+            return head + "Salva subito %s nello slot %d: lo rimette a posto." % (_club(w), w.slot), False
+        tail = ("Il salvataggio più recente di %s (%s) non è nello slot %d: se lo hai in un altro "
+                "slot del gioco, caricalo e salvalo nello slot %d. Non recuperare lo slot %d"
+                % (_club(w), newest_r.strftime("%d/%m/%Y"), w.slot, w.slot, w.slot))
+        if good_r is not None:
+            tail += ": tornerebbe al %s" % good_r.date.strftime("%d/%m/%Y")
+        return head + tail + ".", False
     if recover:
         if loaded and status.role == x and live is not None and own_x.date < live:
             return head + ("Salva subito %s nello slot %d, poi chiudi il gioco e recupera lo slot %d."

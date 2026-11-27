@@ -68,7 +68,13 @@ il consiglio. Si gioca sempre il mondo più indietro nel tempo. I consigli:
 - "Torna al menu principale e carica lo slot N": passa all'altro mondo.
 - "Slot N non ancora rilevato": carica quello slot e salvalo subito nello
   stesso slot, così il programma impara cosa contiene.
-- "Registra entrambi i mondi": manca la registrazione di master o slave.
+- "Registra la master" / "Registra la slave" / "Registra entrambi i mondi":
+  manca la registrazione di uno o di entrambi i mondi.
+- "Salvataggio in corso": un file di slot sta cambiando; attendi, il consiglio
+  torna da solo. Se il file resta assente o illeggibile a lungo, il consiglio
+  torna comunque e la riga del mondo dice "file assente o illeggibile".
+- "Copia non riuscita: vedi il Registro": si aggiunge ai consigli che chiedono
+  di attendere la copia di sicurezza quando l'ultima copia è fallita.
 - "Stato del gioco non leggibile": nessun consiglio finché il gioco non torna
   leggibile.
 - "Lettura della data in corso": attendi qualche secondo.
@@ -78,10 +84,15 @@ il consiglio. Si gioca sempre il mondo più indietro nel tempo. I consigli:
   carica lo slot giusto (avviso "salvataggio vecchio caricato").
 - "ATTENZIONE: lo slot N contiene ...": nello slot c'è il mondo sbagliato.
   Segui il consiglio (di solito: non salvare, chiudi il gioco e recupera).
+- "Non recuperare lo slot N": il salvataggio più recente di quel mondo non è
+  nello slot; recuperare riporterebbe a un salvataggio più vecchio. Se lo hai
+  in un altro slot del gioco, caricalo e salvalo nello slot giusto.
 
 Limite accettato: il programma confronta le date, quindi le modifiche fatte
 nello stesso giorno di gioco dopo il salvataggio non vengono notate: salva di
-nuovo prima di caricare l'altro slot.
+nuovo prima di caricare l'altro slot. Per lo stesso motivo due salvataggi dello
+stesso mondo nello stesso giorno di gioco contano come uguali, anche nel
+recupero dello slot.
 
 Con alcuni consigli (salva, carica, slot sbagliato, salvataggio vecchio) il
 programma emette anche un suono.
@@ -94,7 +105,9 @@ prendendolo dalle copie di sicurezza, e non tocca l'altro slot. Se nessuna
 copia lo contiene, il programma lo dice. Se invece la copia finita nello slot
 sbagliato è il salvataggio più recente del suo mondo, il programma ti dice
 prima di metterla al sicuro: carica lo slot sbagliato e salva quel mondo nel
-suo slot. Solo dopo si può recuperare.
+suo slot. Solo dopo si può recuperare. Il recupero non viene mai proposto se
+il salvataggio più recente di quel mondo non è l'ultimo file giusto del suo
+slot: si perderebbe quel salvataggio.
 
 Slot scambiati: se ognuno dei due slot contiene il mondo dell'altro, il
 programma avvisa di non salvare e di non recuperare. Serve un terzo slot

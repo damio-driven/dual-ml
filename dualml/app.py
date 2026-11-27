@@ -126,6 +126,8 @@ class App(tk.Tk):
         self._advice_text_logged: str | None = None
         self._switch_error_shown: str | None = None
         self._startup_synced = False
+        self._state_dirty = False
+        self._state_error_shown: str | None = None
 
         self.title("Dual Master League")
         self.status_var = tk.StringVar(value=DASH)
@@ -317,10 +319,23 @@ class App(tk.Tk):
 
     def _save_state(self, old: worldstate.State) -> None:
         if self.state != old and self.state_path:
-            try:
-                worldstate.save(self.state, self.state_path)
-            except OSError as e:
+            self._state_dirty = True
+        self._flush_state()
+
+    def _flush_state(self) -> None:
+        """Write the state file if it is out of date; a failure is retried on
+        later ticks and logged once per distinct error text."""
+        if not self._state_dirty or not self.state_path:
+            return
+        try:
+            worldstate.save(self.state, self.state_path)
+        except OSError as e:
+            if str(e) != self._state_error_shown:
+                self._state_error_shown = str(e)
                 self.log("Impossibile salvare lo stato dei mondi: %s" % e)
+            return
+        self._state_dirty = False
+        self._state_error_shown = None
 
     def _sync_startup(self) -> None:
         """Once, at startup: a slot already holding its own world's save is
@@ -346,6 +361,7 @@ class App(tk.Tk):
         if not self._startup_synced:
             self._startup_synced = True
             self._sync_startup()
+        self._flush_state()
         self._pin_backups()
         for role in config.ROLES:
             self.world_vars[role].set(self._world_line(role))
@@ -366,7 +382,8 @@ class App(tk.Tk):
             self._advice_text_logged = advice.text
             self.log("Consiglio: %s" % advice.text)
         shown = advice.text
-        if advice.kind == advisor.WAIT_COPY and getattr(self.watcher, "last_error", None):
+        if ((advice.kind == advisor.WAIT_COPY or advisor.WAIT_COPY_PHRASE in advice.text)
+                and getattr(self.watcher, "last_error", None)):
             shown += COPY_FAILED_TEXT
         self.advice_var.set(shown)
         if advice.kind == advisor.WRONG_SLOT and advice.recover:
@@ -381,7 +398,11 @@ class App(tk.Tk):
         if w.club_token is None:
             return "%s: non registrato" % label
         content = worldstate.content_of(self.state, self.tracker.current.get(role))
-        if content is None:
+        if role in self.tracker.unreadable():
+            what = "file assente o illeggibile"
+        elif role in self.tracker.missing():
+            what = "file assente"
+        elif content is None:
             what = "non rilevata"
         elif content.role != role:
             what = "contiene %s" % (self._world_of(content.role).club_name or content.role)
@@ -420,6 +441,11 @@ class App(tk.Tk):
     def _recover_slot(self) -> None:
         self.refresh()   # the advice may be stale
         advice = self._advice
+        if self.tracker is not None and self.tracker.changing():
+            msg = "Salvataggio in corso: riprova tra poco."
+            self.log(msg)
+            messagebox.showinfo("Recupera slot", msg)
+            return
         if advice is None or advice.kind != advisor.WRONG_SLOT:
             msg = "Non c'è più nessuno slot da recuperare."
             self.log(msg)
@@ -474,7 +500,8 @@ class App(tk.Tk):
         replacing = current.club_token is not None and current.club_token != st.club.token
         if replacing and not messagebox.askyesno(
                 "Registra", "%s è già %s (slot %d). Sostituire con %s?"
-                % (role.capitalize(), current.club_name or DASH, current.slot, st.club.name)):
+                % (role.capitalize(), current.club_name or DASH, current.slot, st.club.name)
+                + " Il programma dimenticherà i salvataggi noti di questo mondo."):
             return
         try:
             config.save(new_cfg, self.cfg_path)

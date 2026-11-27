@@ -459,6 +459,10 @@ class FakeTracker:
         out, self.queue = self.queue, []
         return out
     def changing(self): return self.busy
+    bad = ()
+    gone = ()
+    def unreadable(self): return self.bad
+    def missing(self): return self.gone
 
 
 class FakeSnaps:
@@ -786,7 +790,8 @@ class SwitchPanelTest(unittest.TestCase):
         with mock.patch("tkinter.messagebox.askyesno", return_value=False) as ask, \
                 mock.patch("dualml.config.save") as save:
             a._register_world("master")
-        self.assertEqual(ask.call_args.args[1], "Master è già AS Roma (slot 1). Sostituire con Inter?")
+        self.assertEqual(ask.call_args.args[1], "Master è già AS Roma (slot 1). Sostituire con Inter? "
+                                                "Il programma dimenticherà i salvataggi noti di questo mondo.")
         save.assert_not_called()
         self.assertIs(a.cfg, before)
         self.assertEqual(a.cfg.master.club_token, 1)
@@ -914,3 +919,77 @@ class SwitchPanelTest(unittest.TestCase):
         a._handle_event = always
         a.refresh()
         self.assertEqual(self.logs(a).count("stesso errore"), 1)
+
+    # -- second re-review round ---------------------------------------------
+    def test_pins_set_before_first_watcher_check(self):
+        seen = []
+        store = PanelStore()
+        class W(PanelWatcher):
+            def check(self):
+                seen.append(dict(getattr(store, "keep", {})))
+        st = worldstate.set_last_good(known((SHA_M, "master", D(2026, 8, 4))), "master", SHA_M)
+        self.make(monitor.Status(monitor.NO_GAME), st, store=store, watcher=W())
+        self.assertEqual(seen[0], {"ML00000000": SHA_M})
+
+    def test_unreadable_slot_shows_normal_advice_and_world_line(self):
+        t = FakeTracker({"master": SHA_M, "slave": None})
+        a = self.make(loaded("master", D(2026, 8, 5)), known((SHA_M, "master", D(2026, 8, 4))), t)
+        t.busy, t.bad = (), ("slave",)
+        a.refresh()
+        self.assertNotEqual(a.advice_var.get(), "Salvataggio in corso…")
+        self.assertIsNotNone(a._advice)
+        self.assertTrue(a.world_vars["slave"].get().endswith("file assente o illeggibile"))
+        self.assertIn("salvata al", a.world_vars["master"].get())
+
+    def test_missing_slot_file_world_line(self):
+        t = FakeTracker({"master": SHA_M, "slave": None})
+        a = self.make(monitor.Status(monitor.NO_GAME), known((SHA_M, "master", D(2026, 8, 4))), t)
+        t.gone = ("slave",)
+        a.refresh()
+        self.assertTrue(a.world_vars["slave"].get().endswith("— file assente"), a.world_vars["slave"].get())
+        self.assertNotIn("non rilevata", a.world_vars["slave"].get())
+
+    def test_recover_while_saving_says_retry(self):
+        a = self.wrong_slot_app()
+        a.refresh()
+        a.tracker.busy = ("slave",)
+        with mock.patch("tkinter.messagebox.askyesno") as ask,              mock.patch("tkinter.messagebox.showinfo") as info:
+            a._recover_slot()
+        ask.assert_not_called()
+        self.assertEqual(info.call_args.args[1], "Salvataggio in corso: riprova tra poco.")
+        self.assertIn("Salvataggio in corso: riprova tra poco.", self.logs(a))
+        self.assertNotIn("Non c'è più nessuno slot", self.logs(a))
+
+    def test_wrong_slot_wait_copy_mentions_copy_failure(self):
+        w = PanelWatcher(); w.protected = False
+        st = known((SHA_X, "master", D(2026, 8, 4)), (SHA_S, "slave", D(2026, 8, 3)),
+                   (SHA_M, "master", D(2026, 8, 4)))
+        a = self.make(loaded("master", D(2026, 8, 4)), st,
+                      FakeTracker({"master": SHA_M, "slave": SHA_X}), watcher=w)
+        a.refresh()
+        self.assertEqual(a._advice.kind, advisor.WRONG_SLOT)
+        self.assertTrue(a._advice.text.endswith("attendi la copia di sicurezza."))
+        self.assertNotIn("Copia non riuscita", a.advice_var.get())
+        w.last_error = "disco pieno"
+        a.refresh()
+        self.assertTrue(a.advice_var.get().endswith("attendi la copia di sicurezza. "
+                                                    "Copia non riuscita: vedi il Registro."))
+
+    def test_state_save_retried_until_it_succeeds(self):
+        t = FakeTracker()
+        a = self.make(loaded("master", D(2026, 8, 4)), tracker=t)
+        t.queue = [slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 4))]
+        real = worldstate.save
+        with mock.patch("dualml.worldstate.save", side_effect=OSError("disco pieno")) as sv:
+            a.refresh(); a.refresh(); a.refresh()
+            self.assertGreaterEqual(sv.call_count, 3)
+        self.assertEqual(self.logs(a).count("Impossibile salvare lo stato dei mondi: disco pieno"), 1)
+        self.assertFalse(os.path.exists(self.state_path))
+        with mock.patch("dualml.worldstate.save", side_effect=OSError("altro errore")):
+            a.refresh()
+        self.assertEqual(self.logs(a).count("altro errore"), 1)
+        a.refresh()                                       # disk is fine again
+        self.assertEqual(worldstate.load(self.state_path), a.state)
+        with mock.patch("dualml.worldstate.save") as sv:
+            a.refresh()
+        sv.assert_not_called()                            # nothing left to save

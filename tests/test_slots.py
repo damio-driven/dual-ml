@@ -147,6 +147,63 @@ class SlotTrackerTest(unittest.TestCase):
         self.assertEqual(ev[0].loaded_role, "master")
         self.assertEqual(t.current["master"], ev[0].sha256)
 
+    def test_missing_file_pending_too_long_becomes_unreadable(self):
+        st = loaded("master", D(2026, 8, 4))
+        self.t.check(st)
+        self.assertEqual(self.t.unreadable(), ())
+        self.write("master", b"m1"); self.t.check(st)
+        os.remove(self.paths["master"])
+        for _ in range(slots.PENDING_LIMIT):
+            self.t.check(st)
+        self.assertEqual(self.t.changing(), ("master",))
+        self.assertEqual(self.t.unreadable(), ())
+        self.t.check(st)
+        self.assertEqual(self.t.changing(), ())
+        self.assertEqual(self.t.unreadable(), ("master",))
+        self.write("master", b"m2")                   # a later settle still attributes
+        self.t.check(st)
+        ev = self.t.check(st)
+        self.assertEqual((len(ev), ev[0].loaded_role, ev[0].date), (1, "master", D(2026, 8, 4)))
+        self.assertEqual((self.t.changing(), self.t.unreadable()), ((), ()))
+
+    def test_hash_failing_too_long_becomes_unreadable_then_settles(self):
+        fail = {"on": False}
+        def hasher(path):
+            if fail["on"]:
+                raise OSError("locked")
+            return "%064x" % (1 if path.endswith("0") else 2)
+        t = slots.SlotTracker(self.paths, hasher=hasher)
+        st = loaded("master", D(2026, 8, 4))
+        t.check(st); self.write("master", b"m1"); fail["on"] = True
+        t.check(st)                                   # the change is noticed
+        for _ in range(slots.PENDING_LIMIT):
+            t.check(st)
+        self.assertEqual(t.changing(), ("master",))
+        t.check(st)
+        self.assertEqual((t.changing(), t.unreadable()), ((), ("master",)))
+        fail["on"] = False
+        ev = t.check(st)
+        self.assertEqual(len(ev), 1)
+        self.assertEqual((t.changing(), t.unreadable()), ((), ()))
+
+    def test_fresh_change_restarts_the_count(self):
+        st = loaded("master", D(2026, 8, 4))
+        self.t.check(st)
+        self.write("master", b"m1"); self.t.check(st)
+        os.remove(self.paths["master"])
+        for _ in range(slots.PENDING_LIMIT + 1):
+            self.t.check(st)
+        self.assertEqual(self.t.unreadable(), ("master",))
+        self.write("master", b"m2"); self.t.check(st)
+        self.assertEqual((self.t.changing(), self.t.unreadable()), (("master",), ()))
+
+    def test_missing_lists_absent_files(self):
+        self.assertEqual(self.t.missing(), ())
+        self.t.check(None)
+        os.remove(self.paths["slave"])
+        self.t.check(None)
+        self.assertEqual(self.t.missing(), ("slave",))
+
 
 class ApplyTest(unittest.TestCase):
     def test_right_slot_sets_last_good(self):
