@@ -15,6 +15,8 @@ from . import advisor, backups, blockmap, config, monitor, slots, snapshots, wor
 
 LOG_MAX = 200
 DASH = "—"
+SAVING_TEXT = "Salvataggio in corso…"
+COPY_FAILED_TEXT = " Copia non riuscita: vedi il Registro."
 READ_ERROR = "errore di lettura"
 NAME_WIDTH = 40   # fixed width of the name column (names up to 40 characters exist)
 REASON_TEXT = {"manuale": "manuale", "automatico": "automatica",
@@ -123,6 +125,7 @@ class App(tk.Tk):
         self._advice_kind: str | None = None
         self._advice_text_logged: str | None = None
         self._switch_error_shown: str | None = None
+        self._startup_synced = False
 
         self.title("Dual Master League")
         self.status_var = tk.StringVar(value=DASH)
@@ -130,6 +133,8 @@ class App(tk.Tk):
         self.date_var = tk.StringVar(value=DASH)
         self.mono = _mono_font(self)
         self._build()
+        if self.tracker is not None:
+            self._pin_backups()
         self._tick()   # first refresh now, then every poll_ms
 
     # -- layout ----------------------------------------------------------
@@ -194,7 +199,7 @@ class App(tk.Tk):
         ttk.Label(frame, textvariable=self.advice_var, font=bold, wraplength=560,
                   justify="left").pack(anchor="w", padx=4, pady=(4, 2))
         self.recover_btn = ttk.Button(frame, text="Recupera slot", command=self._recover_slot)
-        # shown only while the advice is WRONG_SLOT
+        # shown only while the advice is WRONG_SLOT and recovering loses nothing
 
     # -- helpers ---------------------------------------------------------
     def log(self, text: str) -> None:
@@ -300,9 +305,56 @@ class App(tk.Tk):
     def _world_of(self, role: str) -> config.World:
         return self.cfg.master if role == "master" else self.cfg.slave
 
+    def _pin_backups(self) -> None:
+        """Tell the backup store which files must never be rotated away: the
+        newest copy of each world's last good file."""
+        keep = {}
+        for role in config.ROLES:
+            good = worldstate.last_good_of(self.state, role)
+            if good is not None:
+                keep[backups.slot_filename(self._world_of(role).slot)] = good
+        self.store.keep = keep
+
+    def _save_state(self, old: worldstate.State) -> None:
+        if self.state != old and self.state_path:
+            try:
+                worldstate.save(self.state, self.state_path)
+            except OSError as e:
+                self.log("Impossibile salvare lo stato dei mondi: %s" % e)
+
+    def _sync_startup(self) -> None:
+        """Once, at startup: a slot already holding its own world's save is
+        that world's last good file."""
+        old = self.state
+        for role in config.ROLES:
+            sha = self.tracker.current.get(role)
+            content = worldstate.content_of(self.state, sha)
+            if content is not None and content.role == role:
+                self.state = worldstate.set_last_good(self.state, role, sha)
+        self._save_state(old)
+
     def _update_switch(self) -> None:
+        self._advice = None   # a failed update must not leave stale advice behind
+        errors: set[str] = set()
         for event in self.tracker.check(self._status):
-            self._handle_event(event)
+            try:
+                self._handle_event(event)
+            except Exception as e:
+                if str(e) not in errors:
+                    errors.add(str(e))
+                    self.log("Errore nel passaggio tra mondi: %s" % e)
+        if not self._startup_synced:
+            self._startup_synced = True
+            self._sync_startup()
+        self._pin_backups()
+        for role in config.ROLES:
+            self.world_vars[role].set(self._world_line(role))
+        if self.tracker.changing():
+            # a save is being written: no advice now, the previous kind is kept
+            self.advice_var.set(SAVING_TEXT)
+            if self.recover_btn.winfo_manager():
+                self.recover_btn.pack_forget()
+            return
         advice = advisor.advise(self.cfg, self.state, self.tracker.current, self._status,
                                 self.watcher.is_current_protected())
         self._advice = advice
@@ -313,10 +365,11 @@ class App(tk.Tk):
         if advice.text != self._advice_text_logged:
             self._advice_text_logged = advice.text
             self.log("Consiglio: %s" % advice.text)
-        self.advice_var.set(advice.text)
-        for role in config.ROLES:
-            self.world_vars[role].set(self._world_line(role))
-        if advice.kind == advisor.WRONG_SLOT:
+        shown = advice.text
+        if advice.kind == advisor.WAIT_COPY and getattr(self.watcher, "last_error", None):
+            shown += COPY_FAILED_TEXT
+        self.advice_var.set(shown)
+        if advice.kind == advisor.WRONG_SLOT and advice.recover:
             if not self.recover_btn.winfo_manager():
                 self.recover_btn.pack(anchor="w", padx=4, pady=(0, 4))
         elif self.recover_btn.winfo_manager():
@@ -342,6 +395,10 @@ class App(tk.Tk):
         self.state = slots.apply(self.state, event)
         if event.loaded_role is None:
             known = worldstate.content_of(self.state, event.sha256)
+            if known is not None and known.role == event.role:
+                # the slot is back to its own world's save: it is the last good one
+                self.state = worldstate.set_last_good(self.state, event.role, event.sha256)
+                self._save_state(old)
             if known is not None:
                 self.log("Lo slot %d ora contiene %s al %s."
                          % (slot, self._world_of(known.role).club_name or known.role,
@@ -349,11 +406,7 @@ class App(tk.Tk):
             else:
                 self.log("Lo slot %d è cambiato: contenuto non rilevato." % slot)
             return
-        if self.state != old and self.state_path:
-            try:
-                worldstate.save(self.state, self.state_path)
-            except OSError as e:
-                self.log("Impossibile salvare lo stato dei mondi: %s" % e)
+        self._save_state(old)
         self.log("Salvataggio rilevato: %s al %s nello slot %d."
                  % (self._world_of(event.loaded_role).club_name, _fmt_date(event.date), slot))
         if event.loaded_role == event.role and self.snaps is not None:
@@ -369,6 +422,11 @@ class App(tk.Tk):
         advice = self._advice
         if advice is None or advice.kind != advisor.WRONG_SLOT:
             msg = "Non c'è più nessuno slot da recuperare."
+            self.log(msg)
+            messagebox.showinfo("Recupera slot", msg)
+            return
+        if not advice.recover:
+            msg = "Recupero non sicuro adesso: segui il consiglio."
             self.log(msg)
             messagebox.showinfo("Recupera slot", msg)
             return
@@ -406,10 +464,20 @@ class App(tk.Tk):
             return
         try:
             new_cfg = config.register(self.cfg, role, st.club.token, st.club.name)
-            config.save(new_cfg, self.cfg_path)
         except ValueError:
             self.log("Questo club è già registrato come l'altro mondo.")
             return
+        except Exception as e:
+            self.log("Registrazione non riuscita per un errore imprevisto: %s" % e)
+            return
+        current = self._world_of(role)
+        replacing = current.club_token is not None and current.club_token != st.club.token
+        if replacing and not messagebox.askyesno(
+                "Registra", "%s è già %s (slot %d). Sostituire con %s?"
+                % (role.capitalize(), current.club_name or DASH, current.slot, st.club.name)):
+            return
+        try:
+            config.save(new_cfg, self.cfg_path)
         except OSError as e:
             self.log("Registrazione non riuscita: %s" % e)
             return
@@ -417,6 +485,11 @@ class App(tk.Tk):
             self.log("Registrazione non riuscita per un errore imprevisto: %s" % e)
             return
         self.cfg = new_cfg
+        if replacing:
+            # nothing known about the old club's world applies to the new one
+            old = self.state
+            self.state = worldstate.forget_role(self.state, role)
+            self._save_state(old)
         try:
             self.mon.set_config(new_cfg)
         except Exception as e:

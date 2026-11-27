@@ -1,7 +1,8 @@
 # Dual Master League
 
 Programma di appoggio per tenere due Master League (due salvataggi) in
-SP Football Life 2027. Questa è la fase 1: base e sicurezza.
+SP Football Life 2027. Copre la base e la sicurezza (stato del gioco, copie
+di sicurezza) e il passaggio guidato tra i due mondi.
 
 ## Cosa fa
 
@@ -53,7 +54,8 @@ caricare.
 
 Preparazione, una volta sola:
 
-1. Carica lo slot 1, premi "Registra come master" e salva nello slot 1.
+1. Registra la master se non lo è già: carica lo slot 1, premi
+   "Registra come master" e salva nello slot 1.
 2. Carica lo slot 2, premi "Registra come slave" e salva nello slot 2.
 
 Il riquadro mostra una riga per mondo (club, slot, data del salvataggio;
@@ -84,10 +86,23 @@ nuovo prima di caricare l'altro slot.
 Con alcuni consigli (salva, carica, slot sbagliato, salvataggio vecchio) il
 programma emette anche un suono.
 
-Recupero dello slot: quando lo slot contiene il mondo sbagliato compare il
-pulsante "Recupera slot". A gioco chiuso rimette nello slot l'ultimo
-salvataggio giusto di quel mondo, prendendolo dalle copie di sicurezza, e non
-tocca l'altro slot. Se nessuna copia lo contiene, il programma lo dice.
+Recupero dello slot: quando lo slot contiene il mondo sbagliato il
+pulsante "Recupera slot" compare solo se recuperare non fa perdere nulla,
+cioè se l'altro slot contiene già quel mondo almeno alla stessa data. A gioco
+chiuso rimette nello slot l'ultimo salvataggio giusto di quel mondo,
+prendendolo dalle copie di sicurezza, e non tocca l'altro slot. Se nessuna
+copia lo contiene, il programma lo dice. Se invece la copia finita nello slot
+sbagliato è il salvataggio più recente del suo mondo, il programma ti dice
+prima di metterla al sicuro: carica lo slot sbagliato e salva quel mondo nel
+suo slot. Solo dopo si può recuperare.
+
+Slot scambiati: se ognuno dei due slot contiene il mondo dell'altro, il
+programma avvisa di non salvare e di non recuperare. Serve un terzo slot
+libero del gioco: carica il primo slot e salvalo nel terzo; carica il secondo
+slot e salvalo nel primo; carica il terzo slot e salvalo nel secondo.
+
+Se cambi il club di un mondo già registrato, il programma chiede conferma e,
+se accetti, dimentica tutto quello che sapeva di quel mondo.
 
 Lo stato dei mondi sta in `stato.json` e le copie dei mondi in `snapshots`,
 accanto a `DualML.pyw`; compaiono al primo salvataggio riconosciuto.

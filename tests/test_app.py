@@ -454,9 +454,11 @@ class FakeTracker:
     def __init__(self, current=None):
         self.current = current or {"master": None, "slave": None}
         self.queue = []
+        self.busy = ()
     def check(self, status):
         out, self.queue = self.queue, []
         return out
+    def changing(self): return self.busy
 
 
 class FakeSnaps:
@@ -615,8 +617,9 @@ class SwitchPanelTest(unittest.TestCase):
         self.assertEqual(notified, [advisor.SAVE, advisor.LOAD])
 
     def wrong_slot_app(self, **kw):
-        # lo slot 2 contiene il mondo master
-        st = known((SHA_X, "master", D(2026, 8, 4)), (SHA_S, "slave", D(2026, 8, 3)))
+        # lo slot 2 contiene il mondo master (copia ridondante: lo slot 1 è aggiornato)
+        st = known((SHA_X, "master", D(2026, 8, 4)), (SHA_S, "slave", D(2026, 8, 3)),
+                   (SHA_M, "master", D(2026, 8, 4)))
         st = worldstate.set_last_good(st, "slave", SHA_S)
         return self.make(monitor.Status(monitor.NO_GAME), st,
                          FakeTracker({"master": SHA_M, "slave": SHA_X}), **kw)
@@ -737,3 +740,177 @@ class SwitchPanelTest(unittest.TestCase):
         a2.refresh()
         self.assertEqual(a2.advice_var.get(), first)
         self.assertIn("salva nello slot 1", first.lower())
+
+    # -- final fix wave -----------------------------------------------------
+    def stray_newest_app(self, **kw):
+        # lo slot 2 contiene il mondo master e quella copia è la più recente
+        st = known((SHA_X, "master", D(2026, 8, 6)), (SHA_S, "slave", D(2026, 8, 3)),
+                   (SHA_M, "master", D(2026, 8, 4)))
+        st = worldstate.set_last_good(st, "slave", SHA_S)
+        return self.make(monitor.Status(monitor.NO_GAME), st,
+                         FakeTracker({"master": SHA_M, "slave": SHA_X}), **kw)
+
+    def test_restore_button_hidden_and_recover_refused_when_not_safe(self):
+        store = PanelStore(7)
+        a = self.stray_newest_app(store=store)
+        a.refresh()
+        self.assertEqual(a._advice.kind, advisor.WRONG_SLOT)
+        self.assertFalse(a._advice.recover)
+        self.assertEqual(a.recover_btn.winfo_manager(), "")
+        ask, shown = self.recover(a)
+        ask.assert_not_called()
+        self.assertEqual(store.restored, [])
+        self.assertEqual(shown, ["Recupero non sicuro adesso: segui il consiglio."])
+        self.assertIn("Recupero non sicuro adesso", self.logs(a))
+
+    def test_store_keep_is_set_from_state(self):
+        store = PanelStore()
+        st = worldstate.set_last_good(known((SHA_M, "master", D(2026, 8, 4))), "master", SHA_M)
+        a = self.make(monitor.Status(monitor.NO_GAME), st, store=store)
+        a.refresh()
+        self.assertEqual(store.keep, {"ML00000000": SHA_M})
+        a.state = worldstate.set_last_good(a.state, "slave", SHA_S)
+        a.refresh()
+        self.assertEqual(store.keep, {"ML00000000": SHA_M, "ML00000001": SHA_S})
+
+    INTER = bm.Club(0x99, 1, 1, "Inter")
+
+    def register_app(self):
+        st = known((SHA_M, "master", D(2026, 8, 4)), (SHA_S, "slave", D(2026, 8, 3)))
+        st = worldstate.set_last_good(worldstate.set_last_good(st, "master", SHA_M), "slave", SHA_S)
+        return self.make(monitor.Status(monitor.LOADED, "sconosciuto", self.INTER, D(2026, 8, 4), ()), st)
+
+    def test_register_replacing_club_declined(self):
+        a = self.register_app()
+        before = a.cfg
+        with mock.patch("tkinter.messagebox.askyesno", return_value=False) as ask, \
+                mock.patch("dualml.config.save") as save:
+            a._register_world("master")
+        self.assertEqual(ask.call_args.args[1], "Master è già AS Roma (slot 1). Sostituire con Inter?")
+        save.assert_not_called()
+        self.assertIs(a.cfg, before)
+        self.assertEqual(a.cfg.master.club_token, 1)
+        self.assertEqual(len(a.state.known), 2)
+
+    def test_register_replacing_club_accepted_forgets_role(self):
+        a = self.register_app()
+        a.refresh()
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
+                mock.patch("dualml.config.save"):
+            a._register_world("master")
+        self.assertEqual(a.cfg.master.club_token, 0x99)
+        self.assertEqual(a.state.known, ((SHA_S, worldstate.Content("slave", D(2026, 8, 3))),))
+        self.assertEqual(a.state.last_good, (("slave", SHA_S),))
+        self.assertEqual(worldstate.load(self.state_path), a.state)
+
+    def test_register_same_club_again_asks_nothing(self):
+        a = self.make(monitor.Status(monitor.LOADED, "master", bm.Club(1, 1, 1, "AS Roma"),
+                                     D(2026, 8, 4), ()))
+        with mock.patch("tkinter.messagebox.askyesno") as ask, mock.patch("dualml.config.save"):
+            a._register_world("master")
+        ask.assert_not_called()
+
+    def test_register_unregistered_role_asks_nothing(self):
+        a = self.register_app()
+        a.cfg = config.default_config(".")
+        with mock.patch("tkinter.messagebox.askyesno") as ask, mock.patch("dualml.config.save"):
+            a._register_world("master")
+        ask.assert_not_called()
+        self.assertEqual(a.cfg.master.club_token, 0x99)
+
+    def test_saving_in_progress_shows_text_without_advice_or_sound(self):
+        notified = []
+        t = FakeTracker({"master": SHA_M, "slave": None})
+        a = self.make(loaded("master", D(2026, 8, 5)), known((SHA_M, "master", D(2026, 8, 4))), t,
+                      notify=notified.append)
+        a.refresh()
+        self.assertIn("Salva nello slot 1", a.advice_var.get())
+        kind = a._advice_kind
+        n_logs = a.log_list.size()
+        t.busy = ("master",)
+        a.mon.status = loaded("master", D(2026, 8, 6))
+        a.refresh(); a.refresh()
+        self.assertEqual(a.advice_var.get(), "Salvataggio in corso…")
+        self.assertIsNone(a._advice)
+        self.assertEqual(a.log_list.size(), n_logs)
+        self.assertEqual(a._advice_kind, kind)
+        self.assertEqual(notified, [advisor.SAVE])
+        t.busy = ()
+        a.refresh()
+        self.assertIn("Salva nello slot 1", a.advice_var.get())
+        self.assertEqual(notified, [advisor.SAVE])
+
+    def test_failed_update_leaves_no_stale_advice(self):
+        a = self.wrong_slot_app()
+        a.refresh()
+        self.assertIsNotNone(a._advice)
+        a.tracker.check = mock.Mock(side_effect=RuntimeError("guasto"))
+        a.refresh()
+        self.assertIsNone(a._advice)
+
+    def test_unattributed_event_in_own_slot_sets_last_good(self):
+        t = FakeTracker()
+        a = self.make(loaded("master", D(2026, 8, 4)),
+                      known((SHA_S, "slave", D(2026, 8, 3))), tracker=t)
+        t.queue = [slots.SlotEvent("slave", "ML00000001", SHA_S, None, None)]
+        a.refresh()
+        self.assertEqual(worldstate.last_good_of(a.state, "slave"), SHA_S)
+        self.assertEqual(worldstate.last_good_of(worldstate.load(self.state_path), "slave"), SHA_S)
+
+    def test_unattributed_event_with_foreign_content_sets_nothing(self):
+        t = FakeTracker()
+        a = self.make(loaded("master", D(2026, 8, 4)),
+                      known((SHA_X, "master", D(2026, 8, 3))), tracker=t)
+        t.queue = [slots.SlotEvent("slave", "ML00000001", SHA_X, None, None)]
+        a.refresh()
+        self.assertIsNone(worldstate.last_good_of(a.state, "slave"))
+
+    def test_startup_sets_last_good_for_own_slots(self):
+        a = self.make(monitor.Status(monitor.NO_GAME),
+                      known((SHA_M, "master", D(2026, 8, 4)), (SHA_X, "master", D(2026, 8, 5))),
+                      FakeTracker({"master": SHA_M, "slave": SHA_X}))
+        self.assertEqual(worldstate.last_good_of(a.state, "master"), SHA_M)
+        self.assertIsNone(worldstate.last_good_of(a.state, "slave"))     # stray: not its own world
+        self.assertEqual(worldstate.last_good_of(worldstate.load(self.state_path), "master"), SHA_M)
+
+    def test_wait_copy_mentions_copy_failure(self):
+        w = PanelWatcher(); w.protected = False
+        a = self.make(loaded("master", D(2026, 8, 1)), known((SHA_M, "master", D(2026, 8, 1))),
+                      FakeTracker({"master": SHA_M, "slave": None}), watcher=w)
+        a.refresh()
+        self.assertEqual(a._advice.kind, advisor.WAIT_COPY)
+        self.assertNotIn("Copia non riuscita", a.advice_var.get())
+        w.last_error = "disco pieno"
+        a.refresh()
+        self.assertTrue(a.advice_var.get().endswith("Attendo la copia di sicurezza… "
+                                                    "Copia non riuscita: vedi il Registro."))
+        self.assertNotIn("Copia non riuscita: vedi", a._advice.text)
+
+    def test_unregistered_text_in_window(self):
+        a = self.make(monitor.Status(monitor.NO_GAME))
+        a.cfg = config.register(config.default_config("."), "master", 1, "AS Roma")
+        a.refresh()
+        self.assertEqual(a.advice_var.get(),
+                         "Registra la slave: carica lo slot 2 e premi «Registra come slave».")
+
+    def test_one_failing_event_does_not_drop_the_others(self):
+        t = FakeTracker()
+        a = self.make(loaded("master", D(2026, 8, 4)), tracker=t)
+        t.queue = [slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 4)),
+                   slots.SlotEvent("slave", "ML00000001", SHA_S, "slave", D(2026, 8, 3))]
+        real = a._handle_event
+        def flaky(event):
+            if event.role == "master":
+                raise RuntimeError("guasto evento")
+            real(event)
+        a._handle_event = flaky
+        a.refresh()
+        self.assertEqual(worldstate.content_of(a.state, SHA_S), worldstate.Content("slave", D(2026, 8, 3)))
+        self.assertEqual(self.logs(a).count("guasto evento"), 1)
+        t.queue = [slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 4)),
+                   slots.SlotEvent("slave", "ML00000001", SHA_X, "master", D(2026, 8, 4))]
+        def always(event):
+            raise RuntimeError("stesso errore")
+        a._handle_event = always
+        a.refresh()
+        self.assertEqual(self.logs(a).count("stesso errore"), 1)
