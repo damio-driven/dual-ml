@@ -26,6 +26,8 @@ terminale come amministratore, nella cartella di DualML:
 
     pythonw DualML.pyw
 
+Una seconda copia di DualML rifiuta di avviarsi: mostra un avviso ed esce.
+
 Se avvii DualML senza i diritti di amministratore, la finestra mostra il
 messaggio "gioco avviato come amministratore: avvia DualML come
 amministratore" e non può leggere il gioco.

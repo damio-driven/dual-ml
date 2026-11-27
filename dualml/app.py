@@ -11,7 +11,7 @@ try:
 except ImportError:   # not Windows
     winsound = None
 
-from . import advisor, backups, blockmap, config, monitor, slots, snapshots, worldstate
+from . import advisor, backups, blockmap, config, instance, monitor, slots, snapshots, worldstate
 
 LOG_MAX = 200
 STATE_RETRY_TICKS = 30   # ticks between two attempts to write the state file after a failure
@@ -656,6 +656,24 @@ class App(tk.Tk):
 
 
 def main() -> None:
+    try:
+        guard = instance.acquire()
+    except OSError:
+        guard = None  # the guard must never stop the only instance from starting
+    else:
+        if guard is None:
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showinfo("Dual Master League", "Dual Master League è già aperto.")
+            root.destroy()
+            return
+    try:
+        _run()
+    finally:
+        instance.release(guard)
+
+
+def _run() -> None:
     app_dir = APP_DIR
     cfg_path = os.path.join(app_dir, "dualml.json")
     cfg = config.load(cfg_path, app_dir)
