@@ -278,6 +278,45 @@ class BackupTest(unittest.TestCase):
         self.store.discard(2)  # already gone: no error
         self.assertEqual([v.number for v in self.store.list()], [1])
 
+    def test_hashes_and_find_version(self):
+        self.write(1, b"roma-1"); self.write(2, b"fros-1")
+        v1 = self.store.create("a")
+        self.write(1, b"roma-2")
+        v2 = self.store.create("b")
+        h1 = self.store.hashes(v1.number)
+        self.assertEqual(set(h1), {"ML00000000", "ML00000001"})
+        self.assertEqual(self.store.find_version("ML00000001", h1["ML00000001"]), v2.number)  # la più recente
+        self.assertEqual(self.store.find_version("ML00000000", h1["ML00000000"]), v1.number)
+        self.assertIsNone(self.store.find_version("ML00000000", "0" * 64))
+        self.assertIsNone(self.store.hashes(99))
+
+    def test_find_version_skips_incomplete(self):
+        self.write(1, b"roma-1"); self.write(2, b"fros-1")
+        v1 = self.store.create("a")
+        h = self.store.hashes(v1.number)["ML00000000"]
+        self.store.mark_incomplete(v1.number)
+        self.assertIsNone(self.store.find_version("ML00000000", h))
+
+    def test_restore_only_one_file(self):
+        self.write(1, b"roma-1"); self.write(2, b"fros-1")
+        v1 = self.store.create("a")
+        self.write(1, b"roma-2"); self.write(2, b"ROMA-IN-WRONG-SLOT")
+        self.store.restore(v1.number, game_running=False, only=("ML00000001",))
+        self.assertEqual(self.read(1), b"roma-2")      # non toccato
+        self.assertEqual(self.read(2), b"fros-1")      # recuperato
+        safety = self.store.last_safety_version
+        self.assertEqual(set(self.store.hashes(safety)), {"ML00000000", "ML00000001"})
+
+    def test_restore_only_unknown_name_refused_before_any_write(self):
+        self.write(1, b"roma-1"); self.write(2, b"fros-1")
+        v1 = self.store.create("a")
+        self.write(2, b"x")
+        before = len(self.store.list())
+        with self.assertRaises(ValueError):
+            self.store.restore(v1.number, game_running=False, only=("ML00000009",))
+        self.assertEqual(self.read(2), b"x")
+        self.assertEqual(len(self.store.list()), before)
+
 
 class RetryRenameTest(unittest.TestCase):
     def test_retries_then_succeeds(self):

@@ -191,6 +191,22 @@ class BackupStore:
                 out.append(r[0])
         return out
 
+    def hashes(self, number: int) -> "dict[str, str] | None":
+        """File name -> sha256 of version `number`; None if it does not exist
+        or its meta is unreadable."""
+        r = self._read_meta(number) if number in self._numbers() else None
+        if r is None:
+            return None
+        return {n: r[1][n] for n in r[0].files if n in r[1]}
+
+    def find_version(self, name: str, sha256: str) -> "int | None":
+        """Newest non-incomplete version holding file `name` with this sha256."""
+        for n in reversed(self._numbers()):
+            r = self._read_meta(n)
+            if r is not None and not r[0].incomplete and name in r[0].files                     and r[1].get(name) == sha256:
+                return n
+        return None
+
     def mark_incomplete(self, number: int) -> bool:
         """Best effort: flag version `number` as "incompleta" in its meta.json
         (it may mix old and new bytes) so it is shown as such and never
@@ -408,8 +424,13 @@ class BackupStore:
                 del undo[n]   # keep the file where it is
         return (folder if moved else None), left
 
-    def restore(self, number: int, game_running: bool) -> Version:
+    def restore(self, number: int, game_running: bool,
+                only: "tuple[str, ...] | None" = None) -> Version:
         """Restore a version into the save folder and return it.
+
+        With `only`, just the named files are verified, staged and replaced
+        (the safety copy still covers both); a name not in the version's files
+        raises ValueError before anything is written.
 
         The "prima del ripristino" safety version made on the way (None when
         the current state was already saved) is left in self.last_safety_version.
@@ -435,8 +456,12 @@ class BackupStore:
             raise IncompleteVersion(
                 "La copia n. %d è segnata come incompleta (potrebbe mescolare "
                 "salvataggi vecchi e nuovi): non si può ripristinare." % number)
+        names = tuple(only) if only else version.files
+        for n in names:
+            if n not in version.files:
+                raise ValueError("backup version %d has no file %s" % (number, n))
         # Verify the backup is intact before touching anything.
-        for n in version.files:
+        for n in names:
             p = os.path.join(version.path, n)
             if not os.path.isfile(p) or _sha256(p) != sha.get(n):
                 raise ValueError("backup version %d is corrupted (%s)" % (number, n))
@@ -456,13 +481,13 @@ class BackupStore:
                 raise RestoreNotStarted(number, e) from e
         safety_no = safety.number if safety is not None else None
         self.last_safety_version = safety_no
-        new = {n: os.path.join(self.save_dir, ".dualml-restore-" + n) for n in version.files}
+        new = {n: os.path.join(self.save_dir, ".dualml-restore-" + n) for n in names}
         undo = {}
         ok = False
         try:
             # Stage everything first, so the replaces below run back to back.
             try:
-                for n in version.files:
+                for n in names:
                     if _copy_hashing(os.path.join(version.path, n), new[n]) != sha.get(n):
                         raise ValueError("backup version %d changed while staging (%s)"
                                          % (number, n))
@@ -474,7 +499,7 @@ class BackupStore:
                 raise RestoreNotStarted(number, e) from e
             done = []
             try:
-                for n in version.files:
+                for n in names:
                     _retry_rename(new[n], os.path.join(self.save_dir, n), rename=os.replace)
                     done.append(n)
             except OSError as e:
