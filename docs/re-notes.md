@@ -88,19 +88,25 @@ Non ancora capito: come si aggiunge o si toglie una voce. Prova necessaria: conf
 - Il gioco non parte in sessione RDP ("Accesso in remoto non disponibile"): usare AnyDesk o lo schermo fisico.
 - A ogni riavvio del gioco la base del blocco cambia (viste `0x7ff4e4f60000` e `0x7ff4e5580000`).
 - Una seconda regione della stessa dimensione (`0x1880000`) contiene altro (dati tipo EDIT) e non supera il controllo della testa.
-- Lo schermo spento per inattività (e poi lo standby con blocco della sessione) fa cadere il gioco: `0xc0000005` in `FL_2027.exe`, a indirizzi ogni volta diversi, sia a gioco aperto sia all'avvio. Visto il 27/11/2026: ultimo tasto fisico 18:36, primo crash 18:52, standby 18:57 ("Idle Timeout"), poi quattro avvii falliti. I tasti simulati non azzerano il timer di inattività di Windows. I file di salvataggio non ne risentono.
+- Crash del gioco (`0xc0000005` in `FL_2027.exe`) visti il 27 e 28/11/2026, causa non accertata. Uno a gioco aperto, 6 secondi dopo un caricamento (27/11 18:52; lo standby per inattività è arrivato alle 18:57 e i tasti simulati non azzerano il timer di inattività di Windows). Nove all'avvio, 10-15 secondi dopo `Ignora`: sempre con `FL_2027.exe` avviato direttamente e `Ignora` premuto con un messaggio (`BM_CLICK`) mentre un'altra finestra era in primo piano; quattro volte allo stesso indirizzo (`0x118074f5`), anche a sessione sbloccata e senza programmi di lettura aperti. Due avvii riusciti su due con `FL 2027 start.exe` e clic vero su `Ignora`, anche con DualML e l'osservatore aperti. Un avvio diretto era riuscito il 27/11 con la finestra di avviso in primo piano. I file di salvataggio non ne hanno risentito.
+- Con `FL 2027 start.exe` la finestra del gioco è più piccola che con l'avvio diretto.
+- Il gioco si chiude in modo pulito con `WM_CLOSE` dal menu principale (circa 6 secondi).
 - All'avvio il gioco mostra una finestra standard "Attenzione … (GPU:VRAM 2GB)" con `Interrompi / Riprova / Ignora`: si prosegue con `Ignora`.
 
-## Prova sul gioco vero del passaggio guidato (27/11/2026, parziale)
+## Prova sul gioco vero del passaggio guidato (27-28/11/2026)
 
-Fatti i passi 1-3 del Task 7 del piano 2a e metà del passo 5; i passi 4, 6 e 7 restano da fare (interrotti dal crash a schermo spento).
+Tutti i passi del Task 7 del piano 2a hanno dato l'esito atteso. Il suono non è stato verificato (prova fatta senza ascolto).
 
 - Caricare uno slot non modifica il file (sha256 uguale prima e dopo).
 - Salvare: il file `ML…` viene scritto una volta sola, circa 1 secondo dopo la conferma; `GRAPHICS000000` e `SYSTEM00000000` vengono riscritti 1,5 secondi dopo. Il gioco torna da solo al menu della Master League.
 - DualML: salvataggio riconosciuto e copia automatica entro pochi secondi; `stato.json` e `snapshots\<mondo>.bin.z` (3,3 MB) creati al primo salvataggio riconosciuto; consigli coerenti (`Registra la slave…`, `Passaggio a AS Roma: salva nello slot 2.`, `Passaggio: torna al menu principale e carica lo slot 1 (AS Roma).`, `Carica lo slot 1 (AS Roma).`, `Gioca con AS Roma.`).
-- Due finestre DualML aperte insieme lavorano sugli stessi file senza accorgersene: serve un blocco a istanza singola.
+- Un "avanti" (`Avanzamento` → `Avanti`) ha portato la data dal 01/08 al 04/08/2026; la data nel blocco cambia entro 1,5 secondi; nessun file viene scritto durante l'avanzamento (salvataggio automatico non attivo). Consiglio subito dopo: `Passaggio a Frosinone Calcio: salva nello slot 1.`; dopo il salvataggio: `Passaggio: torna al menu principale e carica lo slot 2 (Frosinone Calcio).`; caricato lo slot 2: `Gioca con Frosinone Calcio.` Il testo `Attendo la copia…` non è comparso nel registro: la copia arriva prima.
+- DualML chiuso e riaperto a metà passaggio: stesso consiglio.
+- Slot sbagliato (Frosinone salvato nello slot 1): `ATTENZIONE: lo slot 1 contiene Frosinone Calcio, non AS Roma. Non salvare nello slot 1. Chiudi il gioco e recupera lo slot 1.` e pulsante `Recupera slot`. A gioco chiuso: conferma "Recuperare lo slot 1 (AS Roma) dalla copia n. 5? L'altro slot non viene toccato.", poi slot 1 con sha256 uguale alla copia n. 5, slot 2 invariato; il file recuperato si carica nel gioco (AS Roma al 04/08/2026).
+- Due finestre DualML aperte insieme lavoravano sugli stessi file senza accorgersene: corretto con il blocco a istanza singola (`dualml/instance.py`).
+- La dimensione del file `ML…` cambia tra un salvataggio e l'altro (19 860 207 → 19 860 876 byte).
 
-## Automazione dei tasti (prova del 27/11/2026, parziale)
+## Automazione dei tasti (prova del 27-28/11/2026)
 
 Strumento: `tools\keyprobe.py`.
 
@@ -111,9 +117,9 @@ Strumento: `tools\keyprobe.py`.
   - Schermata iniziale `ACCEDERE`: Invio; poi "Dati modificati – Caricamento in corso…", circa 12 secondi.
   - Menu principale: 5 voci in colonna; la seconda è `Campionato Master`. Al primo ingresso il cursore è sulla prima voce; tornando dalla Master League è su `Campionato Master` (ricordato).
   - `Campionato Master` → Invio → `Continua / Nuovo / Carica` (cursore su `Continua`, fisso) → giù, giù, Invio → elenco `Carica`.
-  - Elenco `Carica`: **il cursore parte dall'ultimo slot usato**, non dal primo (dopo un salvataggio nello slot 2 partiva dal 2). Invio carica subito, senza conferma.
+  - Elenchi `Carica` e `Salva`: **il cursore parte dall'ultimo slot usato** nella sessione (caricato o salvato), dal primo dopo un riavvio del gioco. In cima all'elenco "su" non fa il giro: resta sullo slot 1. Quindi: "su" tante volte quanti sono gli slot, poi "giù" (slot − 1) volte. Invio su `Carica` carica subito, senza conferma.
   - Menu della Master League: schede in riga `Avanzamento, Gestione squadra, Info sulla mia squadra, Ufficio allenatore, Database, Sistema`; dopo un caricamento il cursore è su `Avanzamento`. `Sistema` (5 volte destra) → Invio → `Salva` (prima voce; sotto c'è `Salvataggio automatico`) → Invio → elenco `Salva` → slot → Invio → "Vuoi sovrascrivere questi dati?" con cursore su `No` → destra, Invio. Dopo il salvataggio il cursore resta su `Sistema`.
   - Uscita: Esc dal menu della Master League → "Tornare al menu principale? I dati non salvati andranno persi." con cursore su `No` → destra, Invio.
 - Segnali in memoria: dopo la conferma di uscita il blocco torna "nessuna Master League caricata" in circa 1 secondo; dopo Invio sullo slot il blocco è leggibile e coerente con il nuovo club in 2,5-3 secondi, mentre la schermata di caricamento dura circa 8 secondi. Il blocco da solo non dice quindi quando il menu è pronto a ricevere tasti.
 - Imprevisti visti: una sequenza cieca finita in `Ufficio allenatore → Messaggi` (un Esc riporta al menu); l'animazione delle notizie nel menu non ha bloccato i tasti.
-- Da fare: senso di scorrimento agli estremi degli elenchi, valore in memoria che identifichi schermata e cursore, comportamento con "avanti" e con il salvataggio automatico, messaggi a comparsa dopo un "avanti".
+- Non fatto: ricerca di un valore in memoria che identifichi schermata e cursore; messaggi a comparsa dopo un "avanti" in giornate con partita o trattative; `keybd_event`; controller scollegato; fondo dell'elenco degli slot.
