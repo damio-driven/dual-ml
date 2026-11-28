@@ -103,7 +103,7 @@ def test_send_input_failure_returns_false(self): ...  # SendInput restituisce 0
 # Costanti (valori di partenza; il Task 1 può correggerli)
 FOCUS_WAIT = 2.5        # secondi senza tasti dopo aver preso il primo piano
 KEY_PAUSE = 0.9         # secondi tra un tasto e il successivo
-UP_PRESSES = 12         # "su" per portare il cursore dell'elenco sullo slot 1
+UP_PRESSES = 20         # "su" per portare il cursore dell'elenco sullo slot 1 (20 slot, Task 1)
 TABS_RIGHT = 5          # da Avanzamento a Sistema
 SAVE_TIMEOUT = 30.0     # dalla fine dei tasti al consiglio LOAD
 EXIT_TIMEOUT = 15.0     # dalla fine dei tasti a "nessuna Master League"
@@ -155,10 +155,10 @@ Regole del motore (ogni regola ha il suo test):
 ```python
 def test_save_keys_slot_2(self):
     self.assertEqual(autoswitch.save_keys(2),
-        ["right"] * 5 + ["enter", "enter"] + ["up"] * 12 + ["down", "enter", "right", "enter"])
+        ["right"] * 5 + ["enter", "enter"] + ["up"] * 20 + ["down", "enter", "right", "enter"])
 def test_load_keys_slot_1(self):
     self.assertEqual(autoswitch.load_keys(1),
-        ["enter", "down", "down", "enter"] + ["up"] * 12 + ["enter"])
+        ["enter", "down", "down", "enter"] + ["up"] * 20 + ["enter"])
 def test_full_switch_from_save_advice_sends_save_exit_load_in_order(self): ...
 def test_start_from_load_advice_skips_saving(self): ...
 def test_no_key_before_focus_wait(self): ...
