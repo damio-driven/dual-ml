@@ -1356,19 +1356,60 @@ class AutoSwitchTest(unittest.TestCase):
         a = self.auto_app()
         a._start_auto()
         a.mon.poll = mock.Mock(side_effect=RuntimeError("lettura"))
+        a.refresh()                                 # the periodic refresh
         self.step(a, 2.5)
         self.assertFalse(a.switcher.running())
         self.assertEqual(self.sender.pressed, [])
         self.assertEqual(self.jobs, [])
         self.assertIn("Passaggio automatico fermato", self.logs(a))
 
+    def test_auto_ticks_do_not_touch_files_or_poll(self):
+        a = self.auto_app()
+        a.tracker.check = mock.Mock(wraps=a.tracker.check)
+        a.watcher.check = mock.Mock(wraps=a.watcher.check)
+        a.watcher.is_current_protected = mock.Mock(wraps=a.watcher.is_current_protected)
+        a.mon.poll = mock.Mock(wraps=a.mon.poll)
+        a._start_auto()
+        for _ in range(9):                          # 9 auto ticks within one refresh interval
+            self.step(a, 0.1)
+        self.assertTrue(a.switcher.running())
+        self.assertEqual(a.tracker.check.call_count, 0)
+        self.assertEqual(a.watcher.check.call_count, 0)
+        self.assertEqual(a.watcher.is_current_protected.call_count, 0)
+        self.assertEqual(a.mon.poll.call_count, 0)
+        a.refresh()                                 # the periodic refresh: once each
+        self.assertEqual(a.tracker.check.call_count, 1)
+        self.assertEqual(a.watcher.check.call_count, 1)
+        self.assertEqual(a.mon.poll.call_count, 1)
+
+    def test_failed_press_survives_a_skipped_tick(self):
+        a = self.auto_app(sender=FakeSender(ok=False))
+        a._start_auto()
+        self.step(a, 2.5)
+        self.assertEqual(self.sender.pressed, ["right"])
+        a.tracker.busy = ("master",)                # periodic refresh: a slot is changing
+        a.refresh()
+        with mock.patch.object(a.switcher, "tick", wraps=a.switcher.tick) as tick:
+            self.step(a, 0.1)                       # skipped: no advice
+            tick.assert_not_called()
+        self.assertTrue(a.switcher.running())
+        a.tracker.busy = ()
+        a.refresh()
+        self.step(a, 0.1)                           # next real tick
+        self.assertEqual(a.switcher.phase, autoswitch.FAILED)
+        self.assertEqual(self.logs(a).count(autoswitch.MSG_FOREGROUND), 1)
+        self.assertEqual(self.sender.pressed, ["right"])
+        self.assertEqual(self.jobs, [])
+
     def test_saving_in_progress_waits(self):
         a = self.auto_app()
         a._start_auto()
         a.tracker.busy = ("master",)               # no advice while a slot changes
+        a.refresh()                                 # the periodic refresh
         self.step(a, 2.5)
         self.assertTrue(a.switcher.running())
         self.assertEqual(self.sender.pressed, [])
         a.tracker.busy = ()
+        a.refresh()
         self.step(a, 0.1)
         self.assertEqual(self.sender.pressed, ["right"])

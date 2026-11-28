@@ -592,7 +592,8 @@ class App(tk.Tk):
         if (self.switcher is None or self.sender is None or self.tracker is None
                 or self._restoring or self._auto_running()):
             return
-        self.refresh()   # status and advice of one fresh poll
+        # status and advice of the last periodic poll: no extra poll here, the
+        # save files keep the refresh cadence
         status, advice = self._status, self._advice
         try:
             if (self._restoring or status is None or advice is None
@@ -646,14 +647,16 @@ class App(tk.Tk):
         self._update_auto_buttons()
 
     def _auto_tick(self) -> None:
-        """One turn of a run, every AUTO_MS while it runs: one poll (refresh,
-        the same as the timer's, so status and advice come from one poll), one
-        engine tick, at most one key, only through sender.press."""
+        """One turn of a run, every AUTO_MS while it runs: one engine tick, at
+        most one key, only through sender.press. It does not poll: status and
+        advice are those of the last periodic refresh (both from that one
+        poll), so the slot tracker and the backup watcher keep the refresh
+        cadence and their "two consecutive checks" meaning. A tick skipped
+        while a slot file is written keeps _key_ok for the next real tick."""
         self._auto_job = None
         if not self._auto_running():
             return
         try:
-            self.refresh()
             status, advice = self._status, self._advice
             if status is None:
                 self._halt(AUTO_READ_ERROR)
