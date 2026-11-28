@@ -103,7 +103,7 @@ def test_send_input_failure_returns_false(self): ...  # SendInput restituisce 0
 # Costanti (valori di partenza; il Task 1 può correggerli)
 FOCUS_WAIT = 2.5        # secondi senza tasti dopo aver preso il primo piano
 KEY_PAUSE = 0.9         # secondi tra un tasto e il successivo
-UP_PRESSES = 20         # "su" per portare il cursore dell'elenco sullo slot 1 (20 slot, Task 1)
+UP_PRESSES = 22         # "su" per portare il cursore sullo slot 1: 20 slot, senza giro, + 2 di margine (il primo tasto dopo l'apertura dell'elenco può andare perso)
 TABS_RIGHT = 5          # da Avanzamento a Sistema
 SAVE_TIMEOUT = 30.0     # dalla fine dei tasti al consiglio LOAD
 EXIT_TIMEOUT = 15.0     # dalla fine dei tasti a "nessuna Master League"
@@ -155,10 +155,10 @@ Regole del motore (ogni regola ha il suo test):
 ```python
 def test_save_keys_slot_2(self):
     self.assertEqual(autoswitch.save_keys(2),
-        ["right"] * 5 + ["enter", "enter"] + ["up"] * 20 + ["down", "enter", "right", "enter"])
+        ["right"] * 5 + ["enter", "enter"] + ["up"] * 22 + ["down", "enter", "right", "enter"])
 def test_load_keys_slot_1(self):
     self.assertEqual(autoswitch.load_keys(1),
-        ["enter", "down", "down", "enter"] + ["up"] * 20 + ["enter"])
+        ["enter", "down", "down", "enter"] + ["up"] * 22 + ["enter"])
 def test_full_switch_from_save_advice_sends_save_exit_load_in_order(self): ...
 def test_start_from_load_advice_skips_saving(self): ...
 def test_no_key_before_focus_wait(self): ...
@@ -198,7 +198,7 @@ Comportamento:
 - Mentre `running()`: `Registra come …`, `Ripristina`, `Recupera slot` disattivati. `set_config` dopo una nuova registrazione crea un nuovo `Switcher`.
 - Chiusura della finestra durante l'esecuzione: `switcher.stop()` prima di `flush_on_close`.
 - Un'eccezione dentro `_auto_tick`: `switcher.stop()`, riga nel registro, nessun altro tasto.
-- Testo fisso sotto i pulsanti: `Premi «Esegui passaggio» solo dal menu della Master League, senza sottomenu aperti. Non toccare tastiera e controller finché non finisce.`
+- Testo fisso sotto i pulsanti: `Premi «Esegui passaggio» solo dal menu della Master League, con il cursore su «Avanzamento» e senza sottomenu aperti. Non toccare tastiera e controller finché non finisce.`
 
 - [ ] **Step 1: test che falliscono** (finestra con `FakeSwitcher`/`Switcher` vero, `FakeSender`, orologio finto, come i test esistenti di `test_app.py`):
   - pulsante attivo con consiglio `SAVE` e mondo registrato caricato; disattivo con `PLAY`, con gioco chiuso, durante un ripristino;
