@@ -24,9 +24,11 @@ AUTO_FOCUS = "Porta il gioco in primo piano: il passaggio parte da solo."
 AUTO_STARTED = "Passaggio automatico avviato."
 AUTO_REFUSED = "Passaggio automatico non possibile adesso: segui il consiglio."
 AUTO_STOPPED = "Passaggio automatico fermato: premuto «Ferma»."
-AUTO_READ_ERROR = "Passaggio automatico fermato: errore di lettura del gioco."
-AUTO_NO_ADVICE = "Passaggio automatico fermato: nessun consiglio disponibile."
-AUTO_ERROR = "Passaggio automatico fermato per un errore imprevisto: %s"
+# same tail as the engine's stop messages (private there: autoswitch._TAIL)
+AUTO_TAIL = " Controlla il gioco e continua a mano."
+AUTO_READ_ERROR = "Passaggio automatico fermato: errore di lettura del gioco." + AUTO_TAIL
+AUTO_NO_ADVICE = "Passaggio automatico fermato: nessun consiglio disponibile." + AUTO_TAIL
+AUTO_ERROR = "Passaggio automatico fermato per un errore imprevisto: %s." + AUTO_TAIL
 AUTO_CLOSED = "Passaggio automatico fermato: finestra chiusa."
 AUTO_CONFIG = "Passaggio automatico fermato: registrazione cambiata."
 STATE_RETRY_TICKS = 30   # ticks between two attempts to write the state file after a failure
@@ -150,6 +152,7 @@ class App(tk.Tk):
         self._auto_job = None      # the one pending auto tick, if any
         self._key_ok = True        # outcome of the key sent on the previous auto tick
         self._restoring = False
+        self._auto_error_shown: str | None = None
 
         self.title("Dual Master League")
         self.status_var = tk.StringVar(value=DASH)
@@ -200,7 +203,8 @@ class App(tk.Tk):
         self.versions_list.pack(fill="both", expand=True, padx=4, pady=4)
         vbar = ttk.Frame(vf)
         vbar.pack(anchor="w", padx=4, pady=(0, 4))
-        ttk.Button(vbar, text="Copia ora", command=self._copy_now).pack(side="left", padx=(0, 6))
+        self.copy_btn = ttk.Button(vbar, text="Copia ora", command=self._copy_now)
+        self.copy_btn.pack(side="left", padx=(0, 6))
         self.restore_btn = ttk.Button(vbar, text="Ripristina", command=self._restore)
         self.restore_btn.pack(side="left")
 
@@ -575,6 +579,7 @@ class App(tk.Tk):
         self._set_buttons(loaded, st.role if loaded else "")
         state = "disabled" if running else "normal"
         self.restore_btn.configure(state=state)
+        self.copy_btn.configure(state=state)   # no slot copy while the run makes the game save
         if self.tracker is None or self.switcher is None:
             return
         self.recover_btn.configure(state=state)
@@ -582,8 +587,12 @@ class App(tk.Tk):
             can = (not running and not self._restoring and self.sender is not None
                    and st is not None and self._advice is not None
                    and self.switcher.can_start(st, self._advice))
-        except Exception:
+            self._auto_error_shown = None
+        except Exception as e:
             can = False
+            if str(e) != self._auto_error_shown:
+                self._auto_error_shown = str(e)
+                self.log("Errore nel passaggio automatico: %s" % e)
         self.auto_btn.configure(state="normal" if can else "disabled")
         self.stop_btn.configure(state="normal" if running else "disabled")
 
@@ -676,20 +685,23 @@ class App(tk.Tk):
                         break
                 if t.message:
                     self.log(t.message)
+            if self.switcher.running():
+                self._update_auto_buttons()
+                self._auto_job = self.after(AUTO_MS, self._auto_tick)
+            else:
+                self._end_auto()
         except Exception as e:
+            # any failure in the tick, the buttons or the reschedule: stop, log
             self._cancel_auto_job()
             try:
                 self.switcher.stop(AUTO_ERROR % e)
             except Exception:
                 pass
             self.log(AUTO_ERROR % e)
-            self._end_auto()
-            return
-        if self.switcher.running():
-            self._update_auto_buttons()
-            self._auto_job = self.after(AUTO_MS, self._auto_tick)
-        else:
-            self._end_auto()
+            try:
+                self._end_auto()
+            except Exception:
+                pass
 
     # -- buttons ---------------------------------------------------------
     def _register_world(self, role: str) -> None:

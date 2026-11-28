@@ -1256,9 +1256,12 @@ class AutoSwitchTest(unittest.TestCase):
     def test_close_while_running_stops(self):
         a = self.auto_app()
         a._start_auto()
+        sounds = list(self.sounds)
         with mock.patch.object(a.switcher, "stop", wraps=a.switcher.stop) as stop:
             a.flush_on_close()
         stop.assert_called_once()
+        self.assertEqual(self.logs(a).count(app.AUTO_CLOSED), 1)
+        self.assertEqual(self.sounds, sounds)       # no sound on close
         self.assertFalse(a.switcher.running())
         self.assertEqual(self.jobs, [])
         self.assertEqual(self.sender.pressed, [])
@@ -1361,7 +1364,52 @@ class AutoSwitchTest(unittest.TestCase):
         self.assertFalse(a.switcher.running())
         self.assertEqual(self.sender.pressed, [])
         self.assertEqual(self.jobs, [])
-        self.assertIn("Passaggio automatico fermato", self.logs(a))
+        self.assertEqual(self.logs(a).count(app.AUTO_READ_ERROR), 1)
+
+    def test_no_advice_without_slot_change_stops(self):
+        a = self.auto_app()
+        a._start_auto()
+        a.tracker.check = mock.Mock(side_effect=RuntimeError("guasto"))
+        a.refresh()                                 # the periodic refresh: no advice
+        self.assertIsNone(a._advice)
+        self.step(a, 2.5)
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.sender.pressed, [])
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(self.logs(a).count(app.AUTO_NO_ADVICE), 1)
+
+    def test_window_stop_texts_end_like_the_engine(self):
+        tail = " Controlla il gioco e continua a mano."
+        self.assertTrue(autoswitch.MSG_SAVE_TIMEOUT.endswith(tail))
+        for text in (app.AUTO_READ_ERROR, app.AUTO_NO_ADVICE, app.AUTO_ERROR % "x"):
+            self.assertTrue(text.endswith(tail), text)
+
+    def test_button_refresh_failure_stops_the_run(self):
+        a = self.auto_app()
+        a._start_auto()
+        a._update_auto_buttons = mock.Mock(side_effect=RuntimeError("bottoni"))
+        self.step(a, 0.1)
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(self.logs(a).count(app.AUTO_ERROR % "bottoni"), 1)
+        self.assertEqual(self.sender.pressed, [])
+
+    def test_can_start_error_logged_once(self):
+        sw = FakeSwitcher([])
+        sw.can_start = mock.Mock(side_effect=RuntimeError("motore"))
+        a = self.auto_app(switcher=sw)
+        a.refresh(); a.refresh()
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        self.assertEqual(self.logs(a).count("Errore nel passaggio automatico: motore"), 1)
+
+    def test_copy_now_disabled_while_running(self):
+        a = self.auto_app()
+        self.assertEqual(self.st(a.copy_btn), "normal")
+        a._start_auto()
+        a.refresh()
+        self.assertEqual(self.st(a.copy_btn), "disabled")
+        a._stop_auto()
+        self.assertEqual(self.st(a.copy_btn), "normal")
 
     def test_auto_ticks_do_not_touch_files_or_poll(self):
         a = self.auto_app()

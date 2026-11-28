@@ -129,9 +129,9 @@ Nel riquadro "Passaggio tra mondi", sotto il consiglio, il pulsante
 "Esegui passaggio" fa da solo il passaggio che il consiglio chiede, premendo i
 tasti al posto tuo: salva il mondo caricato nel suo slot, torna al menu
 principale e carica lo slot dell'altro mondo. Si può premere solo quando il
-consiglio è "Salva nello slot N" o "Torna al menu principale e carica lo slot
-N" e nel gioco è caricata una Master League registrata. Non parte mai da solo:
-ogni passaggio comincia con un tuo clic.
+consiglio chiede di salvare nello slot del mondo caricato o di caricare lo slot
+dell'altro mondo e nel gioco è caricata una Master League registrata. Non parte
+mai da solo: ogni passaggio comincia con un tuo clic.
 
 Da dove premere: dal menu della Master League, con il cursore su
 «Avanzamento» e senza sottomenu aperti. Il programma porta il gioco in primo
@@ -140,8 +140,8 @@ piano: il passaggio parte da solo.": clicca sulla finestra del gioco. I tasti
 partono solo verso la finestra del gioco, con un controllo prima di ogni tasto.
 
 Finché non finisce non toccare tastiera e controller e non cliccare altre
-finestre. Mentre gira, "Registra come …", "Ripristina" e "Recupera slot" sono
-disattivati.
+finestre. Mentre gira, "Registra come …", "Copia ora", "Ripristina" e
+"Recupera slot" sono disattivati.
 
 Si ferma da solo a ogni dubbio e non preme altri tasti: il gioco non è più in
 primo piano, il salvataggio o il caricamento non arriva in tempo, il consiglio
@@ -155,5 +155,5 @@ suono. Se si ferma, il Registro dice perché e si sente un suono di avviso. Il
 gioco resta dove il passaggio si è fermato: guarda il gioco e segui il
 consiglio nello stesso riquadro, che dice come continuare a mano (per esempio
 salvare, tornare al menu principale o caricare lo slot giusto). Quando il
-consiglio torna a "Salva nello slot N" o "Torna al menu principale e carica lo
-slot N" puoi anche premere di nuovo "Esegui passaggio".
+consiglio torna a chiedere di salvare o di caricare l'altro slot puoi anche
+premere di nuovo "Esegui passaggio".
