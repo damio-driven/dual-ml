@@ -13,6 +13,7 @@ TABS_RIGHT = 5          # da Avanzamento a Sistema
 SAVE_TIMEOUT = 30.0     # dalla fine dei tasti al consiglio LOAD
 EXIT_TIMEOUT = 15.0     # dalla fine dei tasti a "nessuna Master League"
 LOAD_TIMEOUT = 45.0     # dalla fine dei tasti al club atteso caricato
+FOCUS_TIMEOUT = 30.0     # da start(): oltre, senza aver mai avuto il primo piano, ci si ferma
 SETTLE = 10.0           # dopo il caricamento, prima di dichiarare finito
 
 IDLE, FOCUS, SAVING, WAIT_SAVED, EXITING, WAIT_MENU, LOADING, WAIT_LOADED, SETTLING, DONE, FAILED = (
@@ -28,10 +29,14 @@ MSG_EXIT_TIMEOUT = _STOP + "il gioco non è tornato al menu principale." + _TAIL
 MSG_LOAD_TIMEOUT = _STOP + "il caricamento non è arrivato." + _TAIL
 MSG_OTHER_WORLD = _STOP + "è stato caricato un altro mondo."
 MSG_NOT_RESPONDING = _STOP + "il gioco non risponde."
+MSG_STATE_CHANGED = _STOP + "lo stato del gioco è cambiato." + _TAIL
 MSG_DONE = "Passaggio automatico completato."
 
 _DEAD = (monitor.NO_GAME, monitor.NO_ACCESS, monitor.NO_LIST, monitor.BAD_LAYOUT)
 _KEY_PHASES = (SAVING, EXITING, LOADING)
+# Advice that never fits once the engine is past the save: stop at the first sight.
+_BAD_ADVICE = (advisor.WRONG_SLOT, advisor.FOREIGN, advisor.BLIND, advisor.OLD_SAVE,
+               advisor.UNREGISTERED)
 _RUNNING = (FOCUS, SAVING, WAIT_SAVED, EXITING, WAIT_MENU, LOADING, WAIT_LOADED, SETTLING)
 
 
@@ -69,6 +74,7 @@ class Switcher:
         self._source = ""
         self._target = ""
         self._skip_save = False
+        self._started = 0.0
         self._focus_since: float | None = None
         self._keys: list[str] = []
         self._next = 0
@@ -86,15 +92,18 @@ class Switcher:
     def can_start(self, status, advice) -> bool:
         return (status.state == monitor.LOADED
                 and status.role in config.ROLES
-                and advice.kind in (advisor.SAVE, advisor.LOAD)
-                and not self.running() and self.phase in (IDLE, DONE, FAILED))
+                and self.phase in (IDLE, DONE, FAILED)
+                and (advice.kind == advisor.SAVE
+                     or (advice.kind == advisor.LOAD and advice.role in config.ROLES
+                         and advice.role != status.role)))
 
     def start(self, now: float, status, advice) -> None:
         if not self.can_start(status, advice):
             raise ValueError("cannot start the automatic switch now")
         self._reset()
+        self._source = status.role               # the world loaded now
+        self._started = now
         if advice.kind == advisor.SAVE:          # rule 1
-            self._source = status.role
             self._target = _other(status.role)
         else:
             self._skip_save = True
@@ -118,17 +127,43 @@ class Switcher:
                       LOADING: lambda: load_keys(self._slot(self._target))}[phase]()
         self._next = 0
 
+    def _guard(self, status, advice) -> Tick | None:
+        """The world and the advice this phase expects; None if all is as expected."""
+        ph = self.phase
+        if ph in (FOCUS, SAVING, EXITING):
+            if status.state != monitor.LOADED or status.role != self._source:
+                return self._fail(MSG_STATE_CHANGED)
+        elif ph == LOADING and status.state != monitor.NO_ML:
+            return self._fail(MSG_STATE_CHANGED)
+        if ph in (FOCUS, SAVING) and not self._skip_save:
+            ok = advice.kind == advisor.SAVE
+        elif ph in (FOCUS, EXITING):
+            ok = advice.kind == advisor.LOAD and advice.role == self._target
+        elif ph in (LOADING, WAIT_MENU, WAIT_LOADED, SETTLING):
+            ok = advice.kind not in _BAD_ADVICE
+        else:
+            ok = True                              # WAIT_SAVED has its own rule 5
+        return None if ok else self._fail(_STOP + advice.text)
+
     def tick(self, now: float, status, advice, in_front: bool, key_ok: bool = True) -> Tick:
+        """One turn. `now` must come from a monotonic clock. Order of checks: rule 9,
+        the world and advice this phase expects, foreground / key_ok (rule 4), timing, key."""
         if not self.running():                    # rule 10
             msg, self._message = self._message, ""
             return Tick(message=msg)
+        if status.state in _DEAD:                 # rule 9
+            return self._fail(MSG_NOT_RESPONDING)
+        stopped = self._guard(status, advice)
+        if stopped is not None:
+            return stopped
+        start_phase = self.phase
         if self._pending_key and not key_ok:      # rule 4: previous key not sent
             return self._fail(MSG_FOREGROUND)
         self._pending_key = False
-        if status.state in _DEAD:                 # rule 9
-            return self._fail(MSG_NOT_RESPONDING)
 
         if self.phase == FOCUS:                   # rule 2
+            if now - self._started >= FOCUS_TIMEOUT - _EPS:
+                return self._fail(MSG_FOREGROUND)
             if not in_front:
                 self._focus_since = None
                 return Tick()
@@ -173,6 +208,10 @@ class Switcher:
             return Tick()
 
         if self.phase in _KEY_PHASES:             # rule 3
+            if self.phase != start_phase:         # entered a key phase on this tick
+                stopped = self._guard(status, advice)
+                if stopped is not None:
+                    return stopped
             if not in_front:
                 return self._fail(MSG_FOREGROUND)
             if self._last_key is not None and now - self._last_key < KEY_PAUSE - _EPS:
