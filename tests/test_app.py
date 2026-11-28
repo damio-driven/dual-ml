@@ -1378,10 +1378,14 @@ class AutoSwitchTest(unittest.TestCase):
         self.assertEqual(self.jobs, [])
         self.assertEqual(self.logs(a).count(app.AUTO_NO_ADVICE), 1)
 
+    def test_stop_button_text_is_exact(self):
+        self.assertEqual(app.AUTO_STOPPED,
+                         "Passaggio automatico fermato: premuto «Ferma». Controlla il gioco e continua a mano.")
+
     def test_window_stop_texts_end_like_the_engine(self):
         tail = " Controlla il gioco e continua a mano."
         self.assertTrue(autoswitch.MSG_SAVE_TIMEOUT.endswith(tail))
-        for text in (app.AUTO_READ_ERROR, app.AUTO_NO_ADVICE, app.AUTO_ERROR % "x"):
+        for text in (app.AUTO_STOPPED, app.AUTO_READ_ERROR, app.AUTO_NO_ADVICE, app.AUTO_ERROR % "x"):
             self.assertTrue(text.endswith(tail), text)
 
     def test_button_refresh_failure_stops_the_run(self):

@@ -23,9 +23,9 @@ AUTO_HINT = ("Premi «Esegui passaggio» solo dal menu della Master League, con 
 AUTO_FOCUS = "Porta il gioco in primo piano: il passaggio parte da solo."
 AUTO_STARTED = "Passaggio automatico avviato."
 AUTO_REFUSED = "Passaggio automatico non possibile adesso: segui il consiglio."
-AUTO_STOPPED = "Passaggio automatico fermato: premuto «Ferma»."
 # same tail as the engine's stop messages (private there: autoswitch._TAIL)
 AUTO_TAIL = " Controlla il gioco e continua a mano."
+AUTO_STOPPED = "Passaggio automatico fermato: premuto «Ferma»." + AUTO_TAIL
 AUTO_READ_ERROR = "Passaggio automatico fermato: errore di lettura del gioco." + AUTO_TAIL
 AUTO_NO_ADVICE = "Passaggio automatico fermato: nessun consiglio disponibile." + AUTO_TAIL
 AUTO_ERROR = "Passaggio automatico fermato per un errore imprevisto: %s." + AUTO_TAIL

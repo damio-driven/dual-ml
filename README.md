@@ -157,3 +157,7 @@ consiglio nello stesso riquadro, che dice come continuare a mano (per esempio
 salvare, tornare al menu principale o caricare lo slot giusto). Quando il
 consiglio torna a chiedere di salvare o di caricare l'altro slot puoi anche
 premere di nuovo "Esegui passaggio".
+
+Dopo qualsiasi arresto il gioco può essere rimasto dentro un menu o in un elenco di slot: guarda il gioco prima di premere qualsiasi tasto.
+
+La regola «cursore su Avanzamento e nessun sottomenu aperto» non è facoltativa: se premi "Esegui passaggio" con un sottomenu aperto o con il cursore su un'altra scheda, i tasti partono alla cieca. Nella prova con il gioco vero questo ha creato un salvataggio in uno slot vuoto (gli slot registrati non sono stati toccati).
