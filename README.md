@@ -2,7 +2,7 @@
 
 Programma di appoggio per tenere due Master League (due salvataggi) in
 SP Football Life 2027. Copre la base e la sicurezza (stato del gioco, copie
-di sicurezza) e il passaggio guidato tra i due mondi.
+di sicurezza) e il passaggio tra i due mondi, guidato o automatico.
 
 ## Cosa fa
 
@@ -42,7 +42,8 @@ cartella numerata con i file dei salvataggi.
 ## Il gioco non viene toccato
 
 Il programma legge soltanto la memoria del gioco e non ci scrive mai.
-Scrive solo nella sua cartella e, quando premi
+Preme tasti nel gioco solo dopo un tuo clic su "Esegui passaggio" (vedi
+"Passaggio automatico"). Scrive solo nella sua cartella e, quando premi
 "Ripristina" a gioco chiuso, nei file di salvataggio. Nella sua cartella ci
 sono `dualml.json` (le impostazioni), `backups` (le copie di sicurezza),
 `stato.json` (cosa contiene ogni slot e l'ultimo salvataggio giusto di ogni
@@ -121,3 +122,38 @@ se accetti, dimentica tutto quello che sapeva di quel mondo.
 
 Lo stato dei mondi sta in `stato.json` e le copie dei mondi in `snapshots`,
 accanto a `DualML.pyw`; compaiono al primo salvataggio riconosciuto.
+
+## Passaggio automatico
+
+Nel riquadro "Passaggio tra mondi", sotto il consiglio, il pulsante
+"Esegui passaggio" fa da solo il passaggio che il consiglio chiede, premendo i
+tasti al posto tuo: salva il mondo caricato nel suo slot, torna al menu
+principale e carica lo slot dell'altro mondo. Si può premere solo quando il
+consiglio è "Salva nello slot N" o "Torna al menu principale e carica lo slot
+N" e nel gioco è caricata una Master League registrata. Non parte mai da solo:
+ogni passaggio comincia con un tuo clic.
+
+Da dove premere: dal menu della Master League, con il cursore su
+«Avanzamento» e senza sottomenu aperti. Il programma porta il gioco in primo
+piano; se Windows non lo permette, il Registro dice "Porta il gioco in primo
+piano: il passaggio parte da solo.": clicca sulla finestra del gioco. I tasti
+partono solo verso la finestra del gioco, con un controllo prima di ogni tasto.
+
+Finché non finisce non toccare tastiera e controller e non cliccare altre
+finestre. Mentre gira, "Registra come …", "Ripristina" e "Recupera slot" sono
+disattivati.
+
+Si ferma da solo a ogni dubbio e non preme altri tasti: il gioco non è più in
+primo piano, il salvataggio o il caricamento non arriva in tempo, il consiglio
+non è quello atteso, viene caricato un altro mondo, il gioco si chiude o non si
+legge più. Aspetta al massimo 30 secondi che il gioco venga in primo piano,
+poi si ferma. Per fermarlo tu premi "Ferma"; anche chiudere la finestra di
+DualML lo ferma.
+
+Alla fine il Registro dice "Passaggio automatico completato." e si sente un
+suono. Se si ferma, il Registro dice perché e si sente un suono di avviso. Il
+gioco resta dove il passaggio si è fermato: guarda il gioco e segui il
+consiglio nello stesso riquadro, che dice come continuare a mano (per esempio
+salvare, tornare al menu principale o caricare lo slot giusto). Quando il
+consiglio torna a "Salva nello slot N" o "Torna al menu principale e carica lo
+slot N" puoi anche premere di nuovo "Esegui passaggio".

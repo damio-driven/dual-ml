@@ -1,6 +1,6 @@
 import datetime, os, tempfile, tkinter, unittest
 from unittest import mock
-from dualml import advisor, app, backups, blockmap as bm, config, monitor, slots, worldstate
+from dualml import advisor, app, autoswitch, backups, blockmap as bm, config, monitor, slots, worldstate
 
 class StubMonitor:
     def __init__(self, status): self.status = status
@@ -493,12 +493,13 @@ class SwitchPanelTest(unittest.TestCase):
         self.state_path = os.path.join(self.tmp.name, "stato.json")
 
     def make(self, status, state=None, tracker=None, store=None, snaps=None, notify=None,
-             watcher=None, mon=None, with_tracker=True):
+             watcher=None, mon=None, with_tracker=True, **extra):
         kw = {}
         if with_tracker:
             kw = dict(tracker=tracker or FakeTracker(), state=state or worldstate.State(),
                       state_path=self.state_path, snaps=snaps or FakeSnaps(),
                       notify=notify or (lambda kind: None))
+        kw.update(extra)
         try:
             a = app.App(mon or PanelMonitor(status), watcher or PanelWatcher(),
                         store or PanelStore(), both_cfg(), "unused.json", poll_ms=10**9, **kw)
@@ -1066,3 +1067,308 @@ class SwitchPanelTest(unittest.TestCase):
                       FakeTracker({"master": None, "slave": SHA_S}))
         self.assertEqual(a.state.known[-1][0], SHA_S)
         self.assertEqual(worldstate.last_good_of(a.state, "slave"), SHA_S)
+
+
+class FakeSender:
+    """Stands in for keys.KeySender: records calls, sends nothing."""
+    def __init__(self, front=True, focus=True, ok=True):
+        self.front, self.focus, self.ok = front, focus, ok
+        self.focused, self.pressed = 0, []
+    def game_in_front(self): return self.front
+    def focus_game(self):
+        self.focused += 1
+        return self.focus
+    def press(self, name):
+        self.pressed.append(name)
+        return self.ok
+
+
+class FakeSwitcher:
+    """Scripted engine: each tick pops (phase, keys, message)."""
+    def __init__(self, ticks):
+        self.phase, self.ticks, self.calls, self.stopped = autoswitch.IDLE, list(ticks), [], []
+    def running(self): return self.phase not in (autoswitch.IDLE, autoswitch.DONE, autoswitch.FAILED)
+    def can_start(self, status, advice): return not self.running()
+    def start(self, now, status, advice): self.phase = autoswitch.FOCUS
+    def stop(self, reason="Fermato."):
+        self.stopped.append(reason)
+        if self.running():
+            self.phase = autoswitch.FAILED
+    def tick(self, now, status, advice, in_front, key_ok=True):
+        self.calls.append((now, status, advice, in_front, key_ok))
+        self.phase, keys, msg = self.ticks.pop(0)
+        return autoswitch.Tick(keys, msg)
+
+
+class AutoSwitchTest(unittest.TestCase):
+    setUp = SwitchPanelTest.setUp
+    make_panel = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+
+    def auto_app(self, status=None, state=None, tracker=None, switcher=None, sender=None, **kw):
+        """Window with the SAVE advice for the loaded master, fake clock and
+        fake `after`: auto ticks run only through step()."""
+        self.now = 100.0
+        self.jobs, self.sounds = [], []
+        self.sender = sender or FakeSender()
+        if status is None:
+            status = loaded("master", D(2026, 8, 5))
+            state = state or known((SHA_M, "master", D(2026, 8, 4)))
+            tracker = tracker or FakeTracker({"master": SHA_M, "slave": None})
+        a = self.make_panel(status, state, tracker, notify=self.sounds.append,
+                            switcher=switcher or autoswitch.Switcher(both_cfg()),
+                            sender=self.sender, clock=lambda: self.now, **kw)
+        a.after = self.fake_after
+        a.after_cancel = self.fake_cancel
+        a.refresh()
+        return a
+
+    def fake_after(self, ms, fn):
+        job = "job%d" % (len(self.jobs) + 1000)
+        self.jobs.append((ms, fn, job))
+        return job
+
+    def fake_cancel(self, job):
+        self.jobs = [j for j in self.jobs if j[2] != job]
+
+    def step(self, a, dt=0.1):
+        self.assertEqual(len(self.jobs), 1, "exactly one auto tick pending")
+        ms, fn, _ = self.jobs.pop()
+        self.assertEqual(ms, 100)
+        self.now += dt
+        fn()
+
+    def st(self, btn):
+        return str(btn.cget("state"))
+
+    def play_app(self):
+        return self.auto_app(loaded("master", D(2026, 8, 3)),
+                             known((SHA_M, "master", D(2026, 8, 3)), (SHA_S, "slave", D(2026, 8, 5))),
+                             FakeTracker({"master": SHA_M, "slave": SHA_S}))
+
+    def test_button_enabled_on_save_with_registered_world(self):
+        a = self.auto_app()
+        self.assertEqual(a._advice.kind, advisor.SAVE)
+        self.assertEqual(self.st(a.auto_btn), "normal")
+        self.assertEqual(self.st(a.stop_btn), "disabled")
+
+    def test_button_disabled_on_play_and_game_closed(self):
+        a = self.play_app()
+        self.assertEqual(a._advice.kind, advisor.PLAY)
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        a = self.auto_app(monitor.Status(monitor.NO_GAME), known((SHA_M, "master", D(2026, 8, 4))),
+                          FakeTracker({"master": SHA_M, "slave": None}))
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        a._start_auto()
+        self.assertEqual(self.sender.focused, 0)
+        self.assertFalse(a.switcher.running())
+
+    def test_button_disabled_and_start_refused_during_restore(self):
+        seen = []
+        test = self
+        class Store(PanelStore):
+            def restore(self, number, game_running, only=None):
+                a.refresh()
+                seen.append(test.st(a.auto_btn))
+                a._start_auto()
+                seen.append(a.switcher.running())
+        a = self.auto_app(store=Store(7))
+        self.assertEqual(self.st(a.auto_btn), "normal")
+        with mock.patch("tkinter.messagebox.showinfo"):
+            a._run_restore(7)
+        self.assertEqual(seen, ["disabled", False])
+        self.assertEqual(self.sender.focused, 0)
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(self.st(a.auto_btn), "normal")
+
+    def test_double_click_starts_one_run(self):
+        a = self.auto_app()
+        a._start_auto()
+        a._start_auto()
+        self.assertTrue(a.switcher.running())
+        self.assertEqual(self.sender.focused, 1)
+        self.assertEqual(len(self.jobs), 1)
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        self.assertEqual(self.st(a.stop_btn), "normal")
+
+    def test_tick_with_key_presses_it_once(self):
+        a = self.auto_app()
+        a._start_auto()
+        self.assertEqual(self.sender.pressed, [])
+        self.step(a, 2.5)                         # FOCUS_WAIT over: first save key
+        self.assertEqual(self.sender.pressed, ["right"])
+        self.step(a, 0.1)                         # KEY_PAUSE not over: nothing
+        self.assertEqual(self.sender.pressed, ["right"])
+        self.step(a, 0.8)
+        self.assertEqual(self.sender.pressed, ["right", "right"])
+
+    def test_press_failure_stops_on_next_tick(self):
+        a = self.auto_app(sender=FakeSender(ok=False))
+        a._start_auto()
+        self.step(a, 2.5)
+        self.assertEqual(self.sender.pressed, ["right"])
+        self.step(a, 0.9)
+        self.assertEqual(a.switcher.phase, autoswitch.FAILED)
+        self.assertEqual(self.sender.pressed, ["right"])
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(self.logs(a).count(autoswitch.MSG_FOREGROUND), 1)
+        self.assertEqual(self.sounds[-1], autoswitch.FAILED)
+
+    def test_foreground_lost_mid_sequence_sends_nothing_more(self):
+        a = self.auto_app()
+        a._start_auto()
+        self.step(a, 2.5)
+        self.sender.front = False                 # the user clicked another window
+        self.step(a, 0.9)
+        self.assertEqual(self.sender.pressed, ["right"])
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.jobs, [])
+        self.assertIn(autoswitch.MSG_FOREGROUND, self.logs(a))
+
+    def test_stop_button(self):
+        a = self.auto_app()
+        a._start_auto()
+        self.step(a, 2.5)
+        a._stop_auto()
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(self.logs(a).count(app.AUTO_STOPPED), 1)
+        self.assertEqual(self.st(a.stop_btn), "disabled")
+        a.refresh()
+        self.assertEqual(self.sender.pressed, ["right"])
+        self.assertEqual(self.logs(a).count(app.AUTO_STOPPED), 1)
+
+    def test_other_buttons_disabled_while_running(self):
+        a = self.auto_app()
+        self.assertEqual(self.st(a.restore_btn), "normal")
+        self.assertEqual(self.st(a.slave_btn), "normal")
+        a._start_auto()
+        a.refresh()
+        for btn in (a.restore_btn, a.master_btn, a.slave_btn, a.recover_btn, a.auto_btn):
+            self.assertEqual(self.st(btn), "disabled")
+        self.assertEqual(self.st(a.stop_btn), "normal")
+        a._stop_auto()
+        self.assertEqual(self.st(a.restore_btn), "normal")
+        self.assertEqual(self.st(a.recover_btn), "normal")
+        self.assertEqual(self.st(a.slave_btn), "normal")
+        self.assertEqual(self.st(a.master_btn), "disabled")   # master already loaded
+
+    def test_close_while_running_stops(self):
+        a = self.auto_app()
+        a._start_auto()
+        with mock.patch.object(a.switcher, "stop", wraps=a.switcher.stop) as stop:
+            a.flush_on_close()
+        stop.assert_called_once()
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(self.sender.pressed, [])
+
+    def test_exception_in_tick_stops_without_keys(self):
+        a = self.auto_app()
+        a._start_auto()
+        with mock.patch.object(a.switcher, "tick", side_effect=RuntimeError("guasto")):
+            self.step(a, 2.5)
+        self.assertFalse(a.switcher.running())
+        self.assertIn("guasto", self.logs(a))
+        self.assertEqual(self.sender.pressed, [])
+        self.assertEqual(self.jobs, [])
+
+    def test_exception_in_press_stops(self):
+        a = self.auto_app()
+        a._start_auto()
+        self.sender.press = mock.Mock(side_effect=OSError("SendInput"))
+        self.step(a, 2.5)
+        self.assertFalse(a.switcher.running())
+        self.assertIn("SendInput", self.logs(a))
+        self.assertEqual(self.jobs, [])
+
+    def test_no_buttons_without_switcher(self):
+        a = self.make_panel(loaded("master", D(2026, 8, 5)))
+        self.assertFalse(hasattr(a, "auto_btn"))
+        self.assertFalse(hasattr(a, "stop_btn"))
+        a.refresh()
+
+    def test_focus_refused_logs_hint_and_waits(self):
+        a = self.auto_app(sender=FakeSender(focus=False, front=False))
+        a._start_auto()
+        self.assertIn("Porta il gioco in primo piano: il passaggio parte da solo.", self.logs(a))
+        self.assertEqual(a.switcher.phase, autoswitch.FOCUS)
+        self.step(a, 1.0)
+        self.assertTrue(a.switcher.running())
+        self.assertEqual(self.sender.pressed, [])
+
+    def test_hint_text_shown(self):
+        a = self.auto_app()
+        want = ("Premi «Esegui passaggio» solo dal menu della Master League, con il cursore su "
+                "«Avanzamento» e senza sottomenu aperti. Non toccare tastiera e controller "
+                "finché non finisce.")
+        def texts(w):
+            out = []
+            for c in w.winfo_children():
+                try:
+                    out.append(str(c.cget("text")))
+                except tkinter.TclError:
+                    pass
+                out += texts(c)
+            return out
+        self.assertIn(want, texts(a))
+        self.assertIn("Esegui passaggio", texts(a))
+        self.assertIn("Ferma", texts(a))
+
+    def test_done_message_logged_and_action_sound(self):
+        sw = FakeSwitcher([(autoswitch.FOCUS, (), ""), (autoswitch.DONE, (), autoswitch.MSG_DONE)])
+        a = self.auto_app(switcher=sw)
+        a._start_auto()
+        self.step(a)
+        self.assertEqual(self.logs(a).count(autoswitch.MSG_DONE), 1)
+        self.assertEqual(self.sounds[-1], autoswitch.DONE)
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(sw.ticks, [])
+
+    def test_key_result_passed_to_next_tick_with_same_poll(self):
+        sw = FakeSwitcher([(autoswitch.SAVING, ("right",), ""), (autoswitch.SAVING, (), ""),
+                           (autoswitch.SAVING, (), "")])
+        a = self.auto_app(switcher=sw, sender=FakeSender(ok=False))
+        a._start_auto()
+        self.step(a)
+        self.step(a)
+        self.assertEqual([c[4] for c in sw.calls], [True, False, True])
+        self.assertEqual([round(c[0], 6) for c in sw.calls], [100.0, 100.1, 100.2])
+        self.assertIs(sw.calls[-1][1], a._status)
+        self.assertIs(sw.calls[-1][2], a._advice)
+        self.assertEqual(self.sender.pressed, ["right"])
+
+    def test_registration_replaces_switcher(self):
+        a = self.auto_app()
+        old = a.switcher
+        a._start_auto()
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
+                mock.patch("dualml.config.save"):
+            a._register_world("slave")
+        self.assertFalse(old.running())
+        self.assertIsNot(a.switcher, old)
+        self.assertIsInstance(a.switcher, autoswitch.Switcher)
+        self.assertIs(a.switcher._cfg, a.cfg)
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(self.sender.pressed, [])
+
+    def test_read_error_during_run_stops(self):
+        a = self.auto_app()
+        a._start_auto()
+        a.mon.poll = mock.Mock(side_effect=RuntimeError("lettura"))
+        self.step(a, 2.5)
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.sender.pressed, [])
+        self.assertEqual(self.jobs, [])
+        self.assertIn("Passaggio automatico fermato", self.logs(a))
+
+    def test_saving_in_progress_waits(self):
+        a = self.auto_app()
+        a._start_auto()
+        a.tracker.busy = ("master",)               # no advice while a slot changes
+        self.step(a, 2.5)
+        self.assertTrue(a.switcher.running())
+        self.assertEqual(self.sender.pressed, [])
+        a.tracker.busy = ()
+        self.step(a, 0.1)
+        self.assertEqual(self.sender.pressed, ["right"])

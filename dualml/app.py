@@ -2,6 +2,7 @@
 import dataclasses
 import datetime
 import os
+import time
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import messagebox, ttk
@@ -11,9 +12,23 @@ try:
 except ImportError:   # not Windows
     winsound = None
 
-from . import advisor, backups, blockmap, config, instance, monitor, slots, snapshots, worldstate
+from . import (advisor, autoswitch, backups, blockmap, config, instance, keys, monitor, slots,
+               snapshots, worldstate)
 
 LOG_MAX = 200
+AUTO_MS = 100   # ms between two ticks of the automatic switch
+AUTO_HINT = ("Premi «Esegui passaggio» solo dal menu della Master League, con il cursore su "
+             "«Avanzamento» e senza sottomenu aperti. Non toccare tastiera e controller "
+             "finché non finisce.")
+AUTO_FOCUS = "Porta il gioco in primo piano: il passaggio parte da solo."
+AUTO_STARTED = "Passaggio automatico avviato."
+AUTO_REFUSED = "Passaggio automatico non possibile adesso: segui il consiglio."
+AUTO_STOPPED = "Passaggio automatico fermato: premuto «Ferma»."
+AUTO_READ_ERROR = "Passaggio automatico fermato: errore di lettura del gioco."
+AUTO_NO_ADVICE = "Passaggio automatico fermato: nessun consiglio disponibile."
+AUTO_ERROR = "Passaggio automatico fermato per un errore imprevisto: %s"
+AUTO_CLOSED = "Passaggio automatico fermato: finestra chiusa."
+AUTO_CONFIG = "Passaggio automatico fermato: registrazione cambiata."
 STATE_RETRY_TICKS = 30   # ticks between two attempts to write the state file after a failure
 DASH = "—"
 SAVING_TEXT = "Salvataggio in corso…"
@@ -96,7 +111,7 @@ def default_notify(kind: str) -> None:
     try:
         if winsound is None:
             return
-        loud = kind in (advisor.WRONG_SLOT, advisor.OLD_SAVE)
+        loud = kind in (advisor.WRONG_SLOT, advisor.OLD_SAVE, autoswitch.FAILED)
         winsound.MessageBeep(winsound.MB_ICONHAND if loud else winsound.MB_ICONASTERISK)
     except Exception:
         pass
@@ -105,7 +120,7 @@ def default_notify(kind: str) -> None:
 class App(tk.Tk):
     def __init__(self, mon, watcher, store, cfg, cfg_path, poll_ms: int = 1000, *,
                  tracker=None, state=None, state_path: str | None = None,
-                 snaps=None, notify=None):
+                 snaps=None, notify=None, switcher=None, sender=None, clock=time.monotonic):
         super().__init__()
         self.mon, self.watcher, self.store = mon, watcher, store
         self.cfg, self.cfg_path = cfg, cfg_path
@@ -130,6 +145,11 @@ class App(tk.Tk):
         self._state_dirty = False
         self._state_error_shown: tuple | None = None
         self._state_wait = 0
+        # automatic switch: buttons exist only with a switcher (and the panel)
+        self.switcher, self.sender, self.clock = switcher, sender, clock
+        self._auto_job = None      # the one pending auto tick, if any
+        self._key_ok = True        # outcome of the key sent on the previous auto tick
+        self._restoring = False
 
         self.title("Dual Master League")
         self.status_var = tk.StringVar(value=DASH)
@@ -181,7 +201,8 @@ class App(tk.Tk):
         vbar = ttk.Frame(vf)
         vbar.pack(anchor="w", padx=4, pady=(0, 4))
         ttk.Button(vbar, text="Copia ora", command=self._copy_now).pack(side="left", padx=(0, 6))
-        ttk.Button(vbar, text="Ripristina", command=self._restore).pack(side="left")
+        self.restore_btn = ttk.Button(vbar, text="Ripristina", command=self._restore)
+        self.restore_btn.pack(side="left")
 
         lf = ttk.LabelFrame(self, text="Registro")
         lf.pack(fill="x", padx=8, pady=8)
@@ -204,6 +225,18 @@ class App(tk.Tk):
                   justify="left").pack(anchor="w", padx=4, pady=(4, 2))
         self.recover_btn = ttk.Button(frame, text="Recupera slot", command=self._recover_slot)
         # shown only while the advice is WRONG_SLOT and recovering loses nothing
+        self._auto_frame = None
+        if self.switcher is not None:
+            self._auto_frame = ttk.Frame(frame)
+            self._auto_frame.pack(anchor="w", fill="x", padx=4, pady=(0, 4))
+            bar = ttk.Frame(self._auto_frame)
+            bar.pack(anchor="w")
+            self.auto_btn = ttk.Button(bar, text="Esegui passaggio", command=self._start_auto)
+            self.stop_btn = ttk.Button(bar, text="Ferma", command=self._stop_auto)
+            self.auto_btn.pack(side="left", padx=(0, 6))
+            self.stop_btn.pack(side="left")
+            ttk.Label(self._auto_frame, text=AUTO_HINT, wraplength=560,
+                      justify="left").pack(anchor="w", pady=(2, 0))
 
     # -- helpers ---------------------------------------------------------
     def log(self, text: str) -> None:
@@ -214,7 +247,10 @@ class App(tk.Tk):
 
     def _set_buttons(self, loaded: bool, role: str = "") -> None:
         """Enable a register button only when a world is loaded and is not
-        already registered under that role."""
+        already registered under that role, and never while the automatic
+        switch runs."""
+        if self._auto_running():
+            loaded = False
         self.master_btn.configure(state="normal" if loaded and role != "master" else "disabled")
         self.slave_btn.configure(state="normal" if loaded and role != "slave" else "disabled")
 
@@ -304,6 +340,7 @@ class App(tk.Tk):
             self._show_versions()
         except Exception as e:
             self.log("Errore nell'elenco copie: %s" % e)
+        self._update_auto_buttons()
 
     # -- switch panel ----------------------------------------------------
     def _world_of(self, role: str) -> config.World:
@@ -355,7 +392,12 @@ class App(tk.Tk):
         self.state = worldstate.set_last_good(self.state, role, sha)
 
     def flush_on_close(self) -> None:
-        """One last attempt to write the state file when the window closes."""
+        """When the window closes: stop a running automatic switch first (no
+        key after this), then one last attempt to write the state file."""
+        try:
+            self._halt(AUTO_CLOSED, sound=False)
+        except Exception:
+            pass
         try:
             self._flush_state(force=True)
         except Exception:
@@ -413,7 +455,8 @@ class App(tk.Tk):
         self.advice_var.set(shown)
         if advice.kind == advisor.WRONG_SLOT and advice.recover:
             if not self.recover_btn.winfo_manager():
-                self.recover_btn.pack(anchor="w", padx=4, pady=(0, 4))
+                where = {"before": self._auto_frame} if self._auto_frame is not None else {}
+                self.recover_btn.pack(anchor="w", padx=4, pady=(0, 4), **where)
         elif self.recover_btn.winfo_manager():
             self.recover_btn.pack_forget()
 
@@ -519,6 +562,132 @@ class App(tk.Tk):
         self._run_restore(number, only=(name,), title="Recupera slot",
                           done="Recuperato lo slot %d dalla copia n. %d." % (w.slot, number))
 
+    # -- automatic switch ------------------------------------------------
+    def _auto_running(self) -> bool:
+        return self.switcher is not None and self.switcher.running()
+
+    def _update_auto_buttons(self) -> None:
+        """While a run goes on only «Ferma» works. «Esegui passaggio» only when
+        the engine can start from the last poll and no restore is running."""
+        running = self._auto_running()
+        st = self._status
+        loaded = st is not None and st.state == monitor.LOADED
+        self._set_buttons(loaded, st.role if loaded else "")
+        state = "disabled" if running else "normal"
+        self.restore_btn.configure(state=state)
+        if self.tracker is None or self.switcher is None:
+            return
+        self.recover_btn.configure(state=state)
+        try:
+            can = (not running and not self._restoring and self.sender is not None
+                   and st is not None and self._advice is not None
+                   and self.switcher.can_start(st, self._advice))
+        except Exception:
+            can = False
+        self.auto_btn.configure(state="normal" if can else "disabled")
+        self.stop_btn.configure(state="normal" if running else "disabled")
+
+    def _start_auto(self) -> None:
+        """«Esegui passaggio»: the only way a run starts. One click, one run."""
+        if (self.switcher is None or self.sender is None or self.tracker is None
+                or self._restoring or self._auto_running()):
+            return
+        self.refresh()   # status and advice of one fresh poll
+        status, advice = self._status, self._advice
+        try:
+            if (self._restoring or status is None or advice is None
+                    or not self.switcher.can_start(status, advice)):
+                self.log(AUTO_REFUSED)
+                self._update_auto_buttons()
+                return
+            if not self.sender.focus_game():
+                self.log(AUTO_FOCUS)   # the engine waits in FOCUS
+            self.switcher.start(self.clock(), status, advice)
+        except Exception as e:
+            if self._auto_running():
+                self._halt(AUTO_ERROR % e)   # logs it
+            else:
+                self.log(AUTO_ERROR % e)
+                self._update_auto_buttons()
+            return
+        self._key_ok = True
+        self.log(AUTO_STARTED)
+        self._auto_tick()
+
+    def _stop_auto(self) -> None:
+        """«Ferma»."""
+        self._halt(AUTO_STOPPED)
+
+    def _halt(self, reason: str, sound: bool = True) -> None:
+        """Stop a run from outside the engine: the loop is cancelled first, no
+        key after this. The reason is logged here, once: no later tick runs to
+        deliver it again (a new start clears it in the engine)."""
+        if not self._auto_running():
+            return
+        self._cancel_auto_job()
+        self.switcher.stop(reason)
+        self.log(reason)
+        self._end_auto(sound)
+
+    def _cancel_auto_job(self) -> None:
+        if self._auto_job is not None:
+            job, self._auto_job = self._auto_job, None
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+
+    def _end_auto(self, sound: bool = True) -> None:
+        """The run is over: no pending tick, the final sound, buttons back."""
+        self._cancel_auto_job()
+        if sound:
+            self.notify(autoswitch.DONE if self.switcher.phase == autoswitch.DONE
+                        else autoswitch.FAILED)
+        self._update_auto_buttons()
+
+    def _auto_tick(self) -> None:
+        """One turn of a run, every AUTO_MS while it runs: one poll (refresh,
+        the same as the timer's, so status and advice come from one poll), one
+        engine tick, at most one key, only through sender.press."""
+        self._auto_job = None
+        if not self._auto_running():
+            return
+        try:
+            self.refresh()
+            status, advice = self._status, self._advice
+            if status is None:
+                self._halt(AUTO_READ_ERROR)
+                return
+            if advice is None:
+                if not self.tracker.changing():
+                    self._halt(AUTO_NO_ADVICE)
+                    return
+                # a slot file is being written: no advice and no tick now
+            else:
+                t = self.switcher.tick(self.clock(), status, advice,
+                                       self.sender.game_in_front(), self._key_ok)
+                self._key_ok = True
+                for key in t.keys:
+                    self._key_ok = bool(self.sender.press(key))
+                    if not self._key_ok:
+                        break
+                if t.message:
+                    self.log(t.message)
+        except Exception as e:
+            self._cancel_auto_job()
+            try:
+                self.switcher.stop(AUTO_ERROR % e)
+            except Exception:
+                pass
+            self.log(AUTO_ERROR % e)
+            self._end_auto()
+            return
+        if self.switcher.running():
+            self._update_auto_buttons()
+            self._auto_job = self.after(AUTO_MS, self._auto_tick)
+        else:
+            self._end_auto()
+
     # -- buttons ---------------------------------------------------------
     def _register_world(self, role: str) -> None:
         st = self._status
@@ -552,6 +721,10 @@ class App(tk.Tk):
             self.log("Registrazione non riuscita per un errore imprevisto: %s" % e)
             return
         self.cfg = new_cfg
+        if self.switcher is not None:
+            # the engine knows the slots of the old configuration
+            self._halt(AUTO_CONFIG)
+            self.switcher = autoswitch.Switcher(new_cfg)
         if replacing:
             # nothing known about the old club's world applies to the new one
             old = self.state
@@ -590,6 +763,16 @@ class App(tk.Tk):
 
     def _run_restore(self, number: int, only=None, title: str = "Ripristina",
                      done: str | None = None) -> None:
+        """While a restore runs the automatic switch cannot start."""
+        self._restoring = True
+        try:
+            self._update_auto_buttons()
+            self._do_restore(number, only, title, done)
+        finally:
+            self._restoring = False
+            self._update_auto_buttons()
+
+    def _do_restore(self, number: int, only, title: str, done: str | None) -> None:
         """Shared by Ripristina and Recupera slot: refuse while the game runs,
         run the restore, report the outcome in the log and a message box."""
         # NO_ACCESS means the game is running but cannot be inspected
@@ -707,7 +890,8 @@ def _run() -> None:
     tracker = slots.SlotTracker({"master": paths[0], "slave": paths[1]})
     win = App(mon, monitor.SaveWatcher(store, paths), store, cfg, cfg_path,
               tracker=tracker, state=worldstate.load(state_path), state_path=state_path,
-              snaps=snapshots.SnapshotStore(os.path.join(app_dir, "snapshots")))
+              snaps=snapshots.SnapshotStore(os.path.join(app_dir, "snapshots")),
+              switcher=autoswitch.Switcher(cfg), sender=keys.KeySender())
     if note:
         win.log(note)
 
