@@ -19,6 +19,7 @@ class FakeUser32:
         self.sent = []
         self.focused = []
         self.events = []
+        self.fail_at = set()   # indices of SendInput calls that fail (0 = first call)
 
     def GetForegroundWindow(self):
         return 99
@@ -37,8 +38,9 @@ class FakeUser32:
 
     def SendInput(self, n, ptr, size):
         inp = ptr._obj
+        index = sum(1 for e in self.events if e == ("send",))
         self.events.append(("send",))
-        if not self.send_ok:
+        if not self.send_ok or index in self.fail_at:
             return 0
         self.sent.append((inp.u.ki.wScan, inp.u.ki.dwFlags))
         return n
@@ -109,6 +111,42 @@ class KeySenderTest(unittest.TestCase):
         u.title = "Altro"
         self.assertFalse(ks.press("up"))
         self.assertEqual(len(u.sent), 2)
+
+    def sends(self, u):
+        return u.events.count(("send",))
+
+    def test_up_sent_even_if_foreground_lost_while_held(self):
+        u = FakeUser32()
+        def sleep(s):
+            u.title = "Blocco note"              # another window comes forward mid-press
+        self.assertTrue(keys.KeySender(u, sleep=sleep).press("down"))
+        self.assertEqual(u.sent, [(0x50, SCAN | EXT), (0x50, SCAN | EXT | UP)])
+
+    def test_up_retried_once_after_failure(self):
+        u = FakeUser32()
+        u.fail_at = {1}
+        self.assertTrue(sender(u).press("enter"))
+        self.assertEqual(self.sends(u), 3)
+        self.assertEqual(u.sent, [(0x1C, SCAN), (0x1C, SCAN | UP)])
+
+    def test_up_failing_twice_returns_false(self):
+        u = FakeUser32()
+        u.fail_at = {1, 2}
+        self.assertFalse(sender(u).press("enter"))
+        self.assertEqual(self.sends(u), 3)
+
+    def test_sleep_raising_still_sends_up(self):
+        u = FakeUser32()
+        def sleep(s):
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            keys.KeySender(u, sleep=sleep).press("left")
+        self.assertEqual(u.sent, [(0x4B, SCAN | EXT), (0x4B, SCAN | EXT | UP)])
+
+    def test_input_struct_size(self):
+        import ctypes
+        want = 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28
+        self.assertEqual(ctypes.sizeof(keys.INPUT), want)
 
     def test_scan_table(self):
         self.assertEqual(keys.SCAN, {

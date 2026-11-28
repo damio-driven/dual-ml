@@ -13,7 +13,7 @@ TABS_RIGHT = 5          # da Avanzamento a Sistema
 SAVE_TIMEOUT = 30.0     # dalla fine dei tasti al consiglio LOAD
 EXIT_TIMEOUT = 15.0     # dalla fine dei tasti a "nessuna Master League"
 LOAD_TIMEOUT = 45.0     # dalla fine dei tasti al club atteso caricato
-FOCUS_TIMEOUT = 30.0     # da start(): oltre, senza aver mai avuto il primo piano, ci si ferma
+FOCUS_TIMEOUT = 30.0     # da start(): se la fase FOCUS dura oltre (primo piano mai avuto o mai tenuto per FOCUS_WAIT), ci si ferma
 SETTLE = 10.0           # dopo il caricamento, prima di dichiarare finito
 
 IDLE, FOCUS, SAVING, WAIT_SAVED, EXITING, WAIT_MENU, LOADING, WAIT_LOADED, SETTLING, DONE, FAILED = (

@@ -95,6 +95,10 @@ class KeySender:
         scan, extended = SCAN[name]
         if not self._send(scan, extended, False):
             return False
-        self._sleep(HOLD_MS / 1000)
-        # release even if the game lost the foreground meanwhile: never leave a key down
-        return self._send(scan, extended, True)
+        try:
+            self._sleep(HOLD_MS / 1000)
+        finally:
+            # release even if the game lost the foreground meanwhile, or the hold
+            # raised: never leave a key down; one retry if the release fails
+            up = self._send(scan, extended, True) or self._send(scan, extended, True)
+        return up
