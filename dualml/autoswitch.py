@@ -1,0 +1,189 @@
+"""Automatic world switch: a pure state machine. Each `tick` gets the time,
+the game status, the current advice and whether the game is in the foreground,
+and returns at most one key to send. It never sleeps and never touches Windows.
+At any doubt it stops and sends nothing more."""
+from dataclasses import dataclass
+
+from dualml import advisor, config, monitor
+
+FOCUS_WAIT = 2.5        # secondi senza tasti dopo aver preso il primo piano
+KEY_PAUSE = 0.9         # secondi tra un tasto e il successivo
+UP_PRESSES = 22         # "su" per portare il cursore sullo slot 1: 20 slot, senza giro, + 2 di margine (il primo tasto dopo l'apertura dell'elenco può andare perso)
+TABS_RIGHT = 5          # da Avanzamento a Sistema
+SAVE_TIMEOUT = 30.0     # dalla fine dei tasti al consiglio LOAD
+EXIT_TIMEOUT = 15.0     # dalla fine dei tasti a "nessuna Master League"
+LOAD_TIMEOUT = 45.0     # dalla fine dei tasti al club atteso caricato
+SETTLE = 10.0           # dopo il caricamento, prima di dichiarare finito
+
+IDLE, FOCUS, SAVING, WAIT_SAVED, EXITING, WAIT_MENU, LOADING, WAIT_LOADED, SETTLING, DONE, FAILED = (
+    "IDLE", "FOCUS", "SAVING", "WAIT_SAVED", "EXITING", "WAIT_MENU", "LOADING",
+    "WAIT_LOADED", "SETTLING", "DONE", "FAILED")
+
+_EPS = 1e-9
+_STOP = "Passaggio automatico fermato: "
+_TAIL = " Controlla il gioco e continua a mano."
+MSG_FOREGROUND = _STOP + "il gioco non è in primo piano."
+MSG_SAVE_TIMEOUT = _STOP + "il salvataggio non è arrivato." + _TAIL
+MSG_EXIT_TIMEOUT = _STOP + "il gioco non è tornato al menu principale." + _TAIL
+MSG_LOAD_TIMEOUT = _STOP + "il caricamento non è arrivato." + _TAIL
+MSG_OTHER_WORLD = _STOP + "è stato caricato un altro mondo."
+MSG_NOT_RESPONDING = _STOP + "il gioco non risponde."
+MSG_DONE = "Passaggio automatico completato."
+
+_DEAD = (monitor.NO_GAME, monitor.NO_ACCESS, monitor.NO_LIST, monitor.BAD_LAYOUT)
+_KEY_PHASES = (SAVING, EXITING, LOADING)
+_RUNNING = (FOCUS, SAVING, WAIT_SAVED, EXITING, WAIT_MENU, LOADING, WAIT_LOADED, SETTLING)
+
+
+def save_keys(slot: int) -> list[str]:
+    return (["right"] * TABS_RIGHT + ["enter", "enter"] + ["up"] * UP_PRESSES
+            + ["down"] * (slot - 1) + ["enter", "right", "enter"])
+
+
+def exit_keys() -> list[str]:
+    return ["esc", "right", "enter"]
+
+
+def load_keys(slot: int) -> list[str]:
+    return (["enter", "down", "down", "enter"] + ["up"] * UP_PRESSES
+            + ["down"] * (slot - 1) + ["enter"])
+
+
+@dataclass(frozen=True)
+class Tick:
+    keys: tuple[str, ...] = ()   # al massimo un tasto per giro
+    message: str = ""            # riga per il registro, vuota se nulla di nuovo
+
+
+def _other(role: str) -> str:
+    return "slave" if role == "master" else "master"
+
+
+class Switcher:
+    def __init__(self, cfg: config.Config):
+        self._cfg = cfg
+        self.phase = IDLE
+        self._reset()
+
+    def _reset(self) -> None:
+        self._source = ""
+        self._target = ""
+        self._skip_save = False
+        self._focus_since: float | None = None
+        self._keys: list[str] = []
+        self._next = 0
+        self._last_key: float | None = None
+        self._wait_since = 0.0
+        self._pending_key = False      # the previous tick returned a key
+        self._message = ""             # delivered by the next tick
+
+    def _slot(self, role: str) -> int:
+        return (self._cfg.master if role == "master" else self._cfg.slave).slot
+
+    def running(self) -> bool:
+        return self.phase in _RUNNING
+
+    def can_start(self, status, advice) -> bool:
+        return (status.state == monitor.LOADED
+                and status.role in config.ROLES
+                and advice.kind in (advisor.SAVE, advisor.LOAD)
+                and not self.running() and self.phase in (IDLE, DONE, FAILED))
+
+    def start(self, now: float, status, advice) -> None:
+        if not self.can_start(status, advice):
+            raise ValueError("cannot start the automatic switch now")
+        self._reset()
+        if advice.kind == advisor.SAVE:          # rule 1
+            self._source = status.role
+            self._target = _other(status.role)
+        else:
+            self._skip_save = True
+            self._target = advice.role
+        self.phase = FOCUS
+
+    def stop(self, reason: str = "Fermato.") -> None:
+        if self.running():
+            self.phase = FAILED
+            self._message = reason
+
+    def _fail(self, message: str) -> Tick:
+        self.phase = FAILED
+        self._message = ""
+        return Tick(message=message)
+
+    def _begin_keys(self, phase: str) -> None:
+        self.phase = phase
+        self._keys = {SAVING: lambda: save_keys(self._slot(self._source)),
+                      EXITING: exit_keys,
+                      LOADING: lambda: load_keys(self._slot(self._target))}[phase]()
+        self._next = 0
+
+    def tick(self, now: float, status, advice, in_front: bool, key_ok: bool = True) -> Tick:
+        if not self.running():                    # rule 10
+            msg, self._message = self._message, ""
+            return Tick(message=msg)
+        if self._pending_key and not key_ok:      # rule 4: previous key not sent
+            return self._fail(MSG_FOREGROUND)
+        self._pending_key = False
+        if status.state in _DEAD:                 # rule 9
+            return self._fail(MSG_NOT_RESPONDING)
+
+        if self.phase == FOCUS:                   # rule 2
+            if not in_front:
+                self._focus_since = None
+                return Tick()
+            if self._focus_since is None:
+                self._focus_since = now
+            if now - self._focus_since < FOCUS_WAIT - _EPS:
+                return Tick()
+            self._begin_keys(EXITING if self._skip_save else SAVING)
+
+        elif self.phase == WAIT_SAVED:            # rule 5
+            if advice.kind == advisor.LOAD and advice.role == self._target:
+                self._begin_keys(EXITING)
+            elif advice.kind in (advisor.SAVE, advisor.WAIT_COPY):
+                if now - self._wait_since >= SAVE_TIMEOUT - _EPS:
+                    return self._fail(MSG_SAVE_TIMEOUT)
+                return Tick()
+            else:
+                return self._fail(_STOP + advice.text)
+
+        elif self.phase == WAIT_MENU:             # rule 6
+            if status.state == monitor.NO_ML:
+                self._begin_keys(LOADING)
+            elif now - self._wait_since >= EXIT_TIMEOUT - _EPS:
+                return self._fail(MSG_EXIT_TIMEOUT)
+            else:
+                return Tick()
+
+        elif self.phase == WAIT_LOADED:           # rule 7
+            if status.state == monitor.LOADED:
+                if status.role != self._target:
+                    return self._fail(MSG_OTHER_WORLD)
+                self.phase = SETTLING
+                self._wait_since = now
+            elif now - self._wait_since >= LOAD_TIMEOUT - _EPS:
+                return self._fail(MSG_LOAD_TIMEOUT)
+            return Tick()
+
+        elif self.phase == SETTLING:              # rule 8
+            if now - self._wait_since >= SETTLE - _EPS:
+                self.phase = DONE
+                return Tick(message=MSG_DONE)
+            return Tick()
+
+        if self.phase in _KEY_PHASES:             # rule 3
+            if not in_front:
+                return self._fail(MSG_FOREGROUND)
+            if self._last_key is not None and now - self._last_key < KEY_PAUSE - _EPS:
+                return Tick()
+            key = self._keys[self._next]
+            self._next += 1
+            self._last_key = now
+            self._pending_key = True
+            if self._next == len(self._keys):
+                self._wait_since = now
+                self.phase = {SAVING: WAIT_SAVED, EXITING: WAIT_MENU,
+                              LOADING: WAIT_LOADED}[self.phase]
+            return Tick(keys=(key,))
+        return Tick()

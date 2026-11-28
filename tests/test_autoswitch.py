@@ -1,0 +1,488 @@
+import unittest
+
+from dualml import advisor as ad, autoswitch as au, config, monitor
+
+CFG = config.Config("save", "bk",
+                    config.World(1, 0x1F4023, "AS Roma"),
+                    config.World(2, 0x04228019, "Frosinone"))
+
+SAVE_ADVICE = ad.Advice(ad.SAVE, "Passaggio a Frosinone: salva nello slot 1.", "master")
+LOAD_ADVICE = ad.Advice(ad.LOAD, "Passaggio: torna al menu principale e carica lo slot 2.", "slave")
+PLAY_ADVICE = ad.Advice(ad.PLAY, "Gioca con AS Roma.", "master")
+
+
+def loaded(role):
+    return monitor.Status(monitor.LOADED, role=role)
+
+
+NO_ML = monitor.Status(monitor.NO_ML)
+TAIL = " Controlla il gioco e continua a mano."
+
+
+class Harness:
+    """Fake clock (0.1 s per turn) around a real Switcher; collects keys and messages."""
+
+    def __init__(self, status=None, advice=SAVE_ADVICE):
+        self.sw = au.Switcher(CFG)
+        self.now = 0.0
+        self.status = status or loaded("master")
+        self.advice = advice
+        self.in_front = True
+        self.key_ok = True
+        self.log = []          # (time, key)
+        self.messages = []
+
+    def start(self):
+        self.sw.start(self.now, self.status, self.advice)
+
+    def step(self):
+        self.now = round(self.now + 0.1, 6)
+        t = self.sw.tick(self.now, self.status, self.advice, self.in_front, self.key_ok)
+        self.assertions(t)
+        for k in t.keys:
+            self.log.append((self.now, k))
+        if t.message:
+            self.messages.append(t.message)
+        return t
+
+    def assertions(self, t):
+        assert len(t.keys) <= 1
+
+    def run(self, seconds):
+        for _ in range(int(round(seconds * 10))):
+            self.step()
+
+    def until(self, phase, limit=120.0):
+        for _ in range(int(limit * 10)):
+            if self.sw.phase == phase:
+                return
+            self.step()
+        raise AssertionError("never reached %s (at %s)" % (phase, self.sw.phase))
+
+    def keys(self):
+        return [k for _, k in self.log]
+
+
+def full_run(h):
+    """Drive a switch to the end, answering like the game would."""
+    h.start()
+    for _ in range(20000):
+        ph = h.sw.phase
+        if ph == au.WAIT_SAVED:
+            h.run(1.0)
+            h.advice = LOAD_ADVICE
+        elif ph == au.WAIT_MENU:
+            h.run(1.0)
+            h.status = NO_ML
+        elif ph == au.WAIT_LOADED:
+            h.run(1.0)
+            h.status = loaded("slave")
+        elif ph in (au.DONE, au.FAILED):
+            return
+        h.step()
+    raise AssertionError("did not finish")
+
+
+class KeyListTest(unittest.TestCase):
+    def test_save_keys_slot_2(self):
+        self.assertEqual(au.save_keys(2),
+            ["right"] * 5 + ["enter", "enter"] + ["up"] * 22 + ["down", "enter", "right", "enter"])
+
+    def test_load_keys_slot_1(self):
+        self.assertEqual(au.load_keys(1),
+            ["enter", "down", "down", "enter"] + ["up"] * 22 + ["enter"])
+
+    def test_exit_keys(self):
+        self.assertEqual(au.exit_keys(), ["esc", "right", "enter"])
+
+    def test_constants(self):
+        self.assertEqual((au.FOCUS_WAIT, au.KEY_PAUSE, au.UP_PRESSES, au.TABS_RIGHT),
+                         (2.5, 0.9, 22, 5))
+        self.assertEqual((au.SAVE_TIMEOUT, au.EXIT_TIMEOUT, au.LOAD_TIMEOUT, au.SETTLE),
+                         (30.0, 15.0, 45.0, 10.0))
+
+
+class StartTest(unittest.TestCase):
+    def test_start_from_save_advice_remembers_roles_and_focuses(self):
+        h = Harness()
+        h.start()
+        self.assertEqual(h.sw.phase, au.FOCUS)
+        self.assertTrue(h.sw.running())
+
+    def test_start_refused_when_no_world_loaded_or_advice_is_play(self):
+        sw = au.Switcher(CFG)
+        self.assertFalse(sw.can_start(NO_ML, SAVE_ADVICE))
+        self.assertFalse(sw.can_start(loaded("master"), PLAY_ADVICE))
+        self.assertFalse(sw.can_start(loaded(""), SAVE_ADVICE))
+        self.assertFalse(sw.can_start(monitor.Status(monitor.NO_GAME), LOAD_ADVICE))
+        self.assertTrue(sw.can_start(loaded("master"), SAVE_ADVICE))
+        self.assertTrue(sw.can_start(loaded("slave"), LOAD_ADVICE))
+        for st, adv in ((NO_ML, SAVE_ADVICE), (loaded("master"), PLAY_ADVICE)):
+            with self.assertRaises(ValueError):
+                sw.start(0.0, st, adv)
+        self.assertEqual(sw.phase, au.IDLE)
+
+    def test_start_refused_while_running(self):
+        h = Harness()
+        h.start()
+        self.assertFalse(h.sw.can_start(h.status, h.advice))
+
+    def test_can_start_again_after_done_and_failed(self):
+        h = Harness()
+        full_run(h)
+        self.assertEqual(h.sw.phase, au.DONE)
+        self.assertTrue(h.sw.can_start(loaded("slave"), SAVE_ADVICE))
+        h2 = Harness()
+        h2.start()
+        h2.sw.stop()
+        self.assertTrue(h2.sw.can_start(loaded("master"), SAVE_ADVICE))
+
+
+class FocusTest(unittest.TestCase):
+    def test_no_key_before_focus_wait(self):
+        h = Harness()
+        h.start()
+        h.run(2.4)
+        self.assertEqual(h.keys(), [])
+        self.assertEqual(h.sw.phase, au.FOCUS)
+        h.run(0.3)
+        self.assertEqual(h.keys(), ["right"])
+        self.assertEqual(h.sw.phase, au.SAVING)
+
+    def test_losing_foreground_during_focus_restarts_the_wait(self):
+        h = Harness()
+        h.start()
+        h.run(2.0)
+        h.in_front = False
+        h.run(0.5)
+        h.in_front = True
+        h.run(2.3)
+        self.assertEqual(h.keys(), [])
+        self.assertEqual(h.sw.phase, au.FOCUS)
+        h.run(0.3)
+        self.assertEqual(h.keys(), ["right"])
+        self.assertTrue(h.sw.running())
+
+    def test_start_from_load_advice_skips_saving(self):
+        h = Harness(status=loaded("master"), advice=LOAD_ADVICE)
+        h.start()
+        h.until(au.WAIT_MENU)
+        self.assertEqual(h.keys(), ["esc", "right", "enter"])
+
+
+class KeyPhaseTest(unittest.TestCase):
+    def test_keys_are_at_least_key_pause_apart(self):
+        h = Harness()
+        h.start()
+        h.until(au.WAIT_SAVED)
+        times = [t for t, _ in h.log]
+        self.assertEqual(len(times), len(au.save_keys(1)))
+        for a, b in zip(times, times[1:]):
+            self.assertGreaterEqual(b - a, au.KEY_PAUSE - 1e-6)
+
+    def test_losing_foreground_while_sending_stops_everything(self):
+        h = Harness()
+        h.start()
+        h.run(3.5)
+        sent = len(h.log)
+        self.assertGreater(sent, 0)
+        h.in_front = False
+        h.step()
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, ["Passaggio automatico fermato: il gioco non è in primo piano."])
+        h.in_front = True
+        h.run(5.0)
+        self.assertEqual(len(h.log), sent)
+        self.assertEqual(h.messages, ["Passaggio automatico fermato: il gioco non è in primo piano."])
+
+    def test_key_not_sent_fails(self):
+        h = Harness()
+        h.start()
+        h.run(2.6)
+        self.assertEqual(len(h.log), 1)
+        h.key_ok = False
+        t = h.step()
+        self.assertEqual(t.keys, ())
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, [au.MSG_FOREGROUND])
+        h.key_ok = True
+        h.run(5.0)
+        self.assertEqual(len(h.log), 1)
+
+    def test_key_not_sent_on_last_key_of_phase_fails(self):
+        h = Harness()
+        h.start()
+        h.until(au.WAIT_SAVED)
+        h.key_ok = False
+        h.step()
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, [au.MSG_FOREGROUND])
+
+
+class FullSwitchTest(unittest.TestCase):
+    def test_full_switch_from_save_advice_sends_save_exit_load_in_order(self):
+        h = Harness()
+        full_run(h)
+        self.assertEqual(h.sw.phase, au.DONE)
+        self.assertEqual(h.keys(), au.save_keys(1) + au.exit_keys() + au.load_keys(2))
+        self.assertEqual(h.messages, ["Passaggio automatico completato."])
+
+    def test_full_switch_from_load_advice_sends_exit_then_load(self):
+        h = Harness(status=loaded("master"), advice=LOAD_ADVICE)
+        full_run(h)
+        self.assertEqual(h.keys(), au.exit_keys() + au.load_keys(2))
+        self.assertEqual(h.sw.phase, au.DONE)
+
+    def test_save_uses_slot_of_loaded_world_and_load_the_other(self):
+        h = Harness(status=loaded("slave"), advice=ad.Advice(ad.SAVE, "x", "slave"))
+        h.start()
+        h.until(au.WAIT_SAVED)
+        self.assertEqual(h.keys(), au.save_keys(2))
+        h.advice = ad.Advice(ad.LOAD, "y", "master")
+        h.until(au.WAIT_MENU)
+        h.status = NO_ML
+        h.until(au.WAIT_LOADED)
+        self.assertEqual(h.keys(), au.save_keys(2) + au.exit_keys() + au.load_keys(1))
+
+    def test_settling_completes_after_settle_and_only_once(self):
+        h = Harness()
+        h.start()
+        h.until(au.WAIT_SAVED)
+        h.advice = LOAD_ADVICE
+        h.until(au.WAIT_MENU)
+        h.status = NO_ML
+        h.until(au.WAIT_LOADED)
+        h.status = loaded("slave")
+        h.step()
+        self.assertEqual(h.sw.phase, au.SETTLING)
+        h.run(au.SETTLE - 0.3)
+        self.assertEqual(h.sw.phase, au.SETTLING)
+        h.run(0.5)
+        self.assertEqual(h.sw.phase, au.DONE)
+        self.assertEqual(h.messages, ["Passaggio automatico completato."])
+        h.run(5.0)
+        self.assertEqual(h.messages, ["Passaggio automatico completato."])
+
+
+class WaitSavedTest(unittest.TestCase):
+    def _saved(self):
+        h = Harness()
+        h.start()
+        h.until(au.WAIT_SAVED)
+        return h
+
+    def test_wrong_slot_advice_after_save_stops_before_exit(self):
+        h = self._saved()
+        h.advice = ad.Advice(ad.WRONG_SLOT, "ATTENZIONE: lo slot 1 contiene Frosinone.", "master")
+        h.run(2.0)
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertNotIn("esc", h.keys())
+        self.assertEqual(h.messages, ["Passaggio automatico fermato: ATTENZIONE: lo slot 1 contiene Frosinone."])
+
+    def test_every_unexpected_advice_stops(self):
+        for kind in (ad.FOREIGN, ad.BLIND, ad.OLD_SAVE, ad.UNREGISTERED, ad.WRONG_SLOT, ad.PLAY):
+            h = self._saved()
+            h.advice = ad.Advice(kind, "testo " + kind, "master")
+            h.step()
+            self.assertEqual(h.sw.phase, au.FAILED, kind)
+            self.assertEqual(h.messages, ["Passaggio automatico fermato: testo " + kind])
+
+    def test_load_advice_for_other_role_stops(self):
+        h = self._saved()
+        h.advice = ad.Advice(ad.LOAD, "carica lo slot 1", "master")
+        h.step()
+        self.assertEqual(h.sw.phase, au.FAILED)
+
+    def test_wait_copy_and_save_advice_are_waited_for(self):
+        h = self._saved()
+        for adv in (ad.Advice(ad.WAIT_COPY, "Attendo", "master"), SAVE_ADVICE):
+            h.advice = adv
+            h.run(5.0)
+            self.assertEqual(h.sw.phase, au.WAIT_SAVED)
+        self.assertNotIn("esc", h.keys())
+
+    def test_save_timeout_stops(self):
+        h = self._saved()
+        h.advice = ad.Advice(ad.WAIT_COPY, "Attendo", "master")
+        h.run(29.5)
+        self.assertEqual(h.sw.phase, au.WAIT_SAVED)
+        h.run(0.6)
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, ["Passaggio automatico fermato: il salvataggio non è arrivato." + TAIL])
+        self.assertNotIn("esc", h.keys())
+
+    def test_timeout_counts_from_the_tick_of_the_last_key(self):
+        h = self._saved()
+        t_last = h.log[-1][0]
+        h.advice = ad.Advice(ad.WAIT_COPY, "Attendo", "master")
+        while h.sw.phase == au.WAIT_SAVED:
+            h.step()
+        self.assertAlmostEqual(h.now - t_last, au.SAVE_TIMEOUT, places=3)
+
+
+class WaitMenuAndLoadTest(unittest.TestCase):
+    def _menu(self):
+        h = Harness(status=loaded("master"), advice=LOAD_ADVICE)
+        h.start()
+        h.until(au.WAIT_MENU)
+        return h
+
+    def test_exit_timeout_stops(self):
+        h = self._menu()
+        h.run(14.5)
+        self.assertEqual(h.sw.phase, au.WAIT_MENU)
+        h.run(0.6)
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, ["Passaggio automatico fermato: il gioco non è tornato al menu principale." + TAIL])
+        self.assertEqual(h.keys(), au.exit_keys())
+
+    def test_menu_reached_starts_loading(self):
+        h = self._menu()
+        h.status = NO_ML
+        h.until(au.WAIT_LOADED)
+        self.assertEqual(h.keys(), au.exit_keys() + au.load_keys(2))
+
+    def test_other_world_loaded_stops(self):
+        h = self._menu()
+        h.status = NO_ML
+        h.until(au.WAIT_LOADED)
+        h.status = loaded("master")
+        h.step()
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, ["Passaggio automatico fermato: è stato caricato un altro mondo."])
+
+    def test_unregistered_world_loaded_stops(self):
+        h = self._menu()
+        h.status = NO_ML
+        h.until(au.WAIT_LOADED)
+        h.status = loaded("")
+        h.step()
+        self.assertEqual(h.sw.phase, au.FAILED)
+
+    def test_load_timeout_stops(self):
+        h = self._menu()
+        h.status = NO_ML
+        h.until(au.WAIT_LOADED)
+        h.run(44.5)
+        self.assertEqual(h.sw.phase, au.WAIT_LOADED)
+        h.run(0.6)
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, ["Passaggio automatico fermato: il caricamento non è arrivato." + TAIL])
+
+
+class StopTest(unittest.TestCase):
+    def test_game_closed_mid_run_stops(self):
+        for state in (monitor.NO_GAME, monitor.NO_ACCESS, monitor.NO_LIST, monitor.BAD_LAYOUT):
+            for phase in (au.FOCUS, au.SAVING, au.WAIT_SAVED, au.WAIT_MENU, au.WAIT_LOADED, au.SETTLING):
+                h = Harness()
+                full_until(h, phase)
+                h.status = monitor.Status(state)
+                h.step()
+                self.assertEqual(h.sw.phase, au.FAILED, (state, phase))
+                self.assertEqual(h.messages, ["Passaggio automatico fermato: il gioco non risponde."])
+                n = len(h.log)
+                h.run(3.0)
+                self.assertEqual(len(h.log), n)
+
+    def test_done_and_failed_send_nothing_more(self):
+        h = Harness()
+        full_run(h)
+        n = len(h.log)
+        h.run(10.0)
+        self.assertEqual(len(h.log), n)
+        self.assertEqual(h.messages, ["Passaggio automatico completato."])
+        h2 = Harness()
+        h2.start()
+        h2.in_front = False
+        h2.run(3.0)       # focus never reached, nothing sent
+        h2.in_front = True
+        h2.run(2.6)
+        h2.in_front = False
+        h2.step()
+        self.assertEqual(h2.sw.phase, au.FAILED)
+        m = list(h2.messages)
+        n = len(h2.log)
+        h2.in_front = True
+        h2.run(10.0)
+        self.assertEqual(len(h2.log), n)
+        self.assertEqual(h2.messages, m)
+
+    def test_idle_sends_nothing(self):
+        h = Harness()
+        h.run(5.0)
+        self.assertEqual(h.log, [])
+        self.assertEqual(h.messages, [])
+
+    def test_stop_sends_nothing_more(self):
+        h = Harness()
+        h.start()
+        h.run(4.0)
+        n = len(h.log)
+        self.assertGreater(n, 0)
+        h.sw.stop("Fermato dall'utente.")
+        self.assertEqual(h.sw.phase, au.FAILED)
+        h.run(10.0)
+        self.assertEqual(len(h.log), n)
+        self.assertEqual(h.messages, ["Fermato dall'utente."])
+
+    def test_stop_default_reason_and_idle_noop(self):
+        h = Harness()
+        h.sw.stop()
+        self.assertEqual(h.sw.phase, au.IDLE)
+        h.run(1.0)
+        self.assertEqual(h.messages, [])
+        h.start()
+        h.sw.stop()
+        h.step()
+        self.assertEqual(h.messages, ["Fermato."])
+
+    def test_stop_after_done_does_nothing(self):
+        h = Harness()
+        full_run(h)
+        h.sw.stop("tardi")
+        self.assertEqual(h.sw.phase, au.DONE)
+        h.run(1.0)
+        self.assertEqual(h.messages, ["Passaggio automatico completato."])
+
+
+def full_until(h, phase):
+    """Drive a Harness until `phase` is reached, answering like the game."""
+    h.start()
+    for _ in range(20000):
+        if h.sw.phase == phase:
+            return
+        ph = h.sw.phase
+        if ph == au.WAIT_SAVED:
+            h.run(1.0); h.advice = LOAD_ADVICE
+        elif ph == au.WAIT_MENU:
+            h.run(1.0); h.status = NO_ML
+        elif ph == au.WAIT_LOADED:
+            h.run(1.0); h.status = loaded("slave")
+        h.step()
+    raise AssertionError("never reached %s" % phase)
+
+
+class MessageTest(unittest.TestCase):
+    def test_failure_messages_are_exact(self):
+        self.assertEqual(au.MSG_FOREGROUND, "Passaggio automatico fermato: il gioco non è in primo piano.")
+        self.assertEqual(au.MSG_SAVE_TIMEOUT,
+                         "Passaggio automatico fermato: il salvataggio non è arrivato. Controlla il gioco e continua a mano.")
+        self.assertEqual(au.MSG_EXIT_TIMEOUT,
+                         "Passaggio automatico fermato: il gioco non è tornato al menu principale. Controlla il gioco e continua a mano.")
+        self.assertEqual(au.MSG_LOAD_TIMEOUT,
+                         "Passaggio automatico fermato: il caricamento non è arrivato. Controlla il gioco e continua a mano.")
+        self.assertEqual(au.MSG_OTHER_WORLD, "Passaggio automatico fermato: è stato caricato un altro mondo.")
+        self.assertEqual(au.MSG_NOT_RESPONDING, "Passaggio automatico fermato: il gioco non risponde.")
+        self.assertEqual(au.MSG_DONE, "Passaggio automatico completato.")
+
+    def test_transition_message_is_emitted_once(self):
+        h = Harness()
+        h.start()
+        h.until(au.WAIT_SAVED)
+        h.advice = ad.Advice(ad.BLIND, "illeggibile", "")
+        h.run(5.0)
+        self.assertEqual(h.messages, ["Passaggio automatico fermato: illeggibile"])
+
+
+if __name__ == "__main__":
+    unittest.main()
