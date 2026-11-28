@@ -14,6 +14,8 @@ SAVE_TIMEOUT = 30.0     # dalla fine dei tasti al consiglio LOAD
 EXIT_TIMEOUT = 15.0     # dalla fine dei tasti a "nessuna Master League"
 LOAD_TIMEOUT = 45.0     # dalla fine dei tasti al club atteso caricato
 FOCUS_TIMEOUT = 30.0     # da start(): se la fase FOCUS dura oltre (primo piano mai avuto o mai tenuto per FOCUS_WAIT), ci si ferma
+POST_SAVE_WAIT = 6.0    # dall'ultimo tasto del salvataggio al primo tasto di uscita: sulla riga delle schede il gioco accetta tasti solo 3-3,5 s dopo l'Invio (misurato col gioco vero); il consiglio LOAD arriva già dopo 1,4-1,7 s
+POST_EXIT_WAIT = 4.0    # dall'ultimo tasto di uscita al primo tasto di caricamento: il menu principale ignora i tasti fino a 1,6-1,9 s dopo l'Invio su Sì, ma "nessuna Master League" si vede già dopo 0,7-1,7 s
 SETTLE = 10.0           # dopo il caricamento, prima di dichiarare finito
 
 IDLE, FOCUS, SAVING, WAIT_SAVED, EXITING, WAIT_MENU, LOADING, WAIT_LOADED, SETTLING, DONE, FAILED = (
@@ -75,6 +77,7 @@ class Switcher:
         self._target = ""
         self._skip_save = False
         self._started = 0.0
+        self._not_before = 0.0         # no key before this time (post-save / post-exit wait)
         self._focus_since: float | None = None
         self._keys: list[str] = []
         self._next = 0
@@ -214,14 +217,21 @@ class Switcher:
                     return stopped
             if not in_front:
                 return self._fail(MSG_FOREGROUND)
+            if now < self._not_before - _EPS:     # the game is not listening yet
+                return Tick()
             if self._last_key is not None and now - self._last_key < KEY_PAUSE - _EPS:
                 return Tick()
             key = self._keys[self._next]
             self._next += 1
             self._last_key = now
             self._pending_key = True
+            self._not_before = 0.0
             if self._next == len(self._keys):
                 self._wait_since = now
+                if self.phase == SAVING:
+                    self._not_before = now + POST_SAVE_WAIT
+                elif self.phase == EXITING:
+                    self._not_before = now + POST_EXIT_WAIT
                 self.phase = {SAVING: WAIT_SAVED, EXITING: WAIT_MENU,
                               LOADING: WAIT_LOADED}[self.phase]
             return Tick(keys=(key,))

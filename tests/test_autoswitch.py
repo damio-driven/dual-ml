@@ -541,7 +541,7 @@ class GuardTest(unittest.TestCase):
         h.until(au.WAIT_MENU)
         h.status = NO_ML
         h.until(au.LOADING)
-        h.run(2.0)
+        h.run(6.0)       # past the post-exit wait, load keys under way
         self.assertGreater(len(h.log), 4)
         h.status = loaded("slave")
         self.assert_stopped(h, STATE_CHANGED)
@@ -618,6 +618,138 @@ class GuardTest(unittest.TestCase):
         h.step()
         self.assertEqual(h.sw.phase, au.FAILED)
         self.assertNotIn("esc", h.keys())
+
+
+class PostWaitTest(unittest.TestCase):
+    """The game ignores keys for a while after the last save key and the last exit key."""
+
+    def exit_wait(self):
+        """Save-start run, LOAD advice not yet given. Returns (harness, time of last save key)."""
+        h = Harness()
+        h.start()
+        h.until(au.WAIT_SAVED)
+        return h, h.log[-1][0]
+
+    def load_wait(self):
+        """Load-start run, main menu not yet seen. Returns (harness, time of last exit key)."""
+        h = Harness(status=loaded("master"), advice=LOAD_ADVICE)
+        h.start()
+        h.until(au.WAIT_MENU)
+        return h, h.log[-1][0]
+
+    def test_no_exit_key_before_post_save_wait_even_if_advice_is_early(self):
+        h, t_last = self.exit_wait()
+        n = len(h.log)
+        h.run(1.5)
+        h.advice = LOAD_ADVICE
+        h.run(6.5)
+        self.assertEqual(h.keys()[n:n + 1], ["esc"])
+        first = h.log[n][0]
+        self.assertGreaterEqual(first - t_last, 6.0 - 1e-6)
+        self.assertLess(first - t_last, 6.0 + 0.15)
+        self.assertEqual(h.keys()[n:], au.exit_keys()[:len(h.keys()) - n])
+
+    def test_exit_key_goes_out_on_the_advice_tick_when_advice_is_late(self):
+        h, t_last = self.exit_wait()
+        n = len(h.log)
+        h.run(8.0)
+        h.advice = LOAD_ADVICE
+        t = h.step()
+        self.assertEqual(t.keys, ("esc",))
+        self.assertEqual(len(h.log), n + 1)
+
+    def test_no_load_key_before_post_exit_wait_even_if_menu_is_early(self):
+        h, t_last = self.load_wait()
+        n = len(h.log)
+        h.run(0.7)
+        h.status = NO_ML
+        h.run(5.0)
+        self.assertEqual(h.keys()[n:n + 1], ["enter"])
+        first = h.log[n][0]
+        self.assertGreaterEqual(first - t_last, 4.0 - 1e-6)
+        self.assertLess(first - t_last, 4.0 + 0.15)
+
+    def test_load_key_goes_out_on_the_menu_tick_when_menu_is_late(self):
+        h, t_last = self.load_wait()
+        n = len(h.log)
+        h.run(6.0)
+        h.status = NO_ML
+        t = h.step()
+        self.assertEqual(t.keys, ("enter",))
+        self.assertEqual(len(h.log), n + 1)
+
+    def test_load_start_first_exit_key_right_after_focus_wait(self):
+        h = Harness(status=loaded("master"), advice=LOAD_ADVICE)
+        h.start()
+        h.run(2.4)
+        self.assertEqual(h.keys(), [])
+        h.run(0.2)
+        self.assertEqual(h.keys(), ["esc"])
+
+    def test_timeouts_still_count_from_the_last_key_of_the_phase(self):
+        h, t_last = self.load_wait()
+        h.run(14.5)
+        self.assertEqual(h.sw.phase, au.WAIT_MENU)
+        h.run(0.6)
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, [au.MSG_EXIT_TIMEOUT])
+
+    def assert_stopped_without_key(self, h, message):
+        n = len(h.log)
+        h.step()
+        h.run(8.0)
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, [message])
+        self.assertEqual(len(h.log), n)
+
+    def in_exit_wait(self):
+        h, _ = self.exit_wait()
+        h.advice = LOAD_ADVICE
+        h.run(1.0)
+        self.assertEqual(h.sw.phase, au.EXITING)
+        self.assertEqual(h.keys(), au.save_keys(1))      # still waiting: no exit key yet
+        return h
+
+    def in_load_wait(self):
+        h, _ = self.load_wait()
+        h.status = NO_ML
+        h.run(1.0)
+        self.assertEqual(h.sw.phase, au.LOADING)
+        self.assertEqual(h.keys(), au.exit_keys())       # still waiting: no load key yet
+        return h
+
+    def test_foreground_lost_during_post_save_wait_stops(self):
+        h = self.in_exit_wait()
+        h.in_front = False
+        self.assert_stopped_without_key(h, au.MSG_FOREGROUND)
+
+    def test_foreground_lost_during_post_exit_wait_stops(self):
+        h = self.in_load_wait()
+        h.in_front = False
+        self.assert_stopped_without_key(h, au.MSG_FOREGROUND)
+
+    def test_state_violation_during_post_save_wait_stops(self):
+        h = self.in_exit_wait()
+        h.status = loaded("slave")
+        self.assert_stopped_without_key(h, STATE_CHANGED)
+
+    def test_advice_violation_during_post_save_wait_stops(self):
+        h = self.in_exit_wait()
+        h.advice = ad.Advice(ad.WRONG_SLOT, "ATTENZIONE: slot.", "master")
+        self.assert_stopped_without_key(h, "Passaggio automatico fermato: ATTENZIONE: slot.")
+
+    def test_state_violation_during_post_exit_wait_stops(self):
+        h = self.in_load_wait()
+        h.status = loaded("slave")
+        self.assert_stopped_without_key(h, STATE_CHANGED)
+
+    def test_advice_violation_during_post_exit_wait_stops(self):
+        h = self.in_load_wait()
+        h.advice = ad.Advice(ad.BLIND, "illeggibile", "")
+        self.assert_stopped_without_key(h, "Passaggio automatico fermato: illeggibile")
+
+    def test_constants(self):
+        self.assertEqual((au.POST_SAVE_WAIT, au.POST_EXIT_WAIT), (6.0, 4.0))
 
 
 class MessageTest(unittest.TestCase):
