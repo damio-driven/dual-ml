@@ -188,7 +188,7 @@ Scelta di chi ha scritto il progetto: il caso di riferimento è "leghe diverse".
 |---|---|---|
 | Dove stanno data corrente e finestre di mercato nel blocco | servono alle fasi 1–2 | confronto del blocco prima/dopo un giorno |
 | L'automazione dei tasti regge a caricamenti lenti, messaggi imprevisti, controller collegato | è il meccanismo di passaggio | prova in fase 2; ripiego manuale |
-| Come riconoscere un "momento sicuro" (menu principale della Master League) | scrivere nel blocco durante un'animazione può fare danni | prova in fase 2 |
+| Come riconoscere un "momento sicuro" (menu principale della Master League) | scrivere nel blocco durante un'animazione può fare danni | chiusa in parte (fase 2c): il segnale del menu in memoria riconosce la riga delle schede ferma, la scheda e i sottomenu, mai "pronto" in animazioni e caricamenti; restano aperti i momenti "sconosciuto" nei cambi di schermata (pulsante attivo per 1-2 s, trattenuto dal motore), un "non pronto" di oltre 40 s e le date mai viste (fuori 23/09-17/10) — `docs/re-notes.md`, "Segnale del menu" e "Prova finale della fase 2c (29/11/2026)" |
 | Tabelle "solo club utente": formato e regole per aggiungere/togliere un giocatore | fase 4 | confronto prima/dopo un acquisto e una cessione veri |
 | Dove stanno risultati, classifiche, statistiche | fase 5 | confronto prima/dopo una giornata (copie già disponibili) |
 | Sorteggi di coppa e cambio stagione | fase 6 | prove durante una stagione di test |

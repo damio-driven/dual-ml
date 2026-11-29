@@ -149,7 +149,9 @@ Opzione "Salva sempre prima di uscire": la casella sta nel riquadro, sotto i
 pulsanti, ed è spenta finché non la accendi. Con la casella accesa anche il
 passaggio che parte dal consiglio di caricamento salva prima il mondo caricato
 nel suo slot, poi esce al menu principale e carica l'altro mondo: niente va
-perso, ma il passaggio dura circa 83 secondi invece di circa 47 secondi.
+perso, ma il passaggio dura circa 1 minuto e 25 secondi invece di circa 47
+secondi. Provato una volta sul gioco vero (29/11/2026): il salvataggio è
+stato riconosciuto e il passaggio è arrivato in fondo.
 Prima di uscire il programma aspetta di vedere, dopo i propri tasti di
 salvataggio, il salvataggio nel file dello slot (il mondo caricato, alla data
 di partenza); se non lo vede entro 30 secondi si ferma con
@@ -163,7 +165,8 @@ in corso la casella è disattivata. Quando il consiglio chiede di salvare la
 casella non cambia nulla: quel passaggio salva sempre.
 
 Il programma legge (senza scrivere nulla) lo stato del menu del gioco. Il
-pulsante si attiva solo quando la riga delle schede della Master League è sullo
+pulsante è fatto per attivarsi solo quando (per i limiti visti nella prova
+vedi più sotto) la riga delle schede della Master League è sullo
 schermo e risponde ai tasti in tutte le letture degli ultimi 3 secondi, il
 cursore è su «Avanzamento», non c'è nessun sottomenu, elenco o domanda aperto e
 sono passati almeno 3 secondi dalla fine dell'ultimo passaggio. Accanto ai
@@ -175,12 +178,41 @@ dopo 30 secondi non lo è ancora si ferma con "Passaggio automatico fermato: il
 menu del gioco non è pronto. Controlla il gioco e continua a mano.". Dopo il
 primo tasto il menu non si guarda più.
 
+Cosa si è visto nella prova sul gioco vero (29/11/2026, date dal 23/09 al
+17/10/2026 nei due mondi):
+
+- dopo un "avanti" il pulsante non si è mai attivato prima che la riga delle
+  schede tornasse sullo schermo; si è attivato da 3 a 8 secondi dopo, perché
+  il menu conta come pronto solo quando il gioco ha finito di preparare la
+  schermata (fino a 3,5 secondi dopo il ritorno della riga), poi servono i 3
+  secondi. Nella prova non ci sono state scene lunghe
+  dopo "avanti" (al massimo 9 secondi dall'ultimo tasto alla riga);
+- con il cursore su un'altra scheda e con un sottomenu aperto (quello di
+  «Sistema» e quello di «Avanzamento») il pulsante è rimasto disattivato e un
+  clic sopra non ha fatto nulla;
+- limite: per circa un secondo dopo che apri un sottomenu, e per uno o due
+  secondi mentre passi da una schermata all'altra dentro i menu (per esempio
+  entrando o uscendo da «Schema di gioco»), il pulsante può risultare attivo.
+  In quei momenti il programma non riesce a leggere il menu e usa l'attesa
+  descritta sotto, che di solito è già passata. Nella prova un clic in quel
+  momento ha fatto partire il passaggio e salvare il dump, ma il controllo
+  prima del primo tasto lo ha trattenuto: nessun tasto premuto e, dopo 30
+  secondi, "Passaggio automatico fermato: il menu del gioco non è pronto.
+  Controlla il gioco e continua a mano.". Quindi premi il pulsante solo
+  quando la riga delle schede è ferma sullo schermo;
+- una volta, uscendo da «Schema di gioco», il menu non è stato riconosciuto
+  per almeno 44 secondi anche con la riga delle schede sullo schermo e il
+  cursore su «Avanzamento»: il pulsante è rimasto disattivato con "Attendo il
+  menu della Master League…". La volta dopo, uscendo di nuovo dallo stesso
+  menu, è stato riconosciuto subito.
+
 Se il menu non si riesce a leggere (per esempio con un'altra versione del
-gioco), vale l'attesa di prima: dopo qualsiasi cambiamento nel gioco (data,
-mondo caricato, consiglio) e dopo la fine di un passaggio il pulsante resta
-disattivato per 45 secondi e accanto compare "Attendo che il gioco sia
-fermo…". È un'attesa, non un controllo: dopo un "avanti" aspetta comunque che
-la riga delle schede sia tornata prima di premere.
+gioco, oppure per un momento durante un cambio di schermata), vale l'attesa
+di prima: dopo qualsiasi cambiamento nel gioco (data, mondo caricato,
+consiglio) e dopo la fine di un passaggio il pulsante resta disattivato per
+45 secondi e accanto compare "Attendo che il gioco sia fermo…". È un'attesa,
+non un controllo: dopo un "avanti" aspetta comunque che la riga delle schede
+sia tornata prima di premere.
 
 Menu non riconosciuto: se il menu si legge ma non somiglia a quello conosciuto,
 il pulsante resta disattivato con "Attendo il menu della Master League…". Se
@@ -194,7 +226,8 @@ il menu era già stato riconosciuto in quel mondo e a quella data, il pulsante
 resta disattivato finché il menu non torna pronto. In questo
 caso tocca a te controllare di essere sul menu della Master League; il cursore
 su un'altra scheda o un sottomenu aperto, se il programma li vede, fermano
-ancora i tasti.
+ancora i tasti. Questo caso non si è mai presentato nelle prove sul gioco
+vero e non è stato provato.
 
 Dump prima del passaggio: prima del primo tasto il programma legge il blocco
 della Master League dalla memoria del gioco (25 MB) e ne salva una copia
@@ -213,7 +246,10 @@ cambiato rispetto a quello mostrato, cartella non scrivibile o disco pieno) il
 passaggio non parte, non preme nessun tasto e il Registro dice "Passaggio
 automatico non avviato: dump non riuscito (motivo).". Il dump contiene solo il
 blocco della Master League: non contiene le trattative in corso, che non stanno
-in quel blocco.
+in quel blocco. Nella prova sul gioco vero c'è stato un dump a ogni passaggio
+(11 su 11), ciascuno in meno di un secondo (da 0,3 a 0,6 secondi dal clic), e
+dopo l'undicesimo ne restavano 10. Il caso del dump non riuscito non è stato
+provato sul gioco vero.
 
 Il programma porta il gioco in primo piano; se Windows non lo permette, il
 Registro dice "Porta il gioco in primo piano: il passaggio parte da solo.":
@@ -230,7 +266,12 @@ non è quello atteso, la data del mondo caricato cambia prima dell'uscita al
 menu principale, viene caricato un altro mondo, il gioco si chiude o non si
 legge più. Aspetta al massimo 30 secondi che il gioco venga in primo piano,
 poi si ferma. Per fermarlo tu premi "Ferma"; anche chiudere la finestra di
-DualML lo ferma.
+DualML lo ferma. Nella prova sul gioco vero il clic su "Ferma" ha fermato il
+passaggio subito, senza altri tasti, ma il Registro ha scritto "Passaggio
+automatico fermato: il gioco non è in primo piano." invece di "Passaggio
+automatico fermato: premuto «Ferma».": cliccando sulla finestra di DualML il
+gioco perde il primo piano un attimo prima che il pulsante agisca. L'effetto
+è lo stesso.
 
 Se durante il passaggio il gioco scrive in uno slot che non è uno dei due
 registrati, il passaggio si ferma e il Registro dice quale slot. Se il
@@ -264,17 +305,23 @@ passaggio è uscito senza salvare. Con un dump di un'altra data non usarlo su
 una carriera a cui tieni. In ogni caso tieni una copia dei salvataggi.
 
 Cosa è stato provato, sul gioco vero, il 29/11/2026, sulle carriere di prova
-(i dettagli sono in `docs/re-notes.md`, "Prova del ripristino di un dump"):
+(i dettagli sono in `docs/re-notes.md`, "Prova del ripristino di un dump" e
+"Prova finale della fase 2c"):
 
-- in tutte le prove il blocco in memoria è diventato identico al dump in
-  circa un secondo e il gioco non si è bloccato;
-- **stessa data: ha funzionato, ma una prova sola non è una garanzia.**
-  Provato una volta, in un mondo (AS Roma), con tre modifiche di tipo
-  diverso: portiere titolare, modulo, giocatore messo nella lista dei
-  trasferimenti. Sono tornate tutte e il resto del mondo non è cambiato;
-  salvate dal gioco, c'erano ancora dopo il ricaricamento, e un "avanti" dopo
-  non ha mostrato niente di rotto. Non provati: rinnovi di contratto,
-  acquisti e cessioni conclusi, allenamento;
+- in tutte le prove il blocco in memoria è diventato identico al dump (nella
+  prova finale tranne gli 8 byte descritti sotto) in circa un secondo e il
+  gioco non si è bloccato;
+- **stessa data: ha funzionato, ma due prove non sono una garanzia.**
+  Prima prova in AS Roma, con tre modifiche di tipo diverso: portiere
+  titolare, modulo, giocatore messo nella lista dei trasferimenti. Sono
+  tornate tutte e il resto del mondo non è cambiato; salvate dal gioco,
+  c'erano ancora dopo il ricaricamento, e un "avanti" dopo non ha mostrato
+  niente di rotto. Seconda prova (prova finale) in Frosinone, con il comando
+  nella versione che conserva gli 8 byte: il modulo cambiato era andato perso
+  con un passaggio partito dal consiglio di caricamento; ripristinato il dump
+  di quel passaggio, il modulo è tornato, è stato salvato dal gioco e c'era
+  ancora dopo il ricaricamento (nessun "avanti" dopo). Non provati: rinnovi
+  di contratto, acquisti e cessioni conclusi, allenamento;
 - **altra data (in mezzo c'è stato un "avanti"): non affidabile.** Provato
   due volte (AS Roma e Frosinone). Il mondo che ne esce è misto: calendario,
   risultati, rosa e messaggi tornano quelli del dump, ma la classifica del
@@ -367,9 +414,13 @@ resta).
 Poi scrive il dump al posto del blocco della Master League, lo rilegge e lo
 confronta. Solo 8 byte, che il gioco riscrive a ogni caricamento, restano come
 il gioco li ha in quel momento; il confronto finale controlla tutto il resto.
-Questa scelta è stata aggiunta dopo le prove descritte sopra, che hanno
-scritto anche quegli 8 byte: se e come è stata riprovata sul gioco vero lo
-dice `docs/re-notes.md`. Alla fine dice una di queste righe:
+Questa scelta è stata aggiunta dopo le prime prove, che hanno scritto anche
+quegli 8 byte, ed è stata provata sul gioco vero nella prova finale del
+29/11/2026 (una volta, alla stessa data): dopo il ripristino la memoria era
+uguale al dump tranne quegli 8 byte, rimasti quelli del gioco, e il gioco ha
+continuato per 3 minuti tra menu, salvataggio, uscita e ricaricamento senza
+problemi (dettagli in `docs/re-notes.md`, "Prova finale della fase 2c").
+Alla fine dice una di queste righe:
 
 - tutto uguale e stessa data: "Ripristino completato. Controlla il menu del
   gioco, poi salva dal gioco nello slot giusto.". Controlla calendario e

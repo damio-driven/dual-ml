@@ -506,4 +506,117 @@ Letture di sola lettura (`ptr.py`, copia in `task8_schermate\`), seconda session
 - Dopo la prova alla stessa data lo slot 1 conteneva AS Roma al 23/09 con le tre modifiche (`40cb1bc0…`, conservato in `task8_salvataggi\`). A gioco chiuso l'ho rimesso di nuovo da `backups\000026`: **slot 1 AS Roma 23/09/2026 `be84f74b…`, slot 2 Frosinone Calcio 23/09/2026 `cd34b707…`** (lo slot 2 non è stato toccato nella prova aggiuntiva). Questo stesso file dello slot 1 si era caricato normalmente alle 12:22 e alle 12:31.
 - `predump\`: dump n. 1 (AS Roma 26/09, P1), n. 2 (AS Roma 23/09, preso dallo strumento prima di scrivere), n. 3 (Frosinone 26/09, P1), n. 4 (Frosinone 23/09, preso dallo strumento), n. 5 (AS Roma 23/09 con le tre modifiche, P1 della prova alla stessa data), n. 6 (AS Roma 23/09 senza modifiche, preso dallo strumento).
 - Gioco chiuso con `WM_CLOSE` dal menu principale dopo entrambe le parti, osservatore e `awake.py` fermati.
-- Dopo la prova (29/11/2026): lo strumento conserva gli 8 byte a `0x1877070` e avvisa se le date sono diverse (commit e1b5860 e 83fcbaa).
+- Dopo la prova (29/11/2026): lo strumento conserva gli 8 byte a `0x1877070` e avvisa se le date sono diverse (commit e1b5860 e 83fcbaa). Riprovato sul gioco vero nella prova finale (codice `2b75880`, sotto, punto H): ripristino alla stessa data nel mondo Frosinone, memoria uguale al dump tranne `0x1877070`-`0x1877073`, rimasti al valore che il gioco aveva prima del ripristino (`0x4B7E3B80`; nel dump `0x6CF945C0`; `0x1877074`-`0x1877077` a zero in entrambi); modifica tornata, salvata e ancora presente dopo il ricaricamento; avviso `ATTENZIONE: le date sono diverse. …` visto con un dump di un'altra data e risposta `no`.
+
+## Prova finale della fase 2c (29/11/2026)
+
+Piano 2c, Task 9, codice `2b75880` (ramo `fase2c-sicurezza-passaggio`), 13:02-13:57. Un solo avvio del gioco con `FL 2027 start.exe` e clic vero su `Ignora` (nessun crash, nessun blocco). DualML avviato una volta, chiuso e riaperto una volta per il punto F. Pulsanti e casella premuti con clic veri. Misure (scratchpad, sola lettura): osservatore con `dualml.monitor.Monitor` (stato, mondo, data, segnale del menu `ready`/`on_advance`/`clear`, file della cartella dei salvataggi, di `predump\`, `dualml.json`, `stato.json`, `auto.lock`; circa 5 letture al secondo); registro di ogni tasto con ora e finestra in primo piano (hook di tastiera); lettura a schermo ogni 0,1 s del testo di `Esegui passaggio` e `Ferma` (attivo o spento), della riga accanto ai pulsanti, della casella e della riga delle schede del gioco (confronto con un'immagine di riferimento per club); schermate intere ogni 1,5-3 s. I tempi del "pronto" sotto sono quelli dell'osservatore: DualML legge una volta al secondo e può vederlo fino a 1 s dopo.
+
+Stato di partenza: slot 1 AS Roma 23/09/2026 (`be84f74b…`, 02:19:32), slot 2 Frosinone Calcio 23/09/2026 (`cd34b707…`, 02:25:52), slot 3 `4e1ed775…` (28/11 23:12:46), slot 4 `cbc11bbd…` (10:21:56), slot 5 `68e38075…` (00:28:37). `dualml.json` senza la voce `always_save` (scritto dalla versione di prima): letto con la casella spenta. `predump\`: dump n. 1-6 della prova del ripristino.
+
+| Punto | Esito | In breve |
+|---|---|---|
+| A. Suite | riuscito | `Ran 874 tests in 37.933s`, `OK` |
+| B. 6 passaggi alternati con "avanti" | riuscito, con riserva sui tempi | 6 su 6 completati; pulsante mai attivo prima del ritorno della riga delle schede; attivo 3,4-8,0 s dopo la riga (non "entro 3 s") |
+| C. Cursore su un'altra scheda | riuscito | spento con `Porta il cursore su «Avanzamento».`; di nuovo su «Avanzamento»: attivo 1,0 s dopo il tasto |
+| D. Sottomenu aperto (`Sistema` e `Avanzamento`) | riuscito, con riserva | spento con `Attendo il menu della Master League…`; clic vero sul pulsante spento: nulla; chiuso il sottomenu: attivo 4,2-4,6 s dopo l'Esc. Riserva: il pulsante resta attivo fino a 1,1 s dopo l'apertura del sottomenu (vedi anomalia 1) |
+| E. Dump | riuscito | 11 avvii, 11 dump (n. 7-17), riga `Dump n. N salvato: …` ogni volta; dal clic ai file 0,30-0,56 s; alla fine restano 10 dump (n. 9-18) |
+| F. Opzione `Salva sempre prima di uscire` | riuscito | spenta: `…esco senza salvare…`, 47,49 s, slot 2 invariato; accesa: `…salvo, poi carico l'altro mondo.`, 84,35 s, slot 2 riscritto, salvataggio riconosciuto e passaggio completato; resta dopo chiusura e riapertura; disattivata durante il passaggio; spenta alla fine |
+| G. `Ferma` | riuscito, ma riga di registro diversa | 2 prove: fermo dopo 3 tasti, nessun tasto dopo, pulsanti come prima; il registro dice `Passaggio automatico fermato: il gioco non è in primo piano.` e non `…premuto «Ferma».` |
+| H. Ripristino | riuscito | stessa data (Frosinone, cambio di modulo): memoria = dump tranne gli 8 byte del puntatore, rimasti quelli del gioco; modifica a schermo, salvata, ancora presente dopo il ricaricamento. Date diverse con `no`: riga `ATTENZIONE` prima della domanda, `Annullato.`, memoria invariata |
+| I. Stato finale | riuscito | slot 1 e 2 uguali a `last_good` di `stato.json` e alla finestra; slot 3, 4, 5 invariati (sha256 e data); nessun file `ML…` nuovo |
+
+Non provocabili oggi, quindi non provati: il ripiego "menu non riconosciuto" (servono contatori che il gioco non mostra a queste date: (130, 57) è stato visto anche oggi su tutte le date dal 23/09 al 17/10/2026, in entrambi i mondi); un dump che non riesce.
+
+### B. Sei passaggi alternati
+
+Tutti partiti dal consiglio di salvataggio (`Passaggio a … : salva nello slot N.`), ciascuno dopo un "avanti" (giorno di partita: `Salta l'incontro`, poi Invio su risultati e `Classifica`). "Tasto" è l'ultimo Invio dell'"avanti" (quello che chiude `Classifica`); "riga" è il ritorno della riga delle schede sullo schermo (confronto d'immagine, controllato sulle schermate); "pronto" è il primo `ready = sì` dell'osservatore.
+
+| # | "Avanti" | Tasto → riga | Riga → pronto | Riga → pulsante attivo | Passaggio | Durata dal clic | Tasti |
+|---|---|---|---|---|---|---|---|
+| 1 | AS Roma 23→26/09 (Parma 0-2) | 6,2 s | 3,0 s | 6,8 s | Roma → Frosinone | 83,85 s | 63 |
+| 2 | Frosinone 23→26/09 (Monza 0-3) | 5,8-7,4 s (tra due schermate) | 1,9-3,5 s | 6,4-8,0 s | Frosinone → Roma | 83,52 s | 63 |
+| 3 | AS Roma 26→30/09 (Juventus 2-0) | 6,6 s | 0,9 s | 3,4 s | Roma → Frosinone | 84,81 s | 63 |
+| 4 | Frosinone 26/09→03/10 (Cagliari 1-1) | 7,7 s | 3,3 s | 7,0 s | Frosinone → Roma | 84,31 s | 63 |
+| — | AS Roma 30/09→03/10 (Champions League, Fenerbahçe 0-2) | 6,0 s | 3,1 s | — | nessuno: stessa data dei due mondi, consiglio `Gioca con AS Roma.`, pulsante giustamente spento | — | — |
+| 5 | AS Roma 03→14/10 (Como 0-0) | 8,9 s | 1,4 s | 4,1 s | Roma → Frosinone | 84,09 s | 63 |
+| 6 | Frosinone 03→17/10 (Parma 1-0) | 7,9 s | -0,1 s | 4,2 s | Frosinone → Roma | 84,36 s | 63 |
+
+- **Pulsante mai attivo prima della riga** (7 "avanti" su 7). Il ritardo tra riga e pulsante è la somma di: schermata ancora in preparazione dopo il ritorno della riga (immagine al centro in caricamento; il segnale dice "non pronto" per 0-3,5 s, come in "Segnale del menu", contatori diversi da (130, 57) subito dopo il ritorno), i 3 s di "pronto" continuo, la lettura di DualML una volta al secondo. Misurato dal "pronto" dell'osservatore al pulsante: 2,5-4,5 s. Quindi "attivo entro circa 3 s dal ritorno del menu" vale solo se per "menu" si intende il menu pronto; dal ritorno della riga a schermo sono 3,4-8,0 s.
+- **Righe accanto ai pulsanti** durante le scene: `Attendo il menu della Master League…` per quasi tutto il tempo; `Attendo che il gioco sia fermo…` per 1,1-1,4 s nelle schermate di caricamento (segnale "sconosciuto") e per circa 3,3 s dopo il primo "pronto". Nessuna riga quando il pulsante è attivo.
+- **Nessuna scena lunga** in questa prova: il tempo massimo tra tasto e riga è stato 8,9 s. Le scene fino a 38 s viste nella fase 2b non si sono ripresentate e non sono state riprovate. In tutte le schermate di caricamento, calendario, risultati e `Classifica` il segnale è stato "non pronto" o "sconosciuto", mai "pronto".
+- **Passaggi**: registro `Dump n. N salvato: …` → `Passaggio automatico avviato.` → `Copia automatica n. N` → `Salvataggio rilevato: …` → consigli → `Passaggio automatico completato.` (letto sulle schermate). File `ML…` visto 0,31-0,64 s dopo l'Invio di conferma (l'osservatore legge ogni 0,2-0,4 s), Esc di uscita 6,00-6,11 s dopo. Primo tasto 2,85-3,14 s dopo il clic (comprende il dump). Durata dal clic alla fine 83,52-84,81 s (dal momento in cui `Ferma` si attiva: 83,0-84,2 s; nella fase 2b 82,3-83,2 s). `auto.lock` presente solo durante ogni passaggio.
+
+### C e D. Cursore su un'altra scheda, sottomenu aperto
+
+- **C** (AS Roma 26/09, consiglio di salvataggio): "destra" su `Gestione squadra` → pulsante spento 1,2 s dopo il tasto, riga `Porta il cursore su «Avanzamento».`; "sinistra" → attivo 1,0 s dopo. Il "pronto" non si era mai interrotto (`on_advance` = no, `ready` = sì), quindi i 3 s erano già passati: l'attesa riparte solo quando cambia `ready`. Stessa riga vista dopo i due `Ferma` del punto G (cursore su `Ufficio allenatore`).
+- **D1, sottomenu di `Sistema`** (il caso D3 della fase 2b): riga `Attendo il menu della Master League…`, pulsante spento. Clic vero sul pulsante spento (13:13:34): nessuna riga nel registro, nessun tasto, nessun file cambiato nella cartella dei salvataggi, nessun dump. Esc → menu pronto 0,5 s dopo, cursore su `Sistema` (riga `Porta il cursore…`); "destra" → attivo 4,6 s dopo l'Esc, 4,1 s dopo il "pronto".
+- **D2, sottomenu di `Avanzamento`** (giorno di partita: `Prossima partita` … `Salta l'incontro`), cursore della riga su «Avanzamento»: dopo l'Invio il pulsante è rimasto **attivo ancora 1,1 s** (lettura di DualML una volta al secondo), poi spento con `Attendo il menu della Master League…`. Clic vero sul pulsante spento: nulla, come sopra. Esc → attivo 4,2 s dopo.
+- Nessun file `ML…` cambiato durante C e D.
+
+### E. Dump
+
+| N. | Mondo e data | Avvio | Dal clic ai file |
+|---|---|---|---|
+| 7 | AS Roma 26/09 | passaggio 1 | 0,41 s |
+| 8 | Frosinone 26/09 | passaggio 2 | 0,47 s |
+| 9 | AS Roma 30/09 | G, prima prova (`Ferma`) | 0,53 s |
+| 10 | AS Roma 30/09 | G, seconda prova (`Ferma`) | 0,37 s |
+| 11 | AS Roma 30/09 | passaggio 3; cancellato il n. 1 | 0,34 s |
+| 12 | Frosinone 03/10 | passaggio 4; cancellato il n. 2 | 0,56 s |
+| 13 | AS Roma 14/10 | passaggio 5; cancellato il n. 3 | 0,40 s |
+| 14 | Frosinone 17/10 | passaggio 6; cancellato il n. 4 | 0,44 s |
+| 15 | Frosinone 17/10 | F, opzione accesa; cancellato il n. 5 | 0,52 s |
+| 16 | Frosinone 17/10, con il cambio di modulo | avvio da pulsante attivo per errore (anomalia 1); cancellato il n. 6 | 0,30 s |
+| 17 | Frosinone 17/10, con il cambio di modulo | F, opzione spenta (dump usato nel punto H); cancellato il n. 7 | 0,44 s |
+| 18 | Frosinone 17/10, senza il cambio | preso da `restoredump` prima di scrivere; cancellato il n. 8 | — |
+
+La riga `Salvo il dump…` compare 0,23-0,32 s dopo il clic. Il più vecchio sparisce entro 0,2 s dalla comparsa del nuovo. Dopo l'undicesimo dump di questa prova (n. 17) e quello dello strumento (n. 18): esattamente 10 dump, n. 9-18.
+
+### F. Opzione `Salva sempre prima di uscire`
+
+- **Spenta** (dualml.json `"always_save": false`): Frosinone 17/10 caricato a mano, consiglio `Passaggio: torna al menu principale e carica lo slot 1 (AS Roma).`. Registro `Dump n. 17 salvato: Frosinone Calcio al 17/10/2026.` / `Passaggio automatico avviato: esco senza salvare e carico l'altro mondo.` / … / `Passaggio automatico completato.`. 30 tasti (3 di uscita, 27 di caricamento dello slot 1), 47,49 s. Slot 2 invariato (`acb4fd5d…`, nessuna scrittura).
+- **Accesa**: stesso punto di partenza (Frosinone 17/10, salvato, nessuna modifica). Registro `Dump n. 15 salvato: Frosinone Calcio al 17/10/2026.` / `Passaggio automatico avviato: salvo, poi carico l'altro mondo.` / `Copia automatica n. 33` / `Salvataggio rilevato: Frosinone Calcio al 17/10/2026 nello slot 2.` / `Consiglio: Carica lo slot 1 (AS Roma).` / `Consiglio: Gioca con AS Roma.` / `Passaggio automatico completato.`. 63 tasti, 84,35 s. **Prima prova sul gioco vero della "prova del salvataggio" alla stessa data: riuscita.** Invio di conferma 13:41:41,032; `ML00000001` riscritto 13:41:41,410 (+0,38 s), sha256 da `5b0bfd21…` a `acb4fd5d…` (stesso contenuto di gioco, file diverso); Esc di uscita 13:41:47,034 (+6,0 s, `POST_SAVE_WAIT`). Nessun fermo per `il salvataggio non è arrivato`.
+- La scelta si salva subito: `dualml.json` riceve `"always_save": true` al clic. DualML chiuso con il pulsante di chiusura e riaperto: casella ancora accesa. Durante il passaggio la casella è grigia (disattivata), letta a schermo e sulle schermate. Spenta di nuovo prima del passaggio da spenta; `"always_save": false` alla fine.
+
+### G. `Ferma`
+
+Due prove, AS Roma 30/09, consiglio di salvataggio, clic vero su `Ferma` 4,6 e 4,9 s dopo il clic su `Esegui passaggio`. Ogni volta: 3 "destra" inviati (il terzo 0,1-0,6 s prima del clic su `Ferma`), nessun tasto dopo, `Ferma` spento e `auto.lock` tolto entro 0,5 s, cursore del gioco rimasto su `Ufficio allenatore` (riportato a mano su «Avanzamento»), passaggio successivo regolare. **Il registro ha detto entrambe le volte `Passaggio automatico fermato: il gioco non è in primo piano.`**, non `Passaggio automatico fermato: premuto «Ferma».` come nella fase 2b. Spiegazione probabile, non verificata nel codice: il clic vero su DualML le toglie il primo piano già alla pressione del tasto del mouse, il motore controlla il primo piano a ogni giro (100 ms) e si ferma prima che il pulsante agisca al rilascio. L'effetto per l'utente è lo stesso (fermo, nessun altro tasto); cambia solo la frase.
+
+### H. Ripristino (strumento con gli 8 byte conservati)
+
+- **Date diverse, risposta `no`** (AS Roma caricata al 23/09, dump n. 1 = AS Roma al 26/09, senza `--si`):
+
+  ```
+  Nel gioco: AS Roma al 23/09/2026
+  Nel dump:  AS Roma al 26/09/2026
+  ATTENZIONE: le date sono diverse. Dopo il ripristino la classifica resterà quella della data caricata nel gioco fino al prossimo «avanti».
+  Scrivi ripristina per scrivere il dump nel gioco: Annullato.
+  ```
+  Codice di uscita 1. Blocco prima e dopo: sha256 `0d8dd6fe…` uguale; nessun dump nuovo.
+- **Stessa data** (caso d'uso dell'utente): Frosinone 17/10 caricato dallo slot 2 (blocco S0); `Gestione squadra` → `Schema di gioco` → `Tattiche predefinite` → `Cambio formazione`: da 4-3-3 a 4-2-3-1 (valutazione da 67 a 63); nel blocco 61 byte tra `0xCB7BAB` e `0xCB7C04`. Passaggio da "carica" con l'opzione spenta: dump n. 17, uscita senza salvare (il cambio è perso nel gioco). Slot 2 ricaricato: blocco = S0 tranne 4 byte a `0x1877070` (caricamento), modulo 4-3-3. Poi:
+
+  ```
+  start 13:51:44.667
+  Nel gioco: Frosinone Calcio al 17/10/2026
+  Nel dump:  Frosinone Calcio al 17/10/2026
+  Blocco attuale salvato come dump n. 18.
+  Ripristino completato. Controlla il menu del gioco, poi salva dal gioco nello slot giusto.
+  exit=0 end 13:51:45.830
+  ```
+  Durata 1,16 s (avvio di Python compreso). Controllo di sola lettura subito dopo: memoria contro dump n. 17, **un solo intervallo diverso, `0x1877070`-`0x1877073`**; il qword a `0x1877070` vale `0x4B7E3B80`, uguale al valore del gioco prima del ripristino (nel dump `0x6CF945C0`); `0x1877074`-`0x1877077` a zero in entrambi. `Schema di gioco`: 4-2-3-1, valutazione 63. Poi 3 minuti nei menu (`Schema di gioco`, `Programma`, `Messaggi` letti, `Database` → competizioni), salvataggio a mano nello slot 2 (cursore e finestra "Vuoi sovrascrivere questi dati?" controllati a schermo; scritti solo `ML00000001`, `GRAPHICS000000`, `SYSTEM00000000`; DualML: `Copia automatica n. 34`, `Salvataggio rilevato: Frosinone Calcio al 17/10/2026 nello slot 2.`), uscita, ricaricamento: **4-2-3-1 ancora presente**; blocco contro dump n. 17: 6 byte (3 di `Messaggi` letti, `0x181F64C`, `0x181F73C`, `0x181F78C`; 3 del puntatore, `0x1877071`-`0x1877073`). Nessun blocco del gioco. Nessun "avanti" dopo il ripristino in questa prova.
+
+### I. Stato finale
+
+- Slot 1 AS Roma 14/10/2026 `3472b8e9…` (13:34:30), slot 2 Frosinone Calcio 17/10/2026 `0cd8e3f6…` (13:54:58, con il modulo 4-2-3-1 rimesso dal ripristino): uguali a `last_good` di `stato.json`; la finestra mostra `Master: AS Roma — slot 1 — salvata al 14/10/2026` e `Slave: Frosinone Calcio — slot 2 — salvata al 17/10/2026`. Il mondo da giocare è AS Roma.
+- Slot 3 (`4e1ed775…`, 28/11 23:12:46), 4 (`cbc11bbd…`, 10:21:56) e 5 (`68e38075…`, 00:28:37) invariati, data compresa. Nessun file `ML…` nuovo. Nessuna riga `ATTENZIONE` né fermo per slot fuori coppia.
+- `predump\`: dump n. 9-18. `dualml.json`: `"always_save": false`. Copie di sicurezza fino alla n. 34.
+- Gioco chiuso con `WM_CLOSE` dal menu principale (13:57); DualML chiuso con il pulsante di chiusura; osservatori e `awake.py` fermati.
+
+### Anomalie
+
+1. **Pulsante attivo per un momento nei cambi di schermata dentro i menu.** Nei punti in cui si passa da una schermata all'altra (entrando o uscendo da `Schema di gioco`, `Cambio formazione`, tornando alla riga con il cursore su `Gestione squadra`) il lettore del menu dà "sconosciuto" per 0,5-1,6 s (il selettore tenuto sparisce e la nuova ricerca aspetta il suo turno di 2 s). Con `ready` sconosciuto la finestra applica l'attesa di ripiego di 45 s, che però conta dall'ultimo cambio di stato o di consiglio (il caricamento, minuti prima) ed è già passata: il pulsante si attiva subito. Visto 3 volte a mano (13:44:50, 2,5 s; 13:45:15, 1,4 s; 13:45:18, 2,5 s, quest'ultima con la riga a schermo e il cursore su `Gestione squadra`) e riprodotto apposta: alle 13:48:18 un Esc da `Schema di gioco`, pulsante attivo dopo 0,55 s, clic vero 0,5 s dopo. Il passaggio è partito: `Dump n. 16 salvato: Frosinone Calcio al 17/10/2026.`, `Passaggio automatico avviato: esco senza salvare e carico l'altro mondo.`. **Il controllo del motore prima del primo tasto lo ha trattenuto**: al momento dei tasti il segnale diceva `ready` = sì, `on_advance` = no; nessun tasto inviato; dopo 30 s `Passaggio automatico fermato: il menu del gioco non è pronto. Controlla il gioco e continua a mano.`; nessun file cambiato. Stessa natura, ma più breve: dopo l'apertura di un sottomenu il pulsante resta attivo fino alla lettura successiva di DualML (1,1 s nel punto D2). Da decidere: la finestra promette ("si attiva solo quando…") più di quanto fa; la protezione effettiva in questi casi è il controllo del motore, che non scatta se in quel momento il segnale è di nuovo "sconosciuto".
+2. **"Non pronto" per almeno 44 s con la riga a schermo.** Uscendo da `Schema di gioco` (13:45:17, Esc da `Tattiche predefinite` e poi dalla schermata principale) e portando il cursore su «Avanzamento» (13:45:31), il segnale è rimasto `ready` = no fino alle 13:46:15, quando sono rientrato in `Gestione squadra`: pulsante spento con `Attendo il menu della Master League…`. La riga delle schede era a schermo (confronto d'immagine), ma in quel periodo non ho fatto schermate intere. Alle 13:48:18, uscendo di nuovo dallo stesso menu, il menu è stato riconosciuto subito. Causa non cercata (contatori diversi da (130, 57)?). È un errore nel verso sicuro, ma supera i 3 s tollerati dal criterio della spec §4.1.
+3. **`Ferma`**: riga di registro `il gioco non è in primo piano` invece di `premuto «Ferma»` (punto G).
+4. **Tempi del pulsante dopo "avanti"**: 3,4-8,0 s dal ritorno della riga a schermo, non "entro circa 3 s" (punto B).
+5. Durata dei passaggi completi circa 1 s più lunga che nella fase 2b (83,5-84,8 s dal clic, dump compreso).
