@@ -425,7 +425,11 @@ va si ferma, non scrive nulla e dice perché:
   nel gioco c'è …: carica il mondo giusto.";
 - il menu della Master League è pronto: altrimenti "Il menu della Master
   League non è pronto.". Se il menu non si riesce a leggere questo controllo
-  non si fa, e tocca a te essere sul menu;
+  non si fa, e tocca a te essere sul menu (il comando si ferma solo se più
+  avanti il menu risulta non pronto). Se invece alla prima lettura il menu
+  era pronto, deve risultare pronto anche dopo la conferma e subito prima di
+  scrivere: un menu che a quel punto non si riesce a leggere basta per
+  fermarsi;
 - DualML non sta eseguendo un passaggio automatico: altrimenti "DualML sta
   eseguendo un passaggio automatico: aspetta che finisca.". Durante un
   passaggio DualML tiene nella sua cartella il file `auto.lock` e lo cancella
@@ -458,9 +462,9 @@ Prima di scrivere salva il blocco che c'è adesso nel gioco come nuovo dump
 Questo salvataggio non cancella mai il dump che stai ripristinando, anche se è
 il più vecchio: per questo in `predump` possono restare 11 dump fino al dump
 successivo. Subito prima di scrivere controlla ancora che nel gioco ci sia lo
-stesso blocco, dello stesso club e alla stessa data, e che non sia partito un
-passaggio automatico; se no si ferma senza scrivere (il dump appena salvato
-resta).
+stesso blocco, dello stesso club e alla stessa data, che non sia partito un
+passaggio automatico e che il menu sia ancora pronto (come sopra); se no si
+ferma senza scrivere (il dump appena salvato resta).
 
 Poi scrive il dump al posto del blocco della Master League, lo rilegge e lo
 confronta. Solo 8 byte, che il gioco riscrive a ogni caricamento, restano come

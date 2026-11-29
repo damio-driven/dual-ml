@@ -72,10 +72,13 @@ READY = menustate.MenuState(True, True, True)
 class FakeGame:
     """Stands in for restoredump.RealGame: no process is opened."""
     def __init__(self, events, blocks=((BASE, GAME_BLOCK),), menu=READY, role="master",
-                 open_exc=None, write_ok=True, write_exc=None, readback="written"):
+                 open_exc=None, write_ok=True, write_exc=None, readback="written",
+                 menus=None):
         self.events, self._blocks, self._menu, self.role = events, list(blocks), menu, role
         self.open_exc, self.write_ok, self.write_exc = open_exc, write_ok, write_exc
         self.readback, self.writes, self.closed, self.written = readback, [], 0, None
+        # menus: one reading per call, in order (then `menu` again)
+        self._menus = list(menus) if menus is not None else []
 
     def open(self):
         self.events.append("open")
@@ -86,7 +89,8 @@ class FakeGame:
         return list(self._blocks)
 
     def menu(self):
-        return self._menu
+        self.events.append("menu")
+        return self._menus.pop(0) if self._menus else self._menu
 
     def role_of(self, token):
         self.events.append(("role", token))
@@ -270,14 +274,70 @@ class RunTest(unittest.TestCase):
             self.out.clear()
             with self.subTest(menu=menu):
                 self.assertEqual(self.run_rd(["4", "--si"], menu=menu), 0)
+                self.assertEqual(self.events.count("menu"), 3)   # unknown at all three
+                self.assertEqual(len(self.game.writes), 1)
+
+    # -- a ready first reading must stay ready right up to the write ------
+    UNKNOWN_MENU = menustate.MenuState(None, None, None)
+
+    def test_menu_ready_then_unknown_after_the_confirmation_refuses(self):
+        for argv in (["4"], ["4", "--si"]):
+            for second in (self.UNKNOWN_MENU, None):
+                self.events.clear()
+                self.out.clear()
+                self.asked.clear()
+                with self.subTest(argv=argv, second=second):
+                    code = self.run_rd(argv, menus=[READY, second, READY])
+                    self.assertEqual((code, self.out[-1]), (1, MENU))
+                    self.assertEqual(self.game.writes, [])
+                    self.assertNotIn("save", self.events)
+
+    def test_menu_ready_then_unknown_right_before_the_write_refuses(self):
+        for third in (self.UNKNOWN_MENU, None, menustate.MenuState(False, True, True)):
+            self.events.clear()
+            self.out.clear()
+            with self.subTest(third=third):
+                code = self.run_rd(["4", "--si"], menus=[READY, READY, third])
+                self.assertEqual((code, self.out[-1]), (1, MENU))
+                self.assertEqual(self.game.writes, [])
+                # read after the preventive dump, right before the write
+                self.assertEqual(self.events[-2:], ["save", "menu"])
+
+    def test_menu_ready_at_all_three_readings_writes(self):
+        self.assertEqual(self.run_rd(menus=[READY, READY, READY]), 0)
+        self.assertEqual(self.events.count("menu"), 3)
+        self.assertEqual(len(self.game.writes), 1)
+        i = self.events.index(("write", BASE))
+        self.assertEqual(self.events[i - 2:i], ["save", "menu"])   # the last read is the menu
+
+    def test_menu_unknown_then_not_ready_right_before_the_write_refuses(self):
+        code = self.run_rd(["4", "--si"], menus=[self.UNKNOWN_MENU, self.UNKNOWN_MENU,
+                                                 menustate.MenuState(False, None, None)])
+        self.assertEqual((code, self.out[-1]), (1, MENU))
+        self.assertEqual(self.game.writes, [])
+
+    def test_menu_unknown_then_ready_then_unknown_writes(self):
+        # the first reading decides: unknown at the start is "not checked"
+        menus = [self.UNKNOWN_MENU, READY, self.UNKNOWN_MENU]
+        self.assertEqual(self.run_rd(["4", "--si"], menus=menus), 0)
+        self.assertEqual(len(self.game.writes), 1)
 
     def test_young_lock_refuses(self):
         self.write_lock(repr(NOW - 299))
         self.assert_refused(self.run_rd(), LOCKED)
 
+    def test_lock_dated_in_the_future_refuses(self):
+        # the clock was set back after the window wrote it: still a run
+        for content in (repr(NOW + 5), repr(NOW + 3600), "inf"):
+            self.events.clear()
+            self.out.clear()
+            self.write_lock(content)
+            with self.subTest(content=content):
+                self.assert_refused(self.run_rd(), LOCKED)
+
     def test_old_or_strange_lock_does_not_refuse(self):
-        for content in (repr(NOW - 301), repr(NOW - 300), repr(NOW + 5), "", "boh",
-                        "nan", "inf", "\xff\xfe"):
+        for content in (repr(NOW - 301), repr(NOW - 300), "", "boh",
+                        "nan", "-inf", "\xff\xfe"):
             self.events.clear()
             self.out.clear()
             self.write_lock(content)
@@ -653,9 +713,20 @@ class RefusalTest(unittest.TestCase):
         self.assertEqual(rd.refusal(GAME_BLOCK, DUMP_BLOCK, info(), not_ready, 1.0), MENU)
         self.assertEqual(rd.refusal(GAME_BLOCK, DUMP_BLOCK, info(), READY, 1.0), LOCKED)
 
+    def test_need_ready_refuses_unknown(self):
+        unknown = menustate.MenuState(None, None, None)
+        for menu in (unknown, None):
+            with self.subTest(menu=menu):
+                self.assertIsNone(rd.refusal(GAME_BLOCK, DUMP_BLOCK, info(), menu, None))
+                self.assertEqual(rd.refusal(GAME_BLOCK, DUMP_BLOCK, info(), menu, None,
+                                            need_ready=True), MENU)
+        self.assertIsNone(rd.refusal(GAME_BLOCK, DUMP_BLOCK, info(), READY, None,
+                                     need_ready=True))
+
     def test_lock_age_limits(self):
         for age, refused in ((0.0, True), (299.0, True), (299.999, True), (300.0, False),
-                             (301.0, False), (-0.5, False), (None, False),
+                             (301.0, False), (-0.5, True), (-3600.0, True),
+                             (float("-inf"), True), (None, False),
                              (float("nan"), False), (float("inf"), False)):
             with self.subTest(age=age):
                 got = rd.refusal(GAME_BLOCK, DUMP_BLOCK, info(), READY, age)

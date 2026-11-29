@@ -107,29 +107,43 @@ def _dump_ok(dump: bytes | None, info) -> bool:
 
 
 def refusal(loaded: bytes | None, dump: bytes | None, info, menu,
-            lock_age: float | None) -> str | None:
+            lock_age: float | None, need_ready: bool = False) -> str | None:
     """Why the dump must not be written, None if it may. `loaded`: the one
     consistent block in the game (None: zero or several); `dump`: the loaded
     dump, None if it could not be loaded, and then `info` only has `.number`;
     `menu`: MenuState or None; `lock_age`: seconds since the window wrote
-    auto.lock, None without a readable lock. Only `menu.ready is False`
-    refuses: unknown does not. The order of the checks is fixed."""
+    auto.lock, None without a readable lock. `menu.ready is False` refuses;
+    unknown refuses only with `need_ready` (the first reading of the run was
+    ready). The order of the checks is fixed."""
     if loaded is None or len(loaded) != blockmap.SIZE or not blockmap.is_consistent(loaded):
         return NO_ML
     if not _dump_ok(dump, info):
         return BAD_DUMP % info.number
     if blockmap.user_club_token(loaded) != info.club_token:
         return OTHER_WORLD % (info.club_name, _club_name(loaded))
-    if menu is not None and menu.ready is False:
+    if _menu_refuses(menu, need_ready):
         return MENU_NOT_READY
     if _young(lock_age):
         return AUTO_RUNNING
     return None
 
 
+def _ready(menu) -> bool:
+    return menu is not None and menu.ready is True
+
+
+def _menu_refuses(menu, need_ready: bool) -> bool:
+    """Not ready refuses; unknown (or no reading) refuses only when the
+    menu was ready at the first reading and must stay so."""
+    if menu is not None and menu.ready is False:
+        return True
+    return need_ready and not _ready(menu)
+
+
 def _young(age: float | None) -> bool:
-    """An auto.lock this old means a run is going on."""
-    return age is not None and 0 <= age < LOCK_MAX_AGE
+    """An auto.lock this old means a run is going on. A negative age (the
+    clock was set back after the window wrote it) counts as young."""
+    return age is not None and age < LOCK_MAX_AGE
 
 
 def lock_age(path: str, clock) -> float | None:
@@ -238,7 +252,11 @@ def _restore(arg, yes, store, game, out, ask, clock) -> int:
         return 1
     base, loaded = _loaded(game)
     dump, info, protect = _load_dump(arg, store)
-    why = refusal(loaded, dump, info, game.menu(), lock_age(LOCK_PATH, clock))
+    menu = game.menu()
+    why = refusal(loaded, dump, info, menu, lock_age(LOCK_PATH, clock))
+    # a menu seen ready must stay ready right up to the write; a menu
+    # unknown at the start is not checked (only "not ready" refuses)
+    need_ready = _ready(menu)
     if why:
         _say(out, why)
         return 1
@@ -258,7 +276,7 @@ def _restore(arg, yes, store, game, out, ask, clock) -> int:
             return 1
     # the user may have waited: every check again on fresh reads
     base2, loaded = _loaded(game)
-    why = refusal(loaded, dump, info, game.menu(), lock_age(LOCK_PATH, clock))
+    why = refusal(loaded, dump, info, game.menu(), lock_age(LOCK_PATH, clock), need_ready)
     if why:
         _say(out, why)
         return 1
@@ -275,7 +293,8 @@ def _restore(arg, yes, store, game, out, ask, clock) -> int:
         _say(out, SAVE_FAILED % e)
         return 1
     _say(out, SAVED % before.number)
-    # the preventive dump took a while: same block, same world, same date, no run
+    # the preventive dump took a while: same block, same world, same date,
+    # no run, and the menu read once more right before the write
     base3, now = _loaded(game)
     if (base3 != base or now is None or blockmap.user_club_token(now) != token
             or blockmap.current_date(now) != shown):
@@ -283,6 +302,9 @@ def _restore(arg, yes, store, game, out, ask, clock) -> int:
         return 1
     if _young(lock_age(LOCK_PATH, clock)):
         _say(out, AUTO_RUNNING)
+        return 1
+    if _menu_refuses(game.menu(), need_ready):
+        _say(out, MENU_NOT_READY)
         return 1
     data = _keep_live_pointer(dump, now)
     try:
