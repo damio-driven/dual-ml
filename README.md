@@ -131,7 +131,22 @@ tasti al posto tuo: salva il mondo caricato nel suo slot, torna al menu
 principale e carica lo slot dell'altro mondo. Si può premere solo quando il
 consiglio chiede di salvare nello slot del mondo caricato o di caricare lo slot
 dell'altro mondo e nel gioco è caricata una Master League registrata. Non parte
-mai da solo: ogni passaggio comincia con un tuo clic.
+mai da solo: ogni passaggio comincia con un tuo clic. Un passaggio completo dura
+circa 1 minuto e 25 secondi (circa 50 secondi quando parte da un consiglio di
+caricamento).
+
+Partenza dal consiglio di caricamento ("torna al menu principale e carica lo
+slot …"): il passaggio esce al menu principale senza salvare e conferma al posto
+tuo "I dati non salvati andranno persi". Tutto quello che è cambiato nel mondo
+caricato dopo il suo ultimo salvataggio va perso: se serve, salva prima a mano.
+All'avvio il Registro dice "Passaggio automatico avviato: esco senza salvare e
+carico l'altro mondo.".
+
+Dopo qualsiasi cambiamento nel gioco (data, mondo caricato, consiglio) e dopo
+la fine di un passaggio il pulsante resta disattivato per 15 secondi e accanto
+compare "Attendo che il gioco sia fermo…". È un'attesa, non un controllo: dopo
+un "avanti" aspetta comunque che la riga delle schede sia tornata prima di
+premere.
 
 Da dove premere: dal menu della Master League, con il cursore su
 «Avanzamento» e senza sottomenu aperti. Il programma porta il gioco in primo
@@ -145,10 +160,15 @@ finestre. Mentre gira, "Registra come …", "Copia ora", "Ripristina" e
 
 Si ferma da solo a ogni dubbio e non preme altri tasti: il gioco non è più in
 primo piano, il salvataggio o il caricamento non arriva in tempo, il consiglio
-non è quello atteso, viene caricato un altro mondo, il gioco si chiude o non si
+non è quello atteso, la data del mondo caricato cambia prima dell'uscita al
+menu principale, viene caricato un altro mondo, il gioco si chiude o non si
 legge più. Aspetta al massimo 30 secondi che il gioco venga in primo piano,
 poi si ferma. Per fermarlo tu premi "Ferma"; anche chiudere la finestra di
 DualML lo ferma.
+
+Se durante il passaggio il gioco scrive in uno slot che non è uno dei due
+registrati, il passaggio si ferma e il Registro dice quale slot. Se il
+passaggio era già finito, il Registro lo segnala con una riga "ATTENZIONE".
 
 Alla fine il Registro dice "Passaggio automatico completato." e si sente un
 suono. Se si ferma, il Registro dice perché e si sente un suono di avviso. Il
@@ -158,6 +178,11 @@ salvare, tornare al menu principale o caricare lo slot giusto). Quando il
 consiglio torna a chiedere di salvare o di caricare l'altro slot puoi anche
 premere di nuovo "Esegui passaggio".
 
-Dopo qualsiasi arresto il gioco può essere rimasto dentro un menu o in un elenco di slot: guarda il gioco prima di premere qualsiasi tasto.
+Dopo qualsiasi arresto il gioco può essere rimasto dentro un menu o in un
+elenco di slot: guarda il gioco prima di premere qualsiasi tasto.
 
-La regola «cursore su Avanzamento e nessun sottomenu aperto» non è facoltativa: se premi "Esegui passaggio" con un sottomenu aperto o con il cursore su un'altra scheda, i tasti partono alla cieca. Nella prova con il gioco vero questo ha creato un salvataggio in uno slot vuoto (gli slot registrati non sono stati toccati).
+La regola «cursore su Avanzamento e nessun sottomenu aperto» non è
+facoltativa: se premi "Esegui passaggio" con un sottomenu aperto o con il
+cursore su un'altra scheda, i tasti partono alla cieca. Nella prova con il
+gioco vero questo ha creato un salvataggio in uno slot vuoto (gli slot
+registrati non sono stati toccati).

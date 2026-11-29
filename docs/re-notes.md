@@ -226,4 +226,11 @@ Passi del Task 5 (codice dopo la correzione):
 - **Passo 1** (passaggio 2, Roma 22/08 → Frosinone): **riuscito**, 82,83 s.
 - **Passo 2**: nell'altro senso (passaggio 1, Frosinone 21/08 → Roma), **riuscito**, 82,50 s. Serie: passaggi 3-12 (10 alternati da salvataggio) tutti riusciti, zero errori. In totale 12/12 da salvataggio e 1/1 da caricamento. **Riuscito.**
 - **Passo 6**: slot 1 `b44cece6…` (AS Roma 22/09/2026) e slot 2 `e5123ae9…` (Frosinone Calcio 19/09/2026) uguali a `last_good` di `stato.json` e alla copia n. 23. Nessuna riga `ATTENZIONE` né consiglio di slot sbagliato nel registro di questa sessione, letto per intero (00:50-01:37). **Riuscito.**
+- **Passo 4**: non rifatto. D3 accettato come regola d'uso (README), più il rilevatore di salvataggi fuori coppia aggiunto dopo la prova.
+- **Passo 5**: non rifatto.
 - Stato finale: slot 1 AS Roma 22/09/2026, slot 2 Frosinone Calcio 19/09/2026 (il mondo da giocare è Frosinone). Slot 3 invariato (`4e1ed775…`). Slot 5 invariato (`68e38075…`). Copie 000014-000023 (DualML ne tiene 10). Gioco chiuso con `WM_CLOSE` dal menu principale; DualML e programmi di misura chiusi.
+- Rettifica a "Stati di DualML durante uscite e caricamenti" (prova del 28/11): lì si legge che lo stato passa "sempre direttamente" da `Master League caricata` a `nessuna Master League caricata` e ritorno. In questa seconda prova si sono visti anche gli stati brevi di 0,2-0,3 s annotati sopra (`Master League caricata` con rosa vuota prima dell'uscita e dopo il caricamento). Sono stati innocui: nessun fermo.
+
+### Dopo la prova: revisione finale (29/11/2026)
+
+Le modifiche della revisione finale sono state fatte **dopo** i 13 passaggi sul gioco vero e finora sono verificate solo dai test automatici, non sul gioco: guardia della data nel motore (data del mondo diversa o assente prima dell'uscita → fermo), `LOAD` per un ruolo diverso dal mondo atteso in `WAIT_MENU` e `LOADING` → fermo, attesa di 15 s (`QUIET_TIME`) prima che `Esegui passaggio` si attivi, rilevatore di salvataggi fuori coppia, riga di avvio diversa per la partenza dal consiglio di caricamento, controllo del primo piano anche nei giri saltati. Tasti, ordine e pause di un passaggio regolare non cambiano. Suite alla fine della revisione: `Ran 616 tests in 25.248s`, `OK`, nessun avviso.
