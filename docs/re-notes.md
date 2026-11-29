@@ -20,6 +20,10 @@ Avviare con `python -I <script>` dalla cartella `tools`.
 - `trworld.py moves|squad|player|fields|find|clubrec|idrefs` — confronto di due mondi: giocatori con club diverso, rosa di un club, scheda giocatore campo per campo, record del club, riferimenti a un giocatore (29/11/2026, sotto "Esplorazione sincronizzazione — trapianto del mondo e trasferimenti IA"). Sola lettura.
 - `trtransplant.py` — scrive nel gioco il blocco di un altro mondo tranne le zone del club utente ("overlay") e il puntatore a `0x1877070`. Senza `--write` non scrive; con `--write` salva prima il blocco. Solo per prove.
 - `trtransfer.py` — replica nel gioco un trasferimento o un prestito tra club IA avvenuto in un altro mondo (campi della scheda, liste rosa, conteggio, numeri di maglia). Senza `--write` non scrive; con `--write` salva prima il blocco. Solo per prove.
+- `tmtime.py date|next|watch` — campi della data, prossime partite dell'utente di tutte le competizioni (anche le schede oltre la n. 5759), calendario per giorni a `0x1642A40`, osservatore della data durante un "avanti" (29/11/2026, sotto "Esplorazione sincronizzazione — tempo e trapianto con salto di data"). Sola lettura.
+- `tmtransplant.py` — trapianto del mondo con salto di data: come `trtransplant.py`, più data dalla sorgente, calendario per giorni ricostruito, risultati della lega dell'utente copiati, con `--timestate` lo stato del tempo della coda. Senza `--write` non scrive. Solo per prove.
+- `tmunplay.py` — rimette "non giocata" una partita (scheda da un dump di prima, righe dei club ricalcolate, con `--date-from` data e stato del tempo da un altro dump). Senza `--write` non scrive. Solo per prove.
+- `tmclubb.py` — scrive nella master la parte del club B presa dalla slave (schede intere dei giocatori, lista rosa, formazione, numeri, conteggio del record del club). Senza `--write` non scrive. Solo per prove.
 
 ## Copie del blocco (`dumps\`)
 
@@ -1101,3 +1105,96 @@ Slot 1, 2, 4, 5: giorno zero (sha256 uguali a `save_giorno0\`). Slot 3 (master 3
 - Opzione di riscatto dei prestiti, budget dei club IA, tipo (prestito/cessione) nel record di notizia.
 - Cosa fa il gioco alla scadenza di un contratto quando scheda e tabella dell'utente non coincidono.
 - Come ricostruire la lista delle partite dell'utente (`0x1642A40`) dopo un trapianto.
+
+## Esplorazione sincronizzazione — tempo e trapianto con salto di data (29/11/2026)
+
+Spike, fase 4 (ramo `esplorazione-sync`), 29/11 23:55 - 30/11 00:45. Due avvii del gioco con `FL 2027 start.exe` e clic vero su `Ignora`, nessun crash; un blocco del gioco (sotto, "Imprevisti"), arresto forzato e riavvio. Strumenti nuovi: `tools\tmtime.py` (sola lettura), `tools\tmtransplant.py`, `tools\tmunplay.py`, `tools\tmclubb.py` (scrivono solo con `--write`, dopo aver salvato tutto il blocco). Dump in `dumps4\`, schermate `shots4\`, appunti e registri dell'osservatore in `stage4\`, copie dei salvataggi in `save_prove4\`, tutto dentro `.superpowers\spike\2026-11-29-esplorazione-sync\` (fuori da git). Offset relativi alla base del blocco. Le cose dedotte sono scritte come tali.
+
+Materiale: slot 3 = master (AS Roma, 31/08), slot 6 = slave (Cagliari, 31/08), stesso calendario di Serie A (riordinato) e stessi risultati fino alla giornata 2. Copia della cartella dei salvataggi all'inizio: `save_inizio_stage4\` (+ `.txt`).
+
+### Come "avanti" muove il tempo (master, 31/08 → 26/09)
+
+Osservatore: `tmtime.py watch` legge in continuazione i 12 byte della data (`0x1642A2C`, circa 3 µs per lettura) e registra ogni cambio con l'ora.
+
+**Campi della data**: `0x1642A2C` u16 giorno dell'anno (da 0), `0x1642A2E` u16 anno, `0x1642A30` u32 giorni dell'anno (365), `0x1642A34` data (u16 anno, u8 mese, u8 giorno).
+
+**Fermate viste**:
+
+| Fermata | Motivo | Prevista dalle schede partita? |
+|---|---|---|
+| 31/08 (caricato) | ultimo giorno di mercato: sottomenu `Salta 1 ora / Avanti`; `Salta 1 ora` mostra un conto alla rovescia e sposta l'ora di 1; `Avanti` chiede conferma ("Il periodo di trasferimento terminerà", cursore su `No`) | – |
+| 09/09 | Champions League, fase a campionato, Sturm Graz-Roma (n. 5777), prima un lungo filmato | sì |
+| 16/09 | Champions League, Roma-Malmö (n. 5795) | sì |
+| 19/09 | Serie A giornata 3, Roma-Atalanta (n. 400) | sì |
+| **22/09** | **nessuna partita**: "Annuncio selezione squadra nazionale" (si vede in `Programma`); il sottomenu ha solo `Avanti` | **no** (sta nell'agenda, sotto) |
+| 23/09 | Serie A giornata 4, Fiorentina-Roma; dopo `Avanti` dal 22/09 un filmato con la dirigenza ("per la vittoria serve un cambiamento") | sì |
+| 26/09 | Serie A giornata 5, Roma-Milan | sì |
+
+- **Cosa ferma l'avanzamento**: le partite dell'utente di ogni competizione e gli eventi senza partita dell'agenda (annuncio delle convocazioni in nazionale). Le offerte dell'IA per giocatori dell'utente (notizia "Un'offerta per Mile Svilar") non fermano nulla. **Un messaggio che chiede risposta non ferma l'avanzamento ma ne blocca la partenza**: con la risposta a un rinnovo in attesa, `Avanti` chiede "Ci sono delle trattative per la proroga del contratto in attesa di risposta. Se non rispondi a un'offerta, le condizioni proposte verranno accettate automaticamente. Vuoi davvero continuare?" (cursore su `No`); con `Sì` l'avanzamento è partito e il rinnovo è stato accettato da solo.
+- **`Salta l'incontro` gioca la giornata e prosegue fino alla fermata successiva** nella stessa azione (dal 09/09 al menu del 16/09).
+- **Passi di un giorno: nessuno trovato.** Nei giorni senza partita il sottomenu ha solo `Avanti`; solo l'ultimo giorno di mercato offre `Salta 1 ora`. Nessuna impostazione vista per avanzare giorno per giorno (non provata `Stop durante la finestra mercato`). Interrompere un avanzamento in corso: in pratica impossibile, il salto 31/08 → 09/09 dura **0,2 s** nel blocco.
+- **La data non scorre giorno per giorno.** Il blocco passa solo per i giorni in cui succede qualcosa a qualcuno (partite di altre competizioni): 31/08 → 01/09 → 08/09 → 09/09; 09/09 → 10 → 12 → 15 → 16/09; 16/09 → 17 → 19/09; 19/09 → 21 → 22/09; 23/09 → 26/09. Circa 0,1 s per passo. L'osservatore ha visto ogni data scritta; i giorni vuoti (02-07/09) non vengono mai scritti.
+- **Prossima fermata letta dalla memoria**: la prossima partita dell'utente è la scheda partita non giocata con la data più vicina in cui il club utente è casa o ospite. **Le schede partita continuano oltre la n. 5759**: la fase a campionato della Champions League (competizione `0x403`) ha numeri da 5777, stessa forma, stessa formula `0xE9FF18 + n × 0x254`. Per questo `today.py` della fase 2 non aveva visto la partita di Champions del 09/09. Leggendo tutte le schede (`tmtime.py next`): 5 fermate per partita su 5 previste esattamente (09/09, 16/09, 19/09, 23/09, 26/09).
+- **Agenda** (nuova): da `0x182157C`, voci da `0x20` byte: u32 tipo, data (u16 anno, u8 mese, u8 giorno), u32 numero partita, u32 competizione, u32 turno, u32 (2 o 3), u32 token dell'avversario, u32 extra. Nella master al 26/09: 19/08 (tipo 4, preliminare di Champions), 21/08 (tipo `0x0E`, senza partita, extra `0x16`), 22/08 (tipo 1), 26/08, 27/08 (`0x0E`), 31/08 (`0x0E`, extra 5), 09/09 e 16/09 (tipo 4), 19/09 (tipo 7), **22/09 (tipo `0x0E`, extra `0x16`)**, 26/09 (tipo 7), 29/09 (tipo 4). Le voci di settembre non c'erano nel dump del 31/08 e c'erano in quello del 19/09 (scritte all'inizio del mese, dedotto). Le partite di campionato in trasferta (29/08, 23/09) mancano: il significato dei tipi non è chiaro. Tipo `0x0E` con extra `0x16` = annuncio delle convocazioni (visto a schermo per il 22/09). Regola provata su questa corsa: prossima fermata = la prima tra la prossima partita dell'utente (schede) e la prossima voce di tipo `0x0E` dell'agenda: 6 fermate su 6.
+- **Calendario per giorni dell'utente** (correzione della fase 3): la tabella a `0x1642A40` ha **una voce da `0x10` byte per ogni giorno dell'anno** (indice = giorno dell'anno da 0, 365 voci): u16 numero partita, u16 competizione, u32 turno, u32 2, u32 token del club utente; vuota = `ffffffff 37 3 ffffffff`. La voce 289 (17/10) è la Coppa Italia: nella fase 3 conteneva la partita n. 5493 della slave invece della n. 5480 della master, da qui la striscia sbagliata (Udinese-Parma). `tmtransplant.py` la ricostruisce dalle schede del mondo nuovo; dopo il trapianto la striscia mostrava giusto `Venezia - Cagliari 17/10`.
+
+### Impostazione della prova con salto di data
+
+- Master: avanzata come sopra; dump a ogni fermata (`dumps4\M_0909_stop` … `M_0926_stop`); salvata al 26/09 nello slot 9 (`ML00000008`).
+- Slave (slot 6, 31/08, ultimo giorno di mercato): due azioni dell'utente. (i) Rinnovo del contratto di Elia Caprile (5 anni, condizioni proposte dal gioco): nell'ultimo giorno di mercato la trattativa "dura 2 ore" e consuma subito 2 ore dell'orologio (12:00 → 14:00); la risposta arriva subito ("I termini di rinnovo del contratto sono stati finalizzati", in attesa della risposta dell'utente). (ii) Raphael Kofler inserito nella lista dei trasferimenti. Un'offerta d'acquisto a un club IA non è stata fatta: nell'ultimo giorno di mercato si risolve in poche ore, quindi non resta in sospeso per giorni. Salvata nello slot 10 (`ML00000009`, 31/08 14:00), dump `S_0831_pend`.
+- **Controllo**: la stessa slave avanzata normalmente: dal 31/08 è arrivata **direttamente al 19/09** (passando per gli stessi giorni della master: 01, 08, 09, 10, 12, 15, 16, 17, 19/09), nessuna fermata in mezzo; il rinnovo di Caprile è stato accettato da solo (notizia "Favorito del club riconfermato", scadenza 2031). Dump `S_0919_ctrl`. Quindi Dm = 19/09: la master alla fermata del 19/09 ha la partita del Cagliari del giorno (Napoli-Cagliari) ancora da giocare, come la slave di controllo.
+
+### Caso X: salto 31/08 → 19/09 senza partite del Cagliari nell'intervallo
+
+`tmtransplant.py dumps4\M_0919_stop.bin.z --write` con lo slot 10 caricato: overlay della fase 3 + data della master + calendario per giorni ricostruito (cambiata 1 voce: giorno 289, n. 5493 → n. 5480) + risultati della lega dell'utente copiati per le partite senza il club utente (0 qui: la giornata 3 era ancora da giocare). 33.457 intervalli, 175.562 byte diversi, riletti uguali.
+
+- **Subito dopo**: `Programma` giusto (19/09 Napoli-Cagliari, 22/09 annuncio delle convocazioni, 23/09 Cagliari-Udinese, 26/09 Frosinone-Cagliari); striscia del menu giusta (19/09 Napoli). Classifica e risultati giusti senza scrivere le righe esterne (stessi risultati fino al 31/08, nessuna partita di Serie A in mezzo). La schermata del menu non si ridisegna da sola (come nelle fasi precedenti).
+- **Rosa del Cagliari: quella della master**, 29 giocatori: nella master l'IA aveva ceduto Nicola Grandu l'ultimo giorno di mercato. Il budget ingaggi è passato da ¥ 133.912.500 a ¥ 157.475.000 (ricalcolato dagli ingaggi della rosa, dedotto). Le tabelle dell'utente restano indicizzate per slot: con un giocatore in meno la voce di Grandu resta nelle tabelle (non controllato cosa succede).
+- **Prima prova: blocco del gioco.** Salvato nello slot 11 (l'elenco mostrava "19/9/2026 14:00": l'ora dell'ultimo giorno di mercato era rimasta), ricaricato (blocco = scritto salvo 56 byte del caricamento), `Salta l'incontro`: Napoli 3-0 Cagliari giocata, poi al posto della classifica una schermata provvisoria "@@Common/CmnStandingsFlow / @@proceed"; dopo `Conferma` schermo vuoto con la rotellina, data ferma al 19/09, gioco "Responding" ma fermo per più di un minuto. Arresto forzato.
+- **Causa (dedotta da una prova sola)**: lo **stato del tempo nella coda del blocco**. La coda (`0x1642A30`-`0x1880000`) restava della slave al 31/08 ore 14:00, cioè nell'"ultimo giorno di mercato": ore mancanti alla chiusura `0x1795DCC` (0x0A), segni di finestra `0x1795D50`, `0x17894A8`, `0x1789518`, seconde copie della data `0x1674DA4` e `0x178948A`, intervalli di date `0x1872AB7`, `0x182447D`, `0x17894C2`. Sono i byte della coda che un avanzamento normale 31/08 → 19/09 ha cambiato nella slave e che sono uguali nella master al 19/09 (229 byte in 97 intervalli in tutto; questi 9 intervalli sono quelli non legati ai giocatori o ai messaggi). Elenco in `tmtransplant.TIMESTATE`.
+- **Seconda prova con `--timestate`** (quei 9 intervalli presi dalla master): dopo la scrittura il sottomenu era ancora `Salta 1 ora / Avanti` (il menu in memoria non legge il blocco), quindi salvato nello slot 12 e ricaricato: l'elenco mostrava "19/9/2026" senza ora; sottomenu da giorno di partita; `Salta l'incontro`: Napoli 4-0 Cagliari, classifica normale, fermata al 22/09 (convocazioni) come nella master, poi filmato "Inaugurazione campionato Capitolo 3" e 23/09: Cagliari 0-2 Udinese, poi 26/09. **Nessun blocco**, avversari giusti, striscia giusta (Coppa Italia 17/10 Venezia-Cagliari).
+- **Trattative in sospeso**: il rinnovo di Caprile (risposta in attesa) era ancora elencato dopo il trapianto ("I termini di rinnovo… finalizzati"); al primo avanzamento dopo il salto è stato **annullato** ("Le rinegoziazioni per il contratto sono state annullate", scadenza rimasta 31/8/2027), mentre nel controllo era stato accettato. Kofler è rimasto nella lista dei trasferimenti (la lista sta nella coda). I giorni saltati non hanno contato per le trattative: la scadenza "2 ore" del 31/08 si è chiusa con un annullamento.
+- **Contratti a schermo**: la scadenza mostrata per Caprile (31/8/2027) è quella della slave prima del salto; nella scheda del giocatore (dalla master) c'è il 31/08/2029 (sorte del giorno zero). Nella coda non c'è nessuna copia del 31/08/2027 vicino all'id di Caprile: la voce a `0x181C1C4` (slot, id, 8 byte, data 01/07/2026) non è la scadenza, e i suoi 8 byte non coincidono con `+0x120`-`+0x127` della scheda neanche nella slave di controllo (0 su 30). Quindi: la schermata legge la scadenza da un posto che non è né la scheda né la coda (fuori dal blocco, dedotto, come le notizie di mercato), e quella copia resta della slave anche dopo salvataggio e ricaricamento. La regola "chi si scrive da chi" non è stata trovata.
+- **Giocatori del Cagliari: salto contro controllo** (`X_written` contro `S_0919_ctrl`, 29 giocatori). Le schede vengono dalla master, dove il Cagliari ha vissuto gli stessi giorni guidato dall'IA, quindi le cose del tempo ci sono: condizione `+0x116` 85 → 100 sia nel controllo sia nel salto (recupero non saltato), crescita `+0x119` uguale. Diversi: `+0x10E` (forma, controllo 236-248, salto 228-232), `+0x10C` presenze (13), `+0x125` (±1-2), `+0x117` (sorte del giorno zero), `+0x108` scadenza (17, sorte), `+0x120`-`+0x125` (28). **Saltato davvero dal salto: le tabelle dell'utente nella coda**, che restano al 31/08: tabella a `0x16BF000`-`0x16C4FFF` (circa 2.600 byte in 19 giorni), contatore u32 per giocatore a `0x16EE868` (passo `0x34`), che nel controllo cresce di 36-144 in 19 giorni, sempre multipli di 9 (punti di allenamento, dedotto), più messaggi e liste. La master non ha queste tabelle per un club IA, quindi **non si possono copiare dalla master**; si potrebbero solo stimare dai giorni passati (dedotto, non provato).
+
+### Caso Y: salto 31/08 → 23/09 con una partita del Cagliari nell'intervallo
+
+`tmtransplant.py dumps4\M_0923_stop.bin.z --timestate --user-results --write` (slot 10), poi `reswrite.py ext 0x12` (righe della classifica fuori dal blocco). Copiate 10 partite (giornata 3 compresa Napoli-Cagliari giocata dall'IA della master).
+
+- **La partita risulta giocata nella slave con il risultato dell'IA**: `Programma` mostra 19/09 Napoli 0-0 Cagliari.
+- **Riparazione provata** (`tmunplay.py 400 --from dumps4\Y_pre.bin.z --date-from dumps4\M_0919_stop.bin.z --write`, poi `reswrite.py ext 0x12`): flag giocata e punteggio/voci giocatore della scheda n. 400 presi dalla slave di prima (non giocata), righe di classifica dei club ricalcolate dalle schede (2 cambiate: Napoli e Cagliari), data e i 9 intervalli del tempo riportati al 19/09 (dalla master al 19/09). Salvato nello slot 13, ricaricato: sottomenu da giorno di partita, "Prossima" Napoli 19/09. `Salta l'incontro`: **il gioco ha giocato Napoli-Cagliari come partita dell'utente** (3-0, controller), le altre 4 partite della giornata mostrate con i risultati della master (non rigiocate); poi fermata al 22/09. Classifica: righe dei club = classifica dalle schede per 20 club su 20. Nessuna altra scheda già giocata cambiata; nuova solo la n. 400.
+- **Resta sbagliato**: i dati dei giocatori della partita dell'IA non tornano indietro, quindi contano due volte (contatore `+0x10C` di Caprile: 982 al 31/08, 983 dopo la partita dell'IA, 984 dopo quella dell'utente; così per tutti quelli che hanno giocato entrambe); probabilmente anche forma e condizione (non misurato); i marcatori della partita dell'IA restano nelle classifiche marcatori fino alla giornata dopo (fase 2). Il mondo torna indietro di 4 giorni: le partite delle altre competizioni dal 19 al 22/09 erano già giocate e non sono state rigiocate, ma cosa fa il gioco con gli eventi senza partita di quei giorni (agenda, messaggi) non è stato controllato.
+- Giudizio: rimettere "non giocata" una partita del club B si può (scheda + righe dei club + righe esterne + data e stato del tempo), con il difetto dei dati dei giocatori. La strada più pulita resta quella della fase 2: giocare la partita di B nella slave prima che la master superi quella data e mandare il risultato alla master dopo ("arrivo in ritardo").
+
+### Club B rimandato nella master
+
+Sorgente: la slave del caso X dopo le giornate 3 (Napoli 4-0 Cagliari) e 4 (Cagliari 0-2 Udinese), con Ivan Sulev svincolato (`La mia squadra` → `Svincola`, liquidazione ¥ 787.500), dump `S_P3_0926`. Formazione non cambiata (tempo). Destinazione: master slot 9 (26/09), dove le due partite le aveva giocate l'IA (Napoli 0-0, Cagliari 0-1).
+
+1. `reswrite.py copy dumps4\S_P3_0926.bin.z 0x12 --md 2,3 --only 0x00500016 --events --table --ext --write`: 2 schede (n. 404 ← 400, n. 414 ← 410, accoppiate per club), 3 righe di club (Napoli, Cagliari, Udinese), righe esterne (113 byte).
+2. `tmclubb.py dumps4\S_P3_0926.bin.z 0x00500016 --write`: schede intere (`0x17C`) dei 29 giocatori che sono del Cagliari in uno dei due mondi (Sulev compreso, ora svincolato), record del club `+0x14C`-`+0x28B`, `+0x294`-`+0x2EB` e conteggio `+0x426` (29 → 28). 46 intervalli, 226 byte.
+
+Controlli nella master:
+- Menu: classifica con Napoli 9 punti (4-0 sul Cagliari), Udinese 6.
+- `Database → Informazioni squadra → Serie A TIM → Cagliari Calcio`: **rosa di 28 senza Sulev**, ordinata come una formazione (Radunović portiere in testa). Diversamente dalla fase 3 (dove la rosa del Torino non seguiva la lista) qui la schermata è giusta: in più sono stati copiati i dati di formazione del record del club (`+0x154`-`+0x2EB`). Dedotto: la schermata della rosa dei club IA legge la formazione nel record del club, non solo la lista `+0x14C`.
+- Salvato nello slot 14 (`ML0000000D`), ricaricato: blocco = scritto salvo 5 byte (caricamento).
+- Un "avanti" (giornata 5, Roma-Milan 1-1 saltata): Frosinone 0-0 Cagliari giocata dall'IA con 11 giocatori della rosa scritta (Caprile, Adopo, Kofler, Zé Pedro, Winks, Fazzini, Gagliardini, Sugawara, Felici, Carlos, Nzola); Sulev svincolato (`+0xFC` = `0xFFFFFFFF`) e non in campo; righe dei club = classifica dalle schede 20 su 20; data 29/09. Nessun blocco.
+- Non controllati: la pagina di Sulev tra gli svincolati, la notizia di mercato dello svincolo (fuori dal blocco), il foglio squadra `0x0C36000`… (non scritto), i budget.
+
+### Imprevisti
+
+- Un blocco del gioco (caso X, prima prova, causa sopra): `Stop-Process`, riavvio senza problemi. Nella seconda prova con lo stato del tempo copiato nessun blocco.
+- Il sottomenu di avanzamento non legge il blocco dopo una scrittura: dopo il trapianto restava `Salta 1 ora / Avanti` finché non si è salvato e ricaricato.
+- La schermata della slave dopo il salvataggio dello slot 11 mostrava "L'attuale posizione in classifica di Cagliari Calcio è: 161" (classifica mondiale dei club, dedotto; non controllato).
+
+### Stato finale
+
+Slot 1, 2, 4, 5: giorno zero (sha256 uguali a `save_giorno0\`). Slot 3 e 6: mai scritti. Nuovi: slot 9 `ML00000008` master al 26/09; slot 10 `ML00000009` slave al 31/08 14:00 con rinnovo in attesa e Kofler in lista; slot 11 `ML0000000A` slave trapiantata al 19/09 senza stato del tempo (si blocca dopo la prima partita); slot 12 `ML0000000B` slave trapiantata al 19/09 con stato del tempo; slot 13 `ML0000000C` caso Y riparato (19/09, Napoli-Cagliari non giocata); slot 14 `ML0000000D` master al 26/09 con la parte del Cagliari scritta dalla slave. Copie in `save_prove4\`, elenco in `save_fine_stage4.txt`. Gioco chiuso con `WM_CLOSE` dal menu principale, aiutanti fermati.
+
+### Domande aperte
+
+- Da dove la schermata `La mia squadra` prende la scadenza del contratto (non dalla scheda né dalla coda).
+- Significato dei tipi dell'agenda (`0x182157C`) e perché mancano le partite in trasferta; se esistono altre fermate senza partita oltre alle convocazioni.
+- Stato del tempo nella coda: l'elenco `TIMESTATE` viene da un solo confronto; altri periodi (finestra di gennaio, fine stagione) avranno altri byte.
+- Tabelle dell'utente saltate dal salto (allenamento, contatore a `0x16EE868`): come stimarle.
+- Offerta d'acquisto in sospeso su più giorni (fuori dall'ultimo giorno di mercato): non provata.
+- Formazione scelta dall'utente della slave e foglio squadra del club B nella master.
