@@ -4,7 +4,7 @@ import os
 from dataclasses import dataclass
 from typing import Callable
 
-from . import backups, blockmap, config, process
+from . import backups, blockmap, config, menustate, process
 
 NO_GAME = "gioco non avviato"
 NO_ACCESS = "gioco avviato come amministratore: avvia DualML come amministratore"
@@ -21,15 +21,20 @@ class Status:
     club: blockmap.Club | None = None
     date: datetime.date | None = None
     roster: tuple[blockmap.Player, ...] = ()
+    menu: menustate.MenuState = menustate.UNKNOWN  # read only when state is LOADED
 
 
 class Monitor:
     def __init__(self, cfg: config.Config,
-                 pid_finder: Callable[[], int | None] = process.find_pid):
+                 pid_finder: Callable[[], int | None] = process.find_pid,
+                 reader_factory: Callable[[process.GameProcess], menustate.MenuReader]
+                 = menustate.MenuReader):
         self._cfg = cfg
         self._find_pid = pid_finder
+        self._make_reader = reader_factory
         self._pid: int | None = None
         self._proc: process.GameProcess | None = None
+        self._reader: menustate.MenuReader | None = None
         self._base: int | None = None
         self._list_unreadable = False
 
@@ -45,8 +50,18 @@ class Monitor:
         if self._proc is not None:
             self._proc.close()
         self._proc = None
+        self._reader = None
         self._pid = None
         self._base = None
+
+    def _read_menu(self) -> menustate.MenuState:
+        if self._reader is None:
+            return menustate.UNKNOWN
+        try:
+            st = self._reader.read()
+        except Exception:
+            return menustate.UNKNOWN
+        return st if isinstance(st, menustate.MenuState) else menustate.UNKNOWN
 
     def poll(self) -> Status:
         try:
@@ -68,6 +83,10 @@ class Monitor:
             except process.ProcessGone:
                 return Status(NO_GAME)
             self._pid = pid
+            try:
+                self._reader = self._make_reader(self._proc)
+            except Exception:
+                self._reader = None     # menu stays unknown for this process
         if not self._proc.alive():
             self._drop()
             return Status(NO_GAME)
@@ -108,6 +127,7 @@ class Monitor:
             club=blockmap.clubs(block)[token],
             date=blockmap.current_date(block),
             roster=tuple(blockmap.roster(block, token)),
+            menu=self._read_menu(),
         )
 
     def read_loaded_block(self) -> bytes | None:

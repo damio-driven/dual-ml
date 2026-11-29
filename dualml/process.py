@@ -17,7 +17,10 @@ ERROR_ACCESS_DENIED = 5
 ERROR_NO_MORE_FILES = 18
 TH32CS_SNAPPROCESS = 0x00000002
 MEM_COMMIT = 0x1000
+MEM_PRIVATE = 0x20000
 PAGE_NOACCESS = 0x01
+PAGE_READWRITE = 0x04
+LIST_MODULES_ALL = 0x03
 PAGE_GUARD = 0x100
 WRITABLE = (0x04, 0x08, 0x40, 0x80)  # RW, WRITECOPY, EXEC_RW, EXEC_WRITECOPY
 USER_SPACE_END = 0x7FFFFFFFFFFF
@@ -70,6 +73,11 @@ _k32.Process32FirstW.restype = wt.BOOL
 _k32.Process32FirstW.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
 _k32.Process32NextW.restype = wt.BOOL
 _k32.Process32NextW.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+
+_psapi = ctypes.WinDLL("psapi", use_last_error=True)
+_psapi.EnumProcessModulesEx.restype = wt.BOOL
+_psapi.EnumProcessModulesEx.argtypes = [wt.HANDLE, ctypes.POINTER(ctypes.c_void_p), wt.DWORD,
+                                        ctypes.POINTER(wt.DWORD), wt.DWORD]
 
 
 class ProcessGone(Exception):
@@ -146,17 +154,43 @@ class GameProcess:
             return None
         return buf.raw
 
-    def _writable_regions(self):
+    def module_base(self) -> int | None:
+        """Load address of the main module (the first in the module list),
+        None if it cannot be read."""
+        if not self._h:
+            return None
+        mods = (ctypes.c_void_p * 1)()
+        needed = wt.DWORD()
+        if not _psapi.EnumProcessModulesEx(self._h, mods, ctypes.sizeof(mods),
+                                           ctypes.byref(needed), LIST_MODULES_ALL):
+            return None
+        if needed.value < ctypes.sizeof(ctypes.c_void_p) or not mods[0]:
+            return None
+        return mods[0]
+
+    def _committed_regions(self):
+        """(base, size, protect, type) of every committed region."""
         if not self._h:
             return
         addr, mbi = 0, MBI()
         while addr < USER_SPACE_END and _k32.VirtualQueryEx(
                 self._h, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)):
-            base, size, prot = mbi.BaseAddress or 0, mbi.RegionSize, mbi.Protect
-            if (mbi.State == MEM_COMMIT and not prot & PAGE_GUARD and prot != PAGE_NOACCESS
-                    and (prot & 0xFF) in WRITABLE):
-                yield base, size
+            base, size = mbi.BaseAddress or 0, mbi.RegionSize
+            if mbi.State == MEM_COMMIT:
+                yield base, size, mbi.Protect, mbi.Type
             addr = base + size
+
+    def _writable_regions(self):
+        for base, size, prot, _ in self._committed_regions():
+            if not prot & PAGE_GUARD and prot != PAGE_NOACCESS and (prot & 0xFF) in WRITABLE:
+                yield base, size
+
+    def small_private_regions(self, max_size: int):
+        """(base, size) of committed private regions with protection exactly
+        PAGE_READWRITE and at most max_size bytes (the small-object heap)."""
+        for base, size, prot, typ in self._committed_regions():
+            if typ == MEM_PRIVATE and prot == PAGE_READWRITE and size <= max_size:
+                yield base, size
 
     def find_blocks(self) -> list[int]:
         found = []

@@ -1,6 +1,6 @@
-import datetime, os, tempfile, time, unittest
+import datetime, inspect, os, tempfile, time, unittest
 from unittest import mock
-from dualml import backups, blockmap, config, monitor, process
+from dualml import backups, blockmap, config, menustate, monitor, process
 from tests.test_process import start, stop, DUMP
 
 ROMA = 0x001F4023
@@ -334,6 +334,120 @@ class StaleBaseTest(unittest.TestCase):
         proc.blocks[100] = self.bad                       # non più coerente
         self.assertIsNone(m.read_loaded_block())
         self.assertEqual(proc.finds, finds)                # nessuna ricerca
+
+
+class FakeReader:
+    """Stands in for menustate.MenuReader."""
+    made = []
+    def __init__(self, proc, state=None, boom=False):
+        self.proc, self.reads = proc, 0
+        self.state = state or menustate.MenuState(True, True, True)
+        self.boom = boom
+        FakeReader.made.append(self)
+    def read(self):
+        self.reads += 1
+        if self.boom:
+            raise OSError("menu")
+        return self.state
+
+
+class MenuStatusTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = config.register(config.default_config("."), "master", ROMA, "AS Roma")
+        with open(DUMP, "rb") as f:
+            self.good = f.read()
+        FakeReader.made = []
+        self.pid = [4242]
+        self.procs = {}
+        def opener(pid):
+            self.procs[pid] = FakeProc({100: self.good}, [100])
+            return self.procs[pid]
+        patcher = mock.patch.object(monitor.process, "GameProcess", opener)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def monitor(self, factory=FakeReader):
+        return monitor.Monitor(self.cfg, pid_finder=lambda: self.pid[0], reader_factory=factory)
+
+    def test_default_reader_is_menu_reader(self):
+        default = inspect.signature(monitor.Monitor).parameters["reader_factory"].default
+        self.assertIs(default, menustate.MenuReader)
+        self.assertEqual(monitor.Status(monitor.NO_GAME).menu, menustate.UNKNOWN)
+
+    def test_loaded_has_the_reader_state(self):
+        m = self.monitor()
+        s = m.poll()
+        self.assertEqual(s.state, monitor.LOADED)
+        self.assertEqual(s.menu, menustate.MenuState(True, True, True))
+        self.assertEqual(len(FakeReader.made), 1)
+        self.assertIs(FakeReader.made[0].proc, self.procs[4242])
+        m.poll()
+        self.assertEqual(len(FakeReader.made), 1)        # same pid: same reader
+        self.assertEqual(FakeReader.made[0].reads, 2)
+
+    def test_other_states_are_unknown_and_do_not_read(self):
+        m = self.monitor()
+        def empty(pid):
+            self.procs[pid] = FakeProc({}, [100])
+            return self.procs[pid]
+        with mock.patch.object(monitor.process, "GameProcess", empty):
+            s = m.poll()
+        self.assertEqual((s.state, s.menu), (monitor.NO_ML, menustate.UNKNOWN))
+        bad = bytearray(self.good)
+        bad[0x1642A34:0x1642A38] = bytes([255] * 4)
+        self.procs[4242].blocks[100] = bytes(bad)
+        s = m.poll()
+        self.assertEqual((s.state, s.menu), (monitor.BAD_LAYOUT, menustate.UNKNOWN))
+        self.pid[0] = None
+        s = m.poll()
+        self.assertEqual((s.state, s.menu), (monitor.NO_GAME, menustate.UNKNOWN))
+        self.assertTrue(all(r.reads == 0 for r in FakeReader.made))
+
+    def test_reader_recreated_on_new_pid_and_dropped(self):
+        m = self.monitor()
+        m.poll()
+        self.pid[0] = 5555
+        self.assertEqual(m.poll().menu, menustate.MenuState(True, True, True))
+        self.assertEqual([r.proc for r in FakeReader.made], [self.procs[4242], self.procs[5555]])
+        self.pid[0] = None
+        m.poll()                                          # _drop
+        self.assertIsNone(m._reader)
+        self.pid[0] = 5555
+        m.poll()
+        self.assertEqual(len(FakeReader.made), 3)         # same pid again: new reader
+        m.close()
+        self.assertIsNone(m._reader)
+
+    def test_raising_reader_is_unknown_and_still_loaded(self):
+        m = self.monitor(lambda proc: FakeReader(proc, boom=True))
+        s = m.poll()
+        self.assertEqual((s.state, s.menu), (monitor.LOADED, menustate.UNKNOWN))
+        self.assertEqual(s.club.name, "AS Roma")
+
+    def test_raising_factory_is_unknown_and_still_loaded(self):
+        def factory(proc):
+            raise RuntimeError("no reader")
+        m = self.monitor(factory)
+        s = m.poll()
+        self.assertEqual((s.state, s.menu), (monitor.LOADED, menustate.UNKNOWN))
+
+    def test_real_reader_on_fake_process_is_unknown(self):
+        m = self.monitor(menustate.MenuReader)
+        s = m.poll()
+        self.assertEqual((s.state, s.menu), (monitor.LOADED, menustate.UNKNOWN))
+
+    def test_real_reader_on_real_process_is_unknown(self):
+        patcher = mock.patch.object(monitor.process, "GameProcess", process.GameProcess)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        p = start(DUMP)
+        try:
+            m = monitor.Monitor(self.cfg, pid_finder=lambda: p.pid)
+            s = m.poll()
+            self.assertEqual((s.state, s.menu), (monitor.LOADED, menustate.UNKNOWN))
+            m.close()
+        finally:
+            stop(p)
 
 
 class WatcherErrorTest(unittest.TestCase):
