@@ -186,27 +186,43 @@ Cosa si è visto nella prova sul gioco vero (29/11/2026, date dal 23/09 al
   il menu conta come pronto solo quando il gioco ha finito di preparare la
   schermata (fino a 3,5 secondi dopo il ritorno della riga), poi servono i 3
   secondi. Nella prova non ci sono state scene lunghe
-  dopo "avanti" (al massimo 9 secondi dall'ultimo tasto alla riga);
+  dopo "avanti" (al massimo 9 secondi dall'ultimo tasto alla riga). Nella
+  riprova dopo la correzione (29/11/2026) invece una volta sì, durante una
+  conferenza stampa: vedi "Menu non riconosciuto" più sotto;
 - con il cursore su un'altra scheda e con un sottomenu aperto (quello di
   «Sistema» e quello di «Avanzamento») il pulsante è rimasto disattivato e un
   clic sopra non ha fatto nulla;
-- limite visto nella prova, chiuso dopo: per circa un secondo dopo che apri
-  un sottomenu, e per uno o due secondi mentre passi da una schermata
-  all'altra dentro i menu (per esempio entrando o uscendo da «Schema di
-  gioco»), il programma non riesce a leggere il menu. Nella prova in quei
-  momenti il pulsante risultava attivo, perché valeva l'attesa descritta
-  sotto, che di solito era già passata; un clic in quel momento ha fatto
-  partire il passaggio e salvare il dump, ma il controllo prima del primo
-  tasto lo ha trattenuto: nessun tasto premuto e, dopo 30 secondi,
-  "Passaggio automatico fermato: il menu del gioco non è pronto. Controlla il
-  gioco e continua a mano.". Ora un momento illeggibile spegne il pulsante
-  (vedi sotto). Premi comunque il pulsante solo quando la riga delle schede è
-  ferma sullo schermo;
-- una volta, uscendo da «Schema di gioco», il menu non è stato riconosciuto
-  per almeno 44 secondi anche con la riga delle schede sullo schermo e il
-  cursore su «Avanzamento»: il pulsante è rimasto disattivato con "Attendo il
-  menu della Master League…". La volta dopo, uscendo di nuovo dallo stesso
-  menu, è stato riconosciuto subito.
+- limite visto nella prova, chiuso dopo: per uno o due secondi mentre passi
+  da una schermata all'altra dentro i menu (per esempio entrando o uscendo da
+  «Schema di gioco») il programma non riesce a leggere il menu. Nella prova
+  in quei momenti il pulsante risultava attivo, perché valeva l'attesa
+  descritta sotto, che di solito era già passata. Ora un momento illeggibile
+  spegne il pulsante (vedi sotto): nella riprova, in 49 entrate e uscite da
+  «Schema di gioco», il pulsante non si è mai acceso in quei momenti ed è
+  tornato attivo da 2,9 a 3,5 secondi dopo che il menu era di nuovo pronto;
+  30 clic fatti in quei momenti o nei 3 secondi dopo non hanno avviato
+  nulla;
+- limite che resta: per circa un secondo dopo che apri un sottomenu il
+  pulsante può restare attivo, perché il programma legge il gioco una volta
+  al secondo. Nella riprova un clic 0,35 secondi dopo l'apertura del
+  sottomenu di «Sistema» ha fatto partire il passaggio e salvare il dump, ma
+  il controllo prima del primo tasto lo ha trattenuto: nessun tasto premuto
+  e, dopo 30 secondi, "Passaggio automatico fermato: il menu del gioco non è
+  pronto. Controlla il gioco e continua a mano.". Premi il pulsante solo
+  quando la riga delle schede è ferma sullo schermo e nessun sottomenu è
+  aperto;
+- dopo l'uscita da alcuni menu il menu può risultare "non pronto" a lungo,
+  anche con la riga delle schede sullo schermo e il cursore su
+  «Avanzamento»: il pulsante resta disattivato con "Attendo il menu della
+  Master League…". Visto una volta nella prova (almeno 44 secondi) e 2 volte
+  su 53 uscite da «Schema di gioco» nella riprova (circa 41 secondi ogni
+  volta, fino al menu successivo); nella riprova anche subito dopo un
+  caricamento, per 24 secondi ogni 32. Entrare in un menu qualsiasi e uscirne
+  fa tornare il pulsante. Causa vista nella riprova: l'oggetto del gioco che
+  tiene il cursore della riga a volte ha un valore che il programma scarta
+  come non valido, e allora la riga non viene trovata; lo stesso valore, per
+  pochi millesimi di secondo, a volte spegne il pulsante per 5-7 secondi
+  anche sul menu fermo.
 
 Se il menu non si riesce a leggere (per esempio con un'altra versione del
 gioco), vale l'attesa di prima: dopo qualsiasi cambiamento nel gioco (data,
@@ -232,8 +248,13 @@ il menu era già stato riconosciuto in quel mondo e a quella data, il pulsante
 resta disattivato finché il menu non torna pronto. In questo
 caso tocca a te controllare di essere sul menu della Master League; il cursore
 su un'altra scheda o un sottomenu aperto, se il programma li vede, fermano
-ancora i tasti. Questo caso non si è mai presentato nelle prove sul gioco
-vero e non è stato provato.
+ancora i tasti. Nella riprova del 29/11/2026 questo caso si è presentato una
+volta, ma non sul menu: dopo un "avanti" con conferenza stampa il pulsante si
+è attivato con questa frase 46 secondi dopo il cambio di data ed è rimasto
+attivo circa 26 secondi, finché la scena non è finita. Non è stato premuto:
+un clic in quel momento avrebbe mandato i tasti alla cieca nella scena. Mentre
+il gioco mostra una scena dopo "avanti" non premere il pulsante, anche se è
+attivo. Un passaggio partito da qui non è mai stato provato.
 
 Dump prima del passaggio: prima del primo tasto il programma legge il blocco
 della Master League dalla memoria del gioco (25 MB) e ne salva una copia
