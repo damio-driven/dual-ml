@@ -61,17 +61,26 @@
 **Interfaces:**
 - Produces: per ciascuno dei tre livelli (spec §4.1) il verdetto trovato / non trovato; per i livelli trovati la ricetta completa per ritrovarli a ogni avvio (da dove si parte, quali offset, quali valori significano cosa); campioni di memoria reali per i test del Task 2.
 
-- [ ] **Step 1: Leggere** spec §4.1, `docs/re-notes.md` "Automazione dei tasti" (indice della scheda già trovato nell'heap), `tools/mlscan.py`, `dualml/process.py`.
-- [ ] **Step 2: Scrivere `tools/menuprobe.py`** (sola lettura, `python -I`): ricerca di valori con filtro successivo come `mlscan.py`, più ciò che serve per la ricetta stabile: base e dimensione del modulo `FL_2027.exe`, elenco delle regioni, ricerca di puntatori verso un indirizzo, lettura di una catena di puntatori, ricerca di oggetti che cominciano con un dato valore relativo al modulo.
-- [ ] **Step 3: Livello 2 (scheda).** Ritrovare l'intero con l'indice della scheda (0…5) e cercare una ricetta stabile: prima un puntatore dal modulo, poi il riconoscimento dell'oggetto dalla sua testa. Verificare la ricetta dopo un "esci e ricarica" senza indirizzi scritti a mano.
-- [ ] **Step 4: Livello 1 (menu a schermo e in ascolto).** Cercare un valore che distingua: menu fermo; animazione dopo "avanti"; schermata del giorno di partita; menu principale; caricamento. Punti di partenza: campi dello stesso oggetto del livello 2 (esiste? è attivo?), contatori di schermate aperte, confronto per pagine tra "menu fermo" e "animazione".
-- [ ] **Step 5: Livello 3 (sottomenu, elenco, conferma).** Stessa tecnica: sottomenu di ogni scheda, elenco `Salva`, finestra "Vuoi sovrascrivere", finestra di uscita.
-- [ ] **Step 6: Verifica dei criteri** (spec §4.1) per ogni livello candidato: 3 riavvii del gioco, entrambi i mondi, almeno 30 momenti campionati con schermata accanto, tempo di lettura a regime e di nuova ricerca. Tabella dei campioni in `re-notes`. Un livello che dice "pronto" anche una sola volta a torto è **non trovato**.
-- [ ] **Step 7: Campioni per i test.** Salvare in `tests/data/menu/` i byte reali degli oggetti letti (pochi kB ciascuno) per: menu fermo su «Avanzamento», su un'altra scheda, sottomenu aperto, animazione, menu principale. `README.md` della cartella dice cosa contiene ogni file e a quale indirizzo relativo si leggono i campi.
-- [ ] **Step 8: Scrivere il risultato** in `re-notes` e nel blocco qui sotto; aggiornare nel Task 2 i valori di `FOUND` e la ricetta. Limiti di tempo: 90 minuti sul gioco per il livello 1, 60 per i livelli 2 e 3 insieme; scaduti, il livello è non trovato.
-- [ ] **Step 9: Commit** `docs: menu signal probe` (strumento, campioni, note, piano).
+- [x] **Step 1: Leggere** spec §4.1, `docs/re-notes.md` "Automazione dei tasti" (indice della scheda già trovato nell'heap), `tools/mlscan.py`, `dualml/process.py`.
+- [x] **Step 2: Scrivere `tools/menuprobe.py`** (sola lettura, `python -I`): ricerca di valori con filtro successivo come `mlscan.py`, più ciò che serve per la ricetta stabile: base e dimensione del modulo `FL_2027.exe`, elenco delle regioni, ricerca di puntatori verso un indirizzo, lettura di una catena di puntatori, ricerca di oggetti che cominciano con un dato valore relativo al modulo.
+- [x] **Step 3: Livello 2 (scheda).** Ritrovare l'intero con l'indice della scheda (0…5) e cercare una ricetta stabile: prima un puntatore dal modulo, poi il riconoscimento dell'oggetto dalla sua testa. Verificare la ricetta dopo un "esci e ricarica" senza indirizzi scritti a mano.
+- [x] **Step 4: Livello 1 (menu a schermo e in ascolto).** Cercare un valore che distingua: menu fermo; animazione dopo "avanti"; schermata del giorno di partita; menu principale; caricamento. Punti di partenza: campi dello stesso oggetto del livello 2 (esiste? è attivo?), contatori di schermate aperte, confronto per pagine tra "menu fermo" e "animazione".
+- [x] **Step 5: Livello 3 (sottomenu, elenco, conferma).** Stessa tecnica: sottomenu di ogni scheda, elenco `Salva`, finestra "Vuoi sovrascrivere", finestra di uscita.
+- [x] **Step 6: Verifica dei criteri** (spec §4.1) per ogni livello candidato: 3 riavvii del gioco, entrambi i mondi, almeno 30 momenti campionati con schermata accanto, tempo di lettura a regime e di nuova ricerca. Tabella dei campioni in `re-notes`. Un livello che dice "pronto" anche una sola volta a torto è **non trovato**.
+- [x] **Step 7: Campioni per i test.** Salvare in `tests/data/menu/` i byte reali degli oggetti letti (pochi kB ciascuno) per: menu fermo su «Avanzamento», su un'altra scheda, sottomenu aperto, animazione, menu principale. `README.md` della cartella dice cosa contiene ogni file e a quale indirizzo relativo si leggono i campi.
+- [x] **Step 8: Scrivere il risultato** in `re-notes` e nel blocco qui sotto; aggiornare nel Task 2 i valori di `FOUND` e la ricetta. Limiti di tempo: 90 minuti sul gioco per il livello 1, 60 per i livelli 2 e 3 insieme; scaduti, il livello è non trovato.
+- [x] **Step 9: Commit** `docs: menu signal probe` (strumento, campioni, note, piano).
 
-**Risultato del Task 1:** _(da riempire: verdetto per livello, ricetta, tempi)_
+**Risultato del Task 1:** livelli 1, 2 e 3 **trovati** (dettagli, valori per schermata, tabella dei 121 campioni e limiti in `docs/re-notes.md`, "Segnale del menu (29/11/2026)"; campioni in `tests/data/menu/`, formato nel loro `README.md`; prototipo in `tools/menuprobe.py`, funzioni `find_widgets`, `head_ok`, `read_state`). Circa 60 minuti sul gioco, 5 avvii.
+
+Ricetta (base = base del modulo `FL_2027.exe` da `EnumProcessModulesEx`, finora sempre `0x140000000`; tutto in sola lettura):
+
+1. Contatori: c1 = i32 a base + `0x36F95E8`, con controllo i32 a base + `0x36F95F0` = 256; c2 = i32 a base + `0x372CFD8`, con controllo qword a base + `0x372CFD0` = base + `0x2999888`. Lettura fallita o controllo diverso → `UNKNOWN` (tutti e tre `None`).
+2. Selettori: oggetti dell'heap il cui primo qword vale base + `0x27C1AC0` e il cui qword a −8 (testa del blocco) `h` ha `(h & 0xF) == 3` e `0xB0 <= (h & ~0xF) <= 0x100`. Campi: i32 a +`0x90` indicatore (1 = finestra Sì/No), i32 a +`0x94` indice della voce selezionata. Ricerca: regioni `MEM_COMMIT` + `MEM_PRIVATE` (`0x20000`) + protezione esattamente `0x04` + dimensione ≤ `0x100000`, qword allineato a 8 (0,29-0,32 s). Indirizzi tenuti in memoria; a ogni lettura si rileggono `0xA0` byte da indirizzo − 8 (testa, tabella dei metodi, campi); un selettore che non torna più → nuova ricerca (al massimo una ogni 2 s); pid diverso → si butta tutto.
+3. Stato: `ready` = (c1, c2) == (130, 57) e un solo selettore vivo, con indicatore 0 e indice 0…5. `on_advance` = indice == 0 se `ready`, altrimenti `None`. `clear` = `True` se `ready`; `False` se ci sono almeno due selettori vivi; altrimenti `None`.
+4. Tempi: lettura a regime 0,03-0,05 ms; nuova ricerca 0,29-0,32 s.
+
+Avvertenze per chi costruisce: dopo un tasto che apre qualcosa i contatori cambiano entro circa 0,1 s (il ricontrollo del motore subito prima del primo tasto resta necessario); c2 scende per 0,2-1,5 s dopo un cambio di scheda (falso "non pronto", tollerato); "sconosciuto" non vale mai "sì". Imprevisto della prova: salvataggio accidentale di AS Roma nello slot 4 vuoto (`ML00000003`, nuovo); slot 1, 2, 3 e 5 invariati.
 
 ---
 
@@ -93,7 +102,7 @@ class MenuState:
     on_advance: bool | None = None  # livello 2: scheda «Avanzamento»
     clear: bool | None = None       # livello 3: niente sottomenu, elenchi, finestre
 UNKNOWN = MenuState()
-FOUND = {"ready": ..., "on_advance": ..., "clear": ...}   # bool, dal Task 1
+FOUND = {"ready": True, "on_advance": True, "clear": True}   # dal Task 1 (ricetta nel "Risultato del Task 1")
 
 class MenuReader:
     def __init__(self, proc): ...          # proc: process.GameProcess
@@ -108,7 +117,7 @@ class MenuReader:
   - indirizzo tenuto in memoria che non contiene più l'oggetto → nuova ricerca; se non si ritrova, `None` (Review Focus 3);
   - `read()` non solleva nemmeno se il processo finto solleva `OSError`.
 - [ ] **Step 2:** eseguirli, vederli fallire.
-- [ ] **Step 3: Implementare `MenuReader`** secondo la ricetta. La ricerca completa è ammessa solo quando l'indirizzo tenuto in memoria non è più valido, e non più di una volta ogni 2 s. Se nessun livello è stato trovato, il modulo esiste lo stesso e `read()` restituisce `UNKNOWN`.
+- [ ] **Step 3: Implementare `MenuReader`** secondo la ricetta del "Risultato del Task 1" (contatori a base + `0x36F95E8` / `0x372CFD8` con i due controlli, selettori con tabella dei metodi base + `0x27C1AC0` e testa del blocco, regole di `ready` / `on_advance` / `clear`; base del modulo da `EnumProcessModulesEx`). La ricerca completa è ammessa solo quando l'indirizzo tenuto in memoria non è più valido, e non più di una volta ogni 2 s. Se nessun livello è stato trovato, il modulo esiste lo stesso e `read()` restituisce `UNKNOWN`.
 - [ ] **Step 4: Monitor.** Test prima: `Status.menu` è quello del lettore quando lo stato è `LOADED`; è `UNKNOWN` in ogni altro stato; il lettore viene ricreato quando cambia il pid e lasciato in `_drop`; un lettore che solleva dà `UNKNOWN` e lo stato resta `LOADED`. I test esistenti che confrontano `Status` devono continuare a passare (campo con valore di base).
 - [ ] **Step 5:** suite completa verde.
 - [ ] **Step 6: Commit** `feat: read the Master League menu state`.

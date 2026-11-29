@@ -11,6 +11,7 @@ Avviare con `python -I <script>` dalla cartella `tools`.
 - `mlpoke.py <addr_hex> <atteso> <nuovo>` — scrive un i32 solo se il valore attuale è quello atteso.
 - `mlswap.py <dump> <backup>` — sostituisce l'intero blocco in memoria. Solo per prove.
 - `mlsnap.py snap <nome> [--raw]`, `diff a1 a2 b1 b2` — confronto dell'intera memoria per pagine. Ogni `--raw` occupa circa 3,5 GB: cancellare dopo l'uso.
+- `menuprobe.py` — ricerca per il segnale del menu (29/11/2026): base e sezioni del modulo, ricerca di valori con filtro, puntatori, catene, oggetti per tabella dei metodi, copie dei globali del modulo e confronto per classi, `state` (ricetta del segnale con i tempi) e `sample` (campioni per i test). Sola lettura. File di lavoro nella cartella indicata da `MENUPROBE_DIR`.
 
 ## Copie del blocco (`dumps\`)
 
@@ -268,3 +269,96 @@ Nuove guardie e cartella dei salvataggi:
 - `ML00000002` e `ML00000004`: dimensione e data di modifica mai cambiate durante la sessione (osservatore a circa 6 letture/s), né nei 4 salvataggi né all'apertura degli elenchi `Salva` (4) e `Carica` (4, uno a mano). Il gioco scrive solo lo slot salvato, `GRAPHICS000000` e `SYSTEM00000000`. Nel passaggio 1 è comparso per 0,18 s `ML00000001.tmp`: il rilevatore non lo conta (il nome deve essere esattamente `ML` più 8 cifre).
 
 Stato finale: slot 1 AS Roma 23/09/2026 `be84f74b…`, slot 2 Frosinone Calcio 23/09/2026 `cd34b707…`, uguali a `last_good` di `stato.json` e alla copia n. 26. Slot 3 (`4e1ed775…`) e slot 5 (`68e38075…`) invariati, data di modifica compresa. Gioco chiuso con `WM_CLOSE` dal menu principale; DualML e programmi di misura chiusi.
+
+## Segnale del menu (29/11/2026)
+
+Piano 2c, Task 1. 09:28-10:31, circa 60 minuti di lavoro sul gioco in tutto (livelli 1, 2 e 3 insieme; limiti 90 + 60). Strumento `tools\menuprobe.py`, tutto in sola lettura (maschera `0x0410`). Cinque avvii del gioco con `FL 2027 start.exe` e clic vero su `Ignora` (nessun crash): il primo più 4 riavvii; AS Roma e Frosinone caricati negli avvii 1-4, AS Roma nel 5.
+
+**Esito: livelli 1, 2 e 3 trovati.** Un solo insieme di letture dà tutti e tre: due contatori globali del modulo e i "selettori" (oggetti dell'interfaccia con un cursore) nell'heap. In 121 momenti campionati con la schermata accanto il segnale non ha mai detto "pronto" fuori dal menu fermo; nei registri continui (5 letture al secondo, una schermata al secondo, 5 avvii) nessun periodo "pronto" comincia fuori dal menu.
+
+### Ricetta
+
+Base = indirizzo del modulo `FL_2027.exe` (`EnumProcessModulesEx`, primo modulo). In tutte e cinque le sessioni era `0x140000000`: il modulo non viene spostato, ma conviene leggerla.
+
+1. **Contatori (globali del modulo).**
+   - c1 = i32 a base + `0x36F95E8`. Controllo: i32 a base + `0x36F95F0` = 256 (vale 0 sulla schermata del titolo).
+   - c2 = i32 a base + `0x372CFD8`. Controllo: qword a base + `0x372CFD0` = base + `0x2999888` (tabella dei metodi dell'oggetto che lo contiene).
+   - Un controllo che non torna: tutto sconosciuto (gioco cambiato, o partita non ancora avviata).
+   - Significato non decodificato: contano oggetti dell'interfaccia in vita e cambiano con ogni schermata. Sul menu fermo valgono **130 e 57** su ogni scheda, in entrambi i mondi, in tutti i 5 avvii, dal 23/09 al 03/10, con e senza video nella notizia.
+2. **Selettori (heap).** Oggetti di `0xA8` byte che cominciano con il qword base + `0x27C1AC0`. Il qword appena prima (testa del blocco di memoria) deve avere `(h & 0xF) == 3` e `0xB0 <= (h & ~0xF) <= 0x100` (visti `0xB3` e `0xC3`). Campi: i32 a +`0x90` = 1 per le finestre Sì/No, 0 altrimenti; i32 a +`0x94` = indice della voce selezionata (sulla riga delle schede 0 = `Avanzamento` … 5 = `Sistema`).
+   - Ricerca: regioni `MEM_COMMIT`, `MEM_PRIVATE` (`0x20000`), protezione esattamente `PAGE_READWRITE` (`0x04`), dimensione della regione fino a `0x100000`; si cerca il qword allineato a 8. Circa 92 MiB, **0,29-0,32 s**. Tutti i 32 selettori visti stavano in regioni da `0x10000` a `0x40000` sotto `0x80000000`; le regioni grandi e quelle `0x404` (memoria della scheda video) non servono.
+   - Gli indirizzi si tengono finché a ogni lettura testa, tabella dei metodi e campi tornano (`0xA0` byte da indirizzo − 8). Quando uno non torna più: nuova ricerca. I selettori nascono e muoiono con le schermate: quello della riga delle schede viene ricreato dopo l'elenco `Salva` e dopo ogni caricamento, quello di un sottomenu vive solo finché il sottomenu è aperto. Gli indirizzi cambiano a ogni avvio e a ogni ricreazione.
+   - Senza il filtro sulla testa la stessa ricerca su tutto l'heap privato dava gli stessi oggetti (nessuna copia vecchia trovata), ma il filtro resta come difesa contro blocchi liberati.
+3. **Stato.**
+   - **pronto** (livello 1) = (c1, c2) = (130, 57) **e** un solo selettore vivo **e** il suo indicatore = 0 **e** indice tra 0 e 5;
+   - **avanzamento** (livello 2) = indice = 0, solo se pronto; altrimenti sconosciuto;
+   - **libero** (livello 3) = sì se pronto; no se ci sono almeno due selettori vivi (sottomenu o finestra sopra un altro elenco); altrimenti sconosciuto.
+4. **Costi.** Lettura a regime (16 + 16 byte di contatori + `0xA0` byte per selettore): 0,03-0,05 ms. Nuova ricerca dei selettori: 0,29-0,32 s. Per confronto, la ricerca della stessa tabella dei metodi su tutto l'heap privato `PAGE_READWRITE` (circa 1,1 GB) richiede 1,4-3,4 s.
+
+Campioni per i test in `tests/data/menu/` (17 file, formato nel `README.md` della cartella).
+
+### Valori visti (c1 / c2 e selettori)
+
+| Schermata | c1 / c2 | Selettori vivi |
+|---|---|---|
+| Riga delle schede ferma, ogni scheda, entrambi i mondi | 130 / 57 | 1 (0, scheda) |
+| Riga appena tornata, immagine centrale ancora in caricamento | 132 / 58, 116 / 55-56, 118 / 57 per 0,2-3 s, poi 130 / 57 | 1 |
+| Sottomenu di una scheda (tutte e 6) | 137 / 67 | 2 |
+| Finestra "Tornare al menu principale?" | 154 / 60 | 2 (una con indicatore 1) |
+| Elenco `Salva` | 55 / 28 | 1 (indice = slot − 1) o, prima della correzione della ricerca, 0 |
+| "Vuoi sovrascrivere questi dati?" | 79 / 31 | 2 (una con indicatore 1) |
+| Risultati della giornata dopo `Salta l'incontro` | 160 / 37 | 1 |
+| `Classifica` | 192 / 53 | 1 |
+| Animazione del calendario | 59 / 51 (60 / 53-54 all'inizio) | 1 |
+| `Messaggi`; schermata di `Database` | 93 / 29; 62 / 39 | 1 |
+| `Schema di gioco` e tutorial di `Gestione squadra` | 202-219 / 362-398 | 0-1 |
+| Menu principale e `Campionato Master` | 564 / 787 (una volta 564 / 146) | 2 |
+| Elenco `Carica` | 55 / 27 | 1 |
+| Caricamenti | 19-41 / 14-27 | 0-1 |
+| Titolo `ACCEDERE` | controllo di c1 = 0 (all'avvio) oppure 22 / 14 | 0 |
+
+c2 scende per 0,2-1,5 s (a 10-37) dopo un cambio di scheda e in qualche altro momento sulla riga ferma (causa non chiarita): in quei momenti il segnale dice "non pronto" (errore tollerato, sotto i 3 s).
+
+### Verifica dei criteri (spec §4.1)
+
+- **Riavvii e mondi.** La ricetta, senza indirizzi scritti a mano, ha funzionato negli avvii 2, 3, 4 e 5 e con entrambi i mondi negli avvii 2, 3 e 4.
+- **Momenti campionati** (121, ciascuno con la schermata, controllata a occhio):
+
+| Momento | Campioni | pronto = sì |
+|---|---|---|
+| Riga delle schede ferma (schede 0-5, entrambi i mondi) | 39 | 37 (i 2 "no": una discesa di c2 subito dopo un "destra"; un selettore con testa `0xC3` non accettato dalla prima versione della ricerca, corretta subito dopo) |
+| Sottomenu aperti (tutte le schede) | 16 | 0 |
+| Schermate e finestre dentro `Gestione squadra` | 12 | 0 |
+| Elenco `Salva` | 5 | 0 |
+| "Vuoi sovrascrivere questi dati?" | 2 | 0 |
+| "Tornare al menu principale?" | 6 | 0 |
+| Risultati della giornata | 4 | 0 |
+| `Classifica` | 5 | 0 |
+| Animazione del calendario dopo "avanti" | 5 | 0 |
+| `Messaggi`, `Database` | 2 | 0 |
+| Menu principale / `Campionato Master` | 11 | 0 |
+| Elenco `Carica` | 7 | 0 |
+| Caricamento | 2 | 0 |
+| Titolo `ACCEDERE` | 5 | 0 (2 sconosciuto) |
+
+- **Registri continui**: 5 letture al secondo con la ricetta, una schermata al secondo, per tutta la durata degli avvii 1-5. 37 periodi "pronto", da 0,6 s a 47,6 s; la prima schermata di ogni periodo (almeno 0,3 s dopo l'inizio) mostra la riga delle schede senza nulla sopra. Nessun "pronto" durante caricamenti, animazioni, risultati, sottomenu, elenchi e finestre.
+- **Tasti accettati al primo "pronto"**: 13 prove (dopo un caricamento 5, dopo l'animazione di "avanti" 6, dopo l'uscita dall'elenco `Salva` 1, dopo un salvataggio 1): appena la ricetta dice "pronto" si manda "destra"; 13 volte su 13 l'indice è passato alla scheda successiva (letto 1,1-1,2 s dopo) e "sinistra" lo ha riportato indietro. Dopo il salvataggio il primo "pronto" è arrivato 3,5 s dopo l'Invio di conferma (coerente con D1: tasti accettati da 3-3,5 s).
+- **Dopo un tasto**: con Invio ed Esc sulla riga (sottomenu, finestra di uscita, e ritorno) i contatori cambiano entro 0,11 s dal tasto (8 tasti, copie dei globali ogni 0,1 s). Resta quindi una finestra di circa un decimo di secondo in cui il segnale dice ancora "pronto" dopo un tasto che apre qualcosa: per questo il motore deve ricontrollare subito prima del primo tasto (già nella spec).
+- **Tempi**: lettura a regime 0,03-0,05 ms; nuova ricerca 0,29-0,32 s (sotto 1 s, nessun blocco più lungo).
+
+### Strade provate e scartate
+
+- Indice della scheda tra i globali del modulo: nessun valore del modulo segue l'indice (6 copie dei globali, una per scheda). L'indice sta solo nei selettori dell'heap.
+- Puntatori dai globali del modulo verso il selettore: nessun puntatore diretto; i puntatori trovati stanno tutti nell'heap. Non serve: la ricerca per tabella dei metodi costa meno di 1/3 di secondo.
+- Oggetti con tabella dei metodi base + `0x27B3E00`: uno di essi ha l'indice della scheda a −`0x40`, ma ce ne sono altri con valori vecchi; scartati.
+- Il selettore della riga da solo non basta per il livello 1: esiste già durante la schermata di caricamento dopo "avanti", e un selettore solitario c'è anche nell'animazione del calendario, nei risultati, in `Messaggi` e nell'elenco `Salva`. Servono i contatori.
+- Il "proprietario" del selettore (qword a +`0x88`) è sempre la stessa finestra radice (nome `window`): non distingue riga, sottomenu ed elenchi.
+
+### Limiti
+
+- 130 / 57 sono numeri di oggetti, non uno stato con un nome: un contenuto del menu mai visto (fine stagione, finestre del mercato, notizie diverse) potrebbe dare valori diversi. L'effetto sarebbe "non pronto" (pulsante spento), non un falso "pronto". Una schermata diversa con gli stessi due numeri e un solo selettore con indice 0-5 non si è mai vista.
+- Un aggiornamento del gioco sposta quasi certamente gli offset: i due controlli (256 e tabella dei metodi) danno allora "sconosciuto".
+
+### Imprevisto: salvataggio nello slot 4
+
+Alle 10:21:56, nella prova "tasti dopo un salvataggio", un percorso `sinistra, Invio, Invio, Invio, destra, Invio` mandato con pausa di 0,9 s ha perso il terzo Invio (elenco `Salva` appena aperto, come già annotato in "Tasti persi dopo un cambio di schermata"); il "destra" ha spostato il cursore di 3 slot (1 → 4) e l'ultimo Invio ha salvato AS Roma 23/09/2026 nello slot 4 vuoto: nuovo file `ML00000003` (19 885 826 byte, sha256 `cbc11bbd…`). Slot 1, 2, 3 e 5 invariati (sha256 e data). Il file si cancella solo dal gioco ed è rimasto. Stessa dinamica del difetto D3.
