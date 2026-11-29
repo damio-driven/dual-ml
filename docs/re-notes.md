@@ -713,3 +713,85 @@ Tutti i tasti alla finestra del gioco. Registro (letto sulle schermate):
 3. **Sottomenu aperto**: il pulsante resta attivo fino a circa 1 s; un clic in quel momento avvia il passaggio (con dump), trattenuto dal controllo del motore e fermato dopo 30 s.
 4. **Pulsante "a scatti"** sul menu fermo, per lo stesso motivo del punto 2 (spento 4,8-6,9 s, 3 volte in 3 minuti).
 5. Misura: nelle prime quattro serie di A il registro ha fatto in media 7,9-8,5 letture al secondo invece di 10; l'ultima serie (10 giri) 11,9 al secondo, con gli stessi risultati.
+
+### Riprova delle tre correzioni (Task 12)
+
+Codice `d259a22` (ramo `fase2c-sicurezza-passaggio`; correzioni `e10a284` ripiego dopo "avanti", `9b18aff` testa del blocco con ultima cifra 2, `d259a22` lettura nuova al clic), 29/11/2026, 15:28-16:21. Un solo avvio del gioco con `FL 2027 start.exe` e clic vero su `Ignora` (nessun crash, nessun blocco). DualML avviato una volta, chiuso e riaperto una volta (punto B), chiuso alla fine con il pulsante di chiusura. Misure di sola lettura come nella riprova del Task 10: un secondo lettore del menu con lo stesso codice di DualML, con contatori e ogni selettore tenuto (testa del blocco, indicatore, indice), testo di `Esegui passaggio`, riga accanto e riga delle schede letti a schermo, tutto nella stessa riga di registro; ricerca completa senza filtro sulla testa ogni 1,5 s in un processo a parte; registro dei tasti; osservatore di stati e file. Frequenza: 12,9 letture al secondo su tutta la prova (40 205 campioni, intervallo mediano 0,068 s, il 95% sotto 0,107 s). La riga delle schede a schermo si riconosce dal confronto con un'immagine presa in questa prova: per AS Roma dalle 15:33, per Frosinone dalle 15:57 (prima no).
+
+Stato di partenza: slot 1 AS Roma 20/10/2026 (`3bf0ca25…`), slot 2 Frosinone Calcio 24/10/2026 (`1ca22d3c…`), slot 3, 4 e 5 come alla fine della riprova del Task 10; `predump\` con i dump n. 13-22; opzione `Salva sempre prima di uscire` spenta.
+
+| Punto | Esito | In breve |
+|---|---|---|
+| A. Riga con testa che finisce con 2 | riuscito | dopo 5 caricamenti "pronto" 4,6-5,8 s dopo l'Invio sullo slot, poi sempre "pronto"; 42 uscite da `Schema di gioco`: "non pronto" con la riga a schermo al massimo 1,21 s; su tutta la prova al massimo 3,23 s; testa `0xB2` sul selettore vivo della riga visto una volta (Frosinone 02/12): "pronto" e pulsante attivo per tutti i 3 minuti di menu fermo; mai due selettori contati sul menu |
+| B. Ripiego dopo "avanti" | riuscito | 4 scene senza riga di 87-133 s con un consiglio di passaggio, una dopo un cambio di data senza nessun "pronto" a quella data: pulsante sempre spento, `Attendo il menu della Master League…`; `Menu non riconosciuto…` mai visto; DualML chiuso e riaperto con la riga a schermo: pulsante attivo 2,8 s dopo la comparsa della finestra |
+| C. Clic subito dopo l'apertura di `Sistema` | riuscito | 14 clic veri da +0,26 a +0,97 s: nessun passaggio, nessun dump, nessun tasto; 4 volte `Passaggio automatico non possibile adesso: segui il consiglio.` |
+| D. Passaggi normali | riuscito | 3 passaggi da "salva" (AS Roma → Frosinone, Frosinone → AS Roma due volte): 84,2-84,9 s, 63 tasti ciascuno, nessun clic rifiutato |
+| E. Stato finale | riuscito | slot 1 AS Roma 03/11, slot 2 Frosinone Calcio 02/12, uguali a `last_good` e alla finestra; slot 3, 4, 5 invariati (sha256 e data); nessun file `ML…` nuovo |
+
+#### A. Testa del blocco con ultima cifra 2
+
+- Caricamenti (dall'Invio sullo slot al primo "pronto" del lettore di prova): AS Roma a mano 4,64 s; Frosinone nel passaggio D1 5,83 s (contatori 130/57 senza selettore per 1,35 s prima, in attesa della ricerca successiva); Frosinone a mano 5,31 s, riga a schermo 0,63 s prima del "pronto", pulsante attivo 3,58 s dopo il "pronto"; AS Roma nei passaggi D2 e D3 5,16 e 5,11 s, riga riconosciuta insieme al "pronto". Dopo ogni caricamento il menu è rimasto "pronto" fino al tasto successivo (dopo AS Roma a mano 2 campioni isolati "non pronto" in 2 minuti e mezzo). L'andamento "24 s ogni 32" della riprova del Task 10 non si è visto; dopo i caricamenti la testa era sempre `0xB3`.
+- 42 uscite da `Schema di gioco` con il giro automatico del Task 10 (32 con AS Roma al 28/10, 10 con Frosinone al 07/11). A ogni uscita: "non pronto" con la riga a schermo al massimo 1,21 s; dall'Esc al pulsante attivo 4,51-4,75 s (una volta 6,0 s); la riga accanto è passata sempre per `Attendo il menu della Master League…`, `Porta il cursore su «Avanzamento».`, `Attendo che il gioco sia fermo…`. Testa del selettore della riga dopo l'uscita: `0xB3` 40 volte, `0xC3` 2. Un solo campione con testa `0xB2` durante le uscite, dentro `Schema di gioco` (contatori 214/363, lettura "non pronto", giusta).
+- **Testa `0xB2` sul menu.** Frosinone, dopo l'"avanti" al 02/12 (16:13): lo stesso selettore della riga (stesso indirizzo) è nato con testa `0xB3` ed è passato a `0xB2` 2,3 s dopo, con contatori 130/57, indicatore 0, indice 0. Lettura "pronto" da 16:13:44,87, pulsante attivo 3,67 s dopo. Nei 3 minuti di menu fermo che sono seguiti (16:14:13-16:17:15) la testa è passata 9 volte tra `0xB2` e `0xB3` (`0xB2` in 2 289 campioni su 2 524): lettura "pronto" in 2 287 di quei 2 289 (gli altri 2 sono campioni isolati con un contatore che scende per un attimo), pulsante attivo per tutti i 182 s, nessuno spegnimento. Con il filtro di prima (`(h & 0xF) == 3`) quel selettore sarebbe stato scartato in tutti quei campioni.
+- In tutta la prova: 2 880 campioni con un selettore tenuto la cui testa finisce con 2, 2 868 letti "pronto". "Non pronto" con la riga a schermo al massimo 3,23 s (al ritorno da un "avanti"); nessun tratto oltre 5 s.
+- Mai due selettori contati sul menu: 0 campioni con due o più selettori tenuti e contatori 130/57. La ricerca senza filtro ha trovato una volta (15:42:21, durante un cambio di schermata) un secondo oggetto con testa `0xF3` e campi senza senso (6422649, 6553651): passa sia il filtro di prima sia quello nuovo (ultima cifra 3), non è stato tenuto dal lettore e non è comparso sul menu.
+- **Menu fermo, AS Roma al 28/10 (15:35:52-15:38:57, testa `0xB3`)**: un solo spegnimento: alle 15:38:53, senza tasti, i contatori sono passati a 132/58 per 2,75 s; pulsante spento 5,7 s (`Attendo il menu della Master League…`, poi `Attendo che il gioco sia fermo…`). Lo stesso 132/58 per circa 3 s si è visto una volta durante C (pulsante di nuovo attivo 8,1 s dopo la "destra" invece di circa 3) e dopo ogni ritorno da "avanti". Non c'entra la testa del blocco. Gli spegnimenti di 4,8-6,9 s del Task 10 (testa `0xB3` → `0xB2` per pochi millesimi di secondo) non si sono visti.
+
+#### B. Scene dopo "avanti"
+
+Tutti giorni di partita con `Salta l'incontro`; schermate dei risultati e della classifica lasciate a schermo senza tasti per più di 60 s. In tutte il consiglio era un passaggio (`Passaggio a Frosinone Calcio: salva nello slot 1.` o `Passaggio a AS Roma: salva nello slot 2.`).
+
+| Scena | Senza riga | Cambio di data | Pulsante | Riga accanto |
+|---|---|---|---|---|
+| AS Roma 28/10 (US Lecce - AS Roma 1-0) | circa 94 s | 28→30/10 alle 15:51:57, riga 6 s dopo | spento 105 s | `Attendo il menu della Master League…` |
+| AS Roma 31/10 (AS Roma - Frosinone 0-0) | circa 92 s | 31/10→03/11 alle 15:54:42, riga 6 s dopo | spento 99 s | come sopra |
+| Frosinone 07/11 (Como - Frosinone 1-0) | circa 87 s | 07→18/11 alle 16:04:20, riga 8 s dopo | spento 97 s | come sopra |
+| Frosinone 28/11 (Frosinone - Torino 0-0), dopo il cambio di data | circa 133 s (risultati tenuti 107 s senza tasti) | 21→28/11 alle 16:11:18, prima della scena | spento dall'inizio alla fine (fino a 6,4 s dopo il ritorno della riga) | `Attendo il menu della Master League…` (1 451 campioni), `Attendo che il gioco sia fermo…` (71) |
+
+- Nelle prime tre la parte lunga è venuta prima del cambio di data: lì anche il codice di prima non avrebbe ripiegato.
+- La quarta è il caso della riprova del Task 10. Dopo l'"avanti" 21→28/11 la data è cambiata alle 16:11:17,96 e la riga è tornata alle 16:11:24,93 con la lettura ancora sconosciuta; i miei tasti (Invio, giù ×3, Invio) sono partiti subito, prima di qualsiasi "pronto", e alle 16:11:28 era a schermo la schermata dei risultati, tenuta senza tasti fino alle 16:13:15; poi la classifica e la riga alle 16:13:42. Tra il cambio di data e la fine della scena né il lettore di prova (12,9 letture al secondo) né l'osservatore hanno mai letto "pronto": il menu non era mai stato riconosciuto a quella data. Lettura nella scena: contatori 160/37, un selettore, "non pronto". Con il codice di prima il ripiego sarebbe scattato 45 s dopo l'ultimo cambiamento; il pulsante è rimasto spento dalle 16:11:16 alle 16:13:48,5, cioè per tutta la scena, e si è acceso 6,4 s dopo il ritorno della riga.
+- `Menu non riconosciuto: …` non è mai comparso in tutta la prova.
+- **DualML chiuso e riaperto** con la riga a schermo (AS Roma 28/10, menu "pronto"): chiuso alle 15:49:57,3, nuovo processo alle 15:49:57,5, finestra al suo posto alle 15:49:59,2 con il pulsante spento e `Attendo che il gioco sia fermo…`, pulsante attivo alle 15:50:02,05 (2,8 s dopo la comparsa della finestra, 4,5 s dopo l'avvio del processo). Registro: `Consiglio: Passaggio a Frosinone Calcio: salva nello slot 1.`
+
+#### C. Clic subito dopo l'apertura del sottomenu di `Sistema`
+
+Dalla riga con il cursore su «Avanzamento» e il pulsante attivo: "sinistra" e Invio a 0,06 s di distanza (sottomenu aperto, contatori 137/67), clic vero su `Esegui passaggio`, 3 s di osservazione, poi Esc e "destra". Due giri con il clic a circa +0,2, +0,4, +0,6 e +0,8 s dall'Invio, più 6 prove con un'attesa diversa prima della "sinistra" (per cambiare il momento rispetto alla lettura di DualML).
+
+| Prove | Pressione del tasto del mouse | Pulsante al clic | Risultato |
+|---|---|---|---|
+| 4 (3 prove in più a +0,2 e 1 a +0,15 s) | +0,26-0,27 s | attivo | `Passaggio automatico non possibile adesso: segui il consiglio.` (15:48 tre volte, 15:49 una) |
+| 5 (giri 1 e 2 a +0,2 e +0,4; una prova in più a +0,4) | +0,27-0,57 s | attivo (nel campione appena prima) | nessuna riga nel registro |
+| 5 | +0,54-0,97 s | spento | nessuna riga |
+
+- Totale 14 clic: nessun passaggio, nessun dump nuovo (`predump\` invariato), nessun `auto.lock`, nel registro dei tasti solo i 56 tasti della prova (sinistra, Invio, Esc, destra per 14). Lettura del lettore di prova al momento di ogni clic: "non pronto", contatori 137/67.
+- Nei due giri il pulsante si è spento sempre tra +0,44 e +0,73 s dall'Invio, e i 4 clic fatti con il pulsante ancora acceso non hanno lasciato nessuna riga: il pulsante risultava acceso sullo schermo ma il clic non è arrivato a DualML come pressione valida. Perché, non è verificato (forse DualML stava leggendo il gioco e ha spento il pulsante prima di gestire il clic). Con l'attesa cambiata, 4 clic su 5 con il pulsante acceso hanno dato il rifiuto.
+- Dopo Esc e "destra" il pulsante è tornato attivo 2,4-3,4 s dopo la "destra" (una volta 8,1 s, per il 132/58 descritto in A).
+
+#### D. Passaggi normali (opzione spenta)
+
+| # | Partenza | Consiglio alla partenza | Durata dal clic | Tasti | Primo tasto | Tempi |
+|---|---|---|---|---|---|---|
+| 1 | AS Roma 03/11, "salva" | `Passaggio a Frosinone Calcio: salva nello slot 1.` | 84,2 s | 63 | 2,94 s dopo il clic | `ML00000000` scritto 0,24 s dopo l'Invio di conferma; Esc 6,06 s dopo; primo tasto di caricamento 4,03 s dopo l'uscita |
+| 2 | Frosinone 18/11, "salva" | `Passaggio a AS Roma: salva nello slot 2.` | 84,9 s | 63 | 2,91 s | Esc 6,01 s dopo la conferma; primo tasto di caricamento 4,01 s dopo l'uscita |
+| 3 (in più) | Frosinone 02/12, "salva" | come 2 | 84,9 s | 63 | 3,00 s | `ML00000001` scritto 0,22 s dopo la conferma; Esc 6,09 s dopo; primo tasto di caricamento 4,02 s dopo l'uscita |
+
+Tutti i tasti alla finestra del gioco. Ogni clic fatto sul menu fermo e "pronto" ha fatto partire il passaggio: la lettura nuova al clic non ne ha rifiutato nessuno. Registro (letto sulle schermate):
+
+- 1: `Dump n. 23 salvato: AS Roma al 03/11/2026.` / `Passaggio automatico avviato.` / `Copia automatica n. 37` / `Salvataggio rilevato: AS Roma al 03/11/2026 nello slot 1.` / `Consiglio: Passaggio: torna al menu principale e carica lo slot 2 (Frosinone Calcio).` / `Consiglio: Carica lo slot 2 (Frosinone Calcio).` / `Consiglio: Gioca con Frosinone Calcio.` / `Passaggio automatico completato.`
+- 2: `Dump n. 24 salvato: Frosinone Calcio al 18/11/2026.` / `Passaggio automatico avviato.` / `Copia automatica n. 38` / `Salvataggio rilevato: Frosinone Calcio al 18/11/2026 nello slot 2.` / `Consiglio: Passaggio: torna al menu principale e carica lo slot 1 (AS Roma).` / `Consiglio: Carica lo slot 1 (AS Roma).` / `Consiglio: Gioca con AS Roma.` / `Passaggio automatico completato.`
+- 3: come 2 con `Dump n. 25 salvato: Frosinone Calcio al 02/12/2026.`, `Copia automatica n. 39` e `Salvataggio rilevato: Frosinone Calcio al 02/12/2026 nello slot 2.`
+
+Tra i passaggi: AS Roma 20→24→28→30→31/10→03/11 (5 "avanti") prima di 1; Frosinone 24→28→30→31/10→07→18/11 (5) prima di 2. Per la quarta scena di B, AS Roma (03/11, nulla cambiato dopo il caricamento) è stata chiusa a mano senza salvare e Frosinone ricaricato a mano; poi Frosinone 18→21→28/11→02/12 e il passaggio 3, così che entrambi i mondi finissero salvati.
+
+#### E. Stato finale
+
+- Slot 1 AS Roma 03/11/2026 `fed0f646…` (15:55:51), slot 2 Frosinone Calcio 02/12/2026 `2c3fddcf…` (16:18:06): uguali a `last_good` di `stato.json`; la finestra mostrava `Master: AS Roma — slot 1 — salvata al 03/11/2026` e `Slave: Frosinone Calcio — slot 2 — salvata al 02/12/2026`, consiglio `Carica lo slot 1 (AS Roma).`. Il mondo da giocare è AS Roma.
+- Slot 3 (`4e1ed775…`), 4 (`cbc11bbd…`) e 5 (`68e38075…`) invariati, data compresa. Nessun file `ML…` nuovo.
+- `predump\`: dump n. 16-25 (nuovi 23-25 dai passaggi di D). Copie di sicurezza fino alla n. 39. Opzione spenta.
+- Gioco chiuso con `WM_CLOSE` dal menu principale (processo sparito entro le 16:20:26); DualML chiuso con il pulsante di chiusura; nessun `auto.lock`; programmi di misura fermati.
+
+#### Note della riprova
+
+1. **Contatori 132/58 sul menu fermo**: due volte in tutta la prova, senza tasti, per circa 3 s; il pulsante resta spento circa 6 s (5,7 s sul menu fermo; durante C è tornato 8,1 s dopo la "destra" invece di circa 3). Errore nel verso sicuro, causa diversa dalla testa del blocco.
+2. **Clic che non arrivano**: 5 clic su 9 fatti con il pulsante acceso in C non hanno avuto nessun effetto, nemmeno la riga di rifiuto (come le prove 2 e 3 del Task 10). Nessun danno; motivo non verificato.
+3. La testa `0xB2` all'uscita da `Schema di gioco` (2 volte su 53 nel Task 10) non si è ripresentata in 42 uscite; il caso si è visto invece dopo un "avanti".
