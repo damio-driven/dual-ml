@@ -21,7 +21,9 @@ class SnapshotInfo:
     taken: datetime.datetime
 
 
-def _atomic_write(path: str, data: bytes) -> None:
+def atomic_write(path: str, data: bytes) -> None:
+    """Write `data` to `path` through a temp file in the same folder; no
+    temp file stays behind on failure."""
     folder = os.path.dirname(path)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=_TMP_PREFIX, suffix=_TMP_SUFFIX)
     try:
@@ -36,6 +38,43 @@ def _atomic_write(path: str, data: bytes) -> None:
         except OSError:
             pass
         raise
+
+
+def remove_leftover_temps(root: str) -> None:
+    """Delete the temp files an interrupted atomic_write left in `root`."""
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return
+    for name in names:
+        if name.startswith(_TMP_PREFIX) and name.endswith(_TMP_SUFFIX):
+            try:
+                os.remove(os.path.join(root, name))
+            except OSError:
+                pass
+
+
+def pack(block: bytes) -> tuple[bytes, str]:
+    """(compressed block, sha256 of the block)."""
+    return zlib.compress(block, 1), hashlib.sha256(block).hexdigest()
+
+
+def unpack(packed: bytes, packed_size: int, block_sha256: str) -> bytes | None:
+    """The block, or None if the data is not exactly one intact block."""
+    if len(packed) != packed_size:
+        return None
+    decomp = zlib.decompressobj()
+    try:
+        block = decomp.decompress(packed, blockmap.SIZE + 1)
+    except zlib.error:
+        return None
+    if len(block) != blockmap.SIZE:
+        return None
+    if decomp.unconsumed_tail or decomp.unused_data or not decomp.eof:
+        return None
+    if hashlib.sha256(block).hexdigest() != block_sha256:
+        return None
+    return block
 
 
 def _is_int(value) -> bool:
@@ -75,16 +114,7 @@ class SnapshotStore:
                 os.path.join(self.root, role + ".json"))
 
     def _remove_leftover_temps(self) -> None:
-        try:
-            names = os.listdir(self.root)
-        except OSError:
-            return
-        for name in names:
-            if name.startswith(_TMP_PREFIX) and name.endswith(_TMP_SUFFIX):
-                try:
-                    os.remove(os.path.join(self.root, name))
-                except OSError:
-                    pass
+        remove_leftover_temps(self.root)
 
     def save(self, role: str, block: bytes, date: datetime.date,
              save_sha256: str) -> SnapshotInfo:
@@ -96,19 +126,19 @@ class SnapshotStore:
         self._remove_leftover_temps()
         info = SnapshotInfo(role, date, save_sha256,
                             datetime.datetime.now())
-        packed = zlib.compress(block, 1)
+        packed, block_sha = pack(block)
         meta = {
             "role": role,
             "date": date.isoformat(),
             "save_sha256": save_sha256,
             "taken": info.taken.isoformat(),
             "size": len(block),
-            "block_sha256": hashlib.sha256(block).hexdigest(),
+            "block_sha256": block_sha,
             "packed_size": len(packed),
         }
         bin_path, json_path = self._paths(role)
-        _atomic_write(bin_path, packed)
-        _atomic_write(json_path, json.dumps(meta, indent=2).encode("utf-8"))
+        atomic_write(bin_path, packed)
+        atomic_write(json_path, json.dumps(meta, indent=2).encode("utf-8"))
         return info
 
     def _read_meta(self, role: str) -> tuple[SnapshotInfo, dict] | None:
@@ -143,17 +173,7 @@ class SnapshotStore:
                 packed = f.read()
         except OSError:
             return None
-        if len(packed) != meta["packed_size"]:
-            return None
-        decomp = zlib.decompressobj()
-        try:
-            block = decomp.decompress(packed, blockmap.SIZE + 1)
-        except zlib.error:
-            return None
-        if len(block) != blockmap.SIZE:
-            return None
-        if decomp.unconsumed_tail or decomp.unused_data or not decomp.eof:
-            return None
-        if hashlib.sha256(block).hexdigest() != meta["block_sha256"]:
+        block = unpack(packed, meta["packed_size"], meta["block_sha256"])
+        if block is None:
             return None
         return block, info

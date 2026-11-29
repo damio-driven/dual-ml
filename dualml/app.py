@@ -14,7 +14,7 @@ except ImportError:   # not Windows
     winsound = None
 
 from . import (advisor, autoswitch, backups, blockmap, config, instance, keys, menustate, monitor,
-               slots, snapshots, worldstate)
+               predump, slots, snapshots, worldstate)
 
 LOG_MAX = 200
 AUTO_MS = 100   # ms between two ticks of the automatic switch
@@ -27,6 +27,11 @@ AUTO_FOCUS = "Porta il gioco in primo piano: il passaggio parte da solo."
 AUTO_STARTED = "Passaggio automatico avviato."
 # a run started from the "carica" advice confirms "I dati non salvati andranno persi"
 AUTO_STARTED_LOAD = "Passaggio automatico avviato: esco senza salvare e carico l'altro mondo."
+AUTO_DUMPING = "Salvo il dump…"
+DUMP_REFUSED = "Passaggio automatico non avviato: dump non riuscito (%s)."
+DUMP_UNREADABLE = "blocco non leggibile"
+DUMP_CHANGED = "il mondo in gioco è cambiato"
+DUMP_SAVED = "Dump n. %d salvato: %s al %s."
 AUTO_REFUSED = "Passaggio automatico non possibile adesso: segui il consiglio."
 AUTO_WAIT = "Attendo che il gioco sia fermo…"
 # the line next to the buttons when the menu signal says no (in this order)
@@ -156,7 +161,8 @@ def default_notify(kind: str) -> None:
 class App(tk.Tk):
     def __init__(self, mon, watcher, store, cfg, cfg_path, poll_ms: int = 1000, *,
                  tracker=None, state=None, state_path: str | None = None,
-                 snaps=None, notify=None, switcher=None, sender=None, clock=time.monotonic):
+                 snaps=None, notify=None, switcher=None, sender=None, clock=time.monotonic,
+                 predumps=None):
         super().__init__()
         self.mon, self.watcher, self.store = mon, watcher, store
         self.cfg, self.cfg_path = cfg, cfg_path
@@ -183,6 +189,7 @@ class App(tk.Tk):
         self._state_wait = 0
         # automatic switch: buttons exist only with a switcher (and the panel)
         self.switcher, self.sender, self.clock = switcher, sender, clock
+        self.predumps = predumps   # dump store; None: no dump before a run
         self._auto_job = None      # the one pending auto tick, if any
         self._key_ok = True        # outcome of the key sent on the previous auto tick
         self._restoring = False
@@ -742,6 +749,9 @@ class App(tk.Tk):
                 return
             from_load = advice.kind == advisor.LOAD
             unrecognised = self._menu_gate()[2]   # the same poll as the check above
+            if self.predumps is not None and not self._dump_before_start(status):
+                self._update_auto_buttons()
+                return
             if not self.sender.focus_game():
                 self.log(AUTO_FOCUS)   # the engine waits in FOCUS
             self.switcher.start(self.clock(), status, advice, trust_ready=not unrecognised)
@@ -759,7 +769,34 @@ class App(tk.Tk):
         self.log(AUTO_STARTED_LOAD if from_load else AUTO_STARTED)
         if unrecognised:
             self.log(AUTO_UNRECOGNISED)
+        if self.predumps is not None:
+            self._update_auto_buttons()   # drops the "Salvo il dump…" line
         self._auto_tick()
+
+    def _dump_before_start(self, status: monitor.Status) -> bool:
+        """Save a dump of the loaded block before the first key. False, with
+        the reason logged, when the run must not start: the block cannot be
+        read, it is not the world `status` shows, or the dump cannot be
+        written. Runs in the window thread: the click waits for the write."""
+        reason = None
+        try:
+            self.auto_wait_var.set(AUTO_DUMPING)
+            self.update_idletasks()
+            block = self.mon.read_loaded_block()
+            if block is None:
+                reason = DUMP_UNREADABLE
+            elif (blockmap.user_club_token(block) != status.club.token
+                    or blockmap.current_date(block) != status.date):
+                reason = DUMP_CHANGED
+            else:
+                info = self.predumps.save(status.role, status.club.token, status.club.name,
+                                          block, status.date)
+                self.log(DUMP_SAVED % (info.number, status.club.name, _fmt_date(status.date)))
+                return True
+        except Exception as e:
+            reason = str(e)
+        self.log(DUMP_REFUSED % reason)
+        return False
 
     # -- saves outside the pair during a run -------------------------------
     def _foreign_saves(self) -> dict[str, tuple] | None:
@@ -1112,7 +1149,8 @@ def _run() -> None:
     win = App(mon, monitor.SaveWatcher(store, paths), store, cfg, cfg_path,
               tracker=tracker, state=worldstate.load(state_path), state_path=state_path,
               snaps=snapshots.SnapshotStore(os.path.join(app_dir, "snapshots")),
-              switcher=autoswitch.Switcher(cfg), sender=keys.KeySender())
+              switcher=autoswitch.Switcher(cfg), sender=keys.KeySender(),
+              predumps=predump.PreDumpStore(os.path.join(app_dir, "predump")))
     if note:
         win.log(note)
 

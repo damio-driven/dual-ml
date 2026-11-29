@@ -2122,3 +2122,185 @@ class MenuGateTest(unittest.TestCase):
             self.assert_off(a, MENU_WAIT)
         a._start_auto()
         self.assertFalse(a.switcher.running())
+
+
+def world_block(token=ROMA.token, date=D(2026, 8, 5)):
+    """A block of the real size holding only the club token and the date."""
+    import struct
+    buf = bytearray(bm.SIZE)
+    struct.pack_into("<HBB", buf, bm._DATE_OFF, date.year, date.month, date.day)
+    struct.pack_into("<I", buf, bm._USER_CLUB_OFF, token)
+    return bytes(buf)
+
+
+class DumpMonitor(PanelMonitor):
+    exc = None
+    def read_loaded_block(self):
+        if self.exc:
+            raise self.exc
+        return self.block
+
+
+class FakePreDumps:
+    """Stands in for predump.PreDumpStore: records the calls, writes nothing."""
+    def __init__(self, events, exc=None, number=3):
+        self.events, self.exc, self.number, self.calls = events, exc, number, []
+    def save(self, role, club_token, club_name, block, date):
+        self.events.append("dump")
+        if self.exc:
+            raise self.exc
+        self.calls.append((role, club_token, club_name, len(block), date))
+        return mock.Mock(number=self.number)
+
+
+class PreDumpStartTest(unittest.TestCase):
+    setUp = SwitchPanelTest.setUp
+    make_panel = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+    auto_app = AutoSwitchTest.auto_app
+    write_save = AutoSwitchTest.write_save
+    fake_after = AutoSwitchTest.fake_after
+    fake_cancel = AutoSwitchTest.fake_cancel
+    step = AutoSwitchTest.step
+    st = AutoSwitchTest.st
+    lines = AutoSwitchTest.lines
+
+    DUMP_FAILED = "Passaggio automatico non avviato: dump non riuscito (%s)."
+
+    def dump_app(self, block="world", exc=None, store_exc=None, with_dumps=True):
+        self.events = []
+        mon = DumpMonitor(loaded("master", D(2026, 8, 5)))
+        mon.block = world_block() if block == "world" else block
+        mon.exc = exc
+        self.dumps = FakePreDumps(self.events, store_exc) if with_dumps else None
+        a = self.auto_app(mon=mon, predumps=self.dumps,
+                          sender=self.recording_sender())
+        self.mon = mon
+        return a
+
+    def recording_sender(self):
+        test = self
+        class Sender(FakeSender):
+            def focus_game(self):
+                test.events.append("focus")
+                return super().focus_game()
+            def press(self, name):
+                test.events.append("key")
+                return super().press(name)
+        return Sender()
+
+    def assert_refused(self, a, reason):
+        self.assertEqual(self.lines(a)[-1], self.DUMP_FAILED % reason)
+        self.assertEqual(a.switcher.phase, autoswitch.IDLE)
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.sender.focused, 0)
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(self.st(a.auto_btn), "normal")
+        self.assertEqual(a.auto_wait_var.get(), "")
+        self.assertNotIn("Passaggio automatico avviato.", self.lines(a))
+
+    def test_dump_is_saved_before_focus_and_before_every_key(self):
+        a = self.dump_app()
+        a._start_auto()
+        self.assertEqual(self.events, ["dump", "focus"])
+        self.step(a, 2.5)
+        self.assertEqual(self.events[:3], ["dump", "focus", "key"])
+        self.assertEqual(self.events.count("dump"), 1)
+
+    def test_dump_receives_role_club_name_block_and_date(self):
+        a = self.dump_app()
+        a._start_auto()
+        self.assertEqual(self.dumps.calls,
+                         [("master", ROMA.token, "AS Roma", bm.SIZE, D(2026, 8, 5))])
+
+    def test_success_logs_dump_line_then_the_start(self):
+        a = self.dump_app()
+        a._start_auto()
+        lines = self.lines(a)
+        i = lines.index("Dump n. 3 salvato: AS Roma al 05/08/2026.")
+        self.assertEqual(lines[i + 1], "Passaggio automatico avviato.")
+        self.assertTrue(a.switcher.running())
+        self.assertEqual(a.auto_wait_var.get(), "")
+
+    def test_wait_line_shown_while_saving(self):
+        a = self.dump_app()
+        seen = []
+        real = self.dumps.save
+        def save(*args):
+            seen.append(a.auto_wait_var.get())
+            return real(*args)
+        self.dumps.save = save
+        a._start_auto()
+        self.assertEqual(seen, ["Salvo il dump…"])
+        self.assertNotEqual(a.auto_wait_var.get(), "Salvo il dump…")
+
+    def test_unreadable_block_refuses(self):
+        a = self.dump_app(block=None)
+        a._start_auto()
+        self.assert_refused(a, "blocco non leggibile")
+        self.assertEqual(self.events, [])
+
+    def test_exception_reading_the_block_refuses_with_its_text(self):
+        a = self.dump_app(exc=OSError("lettura fallita"))
+        a._start_auto()
+        self.assert_refused(a, "lettura fallita")
+        self.assertEqual(self.events, [])
+
+    def test_changed_club_refuses(self):
+        a = self.dump_app(block=world_block(token=0x00200001))
+        a._start_auto()
+        self.assert_refused(a, "il mondo in gioco è cambiato")
+        self.assertEqual(self.events, [])
+
+    def test_changed_date_refuses(self):
+        a = self.dump_app(block=world_block(date=D(2026, 8, 6)))
+        a._start_auto()
+        self.assert_refused(a, "il mondo in gioco è cambiato")
+        self.assertEqual(self.events, [])
+
+    def test_failed_save_refuses_with_the_error_text(self):
+        a = self.dump_app(store_exc=OSError("disco pieno"))
+        a._start_auto()
+        self.assert_refused(a, "disco pieno")
+        self.assertEqual(self.events, ["dump"])
+
+    def test_value_error_from_save_refuses_too(self):
+        a = self.dump_app(store_exc=ValueError("block must be 25690112 bytes"))
+        a._start_auto()
+        self.assert_refused(a, "block must be 25690112 bytes")
+
+    def test_refusal_then_new_click_tries_again(self):
+        a = self.dump_app(store_exc=OSError("disco pieno"))
+        a._start_auto()
+        self.dumps.exc = None
+        a._start_auto()
+        self.assertTrue(a.switcher.running())
+        self.assertEqual(self.events, ["dump", "dump", "focus"])
+
+    def test_no_dump_when_the_start_is_refused_before(self):
+        a = self.dump_app()
+        a.switcher.start(0.0, a._status, a._advice)   # a run is on: a click does nothing
+        a._start_auto()
+        self.assertEqual(self.events, [])
+
+    def test_without_predumps_everything_is_as_before(self):
+        a = self.dump_app(with_dumps=False)
+        a._start_auto()
+        self.assertEqual(self.events, ["focus"])
+        self.assertTrue(a.switcher.running())
+        self.assertFalse([l for l in self.lines(a) if "ump" in l])
+
+    def test_real_store_writes_a_dump_before_the_start(self):
+        from dualml import predump
+        self.events = []
+        mon = DumpMonitor(loaded("master", D(2026, 8, 5)))
+        mon.block = world_block()
+        store = predump.PreDumpStore(os.path.join(self.tmp.name, "predump"))
+        a = self.auto_app(mon=mon, predumps=store, sender=self.recording_sender())
+        a._start_auto()
+        self.assertTrue(a.switcher.running())
+        self.assertIn("Dump n. 1 salvato: AS Roma al 05/08/2026.", self.lines(a))
+        data, info = store.load(1)
+        self.assertEqual(data, mon.block)
+        self.assertEqual((info.role, info.club_token, info.date),
+                         ("master", ROMA.token, D(2026, 8, 5)))

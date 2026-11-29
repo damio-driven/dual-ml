@@ -176,6 +176,20 @@ caso tocca a te controllare di essere sul menu della Master League; il cursore
 su un'altra scheda o un sottomenu aperto, se il programma li vede, fermano
 ancora i tasti.
 
+Dump prima del passaggio: prima del primo tasto il programma legge il blocco
+della Master League dalla memoria del gioco (25 MB) e ne salva una copia
+compressa nella cartella `predump` accanto al programma, con i file
+`NNNNNN.bin.z` e `NNNNNN.json` (numero a sei cifre). Restano gli ultimi 10 dump;
+i più vecchi si cancellano solo dopo aver scritto il nuovo. Serve a poter
+rimettere il mondo com'era un attimo prima del passaggio, se qualcosa va storto.
+Il Registro dice "Dump n. 3 salvato: AS Roma al 05/08/2026." e subito dopo il
+passaggio parte. Se il dump non riesce (blocco non leggibile, mondo in gioco
+cambiato rispetto a quello mostrato, cartella non scrivibile o disco pieno) il
+passaggio non parte, non preme nessun tasto e il Registro dice "Passaggio
+automatico non avviato: dump non riuscito (motivo).". Il dump contiene solo il
+blocco della Master League: non contiene le trattative in corso, che non stanno
+in quel blocco.
+
 Il programma porta il gioco in primo piano; se Windows non lo permette, il
 Registro dice "Porta il gioco in primo piano: il passaggio parte da solo.":
 clicca sulla finestra del gioco. I tasti partono solo verso la finestra del

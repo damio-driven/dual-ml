@@ -6,3 +6,4 @@ __pycache__/
 dualml.json
 stato.json
 snapshots/
+predump/
