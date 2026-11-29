@@ -2,6 +2,7 @@
 import dataclasses
 import datetime
 import os
+import re
 import time
 import tkinter as tk
 from tkinter import font as tkfont
@@ -22,15 +23,25 @@ AUTO_HINT = ("Premi «Esegui passaggio» solo dal menu della Master League, con 
              "finché non finisce.")
 AUTO_FOCUS = "Porta il gioco in primo piano: il passaggio parte da solo."
 AUTO_STARTED = "Passaggio automatico avviato."
+# a run started from the "carica" advice confirms "I dati non salvati andranno persi"
+AUTO_STARTED_LOAD = "Passaggio automatico avviato: esco senza salvare e carico l'altro mondo."
 AUTO_REFUSED = "Passaggio automatico non possibile adesso: segui il consiglio."
-# same tail as the engine's stop messages (private there: autoswitch._TAIL)
-AUTO_TAIL = " Controlla il gioco e continua a mano."
-AUTO_STOPPED = "Passaggio automatico fermato: premuto «Ferma»." + AUTO_TAIL
-AUTO_READ_ERROR = "Passaggio automatico fermato: errore di lettura del gioco." + AUTO_TAIL
-AUTO_NO_ADVICE = "Passaggio automatico fermato: nessun consiglio disponibile." + AUTO_TAIL
-AUTO_ERROR = "Passaggio automatico fermato per un errore imprevisto: %s." + AUTO_TAIL
+AUTO_WAIT = "Attendo che il gioco sia fermo…"
+# seconds with nothing changed in the game (and since the last run) before «Esegui
+# passaggio» works: a debounce for the scenes after "avanti" and the menu after a
+# load, not a check that the game is on the tab row
+QUIET_TIME = 15.0
+AUTO_STOPPED = "Passaggio automatico fermato: premuto «Ferma»." + autoswitch.TAIL
+AUTO_READ_ERROR = "Passaggio automatico fermato: errore di lettura del gioco." + autoswitch.TAIL
+AUTO_NO_ADVICE = "Passaggio automatico fermato: nessun consiglio disponibile." + autoswitch.TAIL
+AUTO_ERROR = "Passaggio automatico fermato per un errore imprevisto: %s." + autoswitch.TAIL
 AUTO_CLOSED = "Passaggio automatico fermato: finestra chiusa."
 AUTO_CONFIG = "Passaggio automatico fermato: registrazione cambiata."
+AUTO_STRAY = ("Passaggio automatico fermato: il gioco ha scritto nello slot %d, che non "
+              "appartiene alla coppia." + autoswitch.TAIL)
+AUTO_STRAY_NOTE = ("ATTENZIONE: durante il passaggio il gioco ha scritto nello slot %d, che non "
+                   "appartiene alla coppia.")
+_SLOT_FILE = re.compile(r"ML\d{8}", re.ASCII)   # a slot file of the game (fullmatch)
 STATE_RETRY_TICKS = 30   # ticks between two attempts to write the state file after a failure
 DASH = "—"
 SAVING_TEXT = "Salvataggio in corso…"
@@ -153,6 +164,11 @@ class App(tk.Tk):
         self._key_ok = True        # outcome of the key sent on the previous auto tick
         self._restoring = False
         self._auto_error_shown: str | None = None
+        self._poll_key: tuple | None = None   # what the previous poll showed (quiet time)
+        self._last_change = clock()          # last change in the game, or end of a run
+        self._stray_watch = False            # a run is watched for saves outside the pair
+        self._stray_base: dict | None = None   # foreign slot files when the run started
+        self._stray_seen = False             # this run's stray save is already logged
 
         self.title("Dual Master League")
         self.status_var = tk.StringVar(value=DASH)
@@ -239,6 +255,8 @@ class App(tk.Tk):
             self.stop_btn = ttk.Button(bar, text="Ferma", command=self._stop_auto)
             self.auto_btn.pack(side="left", padx=(0, 6))
             self.stop_btn.pack(side="left")
+            self.auto_wait_var = tk.StringVar(value="")   # AUTO_WAIT during the quiet time only
+            ttk.Label(bar, textvariable=self.auto_wait_var).pack(side="left", padx=(12, 0))
             ttk.Label(self._auto_frame, text=AUTO_HINT, wraplength=560,
                       justify="left").pack(anchor="w", pady=(2, 0))
 
@@ -344,7 +362,19 @@ class App(tk.Tk):
             self._show_versions()
         except Exception as e:
             self.log("Errore nell'elenco copie: %s" % e)
+        self._note_change()
+        if self._auto_running():
+            self._check_stray()
         self._update_auto_buttons()
+
+    def _note_change(self) -> None:
+        """Remember when the game last changed, for the quiet time."""
+        st, adv = self._status, self._advice
+        key = (((st.state, st.role, st.date) if st is not None else (None, None, None))
+               + ((adv.kind, adv.role) if adv is not None else (None, None)))
+        if key != self._poll_key:
+            self._poll_key = key
+            self._last_change = self.clock()
 
     # -- switch panel ----------------------------------------------------
     def _world_of(self, role: str) -> config.World:
@@ -526,6 +556,8 @@ class App(tk.Tk):
                 self.log("Copia del mondo non riuscita: %s" % e)
 
     def _recover_slot(self) -> None:
+        if self._auto_running():
+            return   # the button is disabled too; never touch a slot while a run goes on
         self.refresh()   # the advice may be stale
         advice = self._advice
         if self.tracker is not None and self.tracker.changing():
@@ -572,7 +604,8 @@ class App(tk.Tk):
 
     def _update_auto_buttons(self) -> None:
         """While a run goes on only «Ferma» works. «Esegui passaggio» only when
-        the engine can start from the last poll and no restore is running."""
+        the engine can start from the last poll, no restore is running and
+        nothing changed for QUIET_TIME seconds (see _auto_can_start)."""
         running = self._auto_running()
         st = self._status
         loaded = st is not None and st.state == monitor.LOADED
@@ -584,17 +617,33 @@ class App(tk.Tk):
             return
         self.recover_btn.configure(state=state)
         try:
-            can = (not running and not self._restoring and self.sender is not None
-                   and st is not None and self._advice is not None
-                   and self.switcher.can_start(st, self._advice))
+            ready = self._auto_can_start(need_quiet=False)
+            can = ready and self._quiet()
             self._auto_error_shown = None
         except Exception as e:
-            can = False
+            ready = can = False
             if str(e) != self._auto_error_shown:
                 self._auto_error_shown = str(e)
                 self.log("Errore nel passaggio automatico: %s" % e)
         self.auto_btn.configure(state="normal" if can else "disabled")
         self.stop_btn.configure(state="normal" if running else "disabled")
+        # the waiting text only when the quiet time is the one thing missing
+        self.auto_wait_var.set(AUTO_WAIT if ready and not can else "")
+
+    def _quiet(self) -> bool:
+        return self.clock() - self._last_change >= QUIET_TIME - 1e-9
+
+    def _auto_can_start(self, need_quiet: bool = True) -> bool:
+        """Whether «Esegui passaggio» may start a run now, from the status and
+        advice of the last periodic poll. With need_quiet=False the quiet time
+        is left out (to tell whether it is the only thing missing). May raise
+        what switcher.can_start raises."""
+        st, adv = self._status, self._advice
+        return (self.switcher is not None and self.sender is not None
+                and self.tracker is not None and not self._restoring
+                and not self._auto_running() and st is not None and adv is not None
+                and self.switcher.can_start(st, adv)
+                and (not need_quiet or self._quiet()))
 
     def _start_auto(self) -> None:
         """«Esegui passaggio»: the only way a run starts. One click, one run."""
@@ -605,11 +654,11 @@ class App(tk.Tk):
         # save files keep the refresh cadence
         status, advice = self._status, self._advice
         try:
-            if (self._restoring or status is None or advice is None
-                    or not self.switcher.can_start(status, advice)):
+            if not self._auto_can_start():
                 self.log(AUTO_REFUSED)
                 self._update_auto_buttons()
                 return
+            from_load = advice.kind == advisor.LOAD
             if not self.sender.focus_game():
                 self.log(AUTO_FOCUS)   # the engine waits in FOCUS
             self.switcher.start(self.clock(), status, advice)
@@ -621,8 +670,69 @@ class App(tk.Tk):
                 self._update_auto_buttons()
             return
         self._key_ok = True
-        self.log(AUTO_STARTED)
+        self._stray_base = self._foreign_saves()
+        self._stray_seen = False
+        self._stray_watch = True
+        self.log(AUTO_STARTED_LOAD if from_load else AUTO_STARTED)
         self._auto_tick()
+
+    # -- saves outside the pair during a run -------------------------------
+    def _foreign_saves(self) -> dict[str, tuple] | None:
+        """(size, mtime_ns) of each slot file in the save folder outside the
+        registered pair; None if the folder cannot be listed. Only scandir and
+        stat: nothing is opened, read or copied."""
+        try:
+            own = {backups.slot_filename(self.cfg.master.slot),
+                   backups.slot_filename(self.cfg.slave.slot)}
+            found = {}
+            with os.scandir(self.cfg.save_dir) as entries:
+                for entry in entries:
+                    if entry.name in own or not _SLOT_FILE.fullmatch(entry.name):
+                        continue
+                    try:
+                        if not entry.is_file():
+                            continue
+                        st = entry.stat()
+                    except OSError:
+                        continue
+                    found[entry.name] = (st.st_size, st.st_mtime_ns)
+            return found
+        except Exception:
+            return None   # missing folder, no permission: nothing detected
+
+    def _stray_slot(self) -> int | None:
+        """Lowest slot outside the pair written since the run started, or None."""
+        now = self._foreign_saves()
+        if now is None:
+            return None
+        if self._stray_base is None:
+            self._stray_base = now   # the start listing failed: this one is the reference
+            return None
+        written = [name for name, sig in now.items() if self._stray_base.get(name) != sig]
+        if not written:
+            return None
+        return min(int(name[2:]) for name in written) + 1
+
+    def _check_stray(self) -> None:
+        """From refresh only, while a run goes on: a stray save stops the run."""
+        if not self._stray_watch or self._stray_seen:
+            return
+        n = self._stray_slot()
+        if n is not None:
+            self._stray_seen = True
+            self._halt(AUTO_STRAY % n)
+
+    def _end_stray_watch(self) -> None:
+        """Once when a run ends: a stray save not yet reported is logged."""
+        if not self._stray_watch:
+            return
+        self._stray_watch = False
+        if not self._stray_seen:
+            n = self._stray_slot()
+            if n is not None:
+                self._stray_seen = True
+                self.log(AUTO_STRAY_NOTE % n)
+        self._stray_base = None
 
     def _stop_auto(self) -> None:
         """«Ferma»."""
@@ -648,8 +758,11 @@ class App(tk.Tk):
                 pass
 
     def _end_auto(self, sound: bool = True) -> None:
-        """The run is over: no pending tick, the final sound, buttons back."""
+        """The run is over: no pending tick, the stray-save check, the final
+        sound, buttons back after the quiet time."""
         self._cancel_auto_job()
+        self._last_change = self.clock()
+        self._end_stray_watch()
         if sound:
             self.notify(autoswitch.DONE if self.switcher.phase == autoswitch.DONE
                         else autoswitch.FAILED)
@@ -660,8 +773,9 @@ class App(tk.Tk):
         most one key, only through sender.press. It does not poll: status and
         advice are those of the last periodic refresh (both from that one
         poll), so the slot tracker and the backup watcher keep the refresh
-        cadence and their "two consecutive checks" meaning. A tick skipped
-        while a slot file is written keeps _key_ok for the next real tick."""
+        cadence and their "two consecutive checks" meaning; the save folder is
+        listed only from refresh. A tick skipped while a slot file is written
+        keeps _key_ok for the next real tick, but still checks the foreground."""
         self._auto_job = None
         if not self._auto_running():
             return
@@ -675,6 +789,9 @@ class App(tk.Tk):
                     self._halt(AUTO_NO_ADVICE)
                     return
                 # a slot file is being written: no advice and no tick now
+                if not self.sender.game_in_front():
+                    self._halt(autoswitch.MSG_FOREGROUND)
+                    return
             else:
                 t = self.switcher.tick(self.clock(), status, advice,
                                        self.sender.game_in_front(), self._key_ok)
@@ -753,6 +870,8 @@ class App(tk.Tk):
         self.refresh()
 
     def _copy_now(self) -> None:
+        if self._auto_running():
+            return   # the button is disabled too: no slot copy while the run makes the game save
         try:
             v = self.store.create("manuale")
         except Exception as e:
@@ -765,6 +884,8 @@ class App(tk.Tk):
         self.refresh()
 
     def _restore(self) -> None:
+        if self._auto_running():
+            return   # the button is disabled too; never replace the saves during a run
         sel = self.versions_list.curselection()
         if not sel or sel[0] >= len(self._versions):
             self.log("Seleziona prima una copia da ripristinare.")

@@ -1,4 +1,4 @@
-import datetime, os, tempfile, tkinter, unittest
+import dataclasses, datetime, os, shutil, tempfile, tkinter, unittest
 from unittest import mock
 from dualml import advisor, app, autoswitch, backups, blockmap as bm, config, monitor, slots, worldstate
 
@@ -493,7 +493,7 @@ class SwitchPanelTest(unittest.TestCase):
         self.state_path = os.path.join(self.tmp.name, "stato.json")
 
     def make(self, status, state=None, tracker=None, store=None, snaps=None, notify=None,
-             watcher=None, mon=None, with_tracker=True, **extra):
+             watcher=None, mon=None, with_tracker=True, cfg=None, **extra):
         kw = {}
         if with_tracker:
             kw = dict(tracker=tracker or FakeTracker(), state=state or worldstate.State(),
@@ -502,7 +502,7 @@ class SwitchPanelTest(unittest.TestCase):
         kw.update(extra)
         try:
             a = app.App(mon or PanelMonitor(status), watcher or PanelWatcher(),
-                        store or PanelStore(), both_cfg(), "unused.json", poll_ms=10**9, **kw)
+                        store or PanelStore(), cfg or both_cfg(), "unused.json", poll_ms=10**9, **kw)
         except tkinter.TclError:
             self.skipTest("nessuno schermo disponibile")
         self.addCleanup(a.destroy)
@@ -1100,28 +1100,52 @@ class FakeSwitcher:
         return autoswitch.Tick(keys, msg)
 
 
+QUIET = 15.0   # app.QUIET_TIME, pinned in test_quiet_time_texts_and_constant
+AUTO_WAIT = "Attendo che il gioco sia fermo…"
+
+
 class AutoSwitchTest(unittest.TestCase):
     setUp = SwitchPanelTest.setUp
     make_panel = SwitchPanelTest.make
     logs = SwitchPanelTest.logs
 
-    def auto_app(self, status=None, state=None, tracker=None, switcher=None, sender=None, **kw):
+    def auto_app(self, status=None, state=None, tracker=None, switcher=None, sender=None,
+                 quiet=True, **kw):
         """Window with the SAVE advice for the loaded master, fake clock and
-        fake `after`: auto ticks run only through step()."""
-        self.now = 100.0
+        fake `after`: auto ticks run only through step(). Save folder: a temp
+        folder holding the two registered slot files and the file of slot 3.
+        With `quiet` the fake clock is moved past the quiet time (the clock
+        reads 100.0 when the test starts) and the window refreshed again."""
+        self.now = 100.0 - QUIET if quiet else 100.0
         self.jobs, self.sounds = [], []
         self.sender = sender or FakeSender()
+        self.save_dir = os.path.join(self.tmp.name, "save")
+        os.makedirs(self.save_dir, exist_ok=True)
+        for name in ("ML00000000", "ML00000001", "ML00000002", "SYSTEM00000000"):
+            self.write_save(name, b"x" * 10)
+        cfg = dataclasses.replace(both_cfg(), save_dir=self.save_dir)
         if status is None:
             status = loaded("master", D(2026, 8, 5))
             state = state or known((SHA_M, "master", D(2026, 8, 4)))
             tracker = tracker or FakeTracker({"master": SHA_M, "slave": None})
-        a = self.make_panel(status, state, tracker, notify=self.sounds.append,
-                            switcher=switcher or autoswitch.Switcher(both_cfg()),
+        a = self.make_panel(status, state, tracker, notify=self.sounds.append, cfg=cfg,
+                            switcher=switcher or autoswitch.Switcher(cfg),
                             sender=self.sender, clock=lambda: self.now, **kw)
         a.after = self.fake_after
         a.after_cancel = self.fake_cancel
         a.refresh()
+        if quiet:
+            self.now += QUIET
+            a.refresh()
         return a
+
+    def write_save(self, name, data, mtime_s=None):
+        path = os.path.join(self.save_dir, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        if mtime_s is not None:
+            os.utime(path, ns=(mtime_s * 10**9, mtime_s * 10**9))
+        return path
 
     def fake_after(self, ms, fn):
         job = "job%d" % (len(self.jobs) + 1000)
@@ -1141,10 +1165,20 @@ class AutoSwitchTest(unittest.TestCase):
     def st(self, btn):
         return str(btn.cget("state"))
 
-    def play_app(self):
+    def play_app(self, quiet=True):
         return self.auto_app(loaded("master", D(2026, 8, 3)),
                              known((SHA_M, "master", D(2026, 8, 3)), (SHA_S, "slave", D(2026, 8, 5))),
-                             FakeTracker({"master": SHA_M, "slave": SHA_S}))
+                             FakeTracker({"master": SHA_M, "slave": SHA_S}), quiet=quiet)
+
+    def load_app(self, **kw):
+        """Master saved at its date, slave behind: the LOAD advice for slot 2."""
+        return self.auto_app(loaded("master", D(2026, 8, 5)),
+                             known((SHA_M, "master", D(2026, 8, 5)), (SHA_S, "slave", D(2026, 8, 3))),
+                             FakeTracker({"master": SHA_M, "slave": SHA_S}), **kw)
+
+    def lines(self, a):
+        """Log lines without the time."""
+        return [line.split("  ", 1)[1] for line in a.log_list.get(0, "end")]
 
     def test_button_enabled_on_save_with_registered_world(self):
         a = self.auto_app()
@@ -1465,3 +1499,322 @@ class AutoSwitchTest(unittest.TestCase):
         a.refresh()
         self.step(a, 0.1)
         self.assertEqual(self.sender.pressed, ["right"])
+
+    # -- B1: quiet time ----------------------------------------------------
+    def test_quiet_time_texts_and_constant(self):
+        self.assertEqual(app.QUIET_TIME, 15.0)
+        self.assertEqual(app.AUTO_WAIT, AUTO_WAIT)
+
+    def assert_waits_then_ready(self, a, since):
+        """Button disabled with the waiting text until QUIET seconds after `since`."""
+        self.now = since + 14.9
+        a.refresh()
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        self.assertEqual(a.auto_wait_var.get(), AUTO_WAIT)
+        self.now = since + QUIET
+        a.refresh()
+        self.assertEqual(self.st(a.auto_btn), "normal")
+        self.assertEqual(a.auto_wait_var.get(), "")
+
+    def test_button_waits_after_window_creation(self):
+        a = self.auto_app(quiet=False)
+        self.assertEqual(a._advice.kind, advisor.SAVE)
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        self.assertEqual(a.auto_wait_var.get(), AUTO_WAIT)
+        self.assert_waits_then_ready(a, 100.0)
+
+    def test_button_waits_after_a_date_change(self):
+        a = self.auto_app()
+        self.assertEqual(self.st(a.auto_btn), "normal")
+        self.assertEqual(a.auto_wait_var.get(), "")
+        self.now += 3.0
+        a.mon.status = loaded("master", D(2026, 8, 6))   # an "avanti": still the SAVE advice
+        a.refresh()
+        self.assertEqual(a._advice.kind, advisor.SAVE)
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        self.assertEqual(a.auto_wait_var.get(), AUTO_WAIT)
+        self.assert_waits_then_ready(a, 103.0)
+
+    def test_each_change_restarts_the_wait(self):
+        a = self.auto_app()
+        self.now += 1.0
+        a.mon.status = loaded("master", D(2026, 8, 6))
+        a.refresh()
+        self.now += 10.0
+        a.tracker.busy = ("master",)                 # no advice while a slot changes
+        a.refresh()
+        self.now += 1.0
+        a.tracker.busy = ()
+        a.refresh()                                  # advice back: another change
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        self.assert_waits_then_ready(a, 112.0)
+
+    def test_start_inside_quiet_time_starts_nothing(self):
+        a = self.auto_app(quiet=False)
+        self.now += 14.9
+        a._start_auto()
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.sender.focused, 0)
+        self.assertEqual(self.sender.pressed, [])
+        self.assertEqual(self.jobs, [])
+        self.assertNotIn(app.AUTO_STARTED, self.lines(a))
+        self.assertIn(app.AUTO_REFUSED, self.lines(a))
+
+    def test_quiet_time_after_done(self):
+        sw = FakeSwitcher([(autoswitch.FOCUS, (), ""), (autoswitch.DONE, (), autoswitch.MSG_DONE)])
+        a = self.auto_app(switcher=sw)
+        a._start_auto()
+        self.step(a, 2.0)
+        self.assertEqual(sw.phase, autoswitch.DONE)
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        self.assert_waits_then_ready(a, 102.0)
+
+    def test_quiet_time_after_failed(self):
+        a = self.auto_app()
+        a._start_auto()
+        self.step(a, 2.5)
+        self.sender.front = False
+        self.step(a, 0.9)
+        self.assertEqual(a.switcher.phase, autoswitch.FAILED)
+        self.sender.front = True
+        self.assert_waits_then_ready(a, 103.4)
+
+    def test_quiet_time_after_stop_button(self):
+        a = self.auto_app()
+        a._start_auto()
+        self.step(a, 2.5)
+        a._stop_auto()
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        self.assertEqual(a.auto_wait_var.get(), AUTO_WAIT)
+        self.assert_waits_then_ready(a, 102.5)
+
+    def test_quiet_time_after_exception(self):
+        a = self.auto_app()
+        a._start_auto()
+        with mock.patch.object(a.switcher, "tick", side_effect=RuntimeError("guasto")):
+            self.step(a, 2.5)
+        self.assertFalse(a.switcher.running())
+        self.assert_waits_then_ready(a, 102.5)
+
+    def test_quiet_time_after_registration(self):
+        a = self.auto_app()
+        a._start_auto()
+        self.now += 4.0
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
+                mock.patch("dualml.config.save"):
+            a._register_world("slave")
+        self.assertFalse(a.switcher.running())
+        self.assert_waits_then_ready(a, 104.0)
+
+    def test_wait_text_only_when_quiet_time_is_the_reason(self):
+        a = self.play_app(quiet=False)                # PLAY: disabled for another reason
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        self.assertEqual(a.auto_wait_var.get(), "")
+        a = self.auto_app()
+        a._start_auto()
+        a.refresh()
+        self.assertEqual(a.auto_wait_var.get(), "")   # running
+        a._stop_auto()
+        self.now += QUIET
+        a.refresh()
+        self.assertEqual(self.st(a.auto_btn), "normal")
+        seen = []
+        class Store(PanelStore):
+            def restore(self, number, game_running, only=None):
+                seen.append(a.auto_wait_var.get())
+        a.store = Store(7)
+        a.mon.status = loaded("master", D(2026, 8, 6))
+        a.refresh()                                   # quiet time running again
+        self.assertEqual(a.auto_wait_var.get(), AUTO_WAIT)
+        with mock.patch("tkinter.messagebox.showinfo"):
+            a._run_restore(7)
+        self.assertEqual(seen, [""])                  # restoring: disabled for another reason
+
+    # -- B2: stray saves ---------------------------------------------------
+    def stray_text(self, n):
+        return ("Passaggio automatico fermato: il gioco ha scritto nello slot %d, che non "
+                "appartiene alla coppia. Controlla il gioco e continua a mano." % n)
+
+    def stray_note(self, n):
+        return ("ATTENZIONE: durante il passaggio il gioco ha scritto nello slot %d, che non "
+                "appartiene alla coppia." % n)
+
+    def running_app(self):
+        a = self.auto_app()
+        a._start_auto()
+        self.step(a, 2.5)
+        self.assertEqual(self.sender.pressed, ["right"])
+        return a
+
+    def assert_halted_by_stray(self, a, n):
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(self.sender.pressed, ["right"])
+        self.assertEqual(self.lines(a).count(self.stray_text(n)), 1)
+        self.assertNotIn(self.stray_note(n), self.lines(a))
+        self.assertEqual(self.sounds[-1], autoswitch.FAILED)
+        a.refresh()
+        self.assertEqual(self.lines(a).count(self.stray_text(n)), 1)
+
+    def test_new_foreign_file_during_run_halts(self):
+        a = self.running_app()
+        self.write_save("ML00000004", b"y" * 20)       # slot 5
+        a.refresh()
+        self.assert_halted_by_stray(a, 5)
+
+    def test_changed_foreign_file_during_run_halts(self):
+        a = self.running_app()
+        self.write_save("ML00000002", b"z" * 10, mtime_s=2_000_000_000)   # slot 3, same size
+        a.refresh()
+        self.assert_halted_by_stray(a, 3)
+
+    def test_several_foreign_files_name_the_lowest_slot(self):
+        a = self.running_app()
+        self.write_save("ML00000009", b"y")
+        self.write_save("ML00000005", b"y")
+        a.refresh()
+        self.assert_halted_by_stray(a, 6)
+
+    def test_registered_slots_and_other_files_raise_no_alarm(self):
+        a = self.running_app()
+        self.write_save("ML00000000", b"m" * 30)
+        self.write_save("ML00000001", b"s" * 30)
+        self.write_save("ML00000001.tmp", b"t")
+        self.write_save("GRAPHICS000000", b"g")
+        self.write_save("SYSTEM00000000", b"q" * 3)
+        self.write_save("ML0000004", b"short name")
+        a.refresh()
+        self.assertTrue(a.switcher.running())
+        a._stop_auto()
+        self.assertFalse(any("non appartiene alla coppia" in l for l in self.lines(a)))
+
+    def test_listing_error_raises_no_alarm(self):
+        a = self.running_app()
+        with mock.patch("os.scandir", side_effect=PermissionError("negato")):
+            a.refresh()
+        self.assertTrue(a.switcher.running())
+        shutil.rmtree(self.save_dir)                   # folder gone
+        a.refresh()
+        self.assertTrue(a.switcher.running())
+        self.step(a, 0.9)
+        self.assertEqual(self.sender.pressed, ["right", "right"])
+        a._stop_auto()
+        self.assertFalse(any("non appartiene alla coppia" in l for l in self.lines(a)))
+
+    def test_listing_error_at_start_does_not_stop_the_run(self):
+        a = self.auto_app()
+        with mock.patch("os.scandir", side_effect=PermissionError("negato")):
+            a._start_auto()
+        self.assertTrue(a.switcher.running())
+        self.write_save("ML00000004", b"y")
+        a.refresh()                                    # first good listing: the reference
+        self.assertTrue(a.switcher.running())
+        self.write_save("ML00000006", b"y")
+        a.refresh()
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.lines(a).count(self.stray_text(7)), 1)
+
+    def test_stray_seen_when_the_run_ends_is_logged_once(self):
+        a = self.running_app()
+        self.write_save("ML00000004", b"y")
+        self.sender.front = False                      # the run ends on a tick, before a refresh
+        self.step(a, 0.9)
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.lines(a).count(self.stray_note(5)), 1)
+        self.assertNotIn(self.stray_text(5), self.lines(a))
+        a.refresh()
+        self.assertEqual(self.lines(a).count(self.stray_note(5)), 1)
+
+    def test_stray_seen_on_stop_button_is_logged(self):
+        a = self.running_app()
+        self.write_save("ML00000004", b"y")
+        a._stop_auto()
+        self.assertEqual(self.lines(a).count(app.AUTO_STOPPED), 1)
+        self.assertEqual(self.lines(a).count(self.stray_note(5)), 1)
+
+    def test_auto_ticks_do_not_list_the_save_folder(self):
+        a = self.running_app()
+        with mock.patch("os.scandir", wraps=os.scandir) as scandir, \
+                mock.patch("os.stat", wraps=os.stat) as stat, \
+                mock.patch("os.listdir", wraps=os.listdir) as listdir:
+            for _ in range(9):
+                self.step(a, 0.1)
+            self.assertTrue(a.switcher.running())
+            self.assertEqual((scandir.call_count, stat.call_count, listdir.call_count), (0, 0, 0))
+            a.refresh()                                # the periodic refresh: one listing
+            self.assertEqual(scandir.call_count, 1)
+
+    def test_no_listing_without_a_run(self):
+        a = self.auto_app()
+        with mock.patch("os.scandir", wraps=os.scandir) as scandir:
+            a.refresh()
+            a.refresh()
+        self.assertEqual(scandir.call_count, 0)
+
+    def test_foreign_files_are_not_read(self):
+        a = self.running_app()
+        self.write_save("ML00000004", b"y")
+        with mock.patch("builtins.open", side_effect=AssertionError("read")) as op:
+            a.refresh()
+        op.assert_not_called()
+        self.assertFalse(a.switcher.running())
+
+    # -- B3: start line --------------------------------------------------
+    def test_start_line_for_a_save_start(self):
+        a = self.auto_app()
+        a._start_auto()
+        self.assertEqual(self.lines(a).count("Passaggio automatico avviato."), 1)
+        self.assertNotIn(app.AUTO_STARTED_LOAD, self.lines(a))
+
+    def test_start_line_for_a_load_start(self):
+        a = self.load_app()
+        self.assertEqual(a._advice.kind, advisor.LOAD)
+        a._start_auto()
+        self.assertTrue(a.switcher.running())
+        self.assertEqual(app.AUTO_STARTED_LOAD,
+                         "Passaggio automatico avviato: esco senza salvare e carico l'altro mondo.")
+        self.assertEqual(self.lines(a).count(app.AUTO_STARTED_LOAD), 1)
+        self.assertNotIn("Passaggio automatico avviato.", self.lines(a))
+
+    # -- B4: skipped tick samples the foreground ----------------------------
+    def test_skipped_tick_without_foreground_halts(self):
+        a = self.running_app()
+        a.tracker.busy = ("master",)
+        a.refresh()                                    # a slot is changing: ticks are skipped
+        self.sender.front = False
+        with mock.patch.object(a.switcher, "tick", wraps=a.switcher.tick) as tick:
+            self.step(a, 0.9)
+            tick.assert_not_called()
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.lines(a).count(autoswitch.MSG_FOREGROUND), 1)
+        self.assertEqual(self.sender.pressed, ["right"])
+        self.assertEqual(self.jobs, [])
+
+    def test_skipped_tick_with_foreground_keeps_waiting(self):
+        a = self.running_app()
+        a.tracker.busy = ("master",)
+        a.refresh()
+        self.step(a, 0.9)
+        self.assertTrue(a.switcher.running())
+
+    # -- B5: actions refused during a run ----------------------------------
+    def test_copy_restore_recover_do_nothing_during_a_run(self):
+        a = self.running_app()
+        before = self.lines(a)
+        a.store.create = mock.Mock(return_value=None)
+        a.versions_list.insert("end", "riga")
+        a.versions_list.selection_set(0)
+        a._versions = [FakeVersion()]
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True) as ask, \
+                mock.patch("tkinter.messagebox.showinfo") as info, \
+                mock.patch.object(a, "refresh") as refresh:
+            a._copy_now()
+            a._restore()
+            a._recover_slot()
+        a.store.create.assert_not_called()
+        ask.assert_not_called()
+        info.assert_not_called()
+        refresh.assert_not_called()
+        self.assertEqual(a.store.restored, [])
+        self.assertEqual(self.lines(a), before)
+        self.assertTrue(a.switcher.running())
