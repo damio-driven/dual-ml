@@ -2050,3 +2050,75 @@ class MenuGateTest(unittest.TestCase):
             self.step(a, 0.1)
         self.assertEqual(self.sender.pressed, [])
         self.assertTrue(a.switcher.running())
+
+    # -- no fallback once the menu was recognised (review fix) ---------------
+    def recognised_then_off(self):
+        """Ready from 100.0 to 145.0 (button on), then ready=False, clear None
+        from 146.0 with nothing else changed."""
+        a = self.menu_app(**READY)
+        self.set_menu(a, 100.0 + QUIET, **READY)
+        self.assert_on(a)
+        self.set_menu(a, 146.0, ready=False)
+        return a
+
+    def test_no_fallback_after_the_menu_was_recognised(self):
+        a = self.recognised_then_off()
+        self.assert_off(a, MENU_WAIT)
+        for t in (146.0 + QUIET, 400.0):
+            self.set_menu(a, t, ready=False)
+            self.assert_off(a, MENU_WAIT)
+        a._start_auto()
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.sender.focused, 0)
+        self.assertIn(app.AUTO_REFUSED, self.lines(a))
+        self.assertNotIn(UNRECOGNISED, self.lines(a))
+
+    def test_a_date_change_allows_the_fallback_again(self):
+        a = self.recognised_then_off()
+        self.now = 200.0
+        a.mon.status = self.status(D(2026, 8, 6), ready=False)   # an "avanti"
+        a.refresh()
+        self.now = 200.0 + QUIET - 0.1
+        a.refresh()
+        self.assert_off(a, MENU_WAIT)
+        self.now = 200.0 + QUIET
+        a.refresh()
+        self.assert_on(a, UNRECOGNISED)
+
+    def test_a_new_load_allows_the_fallback_again(self):
+        a = self.recognised_then_off()
+        self.now = 200.0
+        a.mon.status = monitor.Status(monitor.NO_ML)      # back to the main menu
+        a.refresh()
+        self.set_menu(a, 210.0, ready=False)              # the same world loaded again
+        self.set_menu(a, 210.0 + QUIET, ready=False)
+        self.assert_on(a, UNRECOGNISED)
+
+    def test_fallback_when_ready_never_read_since_the_load(self):
+        a = self.menu_app(ready=False)
+        self.set_menu(a, 120.0)                           # unknown readings do not count
+        self.set_menu(a, 130.0, ready=False)
+        self.set_menu(a, 100.0 + QUIET, ready=False)
+        self.assert_on(a, UNRECOGNISED)
+
+    def test_an_advice_change_alone_keeps_the_menu_recognised(self):
+        a = self.recognised_then_off()
+        self.now = 150.0
+        a.tracker.busy = ("master",)                      # no advice while a slot changes
+        a.refresh()
+        self.assertIsNone(a._advice)
+        self.now = 151.0
+        a.tracker.busy = ()
+        a.refresh()                                       # the advice is back: a change
+        self.assertEqual(a._advice.kind, advisor.SAVE)
+        for t in (151.0 + QUIET, 400.0):
+            self.set_menu(a, t, ready=False)
+            self.assert_off(a, MENU_WAIT)
+
+    def test_fallback_with_the_cursor_on_another_tab_stays_off(self):
+        a = self.menu_app(ready=False, on_advance=False)
+        for t in (100.0 + QUIET, 400.0):
+            self.set_menu(a, t, ready=False, on_advance=False)
+            self.assert_off(a, MENU_WAIT)
+        a._start_auto()
+        self.assertFalse(a.switcher.running())

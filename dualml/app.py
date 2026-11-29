@@ -191,6 +191,10 @@ class App(tk.Tk):
         self._last_change = clock()          # last change in the game, or end of a run
         self._ready_since: float | None = None   # every refresh since then read menu.ready True
         self._run_ended: float | None = None     # end of the last run
+        # some refresh read menu.ready True since the last change of (state, role,
+        # date): the menu is recognised here, so no "menu non riconosciuto" fallback
+        self._ready_seen = False
+        self._world_key: tuple | None = None     # (state, role, date) of the previous refresh
         self._stray_watch = False            # a run is watched for saves outside the pair
         self._stray_base: dict | None = None   # foreign slot files when the run started
         self._stray_seen = False             # this run's stray save is already logged
@@ -404,10 +408,18 @@ class App(tk.Tk):
 
     def _note_ready(self) -> None:
         """Remember since when every refresh read the menu as ready; a read
-        error, no world loaded or any other reading starts it over."""
+        error, no world loaded or any other reading starts it over. Also
+        whether any refresh read it as ready since the game status (state,
+        role, date) last changed; the advice does not count."""
         st = self._status
+        key = (st.state, st.role, st.date) if st is not None else None
+        if st is None or key != self._world_key:
+            self._ready_seen = False
+        self._world_key = key
         ready = (st is not None and st.state == monitor.LOADED
                  and getattr(st, "menu", menustate.UNKNOWN).ready is True)
+        if ready:
+            self._ready_seen = True
         if not ready:
             self._ready_since = None
         elif self._ready_since is None:
@@ -689,8 +701,10 @@ class App(tk.Tk):
         if m.ready is False:
             # the counters of level 1 may read otherwise on another game: after
             # the quiet time the button works anyway, with a warning, unless a
-            # submenu or dialog is seen
-            if m.on_advance is not False and m.clear is not False and self._quiet():
+            # submenu or dialog is seen or the menu was recognised in this
+            # world and date (then ready=False means "off the menu")
+            if (not self._ready_seen and m.on_advance is not False
+                    and m.clear is not False and self._quiet()):
                 return True, AUTO_UNRECOGNISED, True
             return False, AUTO_MENU_WAIT, False
         if m.on_advance is False:

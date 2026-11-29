@@ -163,11 +163,15 @@ fermo…". È un'attesa, non un controllo: dopo un "avanti" aspetta comunque che
 la riga delle schede sia tornata prima di premere.
 
 Menu non riconosciuto: se il menu si legge ma non somiglia a quello conosciuto,
-il pulsante resta disattivato con "Attendo il menu della Master League…". Dopo
-45 secondi senza cambiamenti nel gioco si attiva lo stesso, a meno che non si
-veda un sottomenu aperto, e accanto compare "Menu non riconosciuto: premi solo
+il pulsante resta disattivato con "Attendo il menu della Master League…". Se
+dall'ultimo caricamento o dall'ultimo cambio di data il menu non è mai stato
+riconosciuto, dopo 45 secondi senza cambiamenti nel gioco si attiva lo stesso,
+a meno che non si veda un sottomenu aperto o il cursore su un'altra scheda, e
+accanto compare "Menu non riconosciuto: premi solo
 dal menu della Master League, con il cursore su «Avanzamento» e senza sottomenu
-aperti."; la stessa frase va nel Registro all'avvio del passaggio. In questo
+aperti."; la stessa frase va nel Registro all'avvio del passaggio. Se invece
+il menu era già stato riconosciuto in quel mondo e a quella data, il pulsante
+resta disattivato finché il menu non torna pronto. In questo
 caso tocca a te controllare di essere sul menu della Master League; il cursore
 su un'altra scheda o un sottomenu aperto, se il programma li vede, fermano
 ancora i tasti.
