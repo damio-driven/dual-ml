@@ -345,9 +345,9 @@ confronta le date:
 - stessa data: scrivi `ripristina`;
 - date diverse: il comando scrive anche "ATTENZIONE: le date sono diverse.
   Dopo il ripristino la classifica resterà quella della data caricata nel
-  gioco fino al prossimo «avanti».". Scrivi qualsiasi altra cosa (per esempio
-  `no`) per annullare, a meno che tu non accetti una classifica rimasta
-  indietro.
+  gioco fino al prossimo «avanti».". Oltre alla classifica non si sa
+  cos'altro resti indietro (vedi sopra). Scrivi qualsiasi altra cosa (per
+  esempio `no`) per annullare, a meno che tu non accetti un mondo misto.
 
 Qualsiasi risposta diversa da `ripristina`: "Annullato." e non scrive nulla.
 Con `--si` l'avviso sulle date compare lo stesso, ma il comando non aspetta la
@@ -366,23 +366,28 @@ resta).
 
 Poi scrive il dump al posto del blocco della Master League, lo rilegge e lo
 confronta. Solo 8 byte, che il gioco riscrive a ogni caricamento, restano come
-il gioco li ha in quel momento; il confronto finale controlla tutto il resto:
+il gioco li ha in quel momento; il confronto finale controlla tutto il resto.
+Questa scelta è stata aggiunta dopo le prove descritte sopra, che hanno
+scritto anche quegli 8 byte: se e come è stata riprovata sul gioco vero lo
+dice `docs/re-notes.md`. Alla fine dice una di queste righe:
 
-- tutto uguale: "Ripristino completato. Controlla il menu del gioco, poi salva
-  dal gioco nello slot giusto.". Vuol dire solo che il blocco in memoria è
-  uguale al dump, non che il mondo sia tornato tutto com'era (vedi "Cosa non
-  torna con il ripristino" sopra). Finché non salvi dal gioco il ripristino
-  sta solo in memoria: se esci senza salvare il gioco torna all'ultimo
-  salvataggio;
+- tutto uguale e stessa data: "Ripristino completato. Controlla il menu del
+  gioco, poi salva dal gioco nello slot giusto.". Controlla calendario e
+  rosa, salva dal gioco nello slot giusto, poi esci e ricarica prima di
+  giocare;
+- tutto uguale ma date diverse: "Ripristino completato. Le date erano
+  diverse: la classifica è rimasta quella di prima. Non salvare se tieni a
+  questa carriera.". Se tieni a quella carriera non salvare: esci senza
+  salvare e ricarica, perché il salvataggio scriverebbe nello slot il mondo
+  misto;
+- in entrambi i casi "completato" vuol dire solo che il blocco in memoria è
+  uguale al dump tranne quegli 8 byte, non che il mondo sia tornato tutto
+  com'era (vedi "Cosa non torna con il ripristino" sopra). Finché non salvi
+  dal gioco il ripristino sta solo in memoria: se esci senza salvare il gioco
+  torna all'ultimo salvataggio;
 - scrittura fallita o rilettura diversa: "Ripristino NON riuscito: la memoria
   non corrisponde al dump. Per tornare indietro: ripristina il dump n. 8,
   oppure esci senza salvare e ricarica.". Il comando non riprova da solo.
-
-Dopo un ripristino con la stessa data: controlla calendario e rosa, salva dal
-gioco nello slot giusto, poi esci e ricarica prima di giocare. Dopo un
-ripristino con date diverse non salvare, se tieni a quella carriera: esci
-senza salvare e ricarica, perché il salvataggio scriverebbe nello slot il
-mondo misto.
 
 Limiti:
 

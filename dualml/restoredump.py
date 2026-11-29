@@ -64,6 +64,9 @@ SAVED = "Blocco attuale salvato come dump n. %d."
 SAVE_FAILED = "Blocco attuale non salvato (%s): non scrivo nulla."
 DONE = ("Ripristino completato. Controlla il menu del gioco, poi salva dal gioco nello "
         "slot giusto.")
+# a restore across dates leaves the league table behind: saving keeps a mixed world
+DONE_OTHER_DATE = ("Ripristino completato. Le date erano diverse: la classifica è rimasta "
+                   "quella di prima. Non salvare se tieni a questa carriera.")
 FAILED = ("Ripristino NON riuscito: la memoria non corrisponde al dump. Per tornare "
           "indietro: ripristina il dump n. %d, oppure esci senza salvare e ricarica.")
 USAGE = ("Uso: python -m dualml.restoredump [numero del dump | percorso di un file .bin.z] "
@@ -242,7 +245,8 @@ def _restore(arg, yes, store, game, out, ask, clock) -> int:
     shown = blockmap.current_date(loaded)
     _say(out, IN_GAME % (_club_name(loaded), _date(shown)))
     _say(out, IN_DUMP % (info.club_name, _date(info.date)))
-    if shown != info.date:
+    other_date = shown != info.date
+    if other_date:
         _say(out, DATES_DIFFER)
     if not yes:
         try:
@@ -292,7 +296,7 @@ def _restore(arg, yes, store, game, out, ask, clock) -> int:
         except Exception:
             back = None
     if ok and back == data:
-        _say(out, DONE)
+        _say(out, DONE_OTHER_DATE if other_date else DONE)
         return 0
     _say(out, FAILED % before.number)
     return 1

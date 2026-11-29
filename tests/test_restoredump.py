@@ -23,6 +23,8 @@ CANCELLED = "Annullato."
 SAVED = "Blocco attuale salvato come dump n. %d."
 DONE = ("Ripristino completato. Controlla il menu del gioco, poi salva dal gioco nello "
         "slot giusto.")
+DONE_DIFF = ("Ripristino completato. Le date erano diverse: la classifica è rimasta quella "
+             "di prima. Non salvare se tieni a questa carriera.")
 FAILED = ("Ripristino NON riuscito: la memoria non corrisponde al dump. Per tornare "
           "indietro: ripristina il dump n. %d, oppure esci senza salvare e ricarica.")
 # texts this task adds
@@ -198,6 +200,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(rd.USAGE, USAGE)
         self.assertEqual((rd.NO_DUMPS, rd.PROMPT, rd.SAVE_FAILED, rd.CHANGED, rd.DATES_DIFFER),
                          (NO_DUMPS, PROMPT, SAVE_FAILED, CHANGED, DATES_DIFFER))
+        self.assertEqual((rd.DONE, rd.DONE_OTHER_DATE), (DONE, DONE_DIFF))
         self.assertEqual(rd.LOCK_MAX_AGE, 300.0)
 
     # -- refusals, each with zero writes ------------------------------------
@@ -302,13 +305,13 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.out[:3], [IN_GAME % ("AS Roma", "05/08/2026"),
                                         IN_DUMP % ("AS Roma", "12/08/2026"), DATES_DIFFER])
         self.assertEqual(self.asked_at, [3])     # the prompt comes right after the warning
-        self.assertEqual(self.out[-1], DONE)
+        self.assertEqual(self.out[-1], DONE_DIFF)
         self.assertEqual(len(self.game.writes), 1)
 
     def test_different_dates_warn_with_si_too(self):
         self.assertEqual(self.run_rd(["4", "--si"]), 0)
         self.assertEqual(self.out[2], DATES_DIFFER)
-        self.assertEqual(self.out[-2:], [SAVED % 7, DONE])
+        self.assertEqual(self.out[-2:], [SAVED % 7, DONE_DIFF])
         self.assertEqual(self.out.count(DATES_DIFFER), 1)
 
     def test_different_dates_then_no_cancels(self):
@@ -325,6 +328,26 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.out[:2], [IN_GAME % ("AS Roma", "05/08/2026"),
                                         IN_DUMP % ("AS Roma", "05/08/2026")])
         self.assertEqual(self.asked_at, [2])
+        self.assertEqual(self.out[-1], DONE)
+
+    def test_final_text_depends_on_the_dates(self):
+        same = make_block(ROMA, D(2026, 8, 5))
+        for dump, date, final, other in ((same, D(2026, 8, 5), DONE, DONE_DIFF),
+                                         (DUMP_BLOCK, D(2026, 8, 12), DONE_DIFF, DONE)):
+            for argv in (["4"], ["4", "--si"]):
+                self.events.clear()
+                self.out.clear()
+                store = FakeStore(self.events, dumps={4: (dump, info(date=date))})
+                with self.subTest(date=date, argv=argv):
+                    self.assertEqual(self.run_rd(argv, store=store), 0)
+                    self.assertEqual(self.out[-1], final)
+                    self.assertNotIn(other, self.out)
+                    self.assertEqual(len(self.game.writes), 1)
+
+    def test_failure_text_is_the_same_for_both_dates(self):
+        self.assertEqual(self.run_rd(readback=None), 1)
+        self.assertEqual(self.out[-1], FAILED % 7)
+        self.assertNotIn(DONE_DIFF, self.out)
 
     def test_wrong_confirmation_cancels(self):
         for answer in ("", "si", "RIPRISTINA", "ripristina!", EOFError(), KeyboardInterrupt()):
@@ -395,7 +418,7 @@ class RunTest(unittest.TestCase):
     def test_success(self):
         code = self.run_rd()
         self.assertEqual(code, 0)
-        self.assertEqual(self.out[-2:], [SAVED % 7, DONE])
+        self.assertEqual(self.out[-2:], [SAVED % 7, DONE_DIFF])
         self.assertEqual(self.game.writes, [(BASE, DUMP_BLOCK)])
         self.assertEqual(self.game.closed, 1)
 
@@ -488,7 +511,7 @@ class RunTest(unittest.TestCase):
     def test_restoring_the_oldest_of_ten_keeps_it(self):
         store = self.full_store()
         self.assertEqual(self.run_rd(["1", "--si"], store=store), 0)
-        self.assertEqual(self.out[-2:], [SAVED % 11, DONE])
+        self.assertEqual(self.out[-2:], [SAVED % 11, DONE_DIFF])
         self.assertEqual(store.load(1)[0], DUMP_BLOCK)
         self.assertEqual([i.number for i in store.list()], list(range(1, 12)))
         store.save("master", ROMA, "AS Roma", DUMP_BLOCK, D(2026, 8, 12))   # plain save
@@ -571,7 +594,7 @@ class RunTest(unittest.TestCase):
     def test_read_back_is_compared_with_the_patched_data(self):
         store = self.pointer_case()
         self.assertEqual(self.run_rd(["4", "--si"], store=store, blocks=[(BASE, self.live)]), 0)
-        self.assertEqual(self.out[-1], DONE)
+        self.assertEqual(self.out[-1], DONE_DIFF)
         self.events.clear()
         self.out.clear()
         store = self.pointer_case()
