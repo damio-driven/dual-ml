@@ -12,6 +12,9 @@ Avviare con `python -I <script>` dalla cartella `tools`.
 - `mlswap.py <dump> <backup>` — sostituisce l'intero blocco in memoria. Solo per prove.
 - `mlsnap.py snap <nome> [--raw]`, `diff a1 a2 b1 b2` — confronto dell'intera memoria per pagine. Ogni `--raw` occupa circa 3,5 GB: cancellare dopo l'uso.
 - `menuprobe.py` — ricerca per il segnale del menu (29/11/2026): base e sezioni del modulo, ricerca di valori con filtro, puntatori, catene, oggetti per tabella dei metodi, copie dei globali del modulo e confronto per classi, `state` (ricetta del segnale con i tempi) e `sample` (campioni per i test). Sola lettura. File di lavoro nella cartella indicata da `MENUPROBE_DIR`.
+- `calmap.py tables|show|cmp|club|results` — calendari di leghe e coppe e schede partita (29/11/2026, sotto "Esplorazione sincronizzazione — calendari"). Sola lettura; legge un dump (`.bin`, `.bin.z`) o il gioco (`live`).
+- `caldump.py save|diff|info` — dump compresso del blocco e mappa delle differenze tra due blocchi, con etichette per zona. Sola lettura verso il gioco.
+- `calwrite.py` — scrive nel gioco il calendario di una competizione preso da un dump (`--details` anche le schede partita, `--user-first` riordina le giornate). Senza `--write` non scrive; con `--write` salva prima tutto il blocco. Solo per prove.
 
 ## Copie del blocco (`dumps\`)
 
@@ -795,3 +798,105 @@ Tra i passaggi: AS Roma 20→24→28→30→31/10→03/11 (5 "avanti") prima di 
 1. **Contatori 132/58 sul menu fermo**: due volte in tutta la prova, senza tasti, per circa 3 s; il pulsante resta spento circa 6 s (5,7 s sul menu fermo; durante C è tornato 8,1 s dopo la "destra" invece di circa 3). Errore nel verso sicuro, causa diversa dalla testa del blocco.
 2. **Clic che non arrivano**: 5 clic su 9 fatti con il pulsante acceso in C non hanno avuto nessun effetto, nemmeno la riga di rifiuto (come le prove 2 e 3 del Task 10). Nessun danno; motivo non verificato.
 3. La testa `0xB2` all'uscita da `Schema di gioco` (2 volte su 53 nel Task 10) non si è ripresentata in 42 uscite; il caso si è visto invece dopo un "avanti".
+
+## Esplorazione sincronizzazione — calendari (29/11/2026)
+
+Spike, fase 1 (ramo `esplorazione-sync`), 19:11-20:13. Un avvio del gioco con `FL 2027 start.exe` e clic vero su `Ignora` (nessun crash, nessun blocco), chiuso con `WM_CLOSE` dal menu principale. Strumenti nuovi: `tools\calmap.py`, `tools\caldump.py`, `tools\calwrite.py`. Dump, schermate e copie dei salvataggi in `.superpowers\spike\2026-11-29-esplorazione-sync\` (fuori da git). Offset relativi alla base del blocco. Le cose dedotte e non verificate sono scritte come tali.
+
+### Coppie create
+
+Quattro Master League nuove, salvate al 01/08/2026 prima di qualsiasi "avanti". Stesse scelte in tutte e quattro:
+
+- `Campionato Master` → `Nuovo` → `Formazione club` → OK sul messaggio → lega → club → aspetto n. 1 (`Luis Figo`) → OK su "Immetti i dati dell'allenatore" → `Impostazioni allenatore` lasciate come sono (`Luis Figo`, `PORTOGALLO`, `Elegante`) → `Impostazioni generali` lasciate come sono (`Frequenza trasferimenti Normale`, `Disponibilità Normale`, `Budget di partenza Normale`, `1ª finestra trasferimenti Attivata`, `Visualizzazione ingaggi Annuale`, `Livello abilità avversario Medio`, `Durata della partita 10 min.`, `Valuta Yen`, `Stop durante la finestra mercato Solo se ci sono progressi`) → OK.
+- Nei filmati una sola domanda (obiettivi), risposta sempre la prima voce (`Sono d'accordo.` per AS Roma e Cagliari, `Dovremmo anche cercare di conquistare il titolo di campionato.` per Benevento). Le altre risposte del filmato sono automatiche. Nessuna scelta a sorte visibile a schermo; ciò che è casuale si vede solo nel blocco (sotto).
+- Elenco leghe (cursore su `Jupiler Pro League`): 6 "giù" = `Serie A TIM`, 7 = `Serie BKT`. Elenco club in ordine alfabetico senza prefisso: Serie A `AS Roma` 15 "giù", `Cagliari Calcio` 2; Serie BKT `Benevento Calcio` 3.
+
+| Coppia | Slot | Club | Dump giorno zero |
+|---|---|---|---|
+| C (stessa lega) | 1 master | AS Roma (`0x001F4023`) | `C_master_d0.bin.z` |
+| C | 2 slave | Cagliari Calcio (`0x00500016`) | `C_slave_d0.bin.z` |
+| B (stessa nazione, leghe diverse) | 4 master | AS Roma | `B_master_d0.bin.z` |
+| B | 5 slave | Benevento Calcio (`0x0422013B`, Serie BKT) | `B_slave_d0.bin.z` |
+
+In questo gioco il Frosinone è in Serie A: per la coppia B è stato scelto il Benevento. Dump presi sul menu, subito prima del salvataggio; salvare non cambia il blocco (0 byte diversi dopo il salvataggio, tutte e quattro le volte).
+
+### Differenze al giorno zero (mappa)
+
+`caldump.py diff`, master contro slave. Mappe complete in `diff_C_d0.txt` e `diff_B_d0.txt` (intervalli uniti se distano meno di 16 byte) e `diff_*_d0_gap4096.txt` (uniti entro 4096 byte, 114 intervalli).
+
+| | Coppia C | Coppia B |
+|---|---|---|
+| Byte diversi | 51.154 | 55.511 |
+| Intervalli (grezzi / uniti a 16 byte) | 38.502 / 20.938 | 39.112 / 21.309 |
+| Schede giocatori | 17.244 | 17.200 |
+| Tabelle "solo club utente", contratti, messaggi (`0x1675000`-`0x1880000`) | 18.518 | 17.177 |
+| Schede partita (tutte le competizioni; di cui lega o leghe del club utente) | 10.291 (Serie A 2.724) | 12.941 (Serie A 2.917, Serie BKT 2.864) |
+| Matrice delle giornate | 3.068 | 5.725 |
+| Ordine delle classifiche (`0x0C13000`-`0x0C36000`) | 928 | 1.062 |
+| Eventi/obiettivi (`0x1642A40`…) | 353 | 623 |
+| Formazione e tattica del club utente (`0x0CB7xxx`) | 213 | 265 |
+| Altro (record dei club, tabella posizione→id, lista trasferimenti, data/club utente, budget, puntatore, zone non note) | 539 | 518 |
+
+Cosa sono, zona per zona:
+
+- **Schede giocatori: diverse per sorte, non per il club scelto.** Anno di scadenza del contratto (`+0x108`) diverso per 12.050 giocatori su 26.475 (per esempio 2029 in un mondo e 2028 nell'altro, scarti di 1-3 anni); il byte `+0x117` vale `0x12` in un mondo e `0x52` nell'altro per 4.277 giocatori (significato non noto); 16 svincolati assegnati a club asiatici diversi (Tractor FC, Sydney FC, Persepolis…). **Quindi rose e contratti non sono identici tra due carriere nuove**, al contrario di quanto scritto in `design.md` §5.6.
+- **Tabelle del club utente** (`0x1675000`-`0x1880000`): attese, diverse perché i club utente sono diversi.
+- **Calendari e schede partita**: sotto.
+- **Ordine delle classifiche**: liste di token dei club, una per lega o girone, a partire da `0x0C13330`. Quella della Serie A sta a `0x0C15820` (20 token) ed è l'ordine mostrato nella classifica del menu al giorno zero (verificato a schermo in entrambi i mondi). Al giorno zero l'ordine è casuale con l'utente per primo; anche le liste delle altre leghe sono diverse tra i due mondi.
+
+Avvertenza per i confronti: **il primo caricamento di una carriera appena creata cambia il blocco** (slot 2 appena creato contro slot 2 ricaricato: 165.107 byte; `+0x104` e `+0x110`-`+0x113` di tutti i giocatori, record dei club, zona `0x0AD…`-`0x0C3…`). I caricamenti successivi cambiano solo il puntatore a `0x1877070`. Confrontare quindi blocchi presi nello stesso stato (tutti appena creati o tutti ricaricati). I quattro dump del giorno zero sono "appena creati".
+
+### Il calendario
+
+**Matrice delle giornate**, da `0x0D65F74`, `0x208` byte per giornata, una dopo l'altra per tutte le competizioni fino a `0x0DBC2A8`:
+
+- `+0x000` u32 codice competizione; `+0x004` 16 caselle da `0x20` byte; `+0x204` u32: byte basso = numero di partite della giornata, byte alto >> 2 = indice del turno (nelle leghe la giornata 0-37; nelle coppe numeri come 46, 47, 48, 51…). Correzione della sezione "Calendario" sopra: gli 8 byte `0a 00 00 xx | 12 00 00 00` sono la coda della giornata precedente più il codice di competizione della giornata seguente; la tabella della Serie A comincia a `0x0D6ACA4`.
+- Casella: u32 casa, u32 ospite, u16 numero partita, `ff ff`, u16 competizione, u16 `(posizione << 6) | turno`, poi 16 byte. Nelle leghe questi 16 byte sono sempre `ff ff f7 07` × 4 e non cambiano dopo la partita. Nelle coppe contengono riferimenti (u16 competizione, u16 posizione/turno) alla partita del turno successivo e a quelle da cui vengono le squadre (casella con squadra mancante = vincente da decidere). Dedotto dai valori, non provato.
+- Competizioni al giorno zero (C master): 17 leghe (`0x11` Premier League n. 0-379, `0x12` Serie A n. 380-759, `0x13` LaLiga, `0x14`-`0x16`, `0x32`, `0x4F`, `0x50`, `0x51`, `0x52` Serie BKT n. 3684-4063, `0x73`-`0x76`, `0x86`, `0x93`); coppe nazionali `0x17`-`0x1C`, `0x35`, `0x7A`-`0x7D`, `0x89`, `0x8E` (`0x18` = Coppa Italia: primi due turni sorteggiati, gli altri vuoti); supercoppe `0x56`-`0x82` e `0x07` (una partita ciascuna); preliminari di Champions League `0x0402`…`0x2002` (8 doppie sfide, una giornata ciascuna; nella casella la competizione vale `0x02`); `0x69` e `0x6B` = `Pre-season friendly Cup` (due gironi da 4, 3 giornate). Dopo `0x0DBC2A8` ci sono 1.321 giornate vuote (`0xFFFF`): spazio per i sorteggi futuri (dedotto).
+
+**Schede partita**, da `0x0E9FF18`, `0x254` byte per partita, indice = numero partita (5.760 schede; Serie A `0x0ED73C8`-`0x0F0E878`, Serie BKT `0x10B7FE8`-`0x10EF498`):
+
+- `+0x00` u32 numero, `+0x04` u16 competizione, `+0x06` u8 turno, `+0x07` flag (`0x20`, `0x60` dopo la partita: bit `0x40` = giocata), `+0x08` **data** (u16 anno, u8 mese, u8 giorno), `+0x0C` u32 0/1 (significato non noto), `+0x10` u32 **ora di inizio** (19 = le 19:00 viste a schermo), `+0x14` casa, `+0x18` ospite, `+0x1C` u8 **gol in casa**, `+0x1F` u8 **gol ospite** (Roma-Venezia 3-1 = `03 00 00 01`), poi voci da `0x10` byte (eventi e marcatori, non decodificati).
+- **Le date stanno qui, una per partita**, e sono uguali nei due mondi: tra master e slave cambiano solo `+0x0C`, `+0x10` e casa/ospite. La data è la stessa per tutta la giornata (Serie A: 22/08, 29/08, 19/09, 23/09…).
+- **Il risultato sta nella scheda**, non nella matrice. La classifica a schermo dopo 3 giornate corrisponde punto per punto ai risultati letti dalle schede (`calmap.py results`).
+
+**Come differiscono i due mondi al giorno zero**
+
+- **Il calendario di una lega è uno schema fisso con una permutazione dei club.** Le 38 giornate di master e slave della coppia C sono lo stesso schema (stesse posizioni, stessi numeri partita, stesse date) con i club scambiati: una permutazione coerente su tutte le 380 partite (AS Roma → Cagliari, Venezia → Monza, Frosinone → Udinese, …). Nessuna giornata ha le stesse partite nell'altro mondo, neanche in altro ordine: è un sorteggio diverso, non un riordino.
+- **Il club utente è al posto 0**: la sua partita è la prima di ogni giornata (38 su 38, in tutti e quattro i mondi) ed è il primo della lista di classifica.
+- **Le leghe senza club utente hanno lo schema in ordine alfabetico** (Serie A senza utente: `Atalanta BC - Bologna FC` per prima; Serie BKT: `SS Arezzo - Ascoli Calcio`), identico in tutti i mondi, anche nei dump del 25/11 (`dumps\roma_start.bin`, `fros_start.bin`).
+- Coppia C: tra le leghe è diversa solo la Serie A. Coppia B: diverse la Serie A (master sorteggiata, slave alfabetica) e la Serie BKT (master alfabetica, slave sorteggiata); le altre 15 leghe sono identiche.
+- **Coppe: primo turno sorteggiato a ogni creazione**, diverso tra i due mondi, in tutte le coppe nazionali di tutte le nazioni, nei preliminari di Champions League e nei due gironi della `Pre-season friendly Cup`; i turni successivi sono vuoti e uguali. Le supercoppe sono identiche. Esempio: nella coppia C la Roma ha il preliminare con il Galatasaray, nella coppia B con il Como.
+- **Ore di inizio e campo `+0x0C` sono a sorte per tutte le partite di tutte le leghe** (Premier League: 325 schede su 380 diverse tra master e slave della coppia C), non solo nella lega del club utente.
+
+### Prova di scrittura (a): calendario della master nella slave, così com'è
+
+Slot 2 (Cagliari) caricato, menu fermo, blocco salvato prima (`probeA_pre.bin.z`). `calwrite.py C_master_d0.bin.z 0x12 --details --write`: matrice della Serie A (`0x0D6ACA4`-`0x0D6F9D4`, 19.760 byte, 2.204 diversi) e schede n. 380-759 (`0x0ED73C8`-`0x0F0E878`, 226.480 byte, 2.724 diversi). Scrittura e rilettura uguali. Nient'altro scritto (non la lista di classifica, non le coppe).
+
+- `Info sulla mia squadra` → `Programma` subito dopo: 22/08 `AC Monza - Cagliari Calcio` (prima della scrittura `Cagliari - Monza`), 29/08 `Cagliari Calcio - Bologna FC`. È il calendario scritto, con la partita del Cagliari al 6° posto della giornata. Avversario e forza mostrati giusti.
+- **La striscia `Prossima` del menu mostrava invece le partite dell'AS Roma** (Roma-Venezia 19:00, Como-Roma, Roma-Atalanta, Fiorentina-Roma), cioè la prima partita di ogni giornata. Così anche dopo salvataggio e ricaricamento e dopo il primo "avanti" (04/08). Dal 10/08 la striscia era giusta (partite del Cagliari) senza nessun intervento. Dedotto: il menu prende la prima casella di ogni giornata finché qualcosa che il gioco ricalcola durante l'avanzamento non la sostituisce; quel "qualcosa" non è stato trovato (i numeri partita del Cagliari non compaiono in sequenza nel blocco).
+- Salvato nello slot 3, uscita, ricaricato: blocco uguale a quello appena scritto salvo 3 byte del puntatore a `0x1877070`. Il calendario scritto resta nel salvataggio.
+- Avanzato fino al 19/09 (giornate 1, 2, 3, `Salta l'incontro` per il Cagliari): il gioco ha riconosciuto la partita del Cagliari come partita dell'utente (notizia "Grande attesa per la partita contro AC Monza", controller accanto a `AC Monza 1-0 Cagliari Calcio` nei risultati), ha giocato esattamente le 30 partite scritte e ha scritto i risultati nelle schede; la classifica a schermo dopo la terza giornata coincide in punti, gol fatti e subiti con quella calcolata dalle schede. Nessun blocco, nessuna anomalia a schermo oltre alla striscia. Salvato nello slot 3 (l'elenco lo mostra al 22/9/2026).
+- Visto anche: tre partite di IA finite 4-1 nella prima giornata (Inter-Genoa, Lazio-Torino, Sassuolo-Juventus). Probabilmente un caso; da tenere d'occhio.
+
+### Prova di scrittura (b): partita dell'utente per prima
+
+Dallo slot 2 del giorno zero (mai sovrascritto), `calwrite.py … --details --user-first --write`: in ogni giornata la partita del Cagliari è scambiata con la casella 0 (casa/ospite nella matrice; flag `+0x0C`, ora, casa e ospite nelle schede; numeri partita e posizioni lasciati dove sono). 36 giornate riordinate (nelle altre 2 il Cagliari era già primo: è l'avversario della Roma). Dopo il salvataggio nello slot 6 la striscia `Prossima` mostrava subito le partite del Cagliari (Monza-Cagliari 12:00, Cagliari-Bologna 15:00, Napoli-Cagliari 13:00, Cagliari-Udinese 18:00). Non avanzato.
+
+Conclusione: il calendario scritto byte per byte funziona anche senza riordino (giornate, risultati, classifica, salvataggio). Riordinare con l'utente al primo posto toglie l'unico difetto visto (striscia del menu sbagliata nei primi giorni) e rispetta la regola che il gioco segue nelle carriere create da lui. Con il riordino le giornate dei due mondi hanno le stesse partite ma in ordine diverso e con numeri partita diversi per la stessa partita: chi sincronizza i risultati deve accoppiare le partite per club, non per numero.
+
+### Coppia B: calendario della lega IA scritto nella master
+
+Slot 4 (AS Roma) caricato, `calwrite.py B_slave_d0.bin.z 0x52 --details --write` (Serie BKT della slave, sorteggiata con il Benevento primo, nella master dove la Serie BKT era alfabetica): 2.394 + 2.864 byte diversi. Avanzato fino al 22/09 (partite della Roma saltate: preliminari di Champions League, eliminata, poi Europa League e Serie A). Le giornate 1 (22/08) e 2 (19/09) della Serie BKT sono state giocate dall'IA esattamente con gli accoppiamenti scritti (20 partite, risultati nelle schede), e `Database` → `Info Competizione` → `ITALIA` → `Serie BKT` → `Classifica` coincide con i risultati delle schede. Non salvato (slot 4 rimasto al giorno zero). Nella prima conferenza stampa di Europa League tre "giù" mandati alla cieca sono finiti su una domanda: risposta diversa dalla prima, senza conseguenze per la prova.
+
+### Stato finale
+
+Slot 1, 2, 4, 5: coppie del giorno zero, sha256 uguali alle copie in `save_giorno0\`. Slot 3: Cagliari con il calendario della Roma, al 22/09 dopo 3 giornate (prova a). Slot 6 (nuovo, `ML00000005`): Cagliari con il calendario riordinato, giorno zero (prova b). Il vecchio slot 3 (AS Roma 1/8, `4e1ed775…`) è stato sovrascritto; la copia è in `save_inizio\` con tutti i file com'erano alle 19:11.
+
+### Domande aperte
+
+- Dove il gioco tiene la lista "prossime partite" del menu che si corregge da sola durante l'avanzamento.
+- Significato di `+0x0C` della scheda partita e di `+0x117` della scheda giocatore.
+- Come e dove vengono sorteggiati i turni successivi delle coppe (zona da `0x0DBC2A8`) e se scrivere un turno di coppa regge come una lega.
+- Le liste di ordine della classifica (`0x0C13330`…): non scritte; nelle prove la classifica a schermo è stata giusta lo stesso dopo le giornate.
+- I contratti diversi tra due carriere nuove: la fase 3 deve partire da rose e contratti uguali.
