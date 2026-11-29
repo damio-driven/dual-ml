@@ -773,13 +773,33 @@ class App(tk.Tk):
                 and self.switcher.can_start(st, adv)
                 and (not need_quiet or self._menu_gate()[0]))
 
+    def _fresh_menu_agrees(self, status, unrecognised: bool) -> bool:
+        """One fresh menu reading at the click (the poll may be up to a
+        refresh old: a submenu may have opened since). It says no when any
+        field reads False (through the "menu non riconosciuto" fallback
+        ready=False is expected: only on_advance or clear False), or when
+        the poll read ready and the fresh reading does not. A reading that
+        cannot be taken counts as all unknown. Used for this check only: the
+        stored status is not replaced."""
+        try:
+            fresh = self.mon.read_menu()
+            if not isinstance(fresh, menustate.MenuState):
+                fresh = menustate.UNKNOWN
+        except Exception:
+            fresh = menustate.UNKNOWN
+        if getattr(status, "menu", menustate.UNKNOWN).ready is True and fresh.ready is not True:
+            return False
+        fields = (fresh.on_advance, fresh.clear) + (() if unrecognised else (fresh.ready,))
+        return all(f is not False for f in fields)
+
     def _start_auto(self) -> None:
         """«Esegui passaggio»: the only way a run starts. One click, one run."""
         if (self.switcher is None or self.sender is None or self.tracker is None
                 or self._restoring or self._auto_running()):
             return
         # status and advice of the last periodic poll: no extra poll here, the
-        # save files keep the refresh cadence
+        # save files keep the refresh cadence (only the menu is read again,
+        # see _fresh_menu_agrees)
         status, advice = self._status, self._advice
         try:
             if not self._auto_can_start():
@@ -788,6 +808,10 @@ class App(tk.Tk):
                 return
             from_load = advice.kind == advisor.LOAD
             unrecognised = self._menu_gate()[2]   # the same poll as the check above
+            if not self._fresh_menu_agrees(status, unrecognised):
+                self.log(AUTO_REFUSED)
+                self._update_auto_buttons()
+                return
             # a start from a ready reading: the engine holds the keys while the
             # menu does not read ready, an unknown reading included
             require_ready = getattr(status, "menu", menustate.UNKNOWN).ready is True

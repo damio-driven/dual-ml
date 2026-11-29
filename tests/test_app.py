@@ -4,8 +4,15 @@ from dualml import (advisor, app, autoswitch, backups, blockmap as bm, config, m
                     slots, worldstate)
 
 class StubMonitor:
-    def __init__(self, status): self.status = status
+    fresh = None   # read_menu: None gives the menu of `status`; an exception is raised
+    def __init__(self, status):
+        self.status, self.fresh_reads = status, 0
     def poll(self): return self.status
+    def read_menu(self):
+        self.fresh_reads += 1
+        if isinstance(self.fresh, BaseException):
+            raise self.fresh
+        return self.fresh if self.fresh is not None else self.status.menu
     def game_running(self): return self.status.state != monitor.NO_GAME
     def close(self): pass
 
@@ -2280,6 +2287,84 @@ class MenuGateTest(unittest.TestCase):
             self.assert_off(a, MENU_WAIT)
         a._start_auto()
         self.assertFalse(a.switcher.running())
+
+    # -- a fresh menu reading at the click (Task 12) --------------------------
+    def gate_open(self, path, **menu):
+        """The button on through `path` ("ready", "unknown" or "fallback")
+        with the given polled menu; dumps recorded in self.events, a
+        scripted switcher in self.sw."""
+        self.events, self.sw = [], FakeSwitcher([(autoswitch.FOCUS, (), "")])
+        mon = DumpMonitor(self.status(**menu))
+        mon.block = world_block()
+        a = self.menu_app(switcher=self.sw, app_kw=dict(mon=mon, predumps=FakePreDumps(self.events)),
+                          **menu)
+        self.set_menu(a, 103.0 if path == "ready" else 100.0 + QUIET, **menu)
+        self.assert_on(a, UNRECOGNISED if path == "fallback" else "")
+        return a
+
+    def click(self, a, fresh):
+        """A click with `fresh` as the fresh reading (an exception: the
+        reader raises); the stored status stays the polled one."""
+        a.mon.fresh = fresh
+        polled, reads = a._status, a.mon.fresh_reads
+        a._start_auto()
+        self.assertEqual(a.mon.fresh_reads, reads + 1)
+        self.assertIs(a._status, polled)
+
+    def assert_refused_at_click(self, a):
+        self.assertEqual(self.lines(a)[-1], app.AUTO_REFUSED)
+        self.assertEqual(self.events, [])                 # no dump
+        self.assertFalse(self.sw.running())
+        self.assertIsNone(self.sw.trust)                  # never started
+        self.assertEqual(self.sender.focused, 0)
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(self.st(a.auto_btn), "normal")   # the poll still allows it
+
+    def assert_started(self, a, trust, require):
+        self.assertEqual(self.events, ["dump"])
+        self.assertTrue(self.sw.running())
+        self.assertEqual((self.sw.trust, self.sw.require), (trust, require))
+        self.assertNotIn(app.AUTO_REFUSED, self.lines(a))
+
+    def test_fresh_reading_with_a_submenu_refuses(self):
+        a = self.gate_open("ready", **READY)
+        self.click(a, menustate.MenuState(True, True, False))
+        self.assert_refused_at_click(a)
+
+    def test_fresh_reading_not_ready_after_a_ready_poll_refuses(self):
+        for fresh in (menustate.MenuState(None, True, True), menustate.UNKNOWN,
+                      RuntimeError("lettura")):
+            with self.subTest(fresh=fresh):
+                a = self.gate_open("ready", **READY)
+                self.click(a, fresh)
+                self.assert_refused_at_click(a)
+
+    def test_fresh_reading_equal_to_the_poll_starts(self):
+        a = self.gate_open("ready", **READY)
+        self.click(a, menustate.MenuState(**READY))
+        self.assert_started(a, True, True)
+
+    def test_fresh_reading_on_the_unknown_path(self):
+        a = self.gate_open("unknown")
+        self.click(a, menustate.UNKNOWN)
+        self.assert_started(a, True, False)
+        a = self.gate_open("unknown")
+        self.click(a, RuntimeError("lettura"))            # all unknown: same rules
+        self.assert_started(a, True, False)
+        a = self.gate_open("unknown")
+        self.click(a, menustate.MenuState(None, False, None))
+        self.assert_refused_at_click(a)
+
+    def test_fresh_reading_on_the_fallback(self):
+        a = self.gate_open("fallback", ready=False)
+        self.click(a, menustate.MenuState(ready=False))
+        self.assert_started(a, False, False)
+        a = self.gate_open("fallback", ready=False)
+        self.click(a, menustate.MenuState(ready=False, clear=False))
+        self.assert_refused_at_click(a)
+        a = self.gate_open("fallback", ready=False)
+        self.click(a, menustate.MenuState(ready=False, on_advance=False))
+        self.assert_refused_at_click(a)
 
 
 def world_block(token=ROMA.token, date=D(2026, 8, 5)):

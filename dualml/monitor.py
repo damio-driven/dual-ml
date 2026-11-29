@@ -130,6 +130,13 @@ class Monitor:
             menu=self._read_menu(),
         )
 
+    def read_menu(self) -> menustate.MenuState:
+        """One fresh menu reading from the process seen by the last poll;
+        UNKNOWN without one. Reads nothing else: no process search, no
+        block read, the cached process and block left as they are (the menu
+        reader keeps its own selectors). Never raises."""
+        return self._read_menu()
+
     def read_loaded_block(self) -> bytes | None:
         """The loaded block at the cached base, or None. Does not search
         and does not change the cache."""

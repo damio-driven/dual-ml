@@ -424,6 +424,25 @@ class MenuStatusTest(unittest.TestCase):
         self.assertEqual((s.state, s.menu), (monitor.LOADED, menustate.UNKNOWN))
         self.assertEqual(s.club.name, "AS Roma")
 
+    def test_read_menu_is_one_fresh_reading_only(self):
+        finds = []
+        m = monitor.Monitor(self.cfg, pid_finder=lambda: finds.append(1) or self.pid[0],
+                            reader_factory=FakeReader)
+        self.assertEqual(m.read_menu(), menustate.UNKNOWN)   # no process seen yet
+        m.poll()
+        r, proc = FakeReader.made[0], self.procs[4242]
+        polls, blocks = len(finds), proc.finds
+        r.state = menustate.MenuState(False, None, False)    # a submenu opened since
+        with mock.patch.object(proc, "read_block", side_effect=AssertionError("block read")):
+            self.assertEqual(m.read_menu(), menustate.MenuState(False, None, False))
+        self.assertEqual(r.reads, 2)
+        self.assertEqual((len(finds), proc.finds), (polls, blocks))   # no process or block search
+        r.boom = True
+        self.assertEqual(m.read_menu(), menustate.UNKNOWN)
+        self.pid[0] = None
+        m.poll()                                          # game gone: reader dropped
+        self.assertEqual(m.read_menu(), menustate.UNKNOWN)
+
     def test_raising_factory_is_unknown_and_still_loaded(self):
         def factory(proc):
             raise RuntimeError("no reader")

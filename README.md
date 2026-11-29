@@ -208,9 +208,13 @@ Cosa si è visto nella prova sul gioco vero (29/11/2026, date dal 23/09 al
   sottomenu di «Sistema» ha fatto partire il passaggio e salvare il dump, ma
   il controllo prima del primo tasto lo ha trattenuto: nessun tasto premuto
   e, dopo 30 secondi, "Passaggio automatico fermato: il menu del gioco non è
-  pronto. Controlla il gioco e continua a mano.". Premi il pulsante solo
-  quando la riga delle schede è ferma sullo schermo e nessun sottomenu è
-  aperto;
+  pronto. Controlla il gioco e continua a mano.". Dopo la riprova, al clic il
+  programma legge di nuovo il menu: se vede un sottomenu, il cursore su
+  un'altra scheda o il menu non più pronto, il passaggio non parte, non salva
+  il dump e il Registro dice "Passaggio automatico non possibile adesso:
+  segui il consiglio." (correzione non ancora provata sul gioco vero). Premi
+  il pulsante solo quando la riga delle schede è ferma sullo schermo e nessun
+  sottomenu è aperto;
 - dopo l'uscita da alcuni menu il menu può risultare "non pronto" a lungo,
   anche con la riga delle schede sullo schermo e il cursore su
   «Avanzamento»: il pulsante resta disattivato con "Attendo il menu della
