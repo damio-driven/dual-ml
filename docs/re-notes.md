@@ -376,7 +376,10 @@ Alle 10:21:56, nella prova "tasti dopo un salvataggio", un percorso `sinistra, I
 
 Piano 2c, Task 8, codice `d35b2f0`. 11:50-12:24. Un avvio del gioco con `FL 2027 start.exe` e clic vero su `Ignora` (nessun crash), più un secondo avvio alla fine solo per controllare gli slot. Carriere di test: slot 1 AS Roma e slot 2 Frosinone Calcio, entrambe al 23/09/2026 all'inizio. DualML (la finestra) non era aperto. Unica scrittura nella memoria del gioco: `python -m dualml.restoredump` (2 volte, con `--si`). Letture con un programmino di sola lettura (`dualml.process.GameProcess`) e un osservatore con `dualml.monitor.Monitor` (stato, club, data, menu, file della cartella dei salvataggi, circa 5 letture al secondo). Il dump P1 è stato preso con `PreDumpStore` sulla cartella `predump\` dello strumento.
 
-**Verdetto: non affidabile.** La scrittura in sé funziona: il blocco in memoria diventa identico al dump, byte per byte, in meno di 1,2 s, e il gioco non si è bloccato. Ma il mondo che ne esce non è il mondo del dump: **la classifica del campionato resta quella del mondo caricato prima del ripristino**, mentre calendario, risultati, rosa e messaggi diventano quelli del dump. Salvando dal gioco questo stato misto finisce nel file dello slot e si ricarica così (visto in entrambi i mondi). La classifica è tornata coerente solo dopo un altro "avanti" con una giornata di campionato. Il blocco quindi non contiene tutto lo stato del mondo, e non si sa cos'altro resti indietro.
+Due casi, con esiti diversi (il secondo è la prova aggiuntiva delle 12:29-12:47, sotto "Ripristino alla stessa data"):
+
+- **Dump di una data diversa da quella caricata (salto di data): non affidabile.** La scrittura in sé funziona: il blocco in memoria diventa identico al dump, byte per byte, in meno di 1,2 s, e il gioco non si è bloccato. Ma il mondo che ne esce non è il mondo del dump: **la classifica del campionato resta quella del mondo caricato prima del ripristino**, mentre calendario, risultati, rosa e messaggi diventano quelli del dump. Salvando dal gioco questo stato misto finisce nel file dello slot e si ricarica così (visto in entrambi i mondi). La classifica è tornata coerente solo dopo un altro "avanti" con una giornata di campionato. Il blocco quindi non contiene tutto lo stato del mondo, e non si sa cos'altro resti indietro.
+- **Dump della stessa data del mondo caricato (modifiche fatte nei menu dopo l'ultimo salvataggio, poi uscita senza salvare): funziona, con limiti.** Provate tre modifiche di tipo diverso (portiere titolare, modulo, giocatore messo nella lista dei trasferimenti): dopo il ripristino tornano tutte e tre, il resto del mondo non cambia, salvate restano dopo il ricaricamento, e un "avanti" dopo non mostra niente di rotto. Limiti: provato una volta, in un mondo, con quelle tre modifiche; il ripristino rimette anche un puntatore vecchio (8 byte a `0x1877070`, sotto "Il campo a `0x1877070`"); le modifiche fuori dal blocco, se ce ne sono, non tornano.
 
 ### Rumore (passo 1)
 
@@ -448,12 +451,58 @@ Senza argomenti lo strumento elenca i dump (`1  AS Roma  26/09/2026  11:56` …)
 ### Cosa resta fuori dal blocco
 
 - La classifica che il gioco mostra (menu, `Classifica`, posizione dell'avversario in `Programma`) non viene dal blocco: con il blocco identico al dump mostrava ancora la classifica del mondo caricato prima. Sta altrove in memoria e nel file di salvataggio, e il gioco la ricalcola quando gioca una giornata.
-- Il campo di 4 byte a `0x1877070`, che ogni caricamento riscrive, viene sovrascritto dal ripristino con il valore della sessione in cui è stato preso il dump. Se è un puntatore, dopo il ripristino punta a memoria vecchia. Nelle due prove il gioco ha continuato per 2-4 minuti (menu, salvataggio, uscita) senza problemi, ma il rischio non è misurato.
+- Il campo a `0x1877070`, che ogni caricamento riscrive, viene sovrascritto dal ripristino con il valore della sessione in cui è stato preso il dump. È un puntatore (verificato nella prova aggiuntiva, sotto "Il campo a `0x1877070`"): dopo il ripristino punta a memoria vecchia. Nelle tre prove il gioco ha continuato per 2-4 minuti (menu, salvataggio, uscita) senza problemi.
 - Non controllati: trattative, bilancio, statistiche dei giocatori, altre competizioni (coppe, Champions League). Etichetta da chiarire, vista già prima del ripristino: in `Programma` la stessa partita di Champions League del 30/09 compare come `Fase a gironi Giornata 5` quando la riga non è selezionata (a D1) e come `Fase a gironi - Giornata 3` quando è selezionata (a 30/09).
+
+### Ripristino alla stessa data (prova aggiuntiva, AS Roma)
+
+29/11/2026, 12:29-12:47, stesso codice. Caso d'uso dell'utente: dopo l'ultimo salvataggio si cambia qualcosa nei menu, senza "avanti"; un passaggio partito da "carica" esce senza salvare, e il dump preso prima del passaggio è l'unica copia di quelle modifiche. Nuovo avvio del gioco (nessun crash); prima caricato Frosinone (per il campo a `0x1877070`), poi lo slot 1.
+
+1. Slot 1 caricato: AS Roma al 23/09/2026 (D0), menu fermo. Copia del blocco S0.
+2. Tre modifiche, senza "avanti" e senza salvare:
+   - `Gestione squadra` → `Schema di gioco` → `Schieramento/Modifica posizione` (al primo ingresso due pagine di guida): Mile Svilar (titolare) scambiato con Devis Vásquez (panchina);
+   - nello stesso `Schema di gioco` → `Tattiche predefinite` → `Cambio formazione`: da 5-2-3 a 4-2-3-1;
+   - `Gestione squadra` → `Trattative` → `La mia squadra` → Devis Vásquez → `Politica trasferimenti` → `Inserisci nella Lista dei trasferimenti` spuntato.
+
+   Nel blocco: le due modifiche di `Schema di gioco` compaiono **solo all'uscita da `Schema di gioco`** (dentro l'editor il blocco resta uguale), 10 intervalli, 75 byte, tutti tra `0x0CB7BA7` e `0x0CB7D90`. La lista dei trasferimenti: 5 intervalli, 11 byte, cioè 1 byte nella scheda del giocatore (`0x006D17E`, da 0 a 2) e una voce nuova di `0x38` byte nella tabella che comincia a `0x18195C8` (numeri `0x37`, `0x497`, `0x1D549` e la data 23/09/2026). In tutto S0 → S1: **15 intervalli, 86 byte**. Tutte e tre le modifiche stanno nel blocco.
+3. Dump P1 = dump n. 5 (0,19 s, sha256 `cdaa4b4c…`). Uscita senza salvare, slot 1 ricaricato (23/09). Le modifiche non ci sono più (`Schema di gioco`: 5-2-3 con Svilar in porta; Vásquez non in lista). Blocco = S0 salvo i 4 byte del caricamento.
+4. `python -m dualml.restoredump 5 --si`:
+
+   ```
+   12:40:00.990 +0.000 (avvio)
+   12:40:01.445 +0.455 Nel gioco: AS Roma al 23/09/2026
+   12:40:01.445 +0.455 Nel dump:  AS Roma al 23/09/2026
+   12:40:01.674 +0.684 Blocco attuale salvato come dump n. 6.
+   12:40:01.760 +0.769 Ripristino completato. Controlla il menu del gioco, poi salva dal gioco nello slot giusto.
+   ```
+   Codice di uscita 0, 0,77 s. Blocco = dump n. 5, 0 byte diversi. **Tutte e tre le modifiche sono tornate**: `Schema di gioco` 4-2-3-1 con Vásquez in porta (valutazione di squadra 65 come prima dell'uscita), Vásquez primo in `Trattative`, casella della lista dei trasferimenti spuntata. `Programma`, classifica del menu e `Messaggi` come al 23/09, nulla di strano (stessa data: niente classifica vecchia). Nessun blocco del gioco.
+5. Salvato nello slot 1 (cursore verificato a schermo; scritto solo `ML00000000`), uscita, ricaricato: **le tre modifiche ci sono ancora**. Blocco ricaricato contro P1: 6 intervalli, 14 byte: i byte del caricamento (`0x1877070`-`0x1877072`), 1 byte di `Messaggi` letti (`0x181F69C`) e 10 byte di una **seconda voce identica nella lista dei trasferimenti** (`0x1819600`-`0x1819637`). Questa seconda voce non viene dal ripristino: la aggiunge il gioco ogni volta che si chiude `Politica trasferimenti` di un giocatore già in lista, anche senza cambiare nulla. Prova: dopo il ricaricamento, aperta e chiusa di nuovo la stessa finestra senza toccare nulla, è comparsa una terza voce (`0x1819638`-`0x181966F`). Con il giocatore non in lista aprire e chiudere la finestra non cambia nulla.
+6. Un "avanti" (giorno di partita, `Salta l'incontro`): Parma - AS Roma 1-1, data 26/09. Classifica coerente (AS Roma 8 punti con 4 partite), `Programma`, `Rosa squadra` (Vásquez primo, 33 giocatori) e `Messaggi` (nuove `Trattative` del 26/09) senza nulla di evidentemente rotto. Non salvato.
+
+**Verdetto per la stessa data: funziona, con limiti.** Le modifiche provate stanno tutte nel blocco e il ripristino le riporta, anche dopo salvataggio e ricaricamento. Limiti: una sola prova, in un solo mondo, con tre tipi di modifica (formazione, modulo, lista dei trasferimenti); non provati rinnovi di contratto, acquisti e cessioni conclusi, allenamento, né modifiche nei giorni senza partita; il puntatore a `0x1877070` torna vecchio (sotto).
+
+### Il campo a `0x1877070`
+
+Letture di sola lettura (`ptr.py`, copia in `task8_schermate\`), seconda sessione del gioco (modulo `FL_2027.exe` a `0x140000000`, blocco a `0x7FF4E5610000`):
+
+| Caricamento | Valore (qword a `0x1877070`) | Dove punta | Primo qword all'indirizzo |
+|---|---|---|---|
+| Frosinone, slot 2 | `0x828A30` | heap privato, `PAGE_READWRITE`, regione `0x828000`+`0x8000` | `0x142A85960` |
+| AS Roma, slot 1 | `0x7C5690` | heap privato, regione `0x7C5000`+`0xB000` | `0x142A85960` |
+| AS Roma, ricaricato | `0x54A21E40` | heap privato, regione `0x54A21000`+`0xF000` | `0x142A85960` |
+| AS Roma, ricaricato dopo il salvataggio | `0x796DC0` | heap privato, regione `0x796000`+`0xA000` | `0x142A85960` |
+
+- `0x1877060`-`0x187706F` e `0x1877078`-`0x187707F` sono sempre zero. Il valore è un **qword** (8 byte): i 4 byte alti sono zero solo perché l'indirizzo sta sotto i 4 GB. È un **puntatore a un oggetto dell'heap**: all'indirizzo c'è sempre come primo qword `0x142A85960` = modulo + `0x2A85960`, cioè la tabella dei metodi di una classe del gioco. Non punta né nel modulo né nel blocco. Nella prima sessione (prima parte della prova) i 6 valori visti, in entrambi i mondi, avevano la stessa forma (`0x049515A0` … `0x70A648A0`, 4 byte alti a zero); lì la regione non è stata controllata.
+- **Cambia solo a ogni caricamento.** Fermo durante la navigazione nei menu, le modifiche in `Schema di gioco` e `Trattative`, il salvataggio e un "avanti" (`0x796DC0` prima e dopo l'"avanti" del passo 6).
+- **Dopo un caricamento il vecchio indirizzo non contiene più l'oggetto**: `0x828A30` (Frosinone) dopo il caricamento di AS Roma conteneva altro (`19 00 0d c0 …`); `0x7C5690` dopo il ricaricamento conteneva un oggetto di un'altra classe (`0x142B909D0`), poi altri dati ancora. La memoria resta mappata, ma è stata riusata.
+- **Dopo il ripristino** (passo 4): il gioco aveva `0x54A21E40` (oggetto vivo), il ripristino ha scritto `0x7C5690` (valore del dump), che a quel punto puntava a memoria riusata (`dd 03 31 21 20 00 9f 08 …`, nessuna tabella dei metodi). Il gioco ha continuato senza problemi visibili per i 2 minuti e 49 secondi successivi: navigazione in `Schema di gioco`, `Trattative`, `Programma`, `Messaggi`, salvataggio, uscita (12:42:50). Il caricamento successivo lo ha riscritto (`0x796DC0`). Stessa cosa nelle due prove con salto di data (2-4 minuti, salvataggio e uscita compresi).
+- In tutti i confronti blocco contro blocco attraverso un caricamento (6 confronti, entrambi i mondi, due sessioni) questi sono gli unici byte che il caricamento cambia.
+- **Giudizio**: lo strumento dovrebbe tenere i byte attuali del gioco in **`0x1877070`-`0x1877077`** (8 byte, il qword intero) e scrivere il dump solo nel resto: copiare quegli 8 byte dal blocco in memoria nei dati del dump prima della scrittura. Ragioni: è un puntatore che vale solo per il caricamento in cui è nato; quello del dump punta a memoria già riusata; il gioco lo rimette da sé a ogni caricamento, quindi il valore nel file di salvataggio non conta; non porta dati del mondo. Che oggi non abbia causato crash non dice che non li causerà: dipende da quando il gioco usa quel puntatore, e non lo sappiamo. Lo strumento non è stato cambiato; la rilettura di controllo dovrebbe allora confrontare tutto tranne quegli 8 byte.
 
 ### Stato finale
 
 - Dopo la prova i file degli slot 1 e 2 contenevano mondi passati da un ripristino (slot 1 AS Roma al 30/09 dopo un "avanti", slot 2 Frosinone al 26/09 con la classifica sbagliata). **A gioco chiuso li ho rimessi dalla copia di DualML `backups\000026`** (identica a `save_prima_2c`), con la data di modifica di prima: slot 1 AS Roma 23/09/2026 `be84f74b…`, slot 2 Frosinone Calcio 23/09/2026 `cd34b707…`. Controllato in un secondo avvio: entrambi si caricano al 23/09 con la classifica coerente. I file dei mondi ripristinati sono conservati per studio in `.superpowers\sdd\2026-11-29-fase2c-sicurezza-passaggio\task8_salvataggi\`.
 - Slot 3 (`4e1ed775…`), 4 (`cbc11bbd…`) e 5 (`68e38075…`) mai scritti (sha256 e data invariati).
-- `predump\`: dump n. 1 (AS Roma 26/09, P1), n. 2 (AS Roma 23/09, preso dallo strumento prima di scrivere), n. 3 (Frosinone 26/09, P1), n. 4 (Frosinone 23/09, preso dallo strumento).
-- Gioco chiuso con `WM_CLOSE` dal menu principale, osservatore e `awake.py` fermati.
+- Dopo la prova alla stessa data lo slot 1 conteneva AS Roma al 23/09 con le tre modifiche (`40cb1bc0…`, conservato in `task8_salvataggi\`). A gioco chiuso l'ho rimesso di nuovo da `backups\000026`: **slot 1 AS Roma 23/09/2026 `be84f74b…`, slot 2 Frosinone Calcio 23/09/2026 `cd34b707…`** (lo slot 2 non è stato toccato nella prova aggiuntiva). Questo stesso file dello slot 1 si era caricato normalmente alle 12:22 e alle 12:31.
+- `predump\`: dump n. 1 (AS Roma 26/09, P1), n. 2 (AS Roma 23/09, preso dallo strumento prima di scrivere), n. 3 (Frosinone 26/09, P1), n. 4 (Frosinone 23/09, preso dallo strumento), n. 5 (AS Roma 23/09 con le tre modifiche, P1 della prova alla stessa data), n. 6 (AS Roma 23/09 senza modifiche, preso dallo strumento).
+- Gioco chiuso con `WM_CLOSE` dal menu principale dopo entrambe le parti, osservatore e `awake.py` fermati.
