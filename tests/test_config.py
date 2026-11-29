@@ -1,4 +1,4 @@
-import json, os, tempfile, unittest
+import dataclasses, json, os, tempfile, unittest
 from dualml import config
 
 ROMA, FROS = 0x001F4023, 0x04228019
@@ -96,6 +96,63 @@ class ConfigTest(unittest.TestCase):
     def test_save_leaves_no_temp_file(self):
         config.save(config.default_config(self.tmp.name), self.path)
         self.assertEqual(os.listdir(self.tmp.name), ["dualml.json"])
+
+    # -- always_save (2c, Task 6) -------------------------------------------
+    def _write_dict(self, change):
+        config.save(config.default_config(self.tmp.name), self.path)
+        with open(self.path, encoding="utf-8") as f:
+            d = json.load(f)
+        change(d)
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+
+    def test_always_save_defaults_to_false(self):
+        self.assertIs(config.default_config(self.tmp.name).always_save, False)
+        self.assertIs(config.load(self.path, self.tmp.name).always_save, False)
+
+    def test_file_of_the_previous_version_loads_with_the_option_off(self):
+        # Review Focus 1: a dualml.json written before always_save existed
+        c = config.register(config.default_config(self.tmp.name), "master", ROMA, "AS Roma")
+        config.save(c, self.path)
+        with open(self.path, encoding="utf-8") as f:
+            d = json.load(f)
+        del d["always_save"]
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+        loaded = config.load(self.path, self.tmp.name)
+        self.assertIs(loaded.always_save, False)
+        self.assertEqual(loaded.master.club_token, ROMA)
+        self.assertFalse(os.path.exists(self.path + ".rotto"))
+        self.assertTrue(os.path.exists(self.path))
+
+    def test_always_save_round_trip(self):
+        for value in (True, False):
+            with self.subTest(value=value):
+                c = dataclasses.replace(config.default_config(self.tmp.name), always_save=value)
+                config.save(c, self.path)
+                self.assertIs(config.load(self.path, self.tmp.name).always_save, value)
+
+    def test_save_always_writes_always_save(self):
+        for value in (False, True):
+            with self.subTest(value=value):
+                c = dataclasses.replace(config.default_config(self.tmp.name), always_save=value)
+                config.save(c, self.path)
+                with open(self.path, encoding="utf-8") as f:
+                    self.assertIs(json.load(f)["always_save"], value)
+
+    def test_non_boolean_always_save_is_corrupt(self):
+        for value in (1, 0, "true", None, [], 1.0):
+            with self.subTest(value=value):
+                self._write_dict(lambda d: d.__setitem__("always_save", value))
+                loaded = config.load(self.path, self.tmp.name)
+                self.assertIs(loaded.always_save, False)
+                self.assertTrue(os.path.exists(self.path + ".rotto"))
+                self.assertFalse(os.path.exists(self.path))
+                os.remove(self.path + ".rotto")
+
+    def test_register_keeps_always_save(self):
+        c = dataclasses.replace(config.default_config(self.tmp.name), always_save=True)
+        self.assertIs(config.register(c, "master", ROMA, "AS Roma").always_save, True)
 
     def test_corrupt_file_falls_back(self):
         with open(self.path, "w") as f:

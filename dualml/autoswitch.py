@@ -80,6 +80,10 @@ class Switcher:
         self._source = ""
         self._target = ""
         self._skip_save = False
+        # a LOAD start that saves anyway: the advice is LOAD -> target before and
+        # after the save, so only the window's slot event (`saved`) proves it
+        self._force_save = False
+        self._saved = False            # `saved` was True in some tick of this run
         self._started = 0.0
         self._date = None              # date of the loaded world at start
         self._not_before = 0.0         # no key before this time (post-save / post-exit wait)
@@ -107,10 +111,13 @@ class Switcher:
                      or (advice.kind == advisor.LOAD and advice.role in config.ROLES
                          and advice.role != status.role)))
 
-    def start(self, now: float, status, advice, trust_ready: bool = True) -> None:
+    def start(self, now: float, status, advice, trust_ready: bool = True,
+              force_save: bool = False) -> None:
         """With trust_ready=False (the window starts from an unrecognised menu)
         menu.ready=False does not hold the keys back in FOCUS; on_advance and
-        clear still do."""
+        clear still do. With force_save=True a start from the LOAD advice saves
+        first, then leaves only once `saved` was given to tick (ignored on a
+        start from the SAVE advice)."""
         if not self.can_start(status, advice):
             raise ValueError("cannot start the automatic switch now")
         self._reset()
@@ -120,6 +127,9 @@ class Switcher:
         self._started = now
         if advice.kind == advisor.SAVE:          # rule 1
             self._target = _other(status.role)
+        elif force_save:
+            self._force_save = True
+            self._target = advice.role
         else:
             self._skip_save = True
             self._target = advice.role
@@ -158,7 +168,9 @@ class Switcher:
             return self._fail(MSG_STATE_CHANGED)
         if ph in _SAME_DATE and (status.date is None or status.date != self._date):
             return self._fail(MSG_STATE_CHANGED)   # a missing date counts as changed
-        if ph in (FOCUS, SAVING) and not self._skip_save:
+        if ph in (FOCUS, SAVING) and self._force_save:
+            ok = advice.kind == advisor.LOAD and advice.role == self._target
+        elif ph in (FOCUS, SAVING) and not self._skip_save:
             ok = advice.kind == advisor.SAVE
         elif ph in (FOCUS, EXITING):
             ok = advice.kind == advisor.LOAD and advice.role == self._target
@@ -170,12 +182,18 @@ class Switcher:
             ok = True                              # WAIT_SAVED has its own rule 5
         return None if ok else self._fail(_STOP + advice.text)
 
-    def tick(self, now: float, status, advice, in_front: bool, key_ok: bool = True) -> Tick:
-        """One turn. `now` must come from a monotonic clock. Order of checks: rule 9,
-        the world and advice this phase expects, foreground / key_ok (rule 4), timing, key."""
+    def tick(self, now: float, status, advice, in_front: bool, key_ok: bool = True,
+             saved: bool = False) -> Tick:
+        """One turn. `now` must come from a monotonic clock. `saved`: the window
+        saw the slot event of the loaded world's save at the start date during
+        this run (used only by a forced save). Order of checks: rule 9, the
+        world and advice this phase expects, foreground / key_ok (rule 4),
+        timing, key."""
         if not self.running():                    # rule 10
             msg, self._message = self._message, ""
             return Tick(message=msg)
+        if saved and self._force_save:
+            self._saved = True                    # latched for the rest of the run
         if status.state in _DEAD:                 # rule 9
             return self._fail(MSG_NOT_RESPONDING)
         stopped = self._guard(status, advice)
@@ -202,6 +220,19 @@ class Switcher:
             if now - self._focus_since < FOCUS_WAIT - _EPS:
                 return Tick()
             self._begin_keys(EXITING if self._skip_save else SAVING)
+
+        elif self.phase == WAIT_SAVED and self._force_save:   # rule 5, forced save
+            # the advice was LOAD -> target before the save too: it proves
+            # nothing alone, the slot event does
+            load = advice.kind == advisor.LOAD and advice.role == self._target
+            if load and self._saved:
+                self._begin_keys(EXITING)
+            elif load or advice.kind in (advisor.SAVE, advisor.WAIT_COPY):
+                if now - self._wait_since >= SAVE_TIMEOUT - _EPS:
+                    return self._fail(MSG_SAVE_TIMEOUT)
+                return Tick()
+            else:
+                return self._fail(_STOP + advice.text)
 
         elif self.phase == WAIT_SAVED:            # rule 5
             if advice.kind == advisor.LOAD and advice.role == self._target:

@@ -1091,14 +1091,14 @@ class FakeSwitcher:
     def running(self): return self.phase not in (autoswitch.IDLE, autoswitch.DONE, autoswitch.FAILED)
     def can_start(self, status, advice): return not self.running()
     trust = None
-    def start(self, now, status, advice, trust_ready=True):
+    def start(self, now, status, advice, trust_ready=True, force_save=False):
         self.trust = trust_ready
         self.phase = autoswitch.FOCUS
     def stop(self, reason="Fermato."):
         self.stopped.append(reason)
         if self.running():
             self.phase = autoswitch.FAILED
-    def tick(self, now, status, advice, in_front, key_ok=True):
+    def tick(self, now, status, advice, in_front, key_ok=True, saved=False):
         self.calls.append((now, status, advice, in_front, key_ok))
         self.phase, keys, msg = self.ticks.pop(0)
         return autoswitch.Tick(keys, msg)
@@ -1975,7 +1975,8 @@ class MenuGateTest(unittest.TestCase):
         self.set_menu(a, 103.0, **READY)
         with mock.patch.object(a.switcher, "start", wraps=a.switcher.start) as start:
             a._start_auto()
-        start.assert_called_once_with(mock.ANY, a._status, a._advice, trust_ready=True)
+        start.assert_called_once_with(mock.ANY, a._status, a._advice, trust_ready=True,
+                                      force_save=False)
         self.assertNotIn(UNRECOGNISED, self.lines(a))
 
     def test_auto_hint(self):
@@ -2033,7 +2034,8 @@ class MenuGateTest(unittest.TestCase):
         self.set_menu(a, 100.0 + QUIET, ready=False)
         with mock.patch.object(a.switcher, "start", wraps=a.switcher.start) as start:
             a._start_auto()
-        start.assert_called_once_with(mock.ANY, a._status, a._advice, trust_ready=False)
+        start.assert_called_once_with(mock.ANY, a._status, a._advice, trust_ready=False,
+                                      force_save=False)
         self.assertEqual(self.lines(a).count(UNRECOGNISED), 1)
         self.assertEqual(self.lines(a).count(app.AUTO_STARTED), 1)
         self.step(a, 2.5)                           # ready=False does not hold the keys
@@ -2304,3 +2306,269 @@ class PreDumpStartTest(unittest.TestCase):
         self.assertEqual(data, mon.block)
         self.assertEqual((info.role, info.club_token, info.date),
                          ("master", ROMA.token, D(2026, 8, 5)))
+
+
+class AlwaysSaveTest(unittest.TestCase):
+    """2c Task 6: the «Salva sempre prima di uscire» option."""
+    setUp = SwitchPanelTest.setUp
+    make_panel = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+    auto_app = AutoSwitchTest.auto_app
+    load_app = AutoSwitchTest.load_app
+    write_save = AutoSwitchTest.write_save
+    fake_after = AutoSwitchTest.fake_after
+    fake_cancel = AutoSwitchTest.fake_cancel
+    step = AutoSwitchTest.step
+    st = AutoSwitchTest.st
+    lines = AutoSwitchTest.lines
+
+    LABEL = "Salva sempre prima di uscire"
+    STARTED_LOAD_SAVE = "Passaggio automatico avviato: salvo, poi carico l'altro mondo."
+    SAVE_FAILED = "Impossibile salvare le impostazioni: %s"
+    MASTER_SAVED = slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 5))
+
+    def cfg_file(self, a):
+        a.cfg_path = os.path.join(self.tmp.name, "dualml.json")
+        return a.cfg_path
+
+    def turn_on(self, a):
+        self.cfg_file(a)
+        a.always_chk.invoke()
+        self.assertIs(a.cfg.always_save, True)
+
+    def forced_app(self):
+        """LOAD advice for slot 2, option on."""
+        a = self.load_app()
+        self.turn_on(a)
+        self.assertEqual(a._advice.kind, advisor.LOAD)
+        return a
+
+    def until_phase(self, a, phase, limit=600):
+        for _ in range(limit):
+            if a.switcher.phase == phase:
+                return
+            self.step(a, 0.1)
+        self.fail("never reached %s (at %s)" % (phase, a.switcher.phase))
+
+    def saved_wait(self):
+        a = self.forced_app()
+        a._start_auto()
+        self.until_phase(a, autoswitch.WAIT_SAVED)
+        self.assertEqual(self.sender.pressed, autoswitch.save_keys(1))
+        return a
+
+    def event(self, a, *events):
+        a.tracker.queue = list(events)
+        a.refresh()
+
+    # -- rule 4: the checkbox --------------------------------------------
+    def test_checkbox_only_with_the_automatic_switch(self):
+        a = self.make_panel(monitor.Status(monitor.NO_GAME))          # tracker, no switcher
+        self.assertFalse(hasattr(a, "always_chk"))
+        self.assertFalse(hasattr(a, "always_var"))
+        a = self.make_panel(monitor.Status(monitor.NO_GAME), with_tracker=False,
+                            switcher=autoswitch.Switcher(both_cfg()), sender=FakeSender())
+        self.assertFalse(hasattr(a, "always_chk"))
+        a = self.auto_app()
+        self.assertEqual(a.always_chk.cget("text"), self.LABEL)
+        self.assertIs(a.always_var.get(), False)
+        self.assertEqual(self.st(a.always_chk), "normal")
+
+    def test_checkbox_starts_from_the_config(self):
+        cfg = dataclasses.replace(both_cfg(), always_save=True)
+        a = self.make_panel(monitor.Status(monitor.NO_GAME), cfg=cfg,
+                            switcher=autoswitch.Switcher(cfg), sender=FakeSender())
+        self.assertIs(a.always_var.get(), True)
+
+    def test_checkbox_is_below_the_buttons_in_the_switch_panel(self):
+        a = self.auto_app()
+        self.assertEqual(a.always_chk.master, a.auto_btn.master.master)
+        packed = a.always_chk.master.pack_slaves()
+        self.assertLess(packed.index(a.auto_btn.master), packed.index(a.always_chk))
+
+    def test_click_saves_the_config_at_once(self):
+        a = self.auto_app()
+        path = self.cfg_file(a)
+        switcher, mon, before = a.switcher, a.mon, self.lines(a)
+        a.mon.set_config = mock.Mock()
+        a.always_chk.invoke()
+        self.assertIs(a.always_var.get(), True)
+        self.assertIs(a.cfg.always_save, True)
+        self.assertIs(config.load(path, self.tmp.name).always_save, True)
+        self.assertEqual(config.load(path, self.tmp.name).master, a.cfg.master)
+        self.assertIs(a.switcher, switcher)
+        self.assertIs(a.mon, mon)
+        a.mon.set_config.assert_not_called()
+        self.assertEqual(self.lines(a), before)
+        a.always_chk.invoke()
+        self.assertIs(a.cfg.always_save, False)
+        self.assertIs(config.load(path, self.tmp.name).always_save, False)
+
+    def test_failed_save_logs_and_puts_the_checkbox_back(self):
+        for exc in (OSError("disco pieno"), RuntimeError("imprevisto")):
+            with self.subTest(exc=exc):
+                a = self.auto_app()
+                path = self.cfg_file(a)
+                old = a.cfg
+                with mock.patch.object(config, "save", side_effect=exc):
+                    a.always_chk.invoke()
+                self.assertIs(a.always_var.get(), False)
+                self.assertIs(a.cfg, old)
+                self.assertFalse(os.path.exists(path))
+                self.assertEqual(self.lines(a)[-1], self.SAVE_FAILED % exc)
+
+    def test_failed_save_when_turning_off_keeps_it_on(self):
+        a = self.auto_app()
+        self.turn_on(a)
+        with mock.patch.object(config, "save", side_effect=OSError("sola lettura")):
+            a.always_chk.invoke()
+        self.assertIs(a.always_var.get(), True)
+        self.assertIs(a.cfg.always_save, True)
+        self.assertEqual(self.lines(a)[-1], self.SAVE_FAILED % "sola lettura")
+
+    def test_checkbox_disabled_during_a_run(self):
+        a = self.auto_app()
+        path = self.cfg_file(a)
+        a._start_auto()
+        self.assertEqual(self.st(a.always_chk), "disabled")
+        a.always_chk.invoke()                            # disabled: no command
+        self.assertIs(a.always_var.get(), False)
+        self.assertFalse(os.path.exists(path))
+        a.refresh()
+        self.assertEqual(self.st(a.always_chk), "disabled")
+        a._stop_auto()
+        self.assertEqual(self.st(a.always_chk), "normal")
+
+    def test_register_keeps_the_option(self):
+        a = self.auto_app()
+        path = self.cfg_file(a)
+        self.turn_on(a)
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True):
+            a._register_world("slave")
+        self.assertEqual(a.cfg.slave.club_token, ROMA.token)
+        self.assertIs(a.cfg.always_save, True)
+        self.assertIs(config.load(path, self.tmp.name).always_save, True)
+        self.assertIs(a.always_var.get(), True)
+
+    # -- rule 5 and the click: the start ------------------------------------
+    def test_start_passes_the_option_read_at_click_time(self):
+        a = self.load_app()
+        self.cfg_file(a)
+        with mock.patch.object(a.switcher, "start", wraps=a.switcher.start) as start:
+            a.always_chk.invoke()
+            a._start_auto()
+        start.assert_called_once_with(mock.ANY, a._status, a._advice, trust_ready=True,
+                                      force_save=True)
+
+    def test_start_line_for_a_load_start_with_the_option(self):
+        a = self.forced_app()
+        a._start_auto()
+        self.assertTrue(a.switcher.running())
+        self.assertEqual(app.AUTO_STARTED_LOAD_SAVE, self.STARTED_LOAD_SAVE)
+        self.assertEqual(self.lines(a).count(self.STARTED_LOAD_SAVE), 1)
+        self.assertNotIn(app.AUTO_STARTED_LOAD, self.lines(a))
+        self.assertNotIn(app.AUTO_STARTED, self.lines(a))
+
+    def test_start_line_for_a_save_start_with_the_option(self):
+        a = self.auto_app()
+        self.turn_on(a)
+        a._start_auto()
+        self.assertEqual(self.lines(a).count(app.AUTO_STARTED), 1)
+        self.assertNotIn(self.STARTED_LOAD_SAVE, self.lines(a))
+        self.step(a, 2.5)
+        self.assertEqual(self.sender.pressed, ["right"])
+
+    def test_start_line_for_a_load_start_without_the_option(self):
+        a = self.load_app()
+        a._start_auto()
+        self.assertEqual(self.lines(a).count(app.AUTO_STARTED_LOAD), 1)
+        self.assertNotIn(self.STARTED_LOAD_SAVE, self.lines(a))
+        self.step(a, 2.5)
+        self.assertEqual(self.sender.pressed, ["esc"])
+
+    # -- rule 3: the slot event proves the save -----------------------------
+    def test_load_start_with_the_option_saves_then_exits_after_the_slot_event(self):
+        a = self.saved_wait()
+        self.step(a, 8.0)                                # past POST_SAVE_WAIT, advice LOAD
+        self.assertNotIn("esc", self.sender.pressed)
+        self.assertEqual(a.switcher.phase, autoswitch.WAIT_SAVED)
+        self.event(a, self.MASTER_SAVED)
+        self.assertIn("Salvataggio rilevato: AS Roma al 05/08/2026 nello slot 1.", self.lines(a))
+        self.assertEqual(a._advice.kind, advisor.LOAD)
+        with mock.patch.object(a.switcher, "tick", wraps=a.switcher.tick) as tick:
+            self.step(a, 0.1)
+        self.assertIs(tick.call_args.kwargs["saved"], True)
+        self.assertEqual(self.sender.pressed[-1], "esc")
+        self.assertEqual(a.switcher.phase, autoswitch.EXITING)
+
+    def test_saved_stays_true_until_the_run_ends(self):
+        a = self.saved_wait()
+        self.event(a, self.MASTER_SAVED)
+        self.event(a)                                    # later refreshes: no event
+        self.event(a)
+        self.step(a, 8.0)
+        self.assertEqual(self.sender.pressed[-1], "esc")
+
+    def test_without_the_slot_event_the_run_stops_without_exiting(self):
+        a = self.saved_wait()
+        for _ in range(400):
+            if not a.switcher.running():
+                break
+            self.step(a, 0.1)
+        self.assertEqual(a.switcher.phase, autoswitch.FAILED)
+        self.assertEqual(self.lines(a).count(autoswitch.MSG_SAVE_TIMEOUT), 1)
+        self.assertEqual(autoswitch.MSG_SAVE_TIMEOUT,
+                         "Passaggio automatico fermato: il salvataggio non è arrivato."
+                         " Controlla il gioco e continua a mano.")
+        self.assertNotIn("esc", self.sender.pressed)
+
+    def test_other_slot_events_are_not_the_save(self):
+        cases = {
+            "other world": slots.SlotEvent("slave", "ML00000001", SHA_X, "slave", D(2026, 8, 5)),
+            "other date": slots.SlotEvent("master", "ML00000000", SHA_X, "master", D(2026, 8, 4)),
+            "no date": slots.SlotEvent("master", "ML00000000", SHA_X, "master", None),
+            "not attributed": slots.SlotEvent("master", "ML00000000", SHA_X, None, None),
+            "loaded elsewhere": slots.SlotEvent("master", "ML00000000", SHA_X, "slave",
+                                                D(2026, 8, 5)),
+        }
+        for name, ev in cases.items():
+            with self.subTest(name):
+                a = self.saved_wait()
+                self.event(a, ev)
+                self.assertIs(a._run_saved, False)
+                for _ in range(80):
+                    if not a.switcher.running():
+                        break
+                    self.step(a, 0.1)
+                self.assertNotIn("esc", self.sender.pressed)
+
+    def test_event_before_the_run_does_not_count(self):
+        a = self.forced_app()
+        self.event(a, self.MASTER_SAVED)
+        self.now += 45.0                                 # the event may reset the quiet time
+        a.refresh()
+        a._start_auto()
+        self.assertTrue(a.switcher.running())
+        self.assertIs(a._run_saved, False)
+        self.until_phase(a, autoswitch.WAIT_SAVED)
+        self.step(a, 8.0)
+        self.assertNotIn("esc", self.sender.pressed)
+
+    def test_run_records_are_cleared_when_the_run_ends(self):
+        a = self.saved_wait()
+        self.assertEqual((a._run_source, a._run_date), ("master", D(2026, 8, 5)))
+        self.event(a, self.MASTER_SAVED)
+        self.assertIs(a._run_saved, True)
+        a._stop_auto()
+        self.assertEqual((a._run_source, a._run_date, a._run_saved), (None, None, False))
+        self.event(a, self.MASTER_SAVED)                 # no run: nothing is recorded
+        self.assertIs(a._run_saved, False)
+
+    def test_every_tick_gets_the_flag(self):
+        a = self.forced_app()
+        with mock.patch.object(a.switcher, "tick", wraps=a.switcher.tick) as tick:
+            a._start_auto()
+            for _ in range(30):
+                self.step(a, 0.1)
+        self.assertEqual(tick.call_count, 31)
+        self.assertTrue(all(c.kwargs["saved"] is False for c in tick.call_args_list))

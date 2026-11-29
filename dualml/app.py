@@ -27,6 +27,10 @@ AUTO_FOCUS = "Porta il gioco in primo piano: il passaggio parte da solo."
 AUTO_STARTED = "Passaggio automatico avviato."
 # a run started from the "carica" advice confirms "I dati non salvati andranno persi"
 AUTO_STARTED_LOAD = "Passaggio automatico avviato: esco senza salvare e carico l'altro mondo."
+# the same start with «Salva sempre prima di uscire» on
+AUTO_STARTED_LOAD_SAVE = "Passaggio automatico avviato: salvo, poi carico l'altro mondo."
+ALWAYS_SAVE_TEXT = "Salva sempre prima di uscire"
+SETTINGS_SAVE_FAILED = "Impossibile salvare le impostazioni: %s"
 AUTO_DUMPING = "Salvo il dump…"
 DUMP_REFUSED = "Passaggio automatico non avviato: dump non riuscito (%s)."
 DUMP_UNREADABLE = "blocco non leggibile"
@@ -205,6 +209,11 @@ class App(tk.Tk):
         self._stray_watch = False            # a run is watched for saves outside the pair
         self._stray_base: dict | None = None   # foreign slot files when the run started
         self._stray_seen = False             # this run's stray save is already logged
+        # this run's source world and its date at the start, and whether a slot
+        # event has shown that world saved at that date since (forced save)
+        self._run_source: str | None = None
+        self._run_date: datetime.date | None = None
+        self._run_saved = False
 
         self.title("Dual Master League")
         self.status_var = tk.StringVar(value=DASH)
@@ -293,6 +302,11 @@ class App(tk.Tk):
             self.stop_btn.pack(side="left")
             self.auto_wait_var = tk.StringVar(value="")   # AUTO_WAIT during the quiet time only
             ttk.Label(bar, textvariable=self.auto_wait_var).pack(side="left", padx=(12, 0))
+            self.always_var = tk.BooleanVar(self, value=bool(self.cfg.always_save))
+            self.always_chk = ttk.Checkbutton(self._auto_frame, text=ALWAYS_SAVE_TEXT,
+                                              variable=self.always_var,
+                                              command=self._toggle_always_save)
+            self.always_chk.pack(anchor="w", pady=(2, 0))
             ttk.Label(self._auto_frame, text=auto_hint(menustate.FOUND), wraplength=560,
                       justify="left").pack(anchor="w", pady=(2, 0))
 
@@ -584,6 +598,10 @@ class App(tk.Tk):
         return "%s: %s — slot %d — %s" % (label, w.club_name, w.slot, what)
 
     def _handle_event(self, event: slots.SlotEvent) -> None:
+        if (self._auto_running() and self._run_source is not None
+                and event.role == event.loaded_role == self._run_source
+                and event.date is not None and event.date == self._run_date):
+            self._run_saved = True   # the run's world saved in its own slot at the start date
         slot = self._world_of(event.role).slot
         old = self.state
         self.state = slots.apply(self.state, event)
@@ -672,6 +690,7 @@ class App(tk.Tk):
         if self.tracker is None or self.switcher is None:
             return
         self.recover_btn.configure(state=state)
+        self.always_chk.configure(state=state)
         try:
             ready = self._auto_can_start(need_quiet=False)
             can, line, _ = self._menu_gate() if ready else (False, "", False)
@@ -752,9 +771,13 @@ class App(tk.Tk):
             if self.predumps is not None and not self._dump_before_start(status):
                 self._update_auto_buttons()
                 return
+            force_save = bool(self.cfg.always_save)   # the option as it is at the click
             if not self.sender.focus_game():
                 self.log(AUTO_FOCUS)   # the engine waits in FOCUS
-            self.switcher.start(self.clock(), status, advice, trust_ready=not unrecognised)
+            self.switcher.start(self.clock(), status, advice, trust_ready=not unrecognised,
+                                force_save=force_save)
+            self._run_source, self._run_date = status.role, status.date
+            self._run_saved = False
         except Exception as e:
             if self._auto_running():
                 self._halt(AUTO_ERROR % e)   # logs it
@@ -766,12 +789,31 @@ class App(tk.Tk):
         self._stray_base = self._foreign_saves()
         self._stray_seen = False
         self._stray_watch = True
-        self.log(AUTO_STARTED_LOAD if from_load else AUTO_STARTED)
+        if from_load:
+            self.log(AUTO_STARTED_LOAD_SAVE if force_save else AUTO_STARTED_LOAD)
+        else:
+            self.log(AUTO_STARTED)
         if unrecognised:
             self.log(AUTO_UNRECOGNISED)
         if self.predumps is not None:
             self._update_auto_buttons()   # drops the "Salvo il dump…" line
         self._auto_tick()
+
+    def _toggle_always_save(self) -> None:
+        """«Salva sempre prima di uscire»: the settings file is written at once;
+        if it cannot be, the checkbox goes back. Only the settings change: the
+        engine and the monitor are not touched (the next click reads the option)."""
+        if self._auto_running():
+            self.always_var.set(bool(self.cfg.always_save))   # disabled too
+            return
+        new_cfg = dataclasses.replace(self.cfg, always_save=bool(self.always_var.get()))
+        try:
+            config.save(new_cfg, self.cfg_path)
+        except Exception as e:
+            self.log(SETTINGS_SAVE_FAILED % e)
+            self.always_var.set(bool(self.cfg.always_save))
+            return
+        self.cfg = new_cfg
 
     def _dump_before_start(self, status: monitor.Status) -> bool:
         """Save a dump of the loaded block before the first key. False, with
@@ -883,6 +925,8 @@ class App(tk.Tk):
         """The run is over: no pending tick, the stray-save check, the final
         sound, buttons back after the quiet time."""
         self._cancel_auto_job()
+        self._run_source = self._run_date = None
+        self._run_saved = False
         self._last_change = self._run_ended = self.clock()
         self._end_stray_watch()
         if sound:
@@ -916,7 +960,8 @@ class App(tk.Tk):
                     return
             else:
                 t = self.switcher.tick(self.clock(), status, advice,
-                                       self.sender.game_in_front(), self._key_ok)
+                                       self.sender.game_in_front(), self._key_ok,
+                                       saved=self._run_saved)
                 self._key_ok = True
                 for key in t.keys:
                     self._key_ok = bool(self.sender.press(key))

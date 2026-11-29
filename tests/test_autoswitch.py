@@ -1106,5 +1106,305 @@ class MenuSignalTest(unittest.TestCase):
         self.assertEqual(h.keys(), [])
 
 
+SAVE_TIMEOUT_TEXT = "Passaggio automatico fermato: il salvataggio non è arrivato." + TAIL
+
+
+class ForceHarness(Harness):
+    """Harness whose start passes force_save and whose ticks pass `saved`."""
+
+    def __init__(self, status=None, advice=LOAD_ADVICE, force_save=True):
+        super().__init__(status, advice)
+        self.force_save = force_save
+        self.saved = False
+
+    def start(self):
+        self.sw.start(self.now, self.status, self.advice, force_save=self.force_save)
+
+    def step(self):
+        self.now = round(self.now + 0.1, 6)
+        t = self.sw.tick(self.now, self.status, self.advice, self.in_front, self.key_ok,
+                         saved=self.saved)
+        self.assertions(t)
+        for k in t.keys:
+            self.log.append((self.now, k))
+        if t.message:
+            self.messages.append(t.message)
+        return t
+
+
+def forced_full_run(h):
+    """Like full_run, but the advice stays LOAD across the save and the slot
+    event (saved) arrives one second into WAIT_SAVED."""
+    h.start()
+    for _ in range(20000):
+        ph = h.sw.phase
+        if ph == au.WAIT_SAVED and not h.saved:
+            h.run(1.0)
+            h.saved = True
+        elif ph == au.WAIT_MENU:
+            h.run(1.0)
+            h.status = NO_ML
+        elif ph == au.WAIT_LOADED:
+            h.run(1.0)
+            h.status = loaded("slave")
+        elif ph in (au.DONE, au.FAILED):
+            return
+        h.step()
+    raise AssertionError("did not finish")
+
+
+class ForceSaveTest(unittest.TestCase):
+    """2c Task 6, rule 2: from the "carica" advice with force_save the run
+    saves first, and leaves only once the slot event proves the save."""
+
+    def wait_saved(self):
+        h = ForceHarness(status=loaded("master"))
+        h.start()
+        h.until(au.WAIT_SAVED)
+        return h, h.log[-1][0]
+
+    def test_load_start_with_force_save_saves_exits_and_loads(self):
+        h = ForceHarness(status=loaded("master"))
+        forced_full_run(h)
+        self.assertEqual(h.sw.phase, au.DONE)
+        self.assertEqual(h.keys(), au.save_keys(1) + au.exit_keys() + au.load_keys(2))
+        self.assertEqual(h.messages, ["Passaggio automatico completato."])
+
+    def test_save_keys_use_the_slot_of_the_loaded_world_and_load_the_advice_role(self):
+        h = ForceHarness(status=loaded("slave"), advice=ad.Advice(ad.LOAD, "carica 1", "master"))
+        h.start()
+        h.until(au.WAIT_SAVED)
+        self.assertEqual(h.keys(), au.save_keys(2))
+        h.saved = True
+        h.until(au.WAIT_MENU)
+        h.status = NO_ML
+        h.until(au.WAIT_LOADED)
+        self.assertEqual(h.keys(), au.save_keys(2) + au.exit_keys() + au.load_keys(1))
+
+    def test_load_advice_alone_is_not_proof_of_the_save(self):
+        h, _ = self.wait_saved()
+        n = len(h.log)
+        h.run(20.0)                                 # LOAD -> slave all along, no slot event
+        self.assertEqual(h.sw.phase, au.WAIT_SAVED)
+        self.assertEqual(len(h.log), n)
+        self.assertNotIn("esc", h.keys())
+
+    def test_no_slot_event_within_save_timeout_stops(self):
+        h, t_last = self.wait_saved()
+        while h.sw.phase == au.WAIT_SAVED:
+            h.step()
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertAlmostEqual(h.now - t_last, au.SAVE_TIMEOUT, places=3)
+        self.assertEqual(h.messages, [SAVE_TIMEOUT_TEXT])
+        self.assertNotIn("esc", h.keys())
+        h.saved = True
+        h.run(5.0)
+        self.assertNotIn("esc", h.keys())
+
+    def test_saved_with_load_advice_exits(self):
+        h, t_last = self.wait_saved()
+        h.run(8.0)
+        h.saved = True
+        t = h.step()
+        self.assertEqual(t.keys, ("esc",))
+        self.assertEqual(h.sw.phase, au.EXITING)
+
+    def test_saved_is_latched(self):
+        h, _ = self.wait_saved()
+        h.run(1.0)
+        h.saved = True
+        h.advice = ad.Advice(ad.WAIT_COPY, "Attendo", "master")
+        h.step()                                    # saved seen while the copy is awaited
+        h.saved = False
+        h.run(3.0)
+        self.assertEqual(h.sw.phase, au.WAIT_SAVED)
+        h.advice = LOAD_ADVICE
+        h.run(3.0)                                  # past POST_SAVE_WAIT
+        self.assertIn("esc", h.keys())
+
+    def test_saved_still_waits_for_the_load_advice(self):
+        for adv in (ad.Advice(ad.WAIT_COPY, "Attendo", "master"), SAVE_ADVICE):
+            with self.subTest(kind=adv.kind):
+                h, _ = self.wait_saved()
+                h.saved = True
+                h.advice = adv
+                h.run(10.0)
+                self.assertEqual(h.sw.phase, au.WAIT_SAVED)
+                self.assertNotIn("esc", h.keys())
+                h.advice = LOAD_ADVICE
+                t = h.step()
+                self.assertEqual(t.keys, ("esc",))
+
+    def test_saved_with_save_or_wait_copy_until_timeout_stops(self):
+        h, t_last = self.wait_saved()
+        h.saved = True
+        h.advice = SAVE_ADVICE
+        while h.sw.phase == au.WAIT_SAVED:
+            h.step()
+        self.assertAlmostEqual(h.now - t_last, au.SAVE_TIMEOUT, places=3)
+        self.assertEqual(h.messages, [SAVE_TIMEOUT_TEXT])
+        self.assertNotIn("esc", h.keys())
+
+    def test_every_other_advice_in_wait_saved_stops_with_its_text(self):
+        others = [ad.Advice(kind, "testo " + kind, "master")
+                  for kind in (ad.FOREIGN, ad.BLIND, ad.OLD_SAVE, ad.UNREGISTERED,
+                               ad.WRONG_SLOT, ad.PLAY, ad.WAIT, ad.LEARN)]
+        others.append(ad.Advice(ad.LOAD, "testo carica master", "master"))
+        for saved in (False, True):
+            for adv in others:
+                with self.subTest(saved=saved, kind=adv.kind, role=adv.role):
+                    h, _ = self.wait_saved()
+                    h.run(7.0)
+                    h.saved = saved
+                    h.advice = adv
+                    h.step()
+                    self.assertEqual(h.sw.phase, au.FAILED)
+                    self.assertEqual(h.messages, ["Passaggio automatico fermato: " + adv.text])
+                    self.assertNotIn("esc", h.keys())
+
+    def test_no_exit_key_before_post_save_wait_even_if_saved_is_early(self):
+        h, t_last = self.wait_saved()
+        n = len(h.log)
+        h.saved = True
+        h.run(6.5)
+        self.assertEqual(h.keys()[n:n + 1], ["esc"])
+        first = h.log[n][0]
+        self.assertGreaterEqual(first - t_last, au.POST_SAVE_WAIT - 1e-6)
+        self.assertLess(first - t_last, au.POST_SAVE_WAIT + 0.15)
+
+    def test_focus_and_saving_expect_load_advice_for_the_target(self):
+        h = ForceHarness(status=loaded("master"))
+        h.start()
+        h.run(2.7)
+        self.assertEqual(h.keys(), ["right"])       # LOAD -> slave: the save keys go out
+        for phase_steps in (0.0, 5.0):
+            for adv in (SAVE_ADVICE, ad.Advice(ad.LOAD, "carica lo slot 1", "master"),
+                        PLAY_ADVICE, ad.Advice(ad.WAIT_COPY, "Attendo", "master")):
+                with self.subTest(after=phase_steps, kind=adv.kind, role=adv.role):
+                    h = ForceHarness(status=loaded("master"))
+                    h.start()
+                    h.run(1.0 + phase_steps)        # FOCUS, or SAVING after 5 s
+                    expected = au.SAVING if phase_steps else au.FOCUS
+                    self.assertEqual(h.sw.phase, expected)
+                    n = len(h.log)
+                    h.advice = adv
+                    t = h.step()
+                    self.assertEqual(t.keys, ())
+                    self.assertEqual(h.sw.phase, au.FAILED)
+                    self.assertEqual(h.messages, ["Passaggio automatico fermato: " + adv.text])
+                    h.run(5.0)
+                    self.assertEqual(len(h.log), n)
+
+    def test_saved_during_focus_and_saving_changes_nothing(self):
+        h = ForceHarness(status=loaded("master"))
+        h.saved = True
+        h.start()
+        h.until(au.WAIT_SAVED)
+        self.assertEqual(h.keys(), au.save_keys(1))
+
+    def test_date_change_in_wait_saved_stops_even_when_saved(self):
+        h, _ = self.wait_saved()
+        h.run(7.0)
+        h.saved = True
+        h.status = loaded("master", NEXT_DAY)
+        t = h.step()
+        self.assertEqual(t.keys, ())
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, [STATE_CHANGED])
+        self.assertNotIn("esc", h.keys())
+
+    def test_date_change_in_saving_stops(self):
+        h = ForceHarness(status=loaded("master"))
+        h.start()
+        while len(h.log) < 5:
+            h.step()
+        h.status = loaded("master", NEXT_DAY)
+        h.step()
+        h.run(5.0)
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, [STATE_CHANGED])
+        self.assertEqual(len(h.log), 5)
+
+    def test_force_save_off_keeps_the_load_start_as_today(self):
+        h = ForceHarness(status=loaded("master"), force_save=False)
+        h.saved = True
+        forced_full_run(h)
+        self.assertEqual(h.keys(), au.exit_keys() + au.load_keys(2))
+        self.assertEqual(h.sw.phase, au.DONE)
+
+    def test_save_start_with_force_save_is_identical_to_today(self):
+        plain = Harness()
+        full_run(plain)
+        forced = ForceHarness(status=loaded("master"), advice=SAVE_ADVICE)
+        forced.start()
+        for _ in range(20000):                      # full_run, with saved never set
+            ph = forced.sw.phase
+            if ph == au.WAIT_SAVED:
+                forced.run(1.0)
+                forced.advice = LOAD_ADVICE
+            elif ph == au.WAIT_MENU:
+                forced.run(1.0)
+                forced.status = NO_ML
+            elif ph == au.WAIT_LOADED:
+                forced.run(1.0)
+                forced.status = loaded("slave")
+            elif ph in (au.DONE, au.FAILED):
+                break
+            forced.step()
+        self.assertEqual(forced.log, plain.log)
+        self.assertEqual(forced.messages, plain.messages)
+        self.assertEqual(forced.sw.phase, au.DONE)
+
+    def test_save_start_ignores_saved(self):
+        h = ForceHarness(status=loaded("master"), advice=SAVE_ADVICE)
+        h.start()
+        h.until(au.WAIT_SAVED)
+        h.saved = True                               # advice still SAVE: waited for, as today
+        h.run(10.0)
+        self.assertEqual(h.sw.phase, au.WAIT_SAVED)
+        self.assertNotIn("esc", h.keys())
+        h.saved = False
+        h.advice = LOAD_ADVICE                       # today's proof: the advice alone
+        t = h.step()
+        self.assertEqual(t.keys, ("esc",))
+        h2 = ForceHarness(status=loaded("master"), advice=SAVE_ADVICE)
+        h2.start()
+        h2.until(au.WAIT_SAVED)
+        h2.advice = ad.Advice(ad.WAIT_COPY, "Attendo", "master")
+        while h2.sw.phase == au.WAIT_SAVED:
+            h2.step()
+        self.assertEqual(h2.messages, [SAVE_TIMEOUT_TEXT])
+
+    def test_force_save_is_reset_by_the_next_start(self):
+        h = ForceHarness(status=loaded("master"))
+        h.start()
+        h.sw.stop()
+        h.step()
+        h.messages.clear()
+        h.sw.start(h.now, h.status, h.advice)        # default: no forced save
+        h.until(au.WAIT_MENU)
+        self.assertEqual(h.keys(), au.exit_keys())
+
+    def test_saved_is_reset_by_the_next_start(self):
+        h, _ = self.wait_saved()
+        h.saved = True
+        h.step()                                     # latched, still within POST_SAVE_WAIT
+        h.sw.stop()
+        h.step()
+        h.saved = False
+        h.log.clear()
+        h.start()
+        h.until(au.WAIT_SAVED)
+        h.run(20.0)
+        self.assertEqual(h.sw.phase, au.WAIT_SAVED)
+        self.assertNotIn("esc", h.keys())
+
+    def test_trust_ready_and_force_save_together(self):
+        h = ForceHarness(status=menu(ready=False))
+        h.sw.start(h.now, h.status, h.advice, trust_ready=False, force_save=True)
+        h.run(2.7)
+        self.assertEqual(h.keys(), ["right"])
+
+
 if __name__ == "__main__":
     unittest.main()

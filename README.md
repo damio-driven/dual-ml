@@ -142,6 +142,22 @@ caricato dopo il suo ultimo salvataggio va perso: se serve, salva prima a mano.
 All'avvio il Registro dice "Passaggio automatico avviato: esco senza salvare e
 carico l'altro mondo.".
 
+Opzione "Salva sempre prima di uscire": la casella sta nel riquadro, sotto i
+pulsanti, ed è spenta finché non la accendi. Con la casella accesa anche il
+passaggio che parte dal consiglio di caricamento salva prima il mondo caricato
+nel suo slot, poi esce al menu principale e carica l'altro mondo: niente va
+perso, ma il passaggio dura circa 83 secondi invece di circa 47. Prima di uscire
+il programma aspetta di vedere il salvataggio nel file dello slot (il mondo
+caricato, alla data di partenza); se non lo vede entro 30 secondi si ferma con
+"Passaggio automatico fermato: il salvataggio non è arrivato. Controlla il
+gioco e continua a mano." e non esce. All'avvio il Registro dice "Passaggio
+automatico avviato: salvo, poi carico l'altro mondo.". La scelta si salva
+subito nelle impostazioni (`dualml.json`) e vale dal clic successivo su
+"Esegui passaggio"; se non si riesce a salvarla il Registro dice "Impossibile
+salvare le impostazioni: …" e la casella torna com'era. Mentre un passaggio è
+in corso la casella è disattivata. Quando il consiglio chiede di salvare la
+casella non cambia nulla: quel passaggio salva sempre.
+
 Il programma legge (senza scrivere nulla) lo stato del menu del gioco. Il
 pulsante si attiva solo quando la riga delle schede della Master League è sullo
 schermo e risponde ai tasti in tutte le letture degli ultimi 3 secondi, il

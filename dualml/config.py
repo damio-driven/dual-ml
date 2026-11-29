@@ -20,6 +20,7 @@ class Config:
     backup_dir: str
     master: World
     slave: World
+    always_save: bool = False   # a run from the "carica" advice saves before leaving
 
 
 def default_config(app_dir: str) -> Config:
@@ -49,11 +50,15 @@ def _config_from_dict(d: dict) -> Config:
     save_dir, backup_dir = d["save_dir"], d["backup_dir"]
     if not isinstance(save_dir, str) or not isinstance(backup_dir, str):
         raise TypeError("save_dir and backup_dir must be strings")
+    always_save = d.get("always_save", False)   # absent in files of older versions
+    if not isinstance(always_save, bool):
+        raise TypeError("always_save must be a boolean")
     return Config(
         save_dir=save_dir,
         backup_dir=backup_dir,
         master=_world_from_dict(d["master"]),
         slave=_world_from_dict(d["slave"]),
+        always_save=always_save,
     )
 
 
