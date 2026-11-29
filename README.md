@@ -246,8 +246,12 @@ disattivato per 45 secondi e accanto compare "Attendo che il gioco sia
 fermo…". In più il menu deve essere risultato illeggibile in tutte le letture
 degli ultimi 45 secondi: un momento illeggibile durante un cambio di
 schermata spegne il pulsante, che torna attivo 3 secondi dopo che il menu è
-di nuovo pronto. Se il passaggio parte con il menu pronto, il controllo prima
-del primo tasto aspetta anche quando il menu non si riesce a leggere. È
+di nuovo pronto. Quando il pulsante si attiva dopo i 45 secondi di menu
+illeggibile, accanto compare "Menu non leggibile: premi solo dal menu della
+Master League, con il cursore su «Avanzamento» e senza sottomenu aperti."; la
+stessa frase va nel Registro all'avvio del passaggio. Se il passaggio parte
+con il menu pronto, il controllo prima del primo tasto aspetta anche quando il
+menu non si riesce a leggere. È
 un'attesa, non un controllo: dopo un "avanti" aspetta comunque che la riga
 delle schede sia tornata prima di premere.
 
@@ -432,8 +436,9 @@ va si ferma, non scrive nulla e dice perché:
   fermarsi;
 - DualML non sta eseguendo un passaggio automatico: altrimenti "DualML sta
   eseguendo un passaggio automatico: aspetta che finisca.". Durante un
-  passaggio DualML tiene nella sua cartella il file `auto.lock` e lo cancella
-  alla fine; se DualML si chiude male il file resta, ma dopo 5 minuti non
+  passaggio (dal clic, prima del dump) DualML tiene nella sua cartella il
+  file `auto.lock` e lo cancella alla fine, o subito se il passaggio non
+  parte; se DualML si chiude male il file resta, ma dopo 5 minuti non
   blocca più.
 
 Poi mostra il mondo e la data nel gioco e nel dump, per esempio:

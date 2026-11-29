@@ -1519,7 +1519,9 @@ class AutoSwitchTest(unittest.TestCase):
         self.assertEqual(app.AUTO_WAIT, AUTO_WAIT)
 
     def assert_waits_then_ready(self, a, since):
-        """Button disabled with the waiting text until QUIET seconds after `since`."""
+        """Button disabled with the waiting text until QUIET seconds after
+        `since`; then on with the unreadable-menu warning (the menu of
+        `loaded` is unknown)."""
         self.now = since + QUIET - 0.1
         a.refresh()
         self.assertEqual(self.st(a.auto_btn), "disabled")
@@ -1527,7 +1529,7 @@ class AutoSwitchTest(unittest.TestCase):
         self.now = since + QUIET
         a.refresh()
         self.assertEqual(self.st(a.auto_btn), "normal")
-        self.assertEqual(a.auto_wait_var.get(), "")
+        self.assertEqual(a.auto_wait_var.get(), UNREADABLE)
 
     def test_button_waits_after_window_creation(self):
         a = self.auto_app(quiet=False)
@@ -1539,7 +1541,7 @@ class AutoSwitchTest(unittest.TestCase):
     def test_button_waits_after_a_date_change(self):
         a = self.auto_app()
         self.assertEqual(self.st(a.auto_btn), "normal")
-        self.assertEqual(a.auto_wait_var.get(), "")
+        self.assertEqual(a.auto_wait_var.get(), UNREADABLE)
         self.now += 3.0
         a.mon.status = loaded("master", D(2026, 8, 6))   # an "avanti": still the SAVE advice
         a.refresh()
@@ -1837,6 +1839,9 @@ READY = dict(ready=True, on_advance=True, clear=True)
 MENU_WAIT = "Attendo il menu della Master League…"
 UNRECOGNISED = ("Menu non riconosciuto: premi solo dal menu della Master League, con il cursore "
                 "su «Avanzamento» e senza sottomenu aperti.")
+UNREADABLE = ("Menu non leggibile: premi solo dal menu della Master League, con il cursore "
+              "su «Avanzamento» e senza sottomenu aperti.")
+CLEAR = "Chiudi il sottomenu."
 QUIET_READY = 3.0   # app.QUIET_READY, pinned in test_constants_and_texts
 
 
@@ -1883,14 +1888,19 @@ class MenuGateTest(unittest.TestCase):
         self.assertEqual(app.QUIET_READY, QUIET_READY)
         self.assertEqual(QUIET_READY, 3.0)
         self.assertEqual(app.AUTO_UNRECOGNISED, UNRECOGNISED)
+        self.assertEqual(app.AUTO_UNREADABLE, UNREADABLE)
+        self.assertEqual(app.AUTO_CLEAR, CLEAR)
 
     def test_the_waiting_lines_in_order(self):
         cases = (   # menu signal, quiet time over, line; the button is off in each
-            (dict(ready=False), False, MENU_WAIT),
-            (dict(ready=False, clear=False), True, MENU_WAIT),
+            (dict(ready=False), False, MENU_WAIT),           # clear None
+            # the reader gives clear=False only with ready=False: the submenu line
+            (dict(ready=False, on_advance=None, clear=False), False, CLEAR),
+            (dict(ready=False, on_advance=None, clear=False), True, CLEAR),
+            (dict(ready=False, on_advance=False, clear=False), True, CLEAR),
             (dict(ready=True, on_advance=False, clear=True), True,
              "Porta il cursore su «Avanzamento»."),
-            (dict(clear=False), True, "Chiudi il sottomenu."),
+            (dict(clear=False), True, CLEAR),
             (dict(on_advance=False, clear=False), True, "Porta il cursore su «Avanzamento»."),
             (READY, False, AUTO_WAIT),
             ({}, False, AUTO_WAIT),
@@ -1962,7 +1972,7 @@ class MenuGateTest(unittest.TestCase):
         self.set_menu(a, 100.0 + QUIET - 0.1)
         self.assert_off(a, AUTO_WAIT)
         self.set_menu(a, 100.0 + QUIET)
-        self.assert_on(a)
+        self.assert_on(a, UNREADABLE)
 
     # -- an unknown reading between known ones (Task 10) ---------------------
     def ready_for_a_minute(self, app_kw=None):
@@ -1995,7 +2005,7 @@ class MenuGateTest(unittest.TestCase):
         self.assert_off(a, AUTO_WAIT)
         self.set_menu(a, 145.0)
         self.assertTrue(a._quiet())
-        self.assert_on(a)
+        self.assert_on(a, UNREADABLE)               # on, with the warning line
 
     def test_a_known_reading_restarts_the_unknown_wait(self):
         a = self.menu_app()                         # unknown from 100.0
@@ -2009,7 +2019,7 @@ class MenuGateTest(unittest.TestCase):
             self.set_menu(a, t)
             self.assert_off(a, AUTO_WAIT)
         self.set_menu(a, 186.0)
-        self.assert_on(a)
+        self.assert_on(a, UNREADABLE)
 
     def test_a_read_error_or_no_world_restarts_the_unknown_wait(self):
         a = self.menu_app()                         # unknown from 100.0
@@ -2020,7 +2030,7 @@ class MenuGateTest(unittest.TestCase):
         self.set_menu(a, 145.0)
         self.assert_off(a, AUTO_WAIT)
         self.set_menu(a, 186.0)
-        self.assert_on(a)
+        self.assert_on(a, UNREADABLE)
 
     def test_click_in_the_unknown_window_starts_nothing_and_saves_no_dump(self):
         events = []
@@ -2089,6 +2099,21 @@ class MenuGateTest(unittest.TestCase):
         start.assert_called_once_with(mock.ANY, a._status, a._advice, trust_ready=True,
                                       force_save=False, require_ready=True)
         self.assertNotIn(UNRECOGNISED, self.lines(a))
+        self.assertNotIn(UNREADABLE, self.lines(a))
+
+    def test_unreadable_start_logs_the_warning(self):
+        a = self.menu_app()                         # unknown from 100.0
+        self.set_menu(a, 100.0 + QUIET)
+        self.assert_on(a, UNREADABLE)
+        with mock.patch.object(a.switcher, "start", wraps=a.switcher.start) as start:
+            a._start_auto()
+        start.assert_called_once_with(mock.ANY, a._status, a._advice, trust_ready=True,
+                                      force_save=False, require_ready=False)
+        lines = self.lines(a)
+        self.assertEqual(lines.count(UNREADABLE), 1)
+        self.assertEqual(lines.count(app.AUTO_STARTED), 1)
+        self.assertGreater(lines.index(UNREADABLE), lines.index(app.AUTO_STARTED))
+        self.assertNotIn(UNRECOGNISED, lines)
 
     def test_auto_hint(self):
         tail = "Non toccare tastiera e controller finché non finisce."
@@ -2123,9 +2148,9 @@ class MenuGateTest(unittest.TestCase):
     def test_unrecognised_menu_with_a_submenu_stays_off(self):
         a = self.menu_app(ready=False, clear=False)
         self.set_menu(a, 100.0 + QUIET, ready=False, clear=False)
-        self.assert_off(a, MENU_WAIT)
+        self.assert_off(a, CLEAR)
         self.set_menu(a, 1000.0, ready=False, clear=False)
-        self.assert_off(a, MENU_WAIT)
+        self.assert_off(a, CLEAR)
         a._start_auto()
         self.assertFalse(a.switcher.running())
         self.assertEqual(self.sender.focused, 0)
@@ -2151,6 +2176,7 @@ class MenuGateTest(unittest.TestCase):
                                       force_save=False, require_ready=False)
         self.assertEqual(self.lines(a).count(UNRECOGNISED), 1)
         self.assertEqual(self.lines(a).count(app.AUTO_STARTED), 1)
+        self.assertNotIn(UNREADABLE, self.lines(a))
         self.step(a, 2.5)                           # ready=False does not hold the keys
         self.assertEqual(self.sender.pressed, ["right"])
 
@@ -2259,7 +2285,7 @@ class MenuGateTest(unittest.TestCase):
         self.set_menu(a, 200.0 + QUIET, ready=False)
         self.assert_on(a, UNRECOGNISED)
 
-    def test_fallback_when_ready_never_read_since_the_load(self):
+    def test_fallback_when_ready_never_read_since_the_game_was_seen(self):
         a = self.menu_app(ready=False)
         self.set_menu(a, 120.0)                           # unknown readings do not count
         self.set_menu(a, 130.0, ready=False)
@@ -2299,7 +2325,7 @@ class MenuGateTest(unittest.TestCase):
         a = self.menu_app(switcher=self.sw, app_kw=dict(mon=mon, predumps=FakePreDumps(self.events)),
                           **menu)
         self.set_menu(a, 103.0 if path == "ready" else 100.0 + QUIET, **menu)
-        self.assert_on(a, UNRECOGNISED if path == "fallback" else "")
+        self.assert_on(a, {"ready": "", "unknown": UNREADABLE, "fallback": UNRECOGNISED}[path])
         return a
 
     def click(self, a, fresh):
@@ -2353,6 +2379,9 @@ class MenuGateTest(unittest.TestCase):
         self.assert_started(a, True, False)
         a = self.gate_open("unknown")
         self.click(a, menustate.MenuState(None, False, None))
+        self.assert_refused_at_click(a)
+        a = self.gate_open("unknown")
+        self.click(a, menustate.MenuState(ready=False))   # not ready at the click
         self.assert_refused_at_click(a)
 
     def test_fresh_reading_on_the_fallback(self):
@@ -2439,7 +2468,9 @@ class PreDumpStartTest(unittest.TestCase):
         self.assertEqual(self.sender.focused, 0)
         self.assertEqual(self.jobs, [])
         self.assertEqual(self.st(a.auto_btn), "normal")
-        self.assertEqual(a.auto_wait_var.get(), "")
+        # the "Salvo il dump…" line is gone: back to the line of the menu gate
+        # (the menu of `loaded` is unknown)
+        self.assertEqual(a.auto_wait_var.get(), UNREADABLE)
         self.assertNotIn("Passaggio automatico avviato.", self.lines(a))
 
     def test_dump_is_saved_before_focus_and_before_every_key(self):
@@ -2868,16 +2899,30 @@ class AutoLockTest(unittest.TestCase):
         self.assertTrue(a.switcher.running())
         self.assertTrue(before <= self.lock_time() <= after)
 
-    def test_written_only_after_the_engine_started(self):
-        a = self.lock_app()
-        seen = []
+    def dump_lock_app(self, exc=None):
+        """lock_app with a preventive dump; self.seen records whether the
+        lock exists when the dump is saved and when the engine starts."""
+        self.seen = []
+        test = self
+        class Dumps(FakePreDumps):
+            def save(self, *args):
+                test.seen.append(("dump", os.path.exists(test.lock)))
+                return super().save(*args)
+        a = self.lock_app(predumps=Dumps([], exc=exc),
+                          mon=DumpMonitor(loaded("master", D(2026, 8, 5))))
+        a.mon.block = world_block()
         real = a.switcher.start
         def start(*args, **kw):
-            seen.append(os.path.exists(self.lock))
+            self.seen.append(("start", os.path.exists(self.lock)))
             return real(*args, **kw)
         a.switcher.start = start
+        return a
+
+    def test_written_before_the_dump_is_saved(self):
+        a = self.dump_lock_app()
         a._start_auto()
-        self.assertEqual(seen, [False])
+        self.assertTrue(a.switcher.running())
+        self.assertEqual(self.seen, [("dump", True), ("start", True)])
         self.assertTrue(os.path.exists(self.lock))
 
     def test_removed_when_stopped(self):
@@ -2901,19 +2946,39 @@ class AutoLockTest(unittest.TestCase):
         a.flush_on_close()
         self.assertFalse(os.path.exists(self.lock))
 
-    def test_not_written_when_the_dump_is_refused(self):
-        a2 = self.lock_app(predumps=FakePreDumps([], exc=OSError("disco pieno")),
-                           mon=DumpMonitor(loaded("master", D(2026, 8, 5))))
-        a2.mon.block = world_block()
-        a2._start_auto()
-        self.assertFalse(a2.switcher.running())
+    def test_removed_when_the_dump_is_refused(self):
+        a = self.dump_lock_app(exc=OSError("disco pieno"))
+        a._start_auto()
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.seen, [("dump", True)])     # written, then taken back
+        self.assertFalse(os.path.exists(self.lock))
+        a.mon.block = None                                # refused before the store
+        a._start_auto()
+        self.assertFalse(a.switcher.running())
         self.assertFalse(os.path.exists(self.lock))
 
-    def test_not_written_when_the_engine_start_fails(self):
-        a = self.lock_app()
+    def test_removed_when_the_engine_start_fails(self):
+        a = self.dump_lock_app()
         a.switcher.start = mock.Mock(side_effect=RuntimeError("motore"))
         a._start_auto()
+        self.assertEqual(self.seen, [("dump", True)])
         self.assertFalse(os.path.exists(self.lock))
+
+    def test_not_written_when_the_fresh_reading_refuses(self):
+        a = self.dump_lock_app()
+        a.mon.fresh = menustate.MenuState(None, None, False)   # a submenu at the click
+        a._start_auto()
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.seen, [])
+        self.assertFalse(os.path.exists(self.lock))
+
+    def test_a_lock_not_written_by_the_click_is_left_alone(self):
+        a = self.dump_lock_app()
+        with open(self.lock, "w", encoding="utf-8") as f:
+            f.write("1.0")
+        with mock.patch.object(a, "_auto_can_start", side_effect=RuntimeError("x")):
+            a._start_auto()                       # fails before the lock is written
+        self.assertTrue(os.path.exists(self.lock))
 
     def test_errors_are_ignored(self):
         a = self.auto_app(lock_path=os.path.join(self.tmp.name, "manca", "auto.lock"))

@@ -45,6 +45,10 @@ AUTO_CLEAR = "Chiudi il sottomenu."
 # the button is on although the menu was not recognised (fallback); also logged at the start
 AUTO_UNRECOGNISED = ("Menu non riconosciuto: premi solo dal menu della Master League, con il "
                      "cursore su «Avanzamento» e senza sottomenu aperti.")
+# the button is on although the menu could not be read at all (45 s of unknown
+# readings); also logged at the start
+AUTO_UNREADABLE = ("Menu non leggibile: premi solo dal menu della Master League, con il "
+                   "cursore su «Avanzamento» e senza sottomenu aperti.")
 # seconds with nothing changed in the game (and since the last run) before «Esegui
 # passaggio» works when the menu signal does not say the menu is ready: a debounce
 # for the scenes after "avanti" and the menu after a load, not a check that the
@@ -302,7 +306,10 @@ class App(tk.Tk):
             self.stop_btn = ttk.Button(bar, text="Ferma", command=self._stop_auto)
             self.auto_btn.pack(side="left", padx=(0, 6))
             self.stop_btn.pack(side="left")
-            self.auto_wait_var = tk.StringVar(value="")   # AUTO_WAIT during the quiet time only
+            # the line next to the buttons: the menu line of _menu_gate (a wait,
+            # or the warning of a start without a ready menu) when the menu
+            # condition is the one thing left, AUTO_DUMPING while the dump is saved
+            self.auto_wait_var = tk.StringVar(value="")
             ttk.Label(bar, textvariable=self.auto_wait_var).pack(side="left", padx=(12, 0))
             self.always_var = tk.BooleanVar(self, value=bool(self.cfg.always_save))
             self.always_chk = ttk.Checkbutton(self._auto_frame, text=ALWAYS_SAVE_TEXT,
@@ -733,20 +740,24 @@ class App(tk.Tk):
         """The menu part of «Esegui passaggio», from the last poll: (whether
         it allows a start, the line next to the buttons, whether it allows it
         only through the "menu non riconosciuto" fallback). Unknown (None)
-        never counts as yes: it allows a start only once both the quiet time
-        is over and every refresh of the last QUIET_TIME seconds read it as
-        unknown (a game where the signal is not available at all), never in
-        a short gap between two known readings."""
+        never counts as yes: it allows a start, with the AUTO_UNREADABLE
+        warning, only once both the quiet time is over and every refresh of
+        the last QUIET_TIME seconds read it as unknown (a game where the
+        signal is not available at all), never in a short gap between two
+        known readings."""
         st = self._status
         m = getattr(st, "menu", menustate.UNKNOWN) if st is not None else menustate.UNKNOWN
         if m.ready is False:
+            if m.clear is False:
+                # the reader gives clear=False only with ready=False: a
+                # submenu or dialog is open (it also blocks the fallback)
+                return False, AUTO_CLEAR, False
             # the counters of level 1 may read otherwise on another game: after
-            # the quiet time the button works anyway, with a warning, unless a
-            # submenu or dialog is seen or the menu was recognised in this
-            # game run (then ready=False means "off the menu", e.g. a scene
-            # after an "avanti")
-            if (not self._ready_seen and m.on_advance is not False
-                    and m.clear is not False and self._quiet()):
+            # the quiet time the button works anyway, with a warning, unless
+            # the cursor is seen off «Avanzamento» or a refresh read the menu
+            # ready since DualML started or last saw the game closed (then
+            # ready=False means "off the menu", e.g. a scene after an "avanti")
+            if not self._ready_seen and m.on_advance is not False and self._quiet():
                 return True, AUTO_UNRECOGNISED, True
             return False, AUTO_MENU_WAIT, False
         if m.on_advance is False:
@@ -755,10 +766,10 @@ class App(tk.Tk):
             return False, AUTO_CLEAR, False
         if m.ready is True:
             ok = self._ready_quiet()
-        else:
-            ok = (self._quiet() and self._unknown_since is not None
-                  and self.clock() - self._unknown_since >= QUIET_TIME - 1e-9)
-        return ok, "" if ok else AUTO_WAIT, False
+            return ok, "" if ok else AUTO_WAIT, False
+        ok = (self._quiet() and self._unknown_since is not None
+              and self.clock() - self._unknown_since >= QUIET_TIME - 1e-9)
+        return ok, AUTO_UNREADABLE if ok else AUTO_WAIT, False
 
     def _auto_can_start(self, need_quiet: bool = True) -> bool:
         """Whether «Esegui passaggio» may start a run now, from the status and
@@ -801,13 +812,16 @@ class App(tk.Tk):
         # save files keep the refresh cadence (only the menu is read again,
         # see _fresh_menu_agrees)
         status, advice = self._status, self._advice
+        locked = False
         try:
             if not self._auto_can_start():
                 self.log(AUTO_REFUSED)
                 self._update_auto_buttons()
                 return
             from_load = advice.kind == advisor.LOAD
-            unrecognised = self._menu_gate()[2]   # the same poll as the check above
+            # the same poll as the check above
+            _, gate_line, unrecognised = self._menu_gate()
+            unreadable = gate_line == AUTO_UNREADABLE
             if not self._fresh_menu_agrees(status, unrecognised):
                 self.log(AUTO_REFUSED)
                 self._update_auto_buttons()
@@ -815,7 +829,12 @@ class App(tk.Tk):
             # a start from a ready reading: the engine holds the keys while the
             # menu does not read ready, an unknown reading included
             require_ready = getattr(status, "menu", menustate.UNKNOWN).ready is True
+            # the lock before the dump: restoredump must not write while the
+            # dump is saved; taken back on every path that starts no run
+            self._write_lock()
+            locked = True
             if self.predumps is not None and not self._dump_before_start(status):
+                self._remove_lock()
                 self._update_auto_buttons()
                 return
             force_save = bool(self.cfg.always_save)   # the option as it is at the click
@@ -823,13 +842,14 @@ class App(tk.Tk):
                 self.log(AUTO_FOCUS)   # the engine waits in FOCUS
             self.switcher.start(self.clock(), status, advice, trust_ready=not unrecognised,
                                 force_save=force_save, require_ready=require_ready)
-            self._write_lock()
             self._run_source, self._run_date = status.role, status.date
             self._run_saved = False
         except Exception as e:
             if self._auto_running():
-                self._halt(AUTO_ERROR % e)   # logs it
+                self._halt(AUTO_ERROR % e)   # logs it, removes the lock
             else:
+                if locked:
+                    self._remove_lock()
                 self.log(AUTO_ERROR % e)
                 self._update_auto_buttons()
             return
@@ -843,6 +863,8 @@ class App(tk.Tk):
             self.log(AUTO_STARTED)
         if unrecognised:
             self.log(AUTO_UNRECOGNISED)
+        if unreadable:
+            self.log(AUTO_UNREADABLE)
         if self.predumps is not None:
             self._update_auto_buttons()   # drops the "Salvo il dump…" line
         self._auto_tick()
