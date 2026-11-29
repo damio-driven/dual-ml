@@ -37,8 +37,10 @@ SEARCH_INTERVAL = 2.0        # seconds between two full searches, at least
 
 
 def head_ok(h: int) -> bool:
-    """Allocator header of a live block: size class 0xB0..0x100, low nibble 3."""
-    return (h & 0xF) == 3 and 0xB0 <= (h & ~0xF) <= 0x100
+    """Allocator header of a live block: size class 0xB0..0x100, low nibble
+    2 or 3 (bit 1: this block in use; bit 0: the previous block in use, clear
+    when it was freed; bits 2 and 3 clear)."""
+    return (h & 0xE) == 2 and 0xB0 <= (h & ~0xF) <= 0x100
 
 
 def _full(data, size: int) -> bool:

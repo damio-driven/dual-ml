@@ -222,7 +222,8 @@ Cosa si è visto nella prova sul gioco vero (29/11/2026, date dal 23/09 al
   tiene il cursore della riga a volte ha un valore che il programma scarta
   come non valido, e allora la riga non viene trovata; lo stesso valore, per
   pochi millesimi di secondo, a volte spegne il pulsante per 5-7 secondi
-  anche sul menu fermo.
+  anche sul menu fermo. Dopo la riprova il programma accetta anche quel
+  valore (correzione non ancora provata sul gioco vero).
 
 Se il menu non si riesce a leggere (per esempio con un'altra versione del
 gioco), vale l'attesa di prima: dopo qualsiasi cambiamento nel gioco (data,

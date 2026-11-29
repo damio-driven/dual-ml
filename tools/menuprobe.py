@@ -505,8 +505,9 @@ def find_widgets(p):
 
 
 def head_ok(h):
-    """Allocator header of a live block: size class 0xB0..0x100, low nibble 3."""
-    return h is not None and (h & 0xF) == 3 and 0xB0 <= (h & ~0xF) <= 0x100
+    """Allocator header of a live block: size class 0xB0..0x100, low nibble
+    2 or 3 (bit 1: this block in use; bit 0: the previous block in use)."""
+    return h is not None and (h & 0xE) == 2 and 0xB0 <= (h & ~0xF) <= 0x100
 
 
 def read_state(p, widgets):

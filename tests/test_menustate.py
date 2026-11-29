@@ -201,6 +201,47 @@ class BadReadTest(unittest.TestCase):
                 proc.poke(sel, struct.pack("<Q", head))
                 self.assertEqual(r.read(), MenuState(T, T, T))
 
+    @staticmethod
+    def with_low_nibble(proc, sel, nibble):
+        """The selector record at `sel` with the low nibble of its head changed."""
+        head = struct.unpack_from("<Q", proc.mem[sel], 0)[0]
+        proc.poke(sel, struct.pack("<Q", (head & ~0xF) | nibble))
+        return head
+
+    def test_live_selector_whose_previous_block_is_free(self):
+        # seen on the real game on 29/11/2026: the live row selector with
+        # head 0xB2 / 0xC2 (bit 0, "previous block in use", clear)
+        for name, want in EXPECTED.items():
+            if want[0] is not True:
+                continue
+            with self.subTest(name):
+                proc, r = reader(name)
+                sel = proc.selectors()[0]
+                self.assertEqual(self.with_low_nibble(proc, sel, 2) & 0xF, 3)
+                self.assertEqual(r.read(), MenuState(*want))
+
+    def test_head_with_bit_1_clear_is_not_a_selector(self):
+        for name, want in EXPECTED.items():
+            if want[0] is not True:
+                continue
+            for nibble in (1, 0):
+                with self.subTest(name, nibble=nibble):
+                    proc, r = reader(name)
+                    self.with_low_nibble(proc, proc.selectors()[0], nibble)
+                    self.assertEqual(r.read(), MenuState(F, N, N))   # as with no selector
+
+    def test_two_selectors_one_head_ending_in_2(self):
+        for name in ("sottomenu_avanzamento.bin", "sottomenu_sistema.bin"):
+            for i in (0, 1):
+                with self.subTest(name, changed=i):
+                    proc, r = reader(name)
+                    sels = proc.selectors()
+                    self.assertEqual(len(sels), 2)
+                    self.with_low_nibble(proc, sels[i], 2)
+                    heads = sorted(struct.unpack_from("<Q", proc.mem[s], 0)[0] & 0xF for s in sels)
+                    self.assertEqual(heads, [2, 3])
+                    self.assertEqual(r.read(), MenuState(F, N, F))   # counted as two
+
     def test_misaligned_method_table_is_ignored(self):
         rec = selector_record()
         proc = SampleProc([(a, d) for a, d in load("caricamento.bin")]
