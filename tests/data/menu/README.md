@@ -19,7 +19,7 @@ Ordine dei record:
 1. **Contatore c1**: indirizzo base + `0x36F95E0`, `0x20` byte. Dentro: puntatore (qword, +0x00), **c1** = i32 a +0x08 (cioè base + `0x36F95E8`), controllo = i32 a +0x10 (base + `0x36F95F0`), sempre 256 con una partita avviata; 0 sulla schermata del titolo.
 2. **Contatore c2**: indirizzo base + `0x372CFD0`, `0x18` byte. Dentro: tabella dei metodi (qword, +0x00), che deve valere base + `0x2999888`, e **c2** = i32 a +0x08 (base + `0x372CFD8`).
 3. **Selettori** (zero, uno o più record): ciascuno all'indirizzo del selettore meno 8, `0xB0` byte. Dentro, rispetto all'inizio del record:
-   - +0x00: testa del blocco di memoria (qword). Blocco vivo: `(h & 0xF) == 3` e `0xB0 <= (h & ~0xF) <= 0x100` (visti `0xB3` e `0xC3`);
+   - +0x00: testa del blocco di memoria (qword). Blocco vivo: `(h & 0xE) == 2`, cioè ultima cifra 2 o 3, e `0xB0 <= (h & ~0xF) <= 0x100` (visti `0xB3`, `0xC3`, `0xB2` e `0xC2`);
    - +0x08: tabella dei metodi (qword) = base + `0x27C1AC0`;
    - +0x98: indicatore (i32), 1 per le finestre Sì/No, 0 altrimenti (= selettore + `0x90`);
    - +0x9C: indice della voce selezionata (i32) (= selettore + `0x94`).
