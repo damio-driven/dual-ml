@@ -115,9 +115,14 @@ def refusal(loaded: bytes | None, dump: bytes | None, info, menu,
         return OTHER_WORLD % (info.club_name, _club_name(loaded))
     if menu is not None and menu.ready is False:
         return MENU_NOT_READY
-    if lock_age is not None and 0 <= lock_age < LOCK_MAX_AGE:
+    if _young(lock_age):
         return AUTO_RUNNING
     return None
+
+
+def _young(age: float | None) -> bool:
+    """An auto.lock this old means a run is going on."""
+    return age is not None and 0 <= age < LOCK_MAX_AGE
 
 
 def lock_age(path: str, clock) -> float | None:
@@ -155,18 +160,28 @@ def _parse(argv) -> tuple[str | None, bool] | None:
     return None
 
 
+def _same_folder(a: str, b) -> bool:
+    if not isinstance(b, str):
+        return False
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
 def _load_dump(arg: str, store):
-    """(block or None, DumpInfo or Unread) for a number or a dump path."""
+    """(block or None, DumpInfo or Unread, number to protect or None) for a
+    number or a dump path. The number is protected from the rotation of the
+    preventive dump when the dump lives in `store`'s own folder."""
     if _NUMBER_RE.fullmatch(arg):
-        number, source = int(arg), store
+        number, source, own = int(arg), store, True
     else:
         path = os.path.abspath(arg)
         number = int(_DUMP_FILE_RE.fullmatch(os.path.basename(path)).group(1))
         source = predump.PreDumpStore(os.path.dirname(path))
+        own = _same_folder(source.root, getattr(store, "root", None))
     found = source.load(number)
+    protect = number if own else None
     if found is None:
-        return None, Unread(number)
-    return found
+        return None, Unread(number), protect
+    return found[0], found[1], protect
 
 
 def _say(out, line: str) -> None:
@@ -207,7 +222,7 @@ def _restore(arg, yes, store, game, out, ask, clock) -> int:
         _say(out, ADMIN)
         return 1
     base, loaded = _loaded(game)
-    dump, info = _load_dump(arg, store)
+    dump, info, protect = _load_dump(arg, store)
     why = refusal(loaded, dump, info, game.menu(), lock_age(LOCK_PATH, clock))
     if why:
         _say(out, why)
@@ -237,11 +252,20 @@ def _restore(arg, yes, store, game, out, ask, clock) -> int:
     if role not in config.ROLES:
         role = info.role
     try:
-        before = store.save(role, token, _club_name(loaded), loaded, shown)
+        before = store.save(role, token, _club_name(loaded), loaded, shown, protect=protect)
     except Exception as e:
         _say(out, SAVE_FAILED % e)
         return 1
     _say(out, SAVED % before.number)
+    # the preventive dump took a while: same block, same world, same date, no run
+    base3, now = _loaded(game)
+    if (base3 != base or now is None or blockmap.user_club_token(now) != token
+            or blockmap.current_date(now) != shown):
+        _say(out, CHANGED)
+        return 1
+    if _young(lock_age(LOCK_PATH, clock)):
+        _say(out, AUTO_RUNNING)
+        return 1
     try:
         ok = bool(game.write(base, dump))
     except Exception:

@@ -307,6 +307,12 @@ la conferma rifà tutti i controlli; se nel frattempo il gioco è cambiato dice
 
 Prima di scrivere salva il blocco che c'è adesso nel gioco come nuovo dump
 ("Blocco attuale salvato come dump n. 8."); se non ci riesce non scrive nulla.
+Questo salvataggio non cancella mai il dump che stai ripristinando, anche se è
+il più vecchio: per questo in `predump` possono restare 11 dump fino al dump
+successivo. Subito prima di scrivere controlla ancora che nel gioco ci sia lo
+stesso blocco, dello stesso club e alla stessa data, e che non sia partito un
+passaggio automatico; se no si ferma senza scrivere (il dump appena salvato
+resta).
 Poi scrive il dump al posto del blocco della Master League, lo rilegge e lo
 confronta:
 

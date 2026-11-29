@@ -71,9 +71,11 @@ class PreDumpStore:
         return max(found, default=0) + 1
 
     def save(self, role: str, club_token: int, club_name: str, block: bytes,
-             date: datetime.date) -> DumpInfo:
+             date: datetime.date, *, protect: int | None = None) -> DumpInfo:
         """Write the dump, then rotate. OSError / ValueError if it could not be
-        written; nothing partial stays on disk."""
+        written; nothing partial stays on disk. The dump numbered `protect`
+        is never deleted by this rotation (the store may then hold keep + 1
+        dumps until the next plain save)."""
         if role not in config.ROLES:
             raise ValueError("unknown role: %r" % role)
         if len(block) != blockmap.SIZE:
@@ -105,15 +107,17 @@ class PreDumpStore:
                 except OSError:
                     pass
             raise
-        self._rotate()
+        self._rotate(protect)
         return info
 
-    def _rotate(self) -> None:
-        """Delete the oldest dumps beyond `keep`, never the newest one. An
-        error here is ignored: the new dump is already safe."""
+    def _rotate(self, protect: int | None = None) -> None:
+        """Delete the oldest dumps beyond `keep`, never the newest one nor
+        `protect`. An error here is ignored: the new dump is already safe."""
         try:
             numbers = [i.number for i in self.list()]
             for n in numbers[:max(len(numbers) - max(self.keep, 1), 0)]:
+                if n == protect:
+                    continue
                 for path in reversed(self._paths(n)):   # the JSON first
                     try:
                         os.remove(path)

@@ -107,10 +107,13 @@ class FakeGame:
 
 class FakeStore:
     """Stands in for predump.PreDumpStore: dumps in a dict, saves recorded."""
-    def __init__(self, events, dumps=None, save_exc=None, next_number=7):
+    def __init__(self, events, dumps=None, save_exc=None, next_number=7, on_save=None,
+                 root=None):
         self.events, self.save_exc, self.next_number = events, save_exc, next_number
         self.dumps = {4: (DUMP_BLOCK, info())} if dumps is None else dumps
-        self.saved = []
+        self.saved, self.protected, self.on_save = [], [], on_save
+        if root is not None:
+            self.root = root
 
     def list(self):
         return [self.dumps[n][1] for n in sorted(self.dumps)]
@@ -118,11 +121,14 @@ class FakeStore:
     def load(self, number):
         return self.dumps.get(number)
 
-    def save(self, role, club_token, club_name, block, date):
+    def save(self, role, club_token, club_name, block, date, protect=None):
         self.events.append("save")
         if self.save_exc:
             raise self.save_exc
         self.saved.append((role, club_token, club_name, block, date))
+        self.protected.append(protect)
+        if self.on_save:
+            self.on_save()
         return info(self.next_number, role, club_token, club_name, date)
 
 
@@ -416,6 +422,91 @@ class RunTest(unittest.TestCase):
         predump.PreDumpStore(other).save("master", ROMA, "AS Roma", DUMP_BLOCK, D(2026, 8, 12))
         os.remove(os.path.join(other, "000001.json"))
         self.assert_refused(self.run_rd([os.path.join(other, "000001.bin.z")]), BAD_DUMP % 1)
+
+
+    # -- review fixes: protected dump, check right before the write ---------
+    def test_number_argument_protects_the_restored_dump(self):
+        self.run_rd()
+        self.assertEqual(self.store.protected, [4])
+
+    def test_path_elsewhere_protects_nothing(self):
+        other = os.path.join(self.tmp.name, "altrove")
+        predump.PreDumpStore(other).save("master", ROMA, "AS Roma", DUMP_BLOCK, D(2026, 8, 12))
+        store = FakeStore(self.events, root=os.path.join(self.tmp.name, "predump"))
+        self.assertEqual(self.run_rd([os.path.join(other, "000001.bin.z"), "--si"],
+                                     store=store), 0)
+        self.assertEqual(store.protected, [None])
+
+    def test_path_inside_the_store_protects_its_number(self):
+        root = os.path.join(self.tmp.name, "predump")
+        predump.PreDumpStore(root).save("master", ROMA, "AS Roma", DUMP_BLOCK, D(2026, 8, 12))
+        store = FakeStore(self.events, dumps={}, root=root + os.sep)
+        path = os.path.join(self.tmp.name, "x", "..", "predump", "000001.bin.z")
+        self.assertEqual(self.run_rd([path, "--si"], store=store), 0)
+        self.assertEqual(store.protected, [1])
+
+    def full_store(self):
+        root = os.path.join(self.tmp.name, "predump")
+        store = predump.PreDumpStore(root)
+        for _ in range(predump.KEEP):
+            store.save("master", ROMA, "AS Roma", DUMP_BLOCK, D(2026, 8, 12))
+        self.assertEqual([i.number for i in store.list()], list(range(1, 11)))
+        return store
+
+    def test_restoring_the_oldest_of_ten_keeps_it(self):
+        store = self.full_store()
+        self.assertEqual(self.run_rd(["1", "--si"], store=store), 0)
+        self.assertEqual(self.out[-2:], [SAVED % 11, DONE])
+        self.assertEqual(store.load(1)[0], DUMP_BLOCK)
+        self.assertEqual([i.number for i in store.list()], list(range(1, 12)))
+        store.save("master", ROMA, "AS Roma", DUMP_BLOCK, D(2026, 8, 12))   # plain save
+        self.assertEqual([i.number for i in store.list()], list(range(3, 13)))
+
+    def test_failed_restore_of_the_oldest_of_ten_keeps_it(self):
+        store = self.full_store()
+        self.assertEqual(self.run_rd(["1", "--si"], store=store, readback=GAME_BLOCK), 1)
+        self.assertEqual(self.out[-1], FAILED % 11)
+        self.assertEqual(store.load(1)[0], DUMP_BLOCK)
+        self.assertEqual(store.load(11)[0], GAME_BLOCK)
+
+    def test_game_changed_between_the_preventive_dump_and_the_write(self):
+        changes = {
+            "other base": [(BASE + bm.SIZE, GAME_BLOCK)],
+            "other club": [(BASE, make_block(FROSINONE, D(2026, 8, 5)))],
+            "other date": [(BASE, make_block(ROMA, D(2026, 8, 6)))],
+            "main menu": [(BASE, TEMPLATE)],
+            "no block": [],
+            "two blocks": [(BASE, GAME_BLOCK), (BASE + bm.SIZE, GAME_BLOCK)],
+        }
+        for what, blocks in changes.items():
+            self.events.clear()
+            self.out.clear()
+            game = FakeGame(self.events)
+            def change(game=game, blocks=blocks):
+                game._blocks = blocks
+            store = FakeStore(self.events, on_save=change)
+            with self.subTest(what=what):
+                code = self.run_rd(["4", "--si"], game=game, store=store)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.out[-2:], [SAVED % 7, CHANGED])
+                self.assertEqual(game.writes, [])
+                self.assertEqual(len(store.saved), 1)   # the preventive dump stays
+
+    def test_lock_young_between_the_preventive_dump_and_the_write(self):
+        game = FakeGame(self.events)
+        store = FakeStore(self.events, on_save=lambda: self.write_lock(repr(NOW - 1)))
+        code = self.run_rd(["4", "--si"], game=game, store=store)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.out[-2:], [SAVED % 7, LOCKED])
+        self.assertEqual(game.writes, [])
+
+    def test_save_failure_keeps_the_os_error_text(self):
+        store = FakeStore(self.events, save_exc=OSError(28, "No space left on device"))
+        self.assertEqual(self.run_rd(store=store), 1)
+        self.assertEqual(self.out[-1],
+                         "Blocco attuale non salvato ([Errno 28] No space left on device): "
+                         "non scrivo nulla.")
+        self.assertEqual(self.game.writes, [])
 
 
 class RefusalTest(unittest.TestCase):

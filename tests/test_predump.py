@@ -82,6 +82,38 @@ class PreDumpStoreTest(unittest.TestCase):
         self.assertEqual(info.number, 4)
         self.assertIn(4, [i.number for i in self.store.list()])
 
+    def test_protected_number_survives_this_rotation(self):
+        for _ in range(3):
+            self.save()
+        info = self.store.save("master", 0x001F4023, "AS Roma", self.block, D(2026, 8, 4),
+                               protect=1)
+        self.assertEqual(info.number, 4)
+        self.assertEqual([i.number for i in self.store.list()], [1, 2, 3, 4])
+        self.assertIsNotNone(self.store.load(1))
+
+    def test_protect_skips_only_that_number(self):
+        for _ in range(4):
+            self.save()                      # [2, 3, 4]
+        self.store.save("master", 1, "X", self.block, D(2026, 8, 4), protect=3)
+        self.assertEqual([i.number for i in self.store.list()], [3, 4, 5])
+        self.store.save("master", 1, "X", self.block, D(2026, 8, 4), protect=2)
+        self.assertEqual([i.number for i in self.store.list()], [4, 5, 6])
+
+    def test_next_plain_save_trims_back_to_keep(self):
+        for _ in range(3):
+            self.save()
+        self.store.save("master", 1, "X", self.block, D(2026, 8, 4), protect=1)
+        self.save()
+        self.assertEqual([i.number for i in self.store.list()], [3, 4, 5])
+
+    def test_protect_none_or_missing_is_a_plain_save(self):
+        for _ in range(3):
+            self.save()
+        self.store.save("master", 1, "X", self.block, D(2026, 8, 4), protect=None)
+        self.assertEqual([i.number for i in self.store.list()], [2, 3, 4])
+        self.store.save("master", 1, "X", self.block, D(2026, 8, 4), protect=99)
+        self.assertEqual([i.number for i in self.store.list()], [3, 4, 5])
+
     def test_failed_write_deletes_nothing_old(self):
         self.save()
         self.save()
