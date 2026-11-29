@@ -15,6 +15,8 @@ Avviare con `python -I <script>` dalla cartella `tools`.
 - `calmap.py tables|show|cmp|club|results` — calendari di leghe e coppe e schede partita (29/11/2026, sotto "Esplorazione sincronizzazione — calendari"). Sola lettura; legge un dump (`.bin`, `.bin.z`) o il gioco (`live`).
 - `caldump.py save|diff|info` — dump compresso del blocco e mappa delle differenze tra due blocchi, con etichette per zona. Sola lettura verso il gioco.
 - `calwrite.py` — scrive nel gioco il calendario di una competizione preso da un dump (`--details` anche le schede partita, `--user-first` riordina le giornate). Senza `--write` non scrive; con `--write` salva prima tutto il blocco. Solo per prove.
+- `resmap.py table|results|match|cmpres|find|ext|rankings|diff` — risultati, classifiche memorizzate (record dei club e righe fuori dal blocco), voci giocatore delle schede partita, confronto dei risultati tra due mondi, differenze di una giornata per categoria (29/11/2026, sotto "Esplorazione sincronizzazione — risultati e classifiche"). Sola lettura.
+- `reswrite.py set|copy|table|ext` — cambia un risultato o copia i risultati di alcune giornate da un dump, abbinando le partite per club; con `--table` riscrive le righe di classifica dei club, con `--ext` le righe fuori dal blocco. Senza `--write` non scrive; con `--write` salva prima il blocco (e le righe esterne). Solo per prove.
 
 ## Copie del blocco (`dumps\`)
 
@@ -900,3 +902,94 @@ Slot 1, 2, 4, 5: coppie del giorno zero, sha256 uguali alle copie in `save_giorn
 - Come e dove vengono sorteggiati i turni successivi delle coppe (zona da `0x0DBC2A8`) e se scrivere un turno di coppa regge come una lega.
 - Le liste di ordine della classifica (`0x0C13330`…): non scritte; nelle prove la classifica a schermo è stata giusta lo stesso dopo le giornate.
 - I contratti diversi tra due carriere nuove: la fase 3 deve partire da rose e contratti uguali.
+
+## Esplorazione sincronizzazione — risultati e classifiche (29/11/2026)
+
+Spike, fase 2 (ramo `esplorazione-sync`), 20:18-21:13 e 22:52-23:00 (in mezzo la sessione di lavoro si è interrotta per un errore di rete). Due avvii del gioco con `FL 2027 start.exe` e clic vero su `Ignora`, nessun crash e nessun blocco del gioco; un arresto forzato (sotto, "Imprevisti"). Strumenti nuovi: `tools\resmap.py`, `tools\reswrite.py`. Dump in `dumps2\`, schermate `shots\s2_*`, copie dei salvataggi in `save_prove2\`, analisi in `stage2\`, tutto dentro `.superpowers\spike\2026-11-29-esplorazione-sync\` (fuori da git). Offset relativi alla base del blocco salvo dove detto. Le cose dedotte sono scritte come tali.
+
+Mondi usati: master = slot 1 (AS Roma, giorno zero), salvata poi nello slot 3; slave = slot 6 (Cagliari col calendario della master riordinato, prova (b) della fase 1); slot 7 nuovo per le prove sulla classifica. Gli slot 1, 2, 4, 5 non sono mai stati sovrascritti (sha256 uguali a `save_giorno0\` alla fine).
+
+### Cosa cambia una giornata
+
+`resmap.py diff`, menu fermo prima e dopo. Mondo master.
+
+| | Giorno senza partite dell'utente (01→04/08, 4 amichevoli di coppa estiva) | Giornata 1 (22→26/08, 153 partite di tutte le leghe, 10 di Serie A) |
+|---|---|---|
+| Byte diversi (intervalli) | 6.649 (3.650) | 51.090 (24.663) |
+| Schede partita: voci giocatore | 713 | 27.125 |
+| Schede partita: punteggio / flag giocata | 5 / 4 | 182 / 153 |
+| Schede giocatori | 1.252 (744 giocatori) | 8.568 (5.237 giocatori) |
+| Fogli squadra (formazioni dei club IA, nome allenatore, `0x0C36000`-`0x0CB7000`, dedotto) | 1.094 | 7.979 |
+| Record dei club `+0x154`-`+0x2EB` (liste di rosa/formazione, dedotto) | 1.277 | 3.180 |
+| Record dei club: righe di classifica `+0x2EC` / `+0x300` | 0 / 0 | 1.221 / 100 |
+| Tabelle "solo club utente" (soprattutto `0x16Cxxxx`) | 1.696 | 1.890 |
+| Messaggi | 6 | 26 |
+| Liste di ordine della classifica `0x0C13000`-`0x0C36000` | 0 | **0** |
+| Data | 1 | 1 |
+
+Stessa forma nella giornata della fase 1 (mondo Cagliari, 47.981 byte). Campi delle schede giocatori: sotto, "Dati dei giocatori". Mappe in `stage2\diff_M_*.txt`.
+
+### Dove sta la classifica
+
+Tre posti:
+
+1. **Schede partita** (`0x0E9FF18`, `0x254` per partita): risultato (`+0x1C`, `+0x1F`), flag giocata (`+0x07`) e, da `+0x24` (casa) e da `+0x134` (ospite), 17 voci giocatore da `0x10` byte: u16 posizione, u16 0, u32 id, u8 gol, u8 assist, 2 byte sempre 0, u32 a bit (minuti nei bit 0-6, sempre 90; voto ×10 nei bit 7-13, 50-65; posto in formazione nei bit 14-20). Correzione della fase 1: le voci partono da `+0x24`, non da `+0x20`.
+2. **Righe di classifica nei record dei club** (`0xADF4CC + indice × 0x690`, indice = token & `0x3FFF`): tre righe da `0x14` byte, `+0x2EC` lega, `+0x300` coppa nazionale, `+0x314` coppa internazionale (per esempio `0x1402`, preliminari di Champions League). Riga: u16 competizione (`0xFFFF` = nessuna), u8 punti, u8 giocate, u8 vinte, u8 pareggiate, u8 perse, u8 vinte in trasferta, u32 gol fatti, u32 gol subiti, u32 gol fatti in trasferta. In tutti i dump senza scritture coincidono con la classifica calcolata dalle schede (`resmap.py table`).
+3. **Righe fuori dal blocco**, nella regione privata di `0x3B0000` byte (la stessa del club utente, sezione "Club utente"), a `+0x61F4` dall'inizio della regione in tutte e tre le sessioni viste: 20 righe da `0x14` byte, nell'ordine mostrato: u32 token, u32 posizione (1 + club con più punti), u8 punti, 3 byte (vinte nei bit 0-5, perse 6-11, pareggiate 12-17, vinte in trasferta 18-23), 3 byte (gol fatti nei bit 0-11, subiti 12-23), u8 giocate, u32 gol fatti in trasferta. Dalla seconda giornata c'è una seconda serie a `+0x65B8` con la classifica precedente (dedotto: serve per le frecce di salita/discesa). **È quello che leggono il menu e `Database → Info Competizione → Classifica`.** Le stesse righe stanno nel file di salvataggio: dopo salvataggio e ricaricamento erano allo stesso indirizzo con gli stessi valori. Questo spiega la classifica vecchia dopo il ripristino di un dump di un'altra data (sezione "Prova del ripristino di un dump").
+
+Ricerca nell'intero processo delle righe `+0x2EC` dei 20 club: fuori dal blocco solo 3 copie dell'intero record del club utente (AS Roma), nessuna degli altri club.
+
+Prove (master al 26/08 dopo la giornata 1, Roma-Venezia 3-0 cambiato in 0-3):
+
+| Scrittura | `Classifica` riaperta | Menu |
+|---|---|---|
+| solo punteggio nella scheda (`reswrite.py set 380 0 3`) | invariata | risultato 0-3 nella striscia, classifica invariata |
+| + righe dei club (`reswrite.py table`) | invariata | invariata |
+| + righe fuori dal blocco (`reswrite.py ext`) | **cambiata** (Venezia 3 punti, Roma 13ª) alla riapertura | cambiata all'uscita da `Database` |
+| salvato nello slot 7, uscita, ricaricato | uguale | uguale; blocco = scritto salvo 195 byte (`+0x113` di 192 giocatori e 3 byte a `0x187xxxx`, li cambia ogni caricamento) |
+
+Chi ricostruisce cosa alla giornata dopo (ricaricato lo slot 7, poi avanti fino al 31/08 con la giornata 2):
+
+- **Prova A**: schede e righe dei club con lo 0-3, righe esterne rimesse vecchie (Roma 3 punti). Dopo la giornata 2 le righe esterne correnti sono di nuovo uguali alle righe dei club (Roma 3 punti = 0 + vittoria a Como); le righe vecchie scritte da me sono finite nella serie "precedente".
+- **Prova B**: scheda rimessa a 3-0, righe dei club lasciate con lo 0-3. Dopo la giornata 2 (Como-Roma 2-2) le righe dei club dicono Roma 1 punto (0 + 1): **il gioco aggiorna le righe dei club in modo incrementale, partita per partita, e ricostruisce le righe esterne dalle righe dei club**. Le schede delle partite già giocate non vengono rilette. Schermata `s2_TB_end.jpg`: Roma 15ª con 1 punto, mentre dalle schede avrebbe 4 punti.
+
+**Scritture minime per un cambio di risultato coerente**: scheda partita (flag + punteggio; anche le voci giocatore se si vogliono marcatori e voti), riga `+0x2EC` dei due club, righe correnti fuori dal blocco (ricalcolate e riordinate). Con queste tre il risultato e la classifica sono giusti subito (dopo aver riaperto la schermata), dopo salvataggio e ricaricamento e dopo la giornata successiva. Senza le righe esterne la schermata resta vecchia fino alla giornata successiva (anche salvando), poi si corregge da sola dalle righe dei club. Senza le righe dei club la classifica resta sbagliata per sempre. La serie "precedente" non è stata scritta: nessun effetto visto, salvo forse le frecce (non controllato).
+
+Limite: l'ordine tra club a pari punti, differenza reti e gol fatti nelle righe scritte da `reswrite.py` non è sempre quello che sceglierebbe il gioco (master e slave hanno mostrato lo stesso gruppo di 8 club a 3 punti in ordine diverso; posizioni e numeri uguali).
+
+### Prova di sincronizzazione sulla coppia C
+
+1. Slave (slot 6) giocata fino al 27/08 (giornata 1, Monza-Cagliari 0-1); master (slot 1) fino al 26/08 (giornata 1, Roma-Venezia 3-0). Ogni mondo con i suoi risultati IA: 9 partite su 10 diverse.
+2. Nella slave: `reswrite.py copy <dump master> 0x12 --md 0 --except 0x00500016 --events --table --ext` (9 partite: flag, punteggio e voci giocatore; 18 righe di club; righe esterne). 915 byte in 48 intervalli + 400 byte fuori dal blocco. Classifica e menu giusti alla riapertura (`s2_S_cl_post.jpg`, `s2_S_sync_menu.jpg`). Salvato, ricaricato: blocco = scritto salvo 206 byte del caricamento, righe esterne giuste.
+3. Nella master: `copy <dump slave> 0x12 --md 0 --only 0x00500016 --events --table --ext` (1 partita, 2 righe di club). Salvato, ricaricato: giusto.
+4. Confronto (`stage2\cmp_worlds.py`): **380 risultati su 380 uguali, righe di classifica dei club uguali, punteggio e voci giocatore uguali in tutte le partite giocate**. Ancora diversi: numero partita di 72 partite (calendario riordinato), lista d'ordine `0x0C15820`, record dei club `+0x154`-`+0x2EB` (rose/formazioni), riga `+0x314` (partite di Champions League della Roma, non sincronizzate), alcuni byte a `+0x328`-`+0x33D` e `+0x426`, contatore presenze di 270 giocatori dei club di Serie A, classifiche marcatori/assist fino alla giornata dopo, ordine a pari merito.
+5. Giornata 2 nella master: giocata normalmente sopra la giornata 1 sincronizzata, righe dei club = classifica dalle schede, righe esterne giuste. Nessun blocco.
+
+### Mondi a date diverse
+
+Master avanti di una giornata (31/08, giornata 2 giocata), slave al 27/08. Nella slave nulla scritto della giornata 2 della master: la slave l'ha giocata da sola (Cagliari-Bologna 0-1, le altre 9 diverse dalla master). Poi sovrascritti i 9 risultati della slave con quelli della master (`--md 1 --except 0x00500016`, 918 byte): righe dei club ricalcolate dalle schede = giuste, righe esterne giuste; salvato e ricaricato: giusto. Master: ricevuto Cagliari-Bologna 0-1. Di nuovo 380 risultati e righe dei club uguali nei due mondi. Giornata 3 nella slave (19/09, Napoli-Cagliari 4-1): giocata normalmente, righe dei club = schede, classifica a schermo coerente (`s2_S_md3_after2.jpg`), marcatori ricostruiti dalle schede. Nessun blocco.
+
+Dopo due righe esterne (giornata 2 in poi) `reswrite.py` sceglie come serie corrente quella uguale alle righe dei club del blocco.
+
+### Dati dei giocatori legati a una partita (solo mappa)
+
+- **Voci giocatore della scheda partita** (sopra): chi ha giocato, gol, assist, minuti, voto, posto. Si copiano con la scheda (`--events`). Certezza alta su gol e assist (le somme coincidono con le classifiche), media su minuti e voto.
+- **Scheda giocatore `+0x10C`**: u16, dal bit 6 in su contatore presenze, +1 per ciascuno dei 3.366 giocatori scesi in campo nella giornata (anche nelle amichevoli). Valori sui 300 per i titolari: probabilmente presenze in carriera. Certezza alta sul legame con la partita. Dopo una sincronizzazione dei soli risultati resta il conteggio della versione scartata (270 giocatori diversi tra i due mondi dopo la giornata 1, 366 dopo la 2).
+- `+0x10E`: +4 a chi ha giocato, −4 a chi no (1.190 / 934 giocatori): dedotto forma o condizione di gara. Certezza media.
+- `+0x116`: da 100 a 85-91 per 22 giocatori che hanno giocato (e 11 no): forse condizione fisica o infortunio. Certezza bassa.
+- `+0x117`, `+0x11A`, `+0x125`, `+0x113`: cambiano anche nei giorni senza partite: tempo che passa, non partite.
+- **Cartellini e squalifiche: non trovati.** I due byte liberi delle voci giocatore erano 0 in tutte le 4.466 voci della giornata; nessun campo con un legame chiaro. Infortuni: forse `+0x116`, non verificato.
+- **Classifiche marcatori e assist**: memorizzate fuori dal blocco, nella stessa regione di `0x3B0000` (Serie A: marcatori a `+0x69B4`, al massimo 40 righe; assist a `+0x6CE0`), righe da `0x14`: u32 posizione, u32 id, u32 token del club, u32 posizione in classifica, u32 numero. Non cambiano quando si scrive una scheda (dopo la sincronizzazione della giornata 1 la slave mostrava ancora i suoi marcatori, `s2_S_gol_post.jpg`); alla giornata successiva il gioco le ricostruisce dalle voci giocatore di tutte le schede giocate (dopo la giornata 2 e la 3 della slave: 0 differenze tra righe memorizzate e somme delle voci, salvo il taglio a 40 righe). Quindi: copiando le voci i marcatori si correggono alla giornata dopo; copiando solo il punteggio resterebbero per sempre i marcatori della partita scartata (dedotto).
+- Tabelle "solo club utente" `0x16Cxxxx`: circa 1.900 byte per giornata, statistiche dei giocatori del club utente (dedotto, non decodificate).
+
+### Imprevisti
+
+- Il 31/08 è "ultimo giorno di mercato": dopo "avanti" compare il sottomenu `Salta 1 ora / Avanti` (il primo Invio salta un'ora), poi una conferma "Avanzerai alla prossima giornata… Vuoi continuare?" con il cursore su `No`.
+- Il controllo "partita dell'utente oggi" usato nei giri di avanzamento (schede con la data del giorno e il club utente) non ha visto la partita di Champions League della Roma del 09/09: i tasti di "avanti" hanno avviato la partita vera. Gioco chiuso con `Stop-Process` durante la partita (nessun salvataggio dopo le 21:08) e riavviato senza problemi. Causa del mancato riconoscimento non cercata.
+- Nella slave un "Salta l'incontro" è finito nelle domande della conferenza stampa prima della prima partita (risposte diverse dalla prima, senza conseguenze per la prova).
+
+### Non fatto
+
+- Coppia B (Serie BKT nel mondo Roma dai risultati del mondo Benevento): non fatta per tempo.
+- Giornata 3 nella master dopo il caso delle date diverse: non giocata (fermata dall'imprevisto della Champions League); la giornata 3 è stata giocata solo nella slave.
+- Serie "precedente" delle righe esterne, cartellini, squalifiche, infortuni, significato di `+0x10E` e `+0x116`: non verificati.
