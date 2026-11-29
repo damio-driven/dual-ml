@@ -1846,8 +1846,8 @@ class MenuGateTest(unittest.TestCase):
     st = AutoSwitchTest.st
     lines = AutoSwitchTest.lines
 
-    def status(self, date=D(2026, 8, 5), **menu):
-        return dataclasses.replace(loaded("master", date), menu=menustate.MenuState(**menu))
+    def status(self, date=D(2026, 8, 5), role="master", **menu):
+        return dataclasses.replace(loaded(role, date), menu=menustate.MenuState(**menu))
 
     def menu_app(self, quiet=False, switcher=None, app_kw=None, **menu):
         """SAVE advice for the loaded master with the given menu signal; the
@@ -1856,10 +1856,11 @@ class MenuGateTest(unittest.TestCase):
                              FakeTracker({"master": SHA_M, "slave": None}), quiet=quiet,
                              switcher=switcher, **(app_kw or {}))
 
-    def set_menu(self, a, at, **menu):
-        """One periodic refresh at time `at` reading the given menu signal."""
+    def set_menu(self, a, at, date=D(2026, 8, 5), role="master", **menu):
+        """One periodic refresh at time `at` reading the given menu signal
+        (the loaded world: `role` at `date`)."""
         self.now = at
-        a.mon.status = self.status(**menu)
+        a.mon.status = self.status(date, role, **menu)
         a.refresh()
 
     def assert_off(self, a, line):
@@ -2180,25 +2181,75 @@ class MenuGateTest(unittest.TestCase):
         self.assertIn(app.AUTO_REFUSED, self.lines(a))
         self.assertNotIn(UNRECOGNISED, self.lines(a))
 
-    def test_a_date_change_allows_the_fallback_again(self):
-        a = self.recognised_then_off()
-        self.now = 200.0
-        a.mon.status = self.status(D(2026, 8, 6), ready=False)   # an "avanti"
-        a.refresh()
-        self.now = 200.0 + QUIET - 0.1
-        a.refresh()
-        self.assert_off(a, MENU_WAIT)
-        self.now = 200.0 + QUIET
-        a.refresh()
-        self.assert_on(a, UNRECOGNISED)
+    # -- recognised once in this game run: never the fallback (Task 12) -------
+    def recognised_on_load(self):
+        """LOAD advice (master saved at its date, slave behind), the menu
+        ready from 100.0 to 145.0: the button is on."""
+        a = self.auto_app(self.status(**READY),
+                          known((SHA_M, "master", D(2026, 8, 5)), (SHA_S, "slave", D(2026, 8, 3))),
+                          FakeTracker({"master": SHA_M, "slave": SHA_S}), quiet=False)
+        self.set_menu(a, 100.0 + QUIET, **READY)
+        self.assertEqual(a._advice.kind, advisor.LOAD)
+        self.assert_on(a)
+        return a
 
-    def test_a_new_load_allows_the_fallback_again(self):
+    def assert_off_for_a_minute(self, a, start, **world):
+        """ready=False, on_advance and clear unknown in every refresh from
+        `start` for 60 s (a scene after an "avanti"): the button stays off."""
+        for t in range(int(start), int(start) + 61):
+            self.set_menu(a, float(t), ready=False, **world)
+            self.assert_off(a, MENU_WAIT)
+        a._start_auto()
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.sender.focused, 0)
+        self.assertEqual(self.lines(a)[-1], app.AUTO_REFUSED)
+        self.assertNotIn(UNRECOGNISED, self.lines(a))
+
+    def test_a_date_change_keeps_the_menu_recognised(self):
+        a = self.recognised_on_load()
+        self.set_menu(a, 146.0, D(2026, 8, 6), ready=False)   # an "avanti"
+        self.assertEqual(a._advice.kind, advisor.SAVE)          # the advice changed too
+        self.assert_off_for_a_minute(a, 146.0, date=D(2026, 8, 6))
+
+    def test_another_world_loaded_keeps_the_menu_recognised(self):
+        for via_main_menu in (False, True):
+            with self.subTest(via_main_menu=via_main_menu):
+                a = self.recognised_on_load()
+                if via_main_menu:
+                    self.now = 146.0
+                    a.mon.status = monitor.Status(monitor.NO_ML)
+                    a.refresh()
+                self.set_menu(a, 147.0, D(2026, 8, 6), "slave", ready=False)
+                self.assertEqual((a._advice.kind, a._advice.role), (advisor.SAVE, "slave"))
+                self.assert_off_for_a_minute(a, 147.0, date=D(2026, 8, 6), role="slave")
+
+    def test_back_to_the_main_menu_keeps_the_menu_recognised(self):
         a = self.recognised_then_off()
         self.now = 200.0
         a.mon.status = monitor.Status(monitor.NO_ML)      # back to the main menu
         a.refresh()
-        self.set_menu(a, 210.0, ready=False)              # the same world loaded again
-        self.set_menu(a, 210.0 + QUIET, ready=False)
+        self.assert_off_for_a_minute(a, 210.0)            # the same world loaded again
+
+    def test_a_read_error_keeps_the_menu_recognised(self):
+        a = self.recognised_on_load()
+        self.now = 146.0
+        with mock.patch.object(a.mon, "poll", side_effect=RuntimeError("lettura")):
+            a.refresh()
+        self.assertIsNone(a._status)
+        self.assert_off_for_a_minute(a, 147.0)
+
+    def test_the_game_closed_allows_the_fallback_again(self):
+        a = self.recognised_on_load()
+        self.now = 150.0
+        a.mon.status = monitor.Status(monitor.NO_GAME)
+        a.refresh()
+        self.now = 190.0
+        a.mon.status = monitor.Status(monitor.NO_ML)      # started again: main menu
+        a.refresh()
+        self.set_menu(a, 200.0, ready=False)              # loaded again, menu not recognised
+        self.set_menu(a, 200.0 + QUIET - 0.1, ready=False)
+        self.assert_off(a, MENU_WAIT)
+        self.set_menu(a, 200.0 + QUIET, ready=False)
         self.assert_on(a, UNRECOGNISED)
 
     def test_fallback_when_ready_never_read_since_the_load(self):

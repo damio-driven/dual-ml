@@ -204,10 +204,10 @@ class App(tk.Tk):
         self._ready_since: float | None = None   # every refresh since then read menu.ready True
         self._unknown_since: float | None = None  # every refresh since then read menu.ready None
         self._run_ended: float | None = None     # end of the last run
-        # some refresh read menu.ready True since the last change of (state, role,
-        # date): the menu is recognised here, so no "menu non riconosciuto" fallback
+        # some refresh read menu.ready True since the game was last seen not
+        # running: the menu is recognised in this game run, so no "menu non
+        # riconosciuto" fallback
         self._ready_seen = False
-        self._world_key: tuple | None = None     # (state, role, date) of the previous refresh
         self._stray_watch = False            # a run is watched for saves outside the pair
         self._stray_base: dict | None = None   # foreign slot files when the run started
         self._stray_seen = False             # this run's stray save is already logged
@@ -433,13 +433,13 @@ class App(tk.Tk):
         """Remember since when every refresh read the menu as ready, and
         since when every refresh read it as unknown (a world loaded, ready
         None); a read error, no world loaded or any other reading starts each
-        over. Also whether any refresh read it as ready since the game status
-        (state, role, date) last changed; the advice does not count."""
+        over. Also whether any refresh read it as ready in this game run:
+        only a refresh that sees the game not running starts that over (the
+        status carries no process id, so a new process is seen only through
+        it); a read error, no world loaded, another world or date do not."""
         st = self._status
-        key = (st.state, st.role, st.date) if st is not None else None
-        if st is None or key != self._world_key:
+        if st is not None and st.state == monitor.NO_GAME:
             self._ready_seen = False
-        self._world_key = key
         loaded = st is not None and st.state == monitor.LOADED
         m_ready = getattr(st, "menu", menustate.UNKNOWN).ready if loaded else None
         ready = m_ready is True
@@ -743,7 +743,8 @@ class App(tk.Tk):
             # the counters of level 1 may read otherwise on another game: after
             # the quiet time the button works anyway, with a warning, unless a
             # submenu or dialog is seen or the menu was recognised in this
-            # world and date (then ready=False means "off the menu")
+            # game run (then ready=False means "off the menu", e.g. a scene
+            # after an "avanti")
             if (not self._ready_seen and m.on_advance is not False
                     and m.clear is not False and self._quiet()):
                 return True, AUTO_UNRECOGNISED, True

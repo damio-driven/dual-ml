@@ -238,23 +238,28 @@ delle schede sia tornata prima di premere.
 
 Menu non riconosciuto: se il menu si legge ma non somiglia a quello conosciuto,
 il pulsante resta disattivato con "Attendo il menu della Master League…". Se
-dall'ultimo caricamento o dall'ultimo cambio di data il menu non è mai stato
-riconosciuto, dopo 45 secondi senza cambiamenti nel gioco si attiva lo stesso,
+da quando il gioco è stato avviato il menu non è mai stato riconosciuto,
+dopo 45 secondi senza cambiamenti nel gioco si attiva lo stesso,
 a meno che non si veda un sottomenu aperto o il cursore su un'altra scheda, e
 accanto compare "Menu non riconosciuto: premi solo
 dal menu della Master League, con il cursore su «Avanzamento» e senza sottomenu
 aperti."; la stessa frase va nel Registro all'avvio del passaggio. Se invece
-il menu era già stato riconosciuto in quel mondo e a quella data, il pulsante
-resta disattivato finché il menu non torna pronto. In questo
+il menu era già stato riconosciuto almeno una volta da quando il gioco è
+stato avviato (anche in un altro mondo o a un'altra data), il pulsante resta
+disattivato finché il menu non torna pronto; si ricomincia da capo solo
+quando il gioco viene chiuso. In questo
 caso tocca a te controllare di essere sul menu della Master League; il cursore
 su un'altra scheda o un sottomenu aperto, se il programma li vede, fermano
 ancora i tasti. Nella riprova del 29/11/2026 questo caso si è presentato una
 volta, ma non sul menu: dopo un "avanti" con conferenza stampa il pulsante si
 è attivato con questa frase 46 secondi dopo il cambio di data ed è rimasto
 attivo circa 26 secondi, finché la scena non è finita. Non è stato premuto:
-un clic in quel momento avrebbe mandato i tasti alla cieca nella scena. Mentre
-il gioco mostra una scena dopo "avanti" non premere il pulsante, anche se è
-attivo. Un passaggio partito da qui non è mai stato provato.
+un clic in quel momento avrebbe mandato i tasti alla cieca nella scena. Allora
+bastava il cambio di data per ricominciare da capo; ora no, perché il menu era
+già stato riconosciuto prima dell'"avanti" (correzione non ancora provata sul
+gioco vero). Mentre il gioco mostra una scena dopo "avanti" non premere il
+pulsante, anche se è attivo. Un passaggio partito da qui non è mai stato
+provato.
 
 Dump prima del passaggio: prima del primo tasto il programma legge il blocco
 della Master League dalla memoria del gioco (25 MB) e ne salva una copia
