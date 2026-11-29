@@ -2542,6 +2542,29 @@ class AlwaysSaveTest(unittest.TestCase):
                     self.step(a, 0.1)
                 self.assertNotIn("esc", self.sender.pressed)
 
+    def test_event_before_the_last_save_key_does_not_count(self):
+        a = self.forced_app()
+        a._start_auto()
+        self.assertEqual(a.switcher.phase, autoswitch.FOCUS)
+        self.event(a, self.MASTER_SAVED)                 # FOCUS
+        self.assertIs(a._run_saved, False)
+        self.step(a, 2.5)
+        self.step(a, 0.9)
+        self.assertEqual(a.switcher.phase, autoswitch.SAVING)
+        self.event(a, self.MASTER_SAVED)                 # SAVING
+        self.assertIs(a._run_saved, False)
+        with mock.patch.object(a.switcher, "tick", wraps=a.switcher.tick) as tick:
+            self.until_phase(a, autoswitch.WAIT_SAVED)
+            self.step(a, 8.0)
+        self.assertTrue(all(c.kwargs["saved"] is False for c in tick.call_args_list))
+        self.assertNotIn("esc", self.sender.pressed)
+        self.event(a, self.MASTER_SAVED)                 # WAIT_SAVED: this one counts
+        self.assertIs(a._run_saved, True)
+        with mock.patch.object(a.switcher, "tick", wraps=a.switcher.tick) as tick:
+            self.step(a, 0.1)
+        self.assertIs(tick.call_args.kwargs["saved"], True)
+        self.assertEqual(self.sender.pressed[-1], "esc")
+
     def test_event_before_the_run_does_not_count(self):
         a = self.forced_app()
         self.event(a, self.MASTER_SAVED)

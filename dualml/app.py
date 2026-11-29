@@ -598,10 +598,13 @@ class App(tk.Tk):
         return "%s: %s — slot %d — %s" % (label, w.club_name, w.slot, what)
 
     def _handle_event(self, event: slots.SlotEvent) -> None:
-        if (self._auto_running() and self._run_source is not None
+        if (self._auto_running() and self.switcher.phase == autoswitch.WAIT_SAVED
+                and self._run_source is not None
                 and event.role == event.loaded_role == self._run_source
                 and event.date is not None and event.date == self._run_date):
-            self._run_saved = True   # the run's world saved in its own slot at the start date
+            # the run's world saved in its own slot at the start date, after the
+            # run's last save key: an earlier event proves nothing about this save
+            self._run_saved = True
         slot = self._world_of(event.role).slot
         old = self.state
         self.state = slots.apply(self.state, event)

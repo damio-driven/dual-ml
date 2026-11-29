@@ -1295,12 +1295,55 @@ class ForceSaveTest(unittest.TestCase):
                     h.run(5.0)
                     self.assertEqual(len(h.log), n)
 
-    def test_saved_during_focus_and_saving_changes_nothing(self):
-        h = ForceHarness(status=loaded("master"))
+    def test_saved_before_the_last_save_key_is_not_proof(self):
+        # the reviewer's probe: saved=True for one FOCUS tick only, and saved=True
+        # on every FOCUS and SAVING tick; then never again in WAIT_SAVED
+        for early in ("one focus tick", "focus and saving"):
+            with self.subTest(early):
+                h = ForceHarness(status=loaded("master"))
+                h.start()
+                h.saved = True
+                h.step()
+                self.assertEqual(h.sw.phase, au.FOCUS)
+                if early == "one focus tick":
+                    h.saved = False
+                h.until(au.WAIT_SAVED)          # the tick of the last save key gets it too
+                self.assertEqual(h.keys(), au.save_keys(1))
+                h.saved = False
+                while h.sw.phase == au.WAIT_SAVED:
+                    h.step()
+                self.assertEqual(h.sw.phase, au.FAILED)
+                self.assertEqual(h.messages, [SAVE_TIMEOUT_TEXT])
+                self.assertNotIn("esc", h.keys())
+
+    def test_saved_early_changes_nothing(self):
+        """An early saved=True gives the same run as none at all: same keys at the
+        same times, and the exit only after saved=True in WAIT_SAVED."""
+        runs = []
+        for early in (False, True):
+            h = ForceHarness(status=loaded("master"))
+            h.saved = early
+            h.start()
+            h.until(au.WAIT_SAVED)
+            h.saved = False
+            h.run(10.0)
+            self.assertEqual(h.sw.phase, au.WAIT_SAVED)
+            h.saved = True
+            h.step()
+            runs.append((h.log, h.messages, h.sw.phase))
+        self.assertEqual(runs[0], runs[1])
+        self.assertEqual(runs[1][0][-1][1], "esc")
+        self.assertEqual(runs[1][2], au.EXITING)
+
+    def test_saved_first_seen_in_wait_saved_proceeds(self):
+        h, t_last = self.wait_saved()
         h.saved = True
-        h.start()
-        h.until(au.WAIT_SAVED)
-        self.assertEqual(h.keys(), au.save_keys(1))
+        h.step()                                    # first WAIT_SAVED tick: latched
+        h.saved = False
+        h.run(6.0)
+        self.assertEqual(h.keys()[-1:], ["esc"])
+        first_esc = [t for t, k in h.log if k == "esc"][0]
+        self.assertGreaterEqual(first_esc - t_last, au.POST_SAVE_WAIT - 1e-6)
 
     def test_date_change_in_wait_saved_stops_even_when_saved(self):
         h, _ = self.wait_saved()

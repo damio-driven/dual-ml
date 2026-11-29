@@ -132,7 +132,7 @@ principale e carica lo slot dell'altro mondo. Si può premere solo quando il
 consiglio chiede di salvare nello slot del mondo caricato o di caricare lo slot
 dell'altro mondo e nel gioco è caricata una Master League registrata. Non parte
 mai da solo: ogni passaggio comincia con un tuo clic. Un passaggio completo dura
-circa 1 minuto e 25 secondi (circa 50 secondi quando parte da un consiglio di
+circa 1 minuto e 25 secondi (circa 47 secondi quando parte da un consiglio di
 caricamento).
 
 Partenza dal consiglio di caricamento ("torna al menu principale e carica lo
@@ -146,9 +146,10 @@ Opzione "Salva sempre prima di uscire": la casella sta nel riquadro, sotto i
 pulsanti, ed è spenta finché non la accendi. Con la casella accesa anche il
 passaggio che parte dal consiglio di caricamento salva prima il mondo caricato
 nel suo slot, poi esce al menu principale e carica l'altro mondo: niente va
-perso, ma il passaggio dura circa 83 secondi invece di circa 47. Prima di uscire
-il programma aspetta di vedere il salvataggio nel file dello slot (il mondo
-caricato, alla data di partenza); se non lo vede entro 30 secondi si ferma con
+perso, ma il passaggio dura circa 83 secondi invece di circa 47 secondi.
+Prima di uscire il programma aspetta di vedere, dopo i propri tasti di
+salvataggio, il salvataggio nel file dello slot (il mondo caricato, alla data
+di partenza); se non lo vede entro 30 secondi si ferma con
 "Passaggio automatico fermato: il salvataggio non è arrivato. Controlla il
 gioco e continua a mano." e non esce. All'avvio il Registro dice "Passaggio
 automatico avviato: salvo, poi carico l'altro mondo.". La scelta si salva

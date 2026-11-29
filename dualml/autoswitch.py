@@ -83,7 +83,7 @@ class Switcher:
         # a LOAD start that saves anyway: the advice is LOAD -> target before and
         # after the save, so only the window's slot event (`saved`) proves it
         self._force_save = False
-        self._saved = False            # `saved` was True in some tick of this run
+        self._saved = False            # `saved` was True in some WAIT_SAVED tick of this run
         self._started = 0.0
         self._date = None              # date of the loaded world at start
         self._not_before = 0.0         # no key before this time (post-save / post-exit wait)
@@ -185,14 +185,17 @@ class Switcher:
     def tick(self, now: float, status, advice, in_front: bool, key_ok: bool = True,
              saved: bool = False) -> Tick:
         """One turn. `now` must come from a monotonic clock. `saved`: the window
-        saw the slot event of the loaded world's save at the start date during
-        this run (used only by a forced save). Order of checks: rule 9, the
+        saw the slot event of the loaded world's save at the start date after
+        the last save key (used only by a forced save, and only when given in
+        WAIT_SAVED). Order of checks: rule 9, the
         world and advice this phase expects, foreground / key_ok (rule 4),
         timing, key."""
         if not self.running():                    # rule 10
             msg, self._message = self._message, ""
             return Tick(message=msg)
-        if saved and self._force_save:
+        if saved and self._force_save and self.phase == WAIT_SAVED:
+            # only after the last save key: an earlier slot event proves nothing
+            # about this save, and is not carried over
             self._saved = True                    # latched for the rest of the run
         if status.state in _DEAD:                 # rule 9
             return self._fail(MSG_NOT_RESPONDING)
