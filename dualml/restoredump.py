@@ -53,6 +53,9 @@ MENU_NOT_READY = "Il menu della Master League non è pronto."
 AUTO_RUNNING = "DualML sta eseguendo un passaggio automatico: aspetta che finisca."
 IN_GAME = "Nel gioco: %s al %s"
 IN_DUMP = "Nel dump:  %s al %s"
+# the league table lives outside the block: a dump of another date leaves it behind
+DATES_DIFFER = ("ATTENZIONE: le date sono diverse. Dopo il ripristino la classifica resterà "
+                "quella della data caricata nel gioco fino al prossimo «avanti».")
 CONFIRM_WORD = "ripristina"
 PROMPT = "Scrivi ripristina per scrivere il dump nel gioco: "
 CANCELLED = "Annullato."
@@ -239,6 +242,8 @@ def _restore(arg, yes, store, game, out, ask, clock) -> int:
     shown = blockmap.current_date(loaded)
     _say(out, IN_GAME % (_club_name(loaded), _date(shown)))
     _say(out, IN_DUMP % (info.club_name, _date(info.date)))
+    if shown != info.date:
+        _say(out, DATES_DIFFER)
     if not yes:
         try:
             answer = ask(PROMPT)

@@ -32,6 +32,8 @@ NO_DUMPS = "Nessun dump disponibile."
 PROMPT = "Scrivi ripristina per scrivere il dump nel gioco: "
 SAVE_FAILED = "Blocco attuale non salvato (%s): non scrivo nulla."
 CHANGED = "Il gioco è cambiato mentre aspettavo la conferma: non scrivo nulla."
+DATES_DIFFER = ("ATTENZIONE: le date sono diverse. Dopo il ripristino la classifica resterà "
+                "quella della data caricata nel gioco fino al prossimo «avanti».")
 
 
 def make_block(user, date):
@@ -140,11 +142,12 @@ class RunTest(unittest.TestCase):
         patcher = mock.patch.object(rd, "LOCK_PATH", self.lock)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.events, self.out, self.asked = [], [], []
+        self.events, self.out, self.asked, self.asked_at = [], [], [], []
         self.answer = "ripristina"
 
     def ask(self, prompt):
         self.asked.append(prompt)
+        self.asked_at.append(len(self.out))
         if isinstance(self.answer, BaseException):
             raise self.answer
         return self.answer
@@ -193,8 +196,8 @@ class RunTest(unittest.TestCase):
 
     def test_usage_text_is_italian_and_exact(self):
         self.assertEqual(rd.USAGE, USAGE)
-        self.assertEqual((rd.NO_DUMPS, rd.PROMPT, rd.SAVE_FAILED, rd.CHANGED),
-                         (NO_DUMPS, PROMPT, SAVE_FAILED, CHANGED))
+        self.assertEqual((rd.NO_DUMPS, rd.PROMPT, rd.SAVE_FAILED, rd.CHANGED, rd.DATES_DIFFER),
+                         (NO_DUMPS, PROMPT, SAVE_FAILED, CHANGED, DATES_DIFFER))
         self.assertEqual(rd.LOCK_MAX_AGE, 300.0)
 
     # -- refusals, each with zero writes ------------------------------------
@@ -293,6 +296,35 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.out[:2], [IN_GAME % ("AS Roma", "05/08/2026"),
                                         IN_DUMP % ("AS Roma", "12/08/2026")])
         self.assertEqual(self.asked, [PROMPT])
+
+    def test_different_dates_warn_before_the_question(self):
+        self.assertEqual(self.run_rd(), 0)
+        self.assertEqual(self.out[:3], [IN_GAME % ("AS Roma", "05/08/2026"),
+                                        IN_DUMP % ("AS Roma", "12/08/2026"), DATES_DIFFER])
+        self.assertEqual(self.asked_at, [3])     # the prompt comes right after the warning
+        self.assertEqual(self.out[-1], DONE)
+        self.assertEqual(len(self.game.writes), 1)
+
+    def test_different_dates_warn_with_si_too(self):
+        self.assertEqual(self.run_rd(["4", "--si"]), 0)
+        self.assertEqual(self.out[2], DATES_DIFFER)
+        self.assertEqual(self.out[-2:], [SAVED % 7, DONE])
+        self.assertEqual(self.out.count(DATES_DIFFER), 1)
+
+    def test_different_dates_then_no_cancels(self):
+        self.answer = "no"
+        self.assertEqual(self.run_rd(), 1)
+        self.assertEqual(self.out[2:], [DATES_DIFFER, CANCELLED])
+        self.assertEqual(self.game.writes, [])
+
+    def test_same_date_no_warning(self):
+        same = make_block(ROMA, D(2026, 8, 5))
+        store = FakeStore(self.events, dumps={4: (same, info(date=D(2026, 8, 5)))})
+        self.assertEqual(self.run_rd(store=store), 0)
+        self.assertNotIn(DATES_DIFFER, self.out)
+        self.assertEqual(self.out[:2], [IN_GAME % ("AS Roma", "05/08/2026"),
+                                        IN_DUMP % ("AS Roma", "05/08/2026")])
+        self.assertEqual(self.asked_at, [2])
 
     def test_wrong_confirmation_cancels(self):
         for answer in ("", "si", "RIPRISTINA", "ripristina!", EOFError(), KeyboardInterrupt()):
@@ -569,10 +601,16 @@ class RunTest(unittest.TestCase):
         dump = self.with_pointer(DUMP_BLOCK, 0x1A0B0C0D0)
         real.save("master", ROMA, "AS Roma", dump, D(2026, 8, 12))
         paths = [os.path.join(root, "000001" + ext) for ext in (".bin.z", ".json")]
-        before = [open(p, "rb").read() for p in paths]
+        def contents():
+            out = []
+            for p in paths:
+                with open(p, "rb") as f:
+                    out.append(f.read())
+            return out
+        before = contents()
         live = self.with_pointer(GAME_BLOCK, 0x1D2C3B4A0)
         self.assertEqual(self.run_rd(["1", "--si"], store=real, blocks=[(BASE, live)]), 0)
-        self.assertEqual([open(p, "rb").read() for p in paths], before)
+        self.assertEqual(contents(), before)
         self.assertEqual(real.load(1)[0], dump)
         self.assertEqual(self.pointer(real.load(2)[0]), 0x1D2C3B4A0)   # preventive, as read
 

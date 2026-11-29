@@ -257,33 +257,39 @@ tastiera e controller finché il passaggio non finisce.
 
 ## Ripristino di un dump
 
-Affidabilità: dipende dalla data del dump. Provato sul gioco vero il
-29/11/2026, sulle carriere di prova. In tutte le prove il blocco in memoria è
-diventato identico al dump in circa un secondo e il gioco non si è bloccato.
+Regola: il ripristino è un ultimo rimedio, da usare solo con un dump **della
+stessa data** del mondo caricato nel gioco. È il caso per cui serve: dopo
+l'ultimo salvataggio hai cambiato qualcosa nei menu, senza "avanti", e un
+passaggio è uscito senza salvare. Con un dump di un'altra data non usarlo su
+una carriera a cui tieni. In ogni caso tieni una copia dei salvataggi.
 
-- **Dump della stessa data del mondo caricato: funziona, con limiti.** È il
-  caso per cui serve: dopo l'ultimo salvataggio hai cambiato qualcosa nei
-  menu, senza "avanti", e un passaggio è uscito senza salvare. Nella prova
-  (una volta, AS Roma) tre modifiche di tipo diverso sono tornate tutte:
-  portiere titolare, modulo, giocatore messo nella lista dei trasferimenti.
-  Il resto del mondo non è cambiato; salvate dal gioco, c'erano ancora dopo
-  il ricaricamento, e un "avanti" dopo non ha mostrato niente di rotto. Non
-  provati: rinnovi di contratto, acquisti e cessioni conclusi, allenamento.
-  Una modifica che il gioco non tiene nel blocco non tornerebbe.
-- **Dump di un'altra data (in mezzo c'è stato un "avanti"): non
-  affidabile.** Il mondo che ne esce è misto: calendario, risultati, rosa e
-  messaggi tornano quelli del dump, ma **la classifica del campionato resta
-  quella del mondo che avevi caricato prima del ripristino**. Se salvi,
-  questo stato misto finisce nel file dello slot e si ricarica così. Nella
-  prova (due volte, AS Roma e Frosinone) la classifica è tornata coerente
-  solo dopo un altro "avanti" con una giornata di campionato, e non si sa
-  cos'altro resti indietro (trattative, bilancio, statistiche e coppe non
-  sono stati controllati).
+Cosa è stato provato, sul gioco vero, il 29/11/2026, sulle carriere di prova
+(i dettagli sono in `docs/re-notes.md`, "Prova del ripristino di un dump"):
 
-In entrambi i casi il ripristino lascia com'è un puntatore interno del gioco
-(vedi "Limiti"). Usalo solo sulle carriere di
-prova e tieni una copia dei salvataggi. I dettagli delle prove sono in
-`docs/re-notes.md`, "Prova del ripristino di un dump".
+- in tutte le prove il blocco in memoria è diventato identico al dump in
+  circa un secondo e il gioco non si è bloccato;
+- **stessa data: ha funzionato, ma una prova sola non è una garanzia.**
+  Provato una volta, in un mondo (AS Roma), con tre modifiche di tipo
+  diverso: portiere titolare, modulo, giocatore messo nella lista dei
+  trasferimenti. Sono tornate tutte e il resto del mondo non è cambiato;
+  salvate dal gioco, c'erano ancora dopo il ricaricamento, e un "avanti" dopo
+  non ha mostrato niente di rotto. Non provati: rinnovi di contratto,
+  acquisti e cessioni conclusi, allenamento;
+- **altra data (in mezzo c'è stato un "avanti"): non affidabile.** Provato
+  due volte (AS Roma e Frosinone). Il mondo che ne esce è misto: calendario,
+  risultati, rosa e messaggi tornano quelli del dump, ma la classifica del
+  campionato resta quella del mondo che avevi caricato prima del ripristino,
+  anche nella posizione dell'avversario mostrata in "Programma". Se salvi,
+  questo stato misto finisce nel file dello slot e si ricarica così. La
+  classifica è tornata coerente solo dopo un altro "avanti" con una giornata
+  di campionato, e non si sa cos'altro resti indietro (trattative, bilancio,
+  statistiche e coppe non sono stati controllati).
+
+Cosa non torna con il ripristino:
+
+- la classifica del campionato, quando le date sono diverse;
+- le trattative in corso: non stanno nel blocco;
+- tutto quello che il gioco tiene fuori dal blocco della Master League.
 
 Rimette nella memoria del gioco uno dei dump della cartella `predump` (vedi
 "Dump prima del passaggio"). È un comando da terminale, non un pulsante: la
@@ -328,11 +334,26 @@ va si ferma, non scrive nulla e dice perché:
   alla fine; se DualML si chiude male il file resta, ma dopo 5 minuti non
   blocca più.
 
-Poi mostra il mondo e la data nel gioco ("Nel gioco: AS Roma al 05/08/2026") e
-nel dump ("Nel dump:  AS Roma al 12/08/2026") e chiede di scrivere
-`ripristina`. Qualsiasi altra risposta: "Annullato." e non scrive nulla. Dopo
-la conferma rifà tutti i controlli; se nel frattempo il gioco è cambiato dice
-"Il gioco è cambiato mentre aspettavo la conferma: non scrivo nulla.".
+Poi mostra il mondo e la data nel gioco e nel dump, per esempio:
+
+    Nel gioco: AS Roma al 05/08/2026
+    Nel dump:  AS Roma al 12/08/2026
+
+e chiede di scrivere `ripristina`. Prima di rispondere leggi le due righe e
+confronta le date:
+
+- stessa data: scrivi `ripristina`;
+- date diverse: il comando scrive anche "ATTENZIONE: le date sono diverse.
+  Dopo il ripristino la classifica resterà quella della data caricata nel
+  gioco fino al prossimo «avanti».". Scrivi qualsiasi altra cosa (per esempio
+  `no`) per annullare, a meno che tu non accetti una classifica rimasta
+  indietro.
+
+Qualsiasi risposta diversa da `ripristina`: "Annullato." e non scrive nulla.
+Con `--si` l'avviso sulle date compare lo stesso, ma il comando non aspetta la
+risposta. Dopo la conferma rifà tutti i controlli; se nel frattempo il gioco è
+cambiato dice "Il gioco è cambiato mentre aspettavo la conferma: non scrivo
+nulla.".
 
 Prima di scrivere salva il blocco che c'è adesso nel gioco come nuovo dump
 ("Blocco attuale salvato come dump n. 8."); se non ci riesce non scrive nulla.
@@ -342,40 +363,34 @@ successivo. Subito prima di scrivere controlla ancora che nel gioco ci sia lo
 stesso blocco, dello stesso club e alla stessa data, e che non sia partito un
 passaggio automatico; se no si ferma senza scrivere (il dump appena salvato
 resta).
+
 Poi scrive il dump al posto del blocco della Master League, lo rilegge e lo
-confronta. Lascia com'erano solo 8 byte che il gioco riscrive a ogni
-caricamento (un puntatore, vedi "Limiti"); tutto il resto del blocco viene
-scritto:
+confronta. Solo 8 byte, che il gioco riscrive a ogni caricamento, restano come
+il gioco li ha in quel momento; il confronto finale controlla tutto il resto:
 
 - tutto uguale: "Ripristino completato. Controlla il menu del gioco, poi salva
   dal gioco nello slot giusto.". Vuol dire solo che il blocco in memoria è
-  uguale al dump, non che il mondo sia tornato tutto com'era (vedi
-  "Affidabilità" sopra). Finché non salvi dal gioco il ripristino sta solo in
-  memoria: se esci senza salvare il gioco torna all'ultimo salvataggio;
+  uguale al dump, non che il mondo sia tornato tutto com'era (vedi "Cosa non
+  torna con il ripristino" sopra). Finché non salvi dal gioco il ripristino
+  sta solo in memoria: se esci senza salvare il gioco torna all'ultimo
+  salvataggio;
 - scrittura fallita o rilettura diversa: "Ripristino NON riuscito: la memoria
   non corrisponde al dump. Per tornare indietro: ripristina il dump n. 8,
   oppure esci senza salvare e ricarica.". Il comando non riprova da solo.
 
+Dopo un ripristino con la stessa data: controlla calendario e rosa, salva dal
+gioco nello slot giusto, poi esci e ricarica prima di giocare. Dopo un
+ripristino con date diverse non salvare, se tieni a quella carriera: esci
+senza salvare e ricarica, perché il salvataggio scriverebbe nello slot il
+mondo misto.
+
 Limiti:
 
-- scrive solo il blocco della Master League (25 MB), tutto intero, e niente
-  fuori da quel blocco;
-- le trattative in corso non stanno nel blocco: il ripristino non le riporta
-  indietro;
-- la classifica del campionato non sta nel blocco: con un dump di un'altra
-  data, dopo il ripristino resta quella di prima (visto nella prova), anche
-  nella posizione dell'avversario mostrata in "Programma";
+- scrive solo il blocco della Master League (25 MB), tutto intero tranne
+  quegli 8 byte, e niente fuori da quel blocco;
 - il gioco non sa di essere stato riscritto: subito dopo il ripristino la
   schermata del menu mostra ancora il mondo di prima, finché non apri e chiudi
   un menu. Per questo controlla calendario e classifica prima di salvare;
 - nella prova (blocco letto a menu fermo ogni 30 s, per 90 s e per 30 s) il
   gioco non ha cambiato da solo nessun byte del blocco, quindi il confronto
-  dopo la scrittura non dà falsi "NON riuscito";
-- 8 byte del blocco (a `0x1877070`) sono un puntatore del gioco, che ogni
-  caricamento riscrive. Il ripristino non li tocca: restano quelli che il
-  gioco ha in quel momento. Nelle tre prove, fatte quando il ripristino li
-  rimetteva ancora come erano quando hai preso il dump (a quel punto puntano
-  a memoria che il gioco ha già riusato), il gioco ha continuato senza
-  problemi per 2-4 minuti, con salvataggio e uscita, e il caricamento successivo ha rimesso il puntatore
-  giusto; ma non si sa quando il gioco lo usa, quindi il rischio non è
-  escluso. Dopo un ripristino salva, esci e ricarica prima di giocare.
+  dopo la scrittura non dà falsi "NON riuscito".
