@@ -371,3 +371,89 @@ c2 scende per 0,2-1,5 s (a 10-37) dopo un cambio di scheda e in qualche altro mo
 Alle 10:21:56, nella prova "tasti dopo un salvataggio", un percorso `sinistra, Invio, Invio, Invio, destra, Invio` mandato con pausa di 0,9 s ha perso il terzo Invio (elenco `Salva` appena aperto, come già annotato in "Tasti persi dopo un cambio di schermata"); il "destra" ha spostato il cursore di 3 slot (1 → 4) e l'ultimo Invio ha salvato AS Roma 23/09/2026 nello slot 4 vuoto: nuovo file `ML00000003` (19 885 826 byte, sha256 `cbc11bbd…`). Slot 1, 2, 3 e 5 invariati (sha256 e data). Il file si cancella solo dal gioco ed è rimasto. Stessa dinamica del difetto D3.
 
 `ML00000003` (slot 4, fuori coppia) è ancora sul disco. Le prove successive sul gioco vero devono considerarlo parte dello stato di partenza, come lo slot 5 (`ML00000004`).
+
+## Prova del ripristino di un dump (29/11/2026)
+
+Piano 2c, Task 8, codice `d35b2f0`. 11:50-12:24. Un avvio del gioco con `FL 2027 start.exe` e clic vero su `Ignora` (nessun crash), più un secondo avvio alla fine solo per controllare gli slot. Carriere di test: slot 1 AS Roma e slot 2 Frosinone Calcio, entrambe al 23/09/2026 all'inizio. DualML (la finestra) non era aperto. Unica scrittura nella memoria del gioco: `python -m dualml.restoredump` (2 volte, con `--si`). Letture con un programmino di sola lettura (`dualml.process.GameProcess`) e un osservatore con `dualml.monitor.Monitor` (stato, club, data, menu, file della cartella dei salvataggi, circa 5 letture al secondo). Il dump P1 è stato preso con `PreDumpStore` sulla cartella `predump\` dello strumento.
+
+**Verdetto: non affidabile.** La scrittura in sé funziona: il blocco in memoria diventa identico al dump, byte per byte, in meno di 1,2 s, e il gioco non si è bloccato. Ma il mondo che ne esce non è il mondo del dump: **la classifica del campionato resta quella del mondo caricato prima del ripristino**, mentre calendario, risultati, rosa e messaggi diventano quelli del dump. Salvando dal gioco questo stato misto finisce nel file dello slot e si ricarica così (visto in entrambi i mondi). La classifica è tornata coerente solo dopo un altro "avanti" con una giornata di campionato. Il blocco quindi non contiene tutto lo stato del mondo, e non si sa cos'altro resti indietro.
+
+### Rumore (passo 1)
+
+- AS Roma al 23/09, menu fermo: 4 letture del blocco a 30 s l'una dall'altra (11:53:33-11:55:03). **0 byte diversi.** Frosinone al 23/09: 2 letture a 30 s, 0 byte diversi.
+- Il rumore a menu fermo è quindi zero, e un confronto byte per byte come quello dello strumento non dà falsi "NON riuscito" per colpa del gioco. Non c'è niente da tollerare.
+- Due cambiamenti non sono rumore ma vengono da azioni precise:
+  - **Ogni caricamento** riscrive 4 byte a `0x1877070`-`0x1877073` (qword a `0x1877070`, i 4 byte alti a zero). Valori visti: AS Roma `0x4B0EA020` (primo caricamento), `0x4B369B50` (ricaricato), `0x6490D540` (ricaricato dopo il salvataggio); Frosinone `0x049515A0`, `0x6E30B010`, `0x70A648A0`. Sembra un indirizzo dell'heap (un puntatore), non verificato.
+  - **Aprire `Messaggi`** con messaggi non letti cambia 1 byte a `0x181F6EC` (da 1 a 0). Calendario, rosa e classifica aperti non cambiano nulla nel blocco.
+
+### Controlli negativi (passo 2)
+
+Senza `--si`, con `no` mandato sull'ingresso. Per ogni controllo: blocco letto prima e dopo, sha256 uguale (0 byte diversi), nessun dump nuovo in `predump\`, codice di uscita 1.
+
+| Situazione | Uscita dello strumento |
+|---|---|
+| Gioco sul menu principale (dopo l'uscita da AS Roma), dump n. 1 (AS Roma) | `Nessuna Master League caricata, oppure più di una: carica il mondo giusto e fermati sul menu.` (la regione "vuota" del menu principale, sha256 `af7071e7…`, uguale prima e dopo) |
+| AS Roma caricata al 23/09, dump n. 1 (AS Roma al 26/09), risposta `no` | `Nel gioco: AS Roma al 23/09/2026` / `Nel dump:  AS Roma al 26/09/2026` / `Scrivi ripristina per scrivere il dump nel gioco: Annullato.` |
+| AS Roma caricata, finestra "Tornare al menu principale?" aperta, dump n. 1 | `Il menu della Master League non è pronto.` |
+| Frosinone caricato, dump n. 1 (AS Roma) | `Il dump è di AS Roma, nel gioco c'è Frosinone Calcio: carica il mondo giusto.` |
+| Frosinone caricato, copia del dump n. 3 (Frosinone) in una cartella di lavoro con 1 byte cambiato nel `.bin.z` (posizione `0x1B07D2`, `0x25` → `0x24`) | `Dump n. 3 non leggibile o alterato.` |
+| Frosinone ricaricato al 23/09, dump n. 3 (Frosinone al 26/09), risposta `no` | `Nel gioco: Frosinone Calcio al 23/09/2026` / `Nel dump:  Frosinone Calcio al 26/09/2026` / `Scrivi ripristina per scrivere il dump nel gioco: Annullato.` |
+| Gioco chiuso, dump n. 1 | `Il gioco non è avviato.` |
+
+Senza argomenti lo strumento elenca i dump (`1  AS Roma  26/09/2026  11:56` …). Con l'uscita mandata in un'altra pipe le lettere accentate arrivano nella tabella codici di Windows (nella cattura si vedeva `pi�`); con `PYTHONIOENCODING=utf-8` sono giuste. In una finestra del terminale non è stato provato.
+
+### Prova completa nel mondo dello slot 1 (passi 3-5, AS Roma)
+
+1. Slot 1 caricato: AS Roma al 23/09/2026 (D0), giorno di partita. "Avanti" con `Salta l'incontro`: Parma - AS Roma 0-0, data 26/09/2026 (D1). Dump P1 = dump n. 1 (0,18 s, sha256 del blocco `f96167f5…`). Schermate di riferimento a D1: classifica dopo la giornata (Napoli 12, Genoa 9, Frosinone 9, AS Roma 8 con 4 partite), `Programma` (23: Parma 0-0 AS Roma; 26: AS Roma - Juventus, avversario 6° in campionato), `Rosa squadra` (33 giocatori), `Messaggi` (tre `Trattative` del 26/09 non lette).
+2. Uscita senza salvare, slot 1 ricaricato: AS Roma al 23/09. Blocco uguale a quello del primo caricamento salvo i 4 byte di `0x1877070`.
+3. `python -m dualml.restoredump 1 --si`:
+
+   ```
+   11:59:46.910 +0.000 (avvio)
+   11:59:47.373 +0.463 Nel gioco: AS Roma al 23/09/2026
+   11:59:47.373 +0.463 Nel dump:  AS Roma al 26/09/2026
+   11:59:47.594 +0.684 Blocco attuale salvato come dump n. 2.
+   11:59:47.687 +0.777 Ripristino completato. Controlla il menu del gioco, poi salva dal gioco nello slot giusto.
+   ```
+   Codice di uscita 0. Durata dall'avvio all'ultima riga: **0,78 s**. Controllo indipendente subito dopo: blocco in memoria = dump n. 1, 0 byte diversi. `dualml.monitor` ha visto la data 26/09 a 11:59:47,87. Gioco "Responding", nessun blocco visto, tasti accettati normalmente subito dopo.
+4. Schermate dopo il ripristino, prima del salvataggio:
+   - **Schermata del menu (`Avanzamento`) subito dopo**: ancora tutta come a D0 (notizia, partite 19/09 e "Prossima" Parma 23/09, classifica con AS Roma 7). Il gioco non ridisegna da solo.
+   - `Programma`: come a D1 (23: Parma 0-0 AS Roma; 26: AS Roma - Juventus), **ma l'avversario risulta 9° in campionato** (a D1 era 6°: è la sua posizione a D0).
+   - Tornando sulla riga, la striscia delle partite è passata a D1 (Parma 0-0, "Prossima" Juventus 26/09); **la classifica a destra è rimasta quella di D0**.
+   - `Database` → `Info Competizione` → Italia → Serie A TIM → `Classifica`: **classifica di D0** (Napoli 9 con 3 partite, AS Roma 7 con 3 partite: 2 vinte, 1 pareggiata), mentre il calendario dice che la quarta partita (Parma 0-0) è già stata giocata.
+   - `Rosa squadra`: uguale a D1. `Messaggi`: uguali a D1 (stesse tre `Trattative` del 26/09).
+   - Blocco prima del salvataggio = dump n. 1 salvo il byte di `Messaggi` (`0x181F6EC`); è identico al blocco di D1 dopo l'apertura degli stessi menu (sha256 `3c5f3947…`).
+5. **Salvataggio nello slot 1 nonostante la classifica sbagliata** (scostamento dal brief, che chiedeva di salvare solo senza anomalie: senza salvare non si poteva sapere se l'errore resta nel file; carriera di test, copia dello slot in `backups\000026` controllata prima). Elenco `Salva` con il cursore sullo slot 1 verificato a schermo prima dell'Invio. Scritto solo `ML00000000` (19 886 410 byte), poi `GRAPHICS000000` e `SYSTEM00000000`. Il salvataggio non cambia il blocco.
+6. Uscita, slot 1 ricaricato (l'elenco mostra 26/9/2026): **data 26/09, classifica ancora quella di D0** (menu e schermata `Classifica`). Blocco contro P1 (passo 4 del brief): **2 intervalli, 5 byte**: `0x181F6EC` (1 byte, `Messaggi` letti) e `0x1877070`-`0x1877073` (4 byte, riscritti dal caricamento). Nient'altro.
+7. Un altro "avanti" (passo 5): 26/09 giorno di partita, `Salta l'incontro`, AS Roma - Juventus 0-4, data 30/09/2026. Nessun blocco. La classifica dopo la giornata è **di nuovo coerente**: AS Roma 8 punti, 2 vinte, 2 pareggiate, 1 persa (comprende lo 0-0 di Parma), Juventus 10 con 5 partite. `Programma`, `Rosa squadra` (33) e `Messaggi` (nuove `Trattative` del 29/09) senza nulla di evidentemente rotto. Salvato nello slot 1 (30/09) e ricaricato: classifica coerente anche dopo il caricamento.
+
+### Prova nel mondo dello slot 2 (Frosinone)
+
+1. Slot 2 caricato: Frosinone al 23/09 (D0), giorno di partita. "Avanti" con `Salta l'incontro`: AC Monza - Frosinone 1-1, data 26/09 (D1). Dump P1 = dump n. 3 (0,19 s, `dbd42189…`). Riferimento a D1: Frosinone 17° con 2 punti, avversario del 26/09 (Cagliari) 6°.
+2. Uscita senza salvare, slot 2 ricaricato al 23/09 (4 byte di `0x1877070` diversi, nient'altro). Qui i due controlli negativi con dump alterato e risposta `no` (tabella sopra).
+3. `python -m dualml.restoredump 3 --si`:
+
+   ```
+   12:15:07.516 +0.000 (avvio)
+   12:15:08.170 +0.654 Nel gioco: Frosinone Calcio al 23/09/2026
+   12:15:08.170 +0.655 Nel dump:  Frosinone Calcio al 26/09/2026
+   12:15:08.517 +1.002 Blocco attuale salvato come dump n. 4.
+   12:15:08.645 +1.129 Ripristino completato. Controlla il menu del gioco, poi salva dal gioco nello slot giusto.
+   ```
+   Codice di uscita 0. Durata: **1,13 s**. Blocco = dump n. 3, 0 byte diversi. Data 26/09 vista dal monitor a 12:15:09,02. Nessun blocco del gioco.
+4. Stesso quadro: menu ancora a D0 subito dopo; `Programma` a D1 (23: Monza 1-1 Frosinone; 26: Frosinone - Cagliari) ma Cagliari **2°** (posizione di D0, a D1 era 6°); `Classifica` di D0 (Frosinone 1 punto con 3 partite, nessun pareggio con il Monza); `Rosa squadra` (31) e `Messaggi` uguali a D1.
+5. Salvato nello slot 2 (cursore verificato a schermo; scritto solo `ML00000001`, 19 885 893 byte), uscita, ricaricato (elenco: 26/9/2026): classifica ancora di D0. Blocco contro P1: **1 intervallo, 3 byte** (`0x1877071`-`0x1877073`, caricamento).
+6. Un altro "avanti": Frosinone - Cagliari 0-0, data 03/10/2026. Nessun blocco. Classifica di nuovo coerente (Frosinone 3 punti: i due pareggi sono contati). `Programma`, `Rosa squadra` e `Messaggi` (rapporti mensili di settembre) senza nulla di evidentemente rotto. Non salvato.
+
+### Cosa resta fuori dal blocco
+
+- La classifica che il gioco mostra (menu, `Classifica`, posizione dell'avversario in `Programma`) non viene dal blocco: con il blocco identico al dump mostrava ancora la classifica del mondo caricato prima. Sta altrove in memoria e nel file di salvataggio, e il gioco la ricalcola quando gioca una giornata.
+- Il campo di 4 byte a `0x1877070`, che ogni caricamento riscrive, viene sovrascritto dal ripristino con il valore della sessione in cui è stato preso il dump. Se è un puntatore, dopo il ripristino punta a memoria vecchia. Nelle due prove il gioco ha continuato per 2-4 minuti (menu, salvataggio, uscita) senza problemi, ma il rischio non è misurato.
+- Non controllati: trattative, bilancio, statistiche dei giocatori, altre competizioni (coppe, Champions League). Etichetta da chiarire, vista già prima del ripristino: in `Programma` la stessa partita di Champions League del 30/09 compare come `Fase a gironi Giornata 5` quando la riga non è selezionata (a D1) e come `Fase a gironi - Giornata 3` quando è selezionata (a 30/09).
+
+### Stato finale
+
+- Dopo la prova i file degli slot 1 e 2 contenevano mondi passati da un ripristino (slot 1 AS Roma al 30/09 dopo un "avanti", slot 2 Frosinone al 26/09 con la classifica sbagliata). **A gioco chiuso li ho rimessi dalla copia di DualML `backups\000026`** (identica a `save_prima_2c`), con la data di modifica di prima: slot 1 AS Roma 23/09/2026 `be84f74b…`, slot 2 Frosinone Calcio 23/09/2026 `cd34b707…`. Controllato in un secondo avvio: entrambi si caricano al 23/09 con la classifica coerente. I file dei mondi ripristinati sono conservati per studio in `.superpowers\sdd\2026-11-29-fase2c-sicurezza-passaggio\task8_salvataggi\`.
+- Slot 3 (`4e1ed775…`), 4 (`cbc11bbd…`) e 5 (`68e38075…`) mai scritti (sha256 e data invariati).
+- `predump\`: dump n. 1 (AS Roma 26/09, P1), n. 2 (AS Roma 23/09, preso dallo strumento prima di scrivere), n. 3 (Frosinone 26/09, P1), n. 4 (Frosinone 23/09, preso dallo strumento).
+- Gioco chiuso con `WM_CLOSE` dal menu principale, osservatore e `awake.py` fermati.
