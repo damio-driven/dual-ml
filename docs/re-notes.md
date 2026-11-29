@@ -140,9 +140,13 @@ Gioco avviato con `FL 2027 start.exe`, slot 3 come slot di prova, slot 1 e 2 sol
 
 ## Prova sul gioco vero del passaggio automatico (29/11/2026)
 
+Due prove. La prima (00:14-00:41) usava il codice **prima della correzione** (`09edce1`) e ha trovato D1 e D2. La seconda (00:50-01:38) usava il codice **dopo la correzione** (`fc51111`: `POST_SAVE_WAIT = 6,0`, `POST_EXIT_WAIT = 4,0`) e ha completato 13 passaggi su 13. Tutto ciò che sta sotto "Prima prova" descrive il codice di prima; lo stato attuale è in "Seconda prova".
+
+### Prima prova: codice prima della correzione (`09edce1`)
+
 Piano 2b, Task 5, codice a `09edce1`, 00:14-00:41. Gioco avviato con `FL 2027 start.exe` e clic vero su `Ignora` (nessun crash); DualML avviato una volta; `Esegui passaggio`, `Ferma` e `Copia ora` premuti con clic veri. Misure (scratchpad, sola lettura): stati di `dualml.monitor` e file della cartella dei salvataggi (circa 6 letture/s); ogni tasto con ora e finestra in primo piano (hook di tastiera); pulsanti `Esegui passaggio`/`Ferma` letti a schermo ogni 0,1 s (inizio e fine di ogni esecuzione); registro di DualML letto a schermo per intero alla fine. I tempi sotto partono da quando `Ferma` diventa attivo (= clic su `Esegui passaggio`). Prima della prima esecuzione: `Copia ora` → "Niente di nuovo da copiare." (ultima copia n. 7); sha256 `ML00000000` 1f7d25c0…, `ML00000001` 0a0713e0…, `ML00000002` 4e1ed775….
 
-**Esito: nessun passaggio automatico è arrivato in fondo.** Due difetti di tempo, visti in ogni esecuzione che li attraversa (D1 e D2 sotto). Fermi, `Ferma` e controllo del primo piano funzionano. Tutti i 309 tasti inviati da DualML sono arrivati alla finestra del gioco, nessuno ad altre finestre.
+**Esito (codice prima della correzione): nessun passaggio automatico è arrivato in fondo.** Due difetti di tempo, visti in ogni esecuzione che li attraversa (D1 e D2 sotto). Fermi, `Ferma` e controllo del primo piano funzionano. Tutti i 309 tasti inviati da DualML sono arrivati alla finestra del gioco, nessuno ad altre finestre.
 
 | # | Partenza | Consiglio alla partenza | Fine (registro) | Durata |
 |---|---|---|---|---|
@@ -163,12 +167,12 @@ Fasi misurate:
 - Tempi limite: caricamento 45,2 s dopo l'ultimo tasto, uscita 15,2-15,3 s, salvataggio 30,25 s, primo piano 30,2 s dal clic.
 - Durata di un passaggio completo non misurabile. Somma delle fasi misurate: 2,5 + 30 + 1,5 (copia) + 2 (uscita) + 1 + 25 (caricamento) + 2 + 10 (attesa finale) ≈ 74 s, prima di aggiungere le attese che mancano (D1, D2). Il "circa 1 minuto" non è confermato.
 
-Difetti:
+Difetti (D1 e D2 corretti in `948919c`, verificati nella seconda prova; D3 resta come regola d'uso nel README):
 - **D1, uscita subito dopo il salvataggio.** Il consiglio `carica lo slot …` arriva appena finita la copia, 1,4-1,7 s dopo l'Invio di conferma, e i tasti di uscita partono subito: Esc a +1,63/+1,89 s, destra a +2,55/+2,82 s, Invio a +3,49/+3,77 s dall'Invio di conferma. Il gioco sta ancora chiudendo il salvataggio: Esc e destra vanno persi, l'Invio arriva sulla riga (cursore su `Sistema`) e apre il sottomenu di `Sistema` (cursore su `Salva`); poi `EXIT_TIMEOUT`. Visto 2 volte su 2 (esecuzioni 1 e 3). Prova a mano (salvataggio dello slot 2 con lo stesso contenuto, poi un "destra"): perso a +2,9 s, accettato a +4,0 s dall'Invio di conferma. Il gioco accetta quindi tasti sulla riga da circa 3-3,5 s dopo l'Invio di conferma, 1,2-1,7 s dopo la scrittura di `GRAPHICS000000`/`SYSTEM00000000` (+1,76/+1,81 s).
 - **D2, caricamento subito dopo l'uscita.** Il menu principale ignora i tasti per circa 1,6-1,9 s dopo l'Invio su `Sì`: "giù" perso a +1,6 s (2 prove su 2), accettato a +1,9, +2,2 e +3,0 s (1 prova ciascuno). Il motore manda il primo Invio al primo giro dopo `nessuna Master League caricata` (+0,7 s più fino a 1 s di lettura periodica): a +1,63 e +1,53 s è andato perso. I due "giù" portano allora il cursore da `Campionato Master` alla quarta voce `Controlli audio`, l'Invio la apre e i tasti restanti finiscono in `Lingua telecronaca` (esecuzione 0) o in `Musica menu` (esecuzione 2); poi `LOAD_TIMEOUT`. Uscendo da `Musica menu` con Esc il gioco ha riscritto `GRAPHICS000000` e `SYSTEM00000000`; nessuna opzione cambiata a vista. Visto 2 volte su 2. Con un tasto in più perso il cursore finirebbe su `Diventa un Mito`.
 - **D3, tasti alla cieca con il sottomenu di `Sistema` aperto (passo 4).** Ricostruzione (passi intermedi rifatti a mano, salvo la conferma finale): i 5 "destra" non fanno nulla nel sottomenu; Invio su `Salva` apre l'elenco con il cursore sullo slot 2 (ultimo usato); il secondo Invio è accettato e apre "Vuoi sovrascrivere questi dati?" con il cursore su `No`; i 22 "su" e il "giù" non fanno nulla nella finestra; Invio su `No` torna all'elenco; **"destra" nell'elenco `Salva` salta di 3 slot** (2 → 5, verificato a mano); Invio sullo slot 5 vuoto (`Crea da zero`) salva subito, senza conferma. Creato `ML00000004` (Frosinone Calcio 04/08/2026, 19 860 991 byte), poi `GRAPHICS000000`/`SYSTEM00000000`. Il gioco torna sulla riga con il cursore su `Sistema`. DualML non segue lo slot 5: consiglio invariato, fermo per `SAVE_TIMEOUT`. Slot 1 e 2 invariati. Uno slot già pieno avrebbe chiesto conferma con il cursore su `No`. Il file dello slot 5 è rimasto (si cancella solo dal gioco).
 
-Passi del Task 5:
+Passi del Task 5 (codice prima della correzione; i passi 1, 2 e 6 sono stati rifatti nella seconda prova, i passi 3, 4 e 5 no):
 - **Passo 1** (esecuzione 3, Roma 04/08 → "avanti" → 18/08): salvataggio nello slot 1 riuscito, copia n. 11 prima dell'uscita, poi D1. **Non riuscito.**
 - **Passo 2**: nell'altro senso (esecuzione 1, Frosinone 01/08 → 04/08) stesso esito (D1); le due esecuzioni partite dal consiglio di caricamento (0 e 2) si fermano per D2. Dieci passaggi alternati: 0 fatti. Non tentati, perché D1 e D2 fermano ogni esecuzione nello stesso punto. **Non riuscito.**
 - **Passo 3** (Blocco note aperto su un file vuoto): 3a, clic sul Blocco note 0,7 s dopo `Esegui passaggio`: nessun tasto, fermo dopo 30,2 s. 3b, clic sul Blocco note dopo 4 "destra": fermo al giro successivo, nessun altro tasto; il gioco resta con il cursore su `Database` (riportato a mano su `Avanzamento`). Blocco note: "0 caratteri", documento non modificato, chiuso senza salvare. **Riuscito.**
@@ -176,4 +180,50 @@ Passi del Task 5:
 - **Passo 5**: `Ferma` dopo 12 tasti (5 destra, 2 Invio, 5 su); ultimo tasto 0,1 s prima del clic su `Ferma`, nessun tasto dopo. Consiglio invariato: `Passaggio a AS Roma: salva nello slot 2.` Il gioco resta nell'elenco `Salva` con il cursore sullo slot 1 (lo slot di Roma), e il consiglio non dice dove sta il cursore. **Riuscito** (nessun tasto dopo `Ferma`), con questa riserva.
 - **Passo 6**: slot 1 `82449a7f…` e slot 2 `c244f6fa…` uguali a `last_good` di `stato.json` e alla copia n. 11; nessuna riga `ATTENZIONE` né `WRONG_SLOT` nel registro (letto per intero). **Riuscito.**
 - Altro: un "avanti" su Roma (slot 1) è andato dal 04/08 al 18/08 (non al 05/08 come sullo slot 3 il 28/11); prossima partita di Roma il 19/08, di Frosinone il 22/08. Copie automatiche n. 9 e 10 dalle due prove a mano di D1 (slot 2 risalvato con lo stesso stato); la copia n. 1 è uscita dall'elenco (DualML ne tiene 10). Suite: `Ran 560 tests … OK` (nessun codice cambiato).
-- Stato finale: slot 1 AS Roma 18/08/2026, slot 2 Frosinone Calcio 04/08/2026 (il mondo da giocare è Frosinone), slot 3 invariato (`4e1ed775…`), slot 5 nuovo (D3). Gioco chiuso con `WM_CLOSE` dal menu principale; DualML, Blocco note e programmi di misura chiusi.
+- Stato alla fine della prima prova: slot 1 AS Roma 18/08/2026, slot 2 Frosinone Calcio 04/08/2026 (il mondo da giocare è Frosinone), slot 3 invariato (`4e1ed775…`), slot 5 nuovo (D3). Gioco chiuso con `WM_CLOSE` dal menu principale; DualML, Blocco note e programmi di misura chiusi.
+
+### Seconda prova: codice dopo la correzione (`fc51111`)
+
+Codice a `fc51111`, 00:50-01:38. Stesso avvio (`FL 2027 start.exe`, clic vero su `Ignora`, nessun crash) e stesse misure della prima prova. Passi 3, 4 e 5 non rifatti. Lo slot 5 (`ML00000004`) è rimasto com'era.
+
+**Esito: 13 passaggi automatici su 13 completati, nessun fermo.** 12 partiti dal consiglio di salvataggio, alternati (6 da Frosinone, 6 da Roma), ciascuno dopo uno o più "avanti" sul mondo caricato. 1 partito dal consiglio di caricamento (Roma caricata a mano). Ogni esecuzione: registro `Passaggio automatico avviato.` → `Copia automatica n. N` → `Salvataggio rilevato: …` → `Consiglio: Passaggio: torna al menu principale e carica lo slot …` → `Consiglio: Carica lo slot …` → `Consiglio: Gioca con …` → `Passaggio automatico completato.`. Il mondo atteso è sempre stato caricato e il gioco era sulla riga delle schede con il cursore su `Avanzamento`.
+
+| # | Partenza (data) | Arrivo | Durata | Invio di conferma → Esc | Invio su `Sì` → primo tasto di caricamento |
+|---|---|---|---|---|---|
+| 1 | Frosinone (21/08) | Roma | 82,50 s | 6,08 s | 4,07 s |
+| 2 | Roma (22/08) | Frosinone | 82,83 s | 6,00 s | 4,05 s |
+| 3 | Frosinone (22/08) | Roma | 83,00 s | 6,05 s | 4,09 s |
+| 4 | Roma (26/08) | Frosinone | 82,66 s | 6,04 s | 4,08 s |
+| 5 | Frosinone (27/08) | Roma | 82,33 s | 6,03 s | 4,01 s |
+| 6 | Roma (29/08) | Frosinone | 82,85 s | 6,02 s | 4,05 s |
+| 7 | Frosinone (29/08) | Roma | 83,16 s | 6,09 s | 4,04 s |
+| 8 | Roma (31/08) | Frosinone | 82,50 s | 6,07 s | 4,03 s |
+| 9 | Frosinone (31/08) | Roma | 82,51 s | 6,11 s | 4,00 s |
+| 10 | Roma (09/09) | Frosinone | 83,01 s | 6,04 s | 4,06 s |
+| 11 | Frosinone (19/09) | Roma | 82,66 s | 6,01 s | 4,02 s |
+| 12 | Roma (22/09) | Frosinone | 83,16 s | 6,01 s | 4,05 s |
+| C | Roma (22/09), caricata a mano, consiglio `Passaggio: torna al menu principale e carica lo slot 2 (Frosinone Calcio).` | Frosinone | 47,50 s | — | 4,07 s |
+
+Fasi misurate:
+- Tasti: 63 in ogni passaggio da salvataggio (32 o 33 di salvataggio, 3 di uscita, 28 o 27 di caricamento). 31 nel passaggio da caricamento. Tutti con il gioco in primo piano.
+- Primo tasto 2,42-2,61 s dopo il clic. Pausa tra due tasti 0,92-1,01 s, salvo le due nuove attese.
+- Primo tasto di uscita 6,00-6,11 s dopo l'Invio di conferma del salvataggio. Esc, destra e Invio sono sempre stati accettati: lo stato `nessuna Master League caricata` è arrivato 0,5-0,8 s dopo l'Invio su `Sì`.
+- Primo tasto di caricamento 4,00-4,09 s dopo l'Invio su `Sì`, sempre accettato: il mondo atteso è caricato 1,6-1,8 s dopo l'ultimo tasto.
+- `Passaggio automatico completato.` 10,3-10,8 s dopo il caricamento (`SETTLE` 10 s più la lettura periodica).
+- Durata di un passaggio da salvataggio, dal clic alla riga finale: 82,33-83,16 s. Composizione: 2,5 (primo piano) + 30-31 (salvataggio) + 6 (attesa) + 2 (uscita) + 4 (attesa) + 25-26 (caricamento) + 12 (caricamento e `SETTLE`). Il "circa 1 minuto" non vale: un passaggio dura circa 1 minuto e 23 secondi.
+- Copia automatica (n. 12-23) sempre prima dell'Esc. `Attendo la copia…` non è mai comparso.
+- Guardie: nessun fermo per `lo stato del gioco è cambiato` né per `Passaggio automatico fermato: <consiglio>` durante le due nuove attese.
+- Stati brevi visti dall'osservatore e innocui: `Master League caricata` con rosa vuota per 0,2-0,3 s prima di `nessuna Master League caricata` (passaggi 2 e 10), e dopo il caricamento prima della rosa piena (passaggi 4, 12 e C).
+- Nessun tasto perso visto. Il numero di tasti è esatto e lo slot giusto è stato salvato e caricato ogni volta. I "su" in eccesso non rivelano un "su" perso.
+
+Messaggi dopo "avanti" (seconda prova; prima non provati):
+- **Giorno di partita**: Invio su `Avanzamento` apre un sottomenu di 4 voci: `Prossima partita`, `Procedi alla partita in Modalità allenatore`, `Impostazioni partecipanti`, `Salta l'incontro`. Percorso seguito: "giù" ×3, Invio. Compare la finestra "Seleziona "Salta l'incontro" quando non vuoi giocare un incontro. Il risultato verrà simulato. Vuoi continuare?" con il cursore su `Indietro`; poi destra, Invio. Seguono nessuna, una o due schermate di risultati, ciascuna chiusa con Invio: risultati del turno (`Preliminari`, `Giornata 1`) o `Classifica` (Serie A, Champions League). Dopo l'ultima, la data avanza alla data successiva, si vede l'animazione del calendario e il gioco torna sulla riga con il cursore su `Avanzamento`. Fatto 9 volte (Roma 19/08, 22/08, 26/08, 29/08, 09/09, 15/09, 19/09; Frosinone 22/08, 29/08), sempre riuscito.
+- **Prima giornata di campionato** (il "avanti" che porta al 22/08, su entrambi i mondi): conferenza stampa con la domanda "Come si sente alla prospettiva della prima partita?" e 3 risposte; Invio sulla prima. Poi il gioco torna da solo alla riga.
+- **Ultimo giorno di mercato (31/08)**: il sottomenu di `Avanzamento` ha 2 voci, `Salta 1 ora` e `Avanti`. Invio su `Salta 1 ora` (fatto per errore una volta) mostra "Ultimo giorno finestra mercato 10:59:51 / La finestra mercato si chiuderà tra 11 ora/e"; si chiude con Invio. "giù" e Invio su `Avanti` aprono "Avanzerai alla prossima giornata. Il periodo di trasferimento terminerà. Vuoi continuare?" con `No`/`Sì`; poi destra, Invio. Segue un video della Champions League di circa 30 s, e il gioco torna da solo alla riga.
+- Altre scene animate (trattative, giocatori) finite da sole entro circa 25 s. Durante le scene e le attese DualML mostrava già il nuovo consiglio, ma il gioco non era ancora sulla riga: premere `Esegui passaggio` solo quando la riga delle schede è visibile.
+
+Passi del Task 5 (codice dopo la correzione):
+- **Passo 1** (passaggio 2, Roma 22/08 → Frosinone): **riuscito**, 82,83 s.
+- **Passo 2**: nell'altro senso (passaggio 1, Frosinone 21/08 → Roma), **riuscito**, 82,50 s. Serie: passaggi 3-12 (10 alternati da salvataggio) tutti riusciti, zero errori. In totale 12/12 da salvataggio e 1/1 da caricamento. **Riuscito.**
+- **Passo 6**: slot 1 `b44cece6…` (AS Roma 22/09/2026) e slot 2 `e5123ae9…` (Frosinone Calcio 19/09/2026) uguali a `last_good` di `stato.json` e alla copia n. 23. Nessuna riga `ATTENZIONE` né consiglio di slot sbagliato nel registro di questa sessione, letto per intero (00:50-01:37). **Riuscito.**
+- Stato finale: slot 1 AS Roma 22/09/2026, slot 2 Frosinone Calcio 19/09/2026 (il mondo da giocare è Frosinone). Slot 3 invariato (`4e1ed775…`). Slot 5 invariato (`68e38075…`). Copie 000014-000023 (DualML ne tiene 10). Gioco chiuso con `WM_CLOSE` dal menu principale; DualML e programmi di misura chiusi.
