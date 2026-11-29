@@ -233,4 +233,38 @@ Passi del Task 5 (codice dopo la correzione):
 
 ### Dopo la prova: revisione finale (29/11/2026)
 
-Le modifiche della revisione finale sono state fatte **dopo** i 13 passaggi sul gioco vero e finora sono verificate solo dai test automatici, non sul gioco: guardia della data nel motore (data del mondo diversa o assente prima dell'uscita → fermo), `LOAD` per un ruolo diverso dal mondo atteso in `WAIT_MENU` e `LOADING` → fermo, attesa di 15 s (`QUIET_TIME`) prima che `Esegui passaggio` si attivi, rilevatore di salvataggi fuori coppia, riga di avvio diversa per la partenza dal consiglio di caricamento, controllo del primo piano anche nei giri saltati. Tasti, ordine e pause di un passaggio regolare non cambiano. Suite alla fine della revisione: `Ran 616 tests in 25.248s`, `OK`, nessun avviso.
+Le modifiche della revisione finale sono state fatte **dopo** i 13 passaggi sul gioco vero: guardia della data nel motore (data del mondo diversa o assente prima dell'uscita → fermo), `LOAD` per un ruolo diverso dal mondo atteso in `WAIT_MENU` e `LOADING` → fermo, attesa di 15 s (`QUIET_TIME`) prima che `Esegui passaggio` si attivi, rilevatore di salvataggi fuori coppia, riga di avvio diversa per la partenza dal consiglio di caricamento, controllo del primo piano anche nei giri saltati. Tasti, ordine e pause di un passaggio regolare non cambiano. Viste poi sul gioco vero (conferma sotto, codice `d3e2c31`): l'attesa di 15 s (dopo "avanti", dopo un caricamento a mano, dopo `Ferma`), le due righe di avvio, la ripartenza dopo un fermo, e nessun falso allarme della guardia della data, del rilevatore fuori coppia e del controllo del primo piano in 4 passaggi regolari. Non esercitati sul gioco (nessun caso che li faccia scattare): il fermo per data cambiata, il fermo per `LOAD` di un altro ruolo, il fermo per salvataggio fuori coppia, il fermo per primo piano perso in un giro saltato. Suite alla fine della revisione: `Ran 616 tests in 25.248s`, `OK`, nessun avviso.
+
+### Conferma dopo la revisione finale (codice `d3e2c31`)
+
+29/11/2026, 02:10-02:28. Stesso avvio (`FL 2027 start.exe`, clic vero su `Ignora`, nessun crash; DualML avviato una volta; pulsanti premuti con clic veri) e stesse misure della seconda prova, più due: la scritta `Attendo che il gioco sia fermo…` letta a schermo ogni 0,1 s, e la riga delle schede del gioco letta a schermo ogni 0,2 s (confronto con un'immagine di riferimento per club) e controllata con schermate ogni 1,5 s. Prima della prima esecuzione: `Copia ora` → "Niente di nuovo da copiare." (ultima copia n. 23); sha256 `ML00000000` b44cece6…, `ML00000001` e5123ae9…, `ML00000002` 4e1ed775… (28/11 23:12:46), `ML00000004` 68e38075… (29/11 00:28:37).
+
+**Esito: 4 passaggi su 4 completati (3 da salvataggio, 1 da caricamento), più un'esecuzione fermata con `Ferma` e poi ripresa. Nessun fermo delle nuove guardie.** Tasti, ordine e attese uguali alla seconda prova.
+
+| # | Partenza | Riga di avvio | Arrivo | Durata | Invio di conferma → Esc | Invio su `Sì` → primo tasto di caricamento |
+|---|---|---|---|---|---|---|
+| 1 | Frosinone 22/09 (dopo "avanti" con `Salta l'incontro`) | `Passaggio automatico avviato.` | Roma | 82,48 s | 6,00 s | 4,00 s |
+| 2 | Roma 23/09 (dopo "avanti") | `Passaggio automatico avviato.` | Frosinone | 82,75 s | 6,07 s | 4,10 s |
+| 3 | Roma 23/09 caricata a mano, consiglio `Passaggio: torna al menu principale e carica lo slot 2 (Frosinone Calcio).` | `Passaggio automatico avviato: esco senza salvare e carico l'altro mondo.` | Frosinone | 46,98 s | — | 4,10 s |
+| F | Frosinone 23/09 (dopo "avanti") | `Passaggio automatico avviato.` | — | 7,0 s | — | — |
+| 4 | come F, ripartito dopo `Ferma` | `Passaggio automatico avviato.` | Roma | 82,36 s | 6,01 s | 4,01 s |
+
+- Tasti: 63 nei passaggi da salvataggio, 31 in quello da caricamento, tutti con il gioco in primo piano. Primo tasto 2,35-2,58 s dopo il clic. Pausa tra due tasti 0,92-1,00 s. Ogni passaggio: copia automatica (n. 24, 25, 26) prima dell'Esc, mondo giusto caricato, gioco sulla riga con il cursore su `Avanzamento`.
+- F: 5 "destra" inviati, poi `Ferma` (ultimo tasto prima del clic, nessuno dopo). Registro: `Passaggio automatico fermato: premuto «Ferma». Controlla il gioco e continua a mano.` Il gioco è rimasto sulla riga con il cursore su `Sistema`, nessun sottomenu: un "destra" a mano (la riga fa il giro) lo ha riportato su `Avanzamento`, poi il passaggio 4.
+- Registro letto per intero (02:12-02:26): nessuna riga `ATTENZIONE`, nessun fermo diverso da `Ferma`.
+
+Attesa di 15 s (`QUIET_TIME`):
+- **Dopo "avanti"**, tre volte. `Esegui passaggio` resta disattivato e la scritta `Attendo che il gioco sia fermo…` è visibile da quando DualML vede la nuova data (0,6-0,7 s dopo il cambio nel blocco) per 15,2-15,3 s; poi il pulsante si attiva e la scritta sparisce.
+  - Frosinone 19→22/09 (giorno di partita, `Salta l'incontro`, `Classifica`): scritta dalle 02:15:11,75; riga delle schede di nuovo visibile alle 02:15:16,4; pulsante attivo alle 02:15:26,96, **10,6 s dopo** la riga.
+  - Roma 22→23/09 (`Avanti`): scritta dalle 02:18:10,28; pulsante attivo alle 02:18:25,62; riga di nuovo visibile solo alle 02:18:29,54 (scena animata nel corridoio, poi schermata di caricamento). **Pulsante attivo 3,9 s prima della riga.**
+  - Frosinone 22→23/09 (`Avanti`): scritta dalle 02:23:22,63; pulsante attivo alle 02:23:37,93; riga di nuovo visibile solo alle 02:23:58,81 (scena animata sull'allenatore, poi caricamento). **Pulsante attivo 20,9 s prima della riga.**
+  - Quindi l'attesa copre le scene brevi ma non quelle lunghe: le scene dopo "avanti" durano fino a 38 s dall'Invio e la data cambia già circa 1,1 s dopo l'Invio. Resta valida solo la regola d'uso del README ("aspetta comunque che la riga delle schede sia tornata").
+- **Dopo un caricamento a mano** (passo 5, Roma slot 1): Invio sullo slot 02:21:13,9, mondo caricato 02:21:15,74, scritta dalle 02:21:16,57, riga visibile 02:21:18,74, pulsante attivo 02:21:31,80 (13,1 s dopo la riga).
+- **Dopo la fine di un passaggio completato**: il consiglio è `Gioca con …`, il pulsante è disattivato comunque e la scritta non compare (compare solo quando l'attesa è l'unica cosa che manca).
+- **Dopo `Ferma`**: scritta dalle 02:24:37,18 alle 02:24:52,53 (15,35 s), pulsante attivo alle 02:24:52,71. Il passaggio ripartito subito dopo (4) ha rispettato tutte le attese.
+
+Nuove guardie e cartella dei salvataggi:
+- Nessun fermo per `lo stato del gioco è cambiato`, per `Passaggio automatico fermato: <consiglio>`, per slot fuori coppia o per primo piano.
+- `ML00000002` e `ML00000004`: dimensione e data di modifica mai cambiate durante la sessione (osservatore a circa 6 letture/s), né nei 4 salvataggi né all'apertura degli elenchi `Salva` (4) e `Carica` (4, uno a mano). Il gioco scrive solo lo slot salvato, `GRAPHICS000000` e `SYSTEM00000000`. Nel passaggio 1 è comparso per 0,18 s `ML00000001.tmp`: il rilevatore non lo conta (il nome deve essere esattamente `ML` più 8 cifre).
+
+Stato finale: slot 1 AS Roma 23/09/2026 `be84f74b…`, slot 2 Frosinone Calcio 23/09/2026 `cd34b707…`, uguali a `last_good` di `stato.json` e alla copia n. 26. Slot 3 (`4e1ed775…`) e slot 5 (`68e38075…`) invariati, data di modifica compresa. Gioco chiuso con `WM_CLOSE` dal menu principale; DualML e programmi di misura chiusi.
