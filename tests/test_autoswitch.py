@@ -1,3 +1,4 @@
+import datetime
 import unittest
 
 from dualml import advisor as ad, autoswitch as au, config, monitor
@@ -11,8 +12,12 @@ LOAD_ADVICE = ad.Advice(ad.LOAD, "Passaggio: torna al menu principale e carica l
 PLAY_ADVICE = ad.Advice(ad.PLAY, "Gioca con AS Roma.", "master")
 
 
-def loaded(role):
-    return monitor.Status(monitor.LOADED, role=role)
+DAY = datetime.date(2026, 8, 4)          # date of the loaded world in every harness run
+NEXT_DAY = datetime.date(2026, 8, 5)
+
+
+def loaded(role, date=DAY):
+    return monitor.Status(monitor.LOADED, role=role, date=date)
 
 
 NO_ML = monitor.Status(monitor.NO_ML)
@@ -774,6 +779,205 @@ class MessageTest(unittest.TestCase):
         h.advice = ad.Advice(ad.BLIND, "illeggibile", "")
         h.run(5.0)
         self.assertEqual(h.messages, ["Passaggio automatico fermato: illeggibile"])
+
+    def test_tail_is_public(self):
+        self.assertEqual(au.TAIL, " Controlla il gioco e continua a mano.")
+        self.assertFalse(hasattr(au, "_TAIL"))
+        for msg in (au.MSG_SAVE_TIMEOUT, au.MSG_EXIT_TIMEOUT, au.MSG_LOAD_TIMEOUT,
+                    au.MSG_STATE_CHANGED):
+            self.assertTrue(msg.endswith(au.TAIL), msg)
+
+
+class DateGuardTest(unittest.TestCase):
+    """The engine never presses "avanti": a date change before the exit means
+    keys went astray or the user is playing."""
+
+    def move_date(self, h, date=NEXT_DAY):
+        h.status = monitor.Status(monitor.LOADED, role=h.status.role, date=date)
+
+    def assert_stopped_from_now(self, h):
+        n = len(h.log)
+        t = h.step()                                # the violating tick
+        self.assertEqual(t.keys, ())
+        self.assertEqual(h.sw.phase, au.FAILED)
+        h.run(10.0)
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, [STATE_CHANGED])
+        self.assertEqual(len(h.log), n)
+
+    def test_date_change_in_focus_stops(self):
+        h = Harness()
+        h.start()
+        h.run(1.0)
+        self.move_date(h)
+        self.assert_stopped_from_now(h)
+        self.assertEqual(h.log, [])
+
+    def test_date_change_in_saving_stops(self):
+        h = Harness()
+        h.start()
+        while len(h.log) < 7:                       # reviewer's probe: date moved after key 7
+            h.step()
+        self.assertEqual(h.sw.phase, au.SAVING)
+        self.move_date(h)
+        self.assert_stopped_from_now(h)
+        self.assertEqual(len(h.log), 7)
+
+    def test_date_change_in_saving_between_keys_stops(self):
+        h = Harness()
+        h.start()
+        while len(h.log) < 3:
+            h.step()
+        self.move_date(h)
+        h.step()                                    # inside KEY_PAUSE: no key due anyway
+        h.run(5.0)
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, [STATE_CHANGED])
+        self.assertEqual(len(h.log), 3)
+
+    def test_date_change_in_wait_saved_stops(self):
+        h = Harness()
+        h.start()
+        h.until(au.WAIT_SAVED)
+        self.move_date(h)                           # advice still SAVE: would be waited for
+        self.assert_stopped_from_now(h)
+        self.assertNotIn("esc", h.keys())
+
+    def test_date_change_with_load_advice_in_wait_saved_sends_no_esc(self):
+        h = Harness()
+        h.start()
+        h.until(au.WAIT_SAVED)
+        h.run(7.0)                                  # past the post-save wait
+        h.advice = LOAD_ADVICE
+        self.move_date(h)
+        self.assert_stopped_from_now(h)
+        self.assertNotIn("esc", h.keys())
+
+    def test_date_change_during_post_save_wait_stops(self):
+        h = Harness()
+        h.start()
+        h.until(au.WAIT_SAVED)
+        h.advice = LOAD_ADVICE
+        h.run(1.0)
+        self.assertEqual(h.sw.phase, au.EXITING)
+        self.assertEqual(h.keys(), au.save_keys(1))  # no exit key yet
+        self.move_date(h)
+        self.assert_stopped_from_now(h)
+        self.assertNotIn("esc", h.keys())
+
+    def test_date_change_in_exiting_stops(self):
+        h = Harness(status=loaded("master"), advice=LOAD_ADVICE)
+        h.start()
+        h.until(au.EXITING)
+        self.assertEqual(h.keys(), ["esc"])
+        self.move_date(h)
+        self.assert_stopped_from_now(h)
+        self.assertEqual(h.keys(), ["esc"])
+
+    def test_missing_date_counts_as_changed(self):
+        for phase in (au.FOCUS, au.SAVING, au.WAIT_SAVED):
+            h = Harness()
+            h.start()
+            h.until(phase)
+            self.move_date(h, None)
+            self.assert_stopped_from_now(h)
+        h = Harness(status=loaded("master"), advice=LOAD_ADVICE)
+        h.start()
+        h.until(au.EXITING)
+        self.move_date(h, None)
+        self.assert_stopped_from_now(h)
+
+    def test_date_not_checked_after_the_exit(self):
+        for phase in (au.WAIT_MENU, au.LOADING, au.WAIT_LOADED, au.SETTLING):
+            h = Harness()
+            full_until(h, phase)
+            if h.status.state == monitor.LOADED:
+                self.move_date(h)
+            h.step()
+            self.assertNotEqual(h.sw.phase, au.FAILED, phase)
+            self.assertEqual(h.messages, [], phase)
+
+
+class LoadAdviceGuardTest(unittest.TestCase):
+    """In WAIT_MENU and LOADING a load advice must name the target."""
+
+    def test_load_advice_for_another_role_stops(self):
+        for phase in (au.WAIT_MENU, au.LOADING):
+            h = Harness()
+            full_until(h, phase)
+            n = len(h.log)
+            h.advice = ad.Advice(ad.LOAD, "Carica lo slot 1 (AS Roma).", "master")
+            t = h.step()
+            self.assertEqual(t.keys, (), phase)
+            h.run(5.0)
+            self.assertEqual(h.sw.phase, au.FAILED, phase)
+            self.assertEqual(h.messages, ["Passaggio automatico fermato: Carica lo slot 1 (AS Roma)."])
+            self.assertEqual(len(h.log), n)
+
+    def test_load_advice_for_target_and_learn_keep_going(self):
+        for phase in (au.WAIT_MENU, au.LOADING):
+            for adv in (ad.Advice(ad.LOAD, "Carica lo slot 2 (Frosinone).", "slave"),
+                        ad.Advice(ad.LEARN, "Slot non rilevato", "master")):
+                h = Harness()
+                full_until(h, phase)
+                h.advice = adv
+                h.run(3.0)
+                self.assertNotEqual(h.sw.phase, au.FAILED, (phase, adv.kind))
+
+
+class RestartTest(unittest.TestCase):
+    """After a stop the same Switcher starts clean: full key list, all waits."""
+
+    def reference(self):
+        h = Harness()
+        full_run(h)
+        return [(round(t, 3), k) for t, k in h.log]
+
+    def restart_and_compare(self, h):
+        self.assertEqual(h.sw.phase, au.FAILED)
+        h.log, h.messages = [], []
+        h.status, h.advice = loaded("master"), SAVE_ADVICE
+        t0 = h.now
+        full_run(h)
+        self.assertEqual(h.sw.phase, au.DONE)
+        self.assertEqual(h.keys(), au.save_keys(1) + au.exit_keys() + au.load_keys(2))
+        self.assertEqual([(round(t - t0, 3), k) for t, k in h.log], self.reference())
+        self.assertEqual(h.messages, [au.MSG_DONE])
+        times = [t for t, _ in h.log]
+        n = len(au.save_keys(1))
+        self.assertGreaterEqual(times[0] - t0, au.FOCUS_WAIT - 1e-6)
+        self.assertGreaterEqual(times[n] - times[n - 1], au.POST_SAVE_WAIT - 1e-6)
+        self.assertGreaterEqual(times[n + 3] - times[n + 2], au.POST_EXIT_WAIT - 1e-6)
+
+    def test_restart_after_stop_during_saving(self):
+        h = Harness()
+        h.start()
+        while len(h.log) < 7:
+            h.step()
+        h.sw.stop("Fermato.")
+        h.step()
+        self.restart_and_compare(h)
+
+    def test_restart_after_stop_during_post_save_wait(self):
+        h = Harness()
+        h.start()
+        h.until(au.WAIT_SAVED)
+        h.advice = LOAD_ADVICE
+        h.run(1.0)
+        self.assertEqual(h.sw.phase, au.EXITING)     # inside the post-save wait
+        h.sw.stop("Fermato.")
+        h.step()
+        self.restart_and_compare(h)
+
+    def test_restart_after_failure_during_saving(self):
+        h = Harness()
+        h.start()
+        while len(h.log) < 4:
+            h.step()
+        h.in_front = False
+        h.step()
+        h.in_front = True
+        self.restart_and_compare(h)
 
 
 if __name__ == "__main__":

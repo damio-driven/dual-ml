@@ -24,14 +24,14 @@ IDLE, FOCUS, SAVING, WAIT_SAVED, EXITING, WAIT_MENU, LOADING, WAIT_LOADED, SETTL
 
 _EPS = 1e-9
 _STOP = "Passaggio automatico fermato: "
-_TAIL = " Controlla il gioco e continua a mano."
+TAIL = " Controlla il gioco e continua a mano."   # also ends the window's stop texts
 MSG_FOREGROUND = _STOP + "il gioco non è in primo piano."
-MSG_SAVE_TIMEOUT = _STOP + "il salvataggio non è arrivato." + _TAIL
-MSG_EXIT_TIMEOUT = _STOP + "il gioco non è tornato al menu principale." + _TAIL
-MSG_LOAD_TIMEOUT = _STOP + "il caricamento non è arrivato." + _TAIL
+MSG_SAVE_TIMEOUT = _STOP + "il salvataggio non è arrivato." + TAIL
+MSG_EXIT_TIMEOUT = _STOP + "il gioco non è tornato al menu principale." + TAIL
+MSG_LOAD_TIMEOUT = _STOP + "il caricamento non è arrivato." + TAIL
 MSG_OTHER_WORLD = _STOP + "è stato caricato un altro mondo."
 MSG_NOT_RESPONDING = _STOP + "il gioco non risponde."
-MSG_STATE_CHANGED = _STOP + "lo stato del gioco è cambiato." + _TAIL
+MSG_STATE_CHANGED = _STOP + "lo stato del gioco è cambiato." + TAIL
 MSG_DONE = "Passaggio automatico completato."
 
 _DEAD = (monitor.NO_GAME, monitor.NO_ACCESS, monitor.NO_LIST, monitor.BAD_LAYOUT)
@@ -40,6 +40,9 @@ _KEY_PHASES = (SAVING, EXITING, LOADING)
 _BAD_ADVICE = (advisor.WRONG_SLOT, advisor.FOREIGN, advisor.BLIND, advisor.OLD_SAVE,
                advisor.UNREGISTERED)
 _RUNNING = (FOCUS, SAVING, WAIT_SAVED, EXITING, WAIT_MENU, LOADING, WAIT_LOADED, SETTLING)
+# Phases where the loaded world's date must stay the one seen at start: the engine
+# never presses "avanti", so a new date there means keys went astray or the user plays.
+_SAME_DATE = (FOCUS, SAVING, WAIT_SAVED, EXITING)
 
 
 def save_keys(slot: int) -> list[str]:
@@ -77,6 +80,7 @@ class Switcher:
         self._target = ""
         self._skip_save = False
         self._started = 0.0
+        self._date = None              # date of the loaded world at start
         self._not_before = 0.0         # no key before this time (post-save / post-exit wait)
         self._focus_since: float | None = None
         self._keys: list[str] = []
@@ -105,6 +109,7 @@ class Switcher:
             raise ValueError("cannot start the automatic switch now")
         self._reset()
         self._source = status.role               # the world loaded now
+        self._date = status.date
         self._started = now
         if advice.kind == advisor.SAVE:          # rule 1
             self._target = _other(status.role)
@@ -138,12 +143,16 @@ class Switcher:
                 return self._fail(MSG_STATE_CHANGED)
         elif ph == LOADING and status.state != monitor.NO_ML:
             return self._fail(MSG_STATE_CHANGED)
+        if ph in _SAME_DATE and (status.date is None or status.date != self._date):
+            return self._fail(MSG_STATE_CHANGED)   # a missing date counts as changed
         if ph in (FOCUS, SAVING) and not self._skip_save:
             ok = advice.kind == advisor.SAVE
         elif ph in (FOCUS, EXITING):
             ok = advice.kind == advisor.LOAD and advice.role == self._target
         elif ph in (LOADING, WAIT_MENU, WAIT_LOADED, SETTLING):
             ok = advice.kind not in _BAD_ADVICE
+            if ph in (LOADING, WAIT_MENU) and advice.kind == advisor.LOAD:
+                ok = ok and advice.role == self._target
         else:
             ok = True                              # WAIT_SAVED has its own rule 5
         return None if ok else self._fail(_STOP + advice.text)
