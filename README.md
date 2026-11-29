@@ -441,7 +441,9 @@ va si ferma, non scrive nulla e dice perché:
   passaggio (dal clic, prima del dump) DualML tiene nella sua cartella il
   file `auto.lock` e lo cancella alla fine, o subito se il passaggio non
   parte; se DualML si chiude male il file resta, ma dopo 5 minuti non
-  blocca più.
+  blocca più (se l'orologio del PC è stato portato indietro, 5 minuti
+  dopo l'ora scritta nel file; in caso di dubbio cancella `auto.lock` a
+  mano con DualML chiuso).
 
 Poi mostra il mondo e la data nel gioco e nel dump, per esempio:
 
