@@ -1,7 +1,8 @@
+import dataclasses
 import datetime
 import unittest
 
-from dualml import advisor as ad, autoswitch as au, config, monitor
+from dualml import advisor as ad, autoswitch as au, config, menustate as ms, monitor
 
 CFG = config.Config("save", "bk",
                     config.World(1, 0x1F4023, "AS Roma"),
@@ -978,6 +979,131 @@ class RestartTest(unittest.TestCase):
         h.step()
         h.in_front = True
         self.restart_and_compare(h)
+
+
+READY = ms.MenuState(ready=True, on_advance=True, clear=True)
+MENU_TEXT = ("Passaggio automatico fermato: il menu del gioco non è pronto."
+             " Controlla il gioco e continua a mano.")
+
+
+def menu(**fields):
+    return monitor.Status(monitor.LOADED, role="master", date=DAY,
+                          menu=ms.MenuState(**fields))
+
+
+class MenuSignalTest(unittest.TestCase):
+    """FOCUS does not begin the keys while a field of the menu signal is False."""
+
+    BLOCKING = ({"ready": False}, {"ready": True, "on_advance": False, "clear": True},
+                {"clear": False}, {"ready": False, "clear": False})
+
+    def assert_held_then_resumes(self, h):
+        h.start()
+        h.run(5.0)
+        self.assertEqual(h.keys(), [])
+        self.assertEqual(h.sw.phase, au.FOCUS)
+        h.status = dataclasses.replace(h.status, menu=READY)
+        h.run(2.4)                                  # a full FOCUS_WAIT again
+        self.assertEqual(h.keys(), [])
+        h.run(0.3)
+        self.assertEqual(h.keys(), ["right"])
+        self.assertEqual(h.sw.phase, au.SAVING)
+
+    def test_a_false_field_holds_the_keys_and_resumes_after_focus_wait(self):
+        for fields in self.BLOCKING:
+            with self.subTest(fields=fields):
+                self.assert_held_then_resumes(Harness(status=menu(**fields)))
+
+    def test_false_field_until_focus_timeout_fails_with_menu_message(self):
+        for fields in self.BLOCKING:
+            with self.subTest(fields=fields):
+                h = Harness(status=menu(**fields))
+                h.start()
+                h.run(29.8)
+                self.assertEqual(h.sw.phase, au.FOCUS)
+                h.run(0.5)
+                self.assertEqual(h.sw.phase, au.FAILED)
+                self.assertEqual(h.messages, [MENU_TEXT])
+                self.assertEqual(h.log, [])
+
+    def test_menu_message_is_exact(self):
+        self.assertEqual(au.MSG_MENU, MENU_TEXT)
+        self.assertTrue(au.MSG_MENU.endswith(au.TAIL))
+
+    def test_foreground_lost_after_the_menu_held_fails_with_foreground_message(self):
+        h = Harness(status=menu(ready=False))
+        h.start()
+        h.run(10.0)
+        h.in_front = False
+        h.run(25.0)
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, [NOT_FRONT])
+        self.assertEqual(h.log, [])
+
+    def test_none_fields_hold_nothing(self):
+        for fields in ({}, {"ready": None, "on_advance": None, "clear": None}):
+            with self.subTest(fields=fields):
+                h = Harness(status=menu(**fields))
+                h.start()
+                h.run(2.7)
+                self.assertEqual(h.keys(), ["right"])
+
+    def test_status_without_menu_holds_nothing(self):
+        class Bare:                               # an older stand-in without .menu
+            state, role, date = monitor.LOADED, "master", DAY
+        h = Harness(status=Bare())
+        h.start()
+        h.run(2.7)
+        self.assertEqual(h.keys(), ["right"])
+
+    def test_signal_not_looked_at_after_the_first_key(self):
+        for fields in self.BLOCKING:
+            with self.subTest(fields=fields):
+                h = Harness(status=menu(ready=True, on_advance=True, clear=True))
+                h.start()
+                h.run(2.7)
+                self.assertEqual(h.keys(), ["right"])
+                h.status = menu(**fields)             # e.g. ready=False during SAVING
+                h.until(au.WAIT_SAVED)
+                self.assertEqual(h.keys(), au.save_keys(1))
+
+    def test_load_start_is_held_too(self):
+        h = Harness(status=menu(ready=False), advice=LOAD_ADVICE)
+        h.start()
+        h.run(5.0)
+        self.assertEqual(h.keys(), [])
+        h.status = menu(ready=True, on_advance=True, clear=True)
+        h.run(2.7)
+        self.assertEqual(h.keys(), ["esc"])
+
+    def test_untrusted_ready_false_does_not_hold(self):
+        for fields in ({"ready": False}, {"ready": False, "clear": None}):
+            with self.subTest(fields=fields):
+                h = Harness(status=menu(**fields))
+                h.sw.start(h.now, h.status, h.advice, trust_ready=False)
+                h.run(2.4)
+                self.assertEqual(h.keys(), [])
+                h.run(0.3)
+                self.assertEqual(h.keys(), ["right"])
+
+    def test_untrusted_still_held_by_on_advance_and_clear(self):
+        for fields in ({"ready": False, "clear": False},
+                       {"ready": True, "on_advance": False, "clear": True}):
+            with self.subTest(fields=fields):
+                h = Harness(status=menu(**fields))
+                h.sw.start(h.now, h.status, h.advice, trust_ready=False)
+                h.run(10.0)
+                self.assertEqual(h.keys(), [])
+                self.assertEqual(h.sw.phase, au.FOCUS)
+
+    def test_trust_ready_is_reset_by_the_next_start(self):
+        h = Harness(status=menu(ready=False))
+        h.sw.start(h.now, h.status, h.advice, trust_ready=False)
+        h.sw.stop()
+        h.step()
+        h.start()                                 # default: ready is trusted again
+        h.run(5.0)
+        self.assertEqual(h.keys(), [])
 
 
 if __name__ == "__main__":

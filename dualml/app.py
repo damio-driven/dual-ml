@@ -13,24 +13,37 @@ try:
 except ImportError:   # not Windows
     winsound = None
 
-from . import (advisor, autoswitch, backups, blockmap, config, instance, keys, monitor, slots,
-               snapshots, worldstate)
+from . import (advisor, autoswitch, backups, blockmap, config, instance, keys, menustate, monitor,
+               slots, snapshots, worldstate)
 
 LOG_MAX = 200
 AUTO_MS = 100   # ms between two ticks of the automatic switch
-AUTO_HINT = ("Premi «Esegui passaggio» solo dal menu della Master League, con il cursore su "
-             "«Avanzamento» e senza sottomenu aperti. Non toccare tastiera e controller "
-             "finché non finisce.")
+AUTO_HANDS_OFF = "Non toccare tastiera e controller finché non finisce."
+# what the user must still check, for each level of the menu signal not found
+_HINT_PARTS = (("ready", "dal menu della Master League"),
+               ("on_advance", "con il cursore su «Avanzamento»"),
+               ("clear", "senza sottomenu aperti"))
 AUTO_FOCUS = "Porta il gioco in primo piano: il passaggio parte da solo."
 AUTO_STARTED = "Passaggio automatico avviato."
 # a run started from the "carica" advice confirms "I dati non salvati andranno persi"
 AUTO_STARTED_LOAD = "Passaggio automatico avviato: esco senza salvare e carico l'altro mondo."
 AUTO_REFUSED = "Passaggio automatico non possibile adesso: segui il consiglio."
 AUTO_WAIT = "Attendo che il gioco sia fermo…"
+# the line next to the buttons when the menu signal says no (in this order)
+AUTO_MENU_WAIT = "Attendo il menu della Master League…"
+AUTO_ON_ADVANCE = "Porta il cursore su «Avanzamento»."
+AUTO_CLEAR = "Chiudi il sottomenu."
+# the button is on although the menu was not recognised (fallback); also logged at the start
+AUTO_UNRECOGNISED = ("Menu non riconosciuto: premi solo dal menu della Master League, con il "
+                     "cursore su «Avanzamento» e senza sottomenu aperti.")
 # seconds with nothing changed in the game (and since the last run) before «Esegui
-# passaggio» works: a debounce for the scenes after "avanti" and the menu after a
-# load, not a check that the game is on the tab row
-QUIET_TIME = 15.0
+# passaggio» works when the menu signal does not say the menu is ready: a debounce
+# for the scenes after "avanti" and the menu after a load, not a check that the
+# game is on the tab row
+QUIET_TIME = 45.0
+# seconds the menu signal must have read "ready" in every refresh (and since the
+# last run) before «Esegui passaggio» works on it
+QUIET_READY = 3.0
 AUTO_STOPPED = "Passaggio automatico fermato: premuto «Ferma»." + autoswitch.TAIL
 AUTO_READ_ERROR = "Passaggio automatico fermato: errore di lettura del gioco." + autoswitch.TAIL
 AUTO_NO_ADVICE = "Passaggio automatico fermato: nessun consiglio disponibile." + autoswitch.TAIL
@@ -116,6 +129,16 @@ def _fmt_date(d: datetime.date | None) -> str:
     return d.strftime("%d/%m/%Y") if d else DASH
 
 
+def auto_hint(found: dict) -> str:
+    """Fixed text under the automatic-switch buttons: what the user must
+    still check, i.e. the levels of the menu signal that were not found."""
+    parts = [text for key, text in _HINT_PARTS if not found.get(key)]
+    if not parts:
+        return AUTO_HANDS_OFF
+    where = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " e " + parts[-1]
+    return "Premi «Esegui passaggio» solo %s. %s" % (where, AUTO_HANDS_OFF)
+
+
 NOTIFY_KINDS = (advisor.SAVE, advisor.LOAD, advisor.WRONG_SLOT, advisor.OLD_SAVE)
 
 
@@ -166,6 +189,8 @@ class App(tk.Tk):
         self._auto_error_shown: str | None = None
         self._poll_key: tuple | None = None   # what the previous poll showed (quiet time)
         self._last_change = clock()          # last change in the game, or end of a run
+        self._ready_since: float | None = None   # every refresh since then read menu.ready True
+        self._run_ended: float | None = None     # end of the last run
         self._stray_watch = False            # a run is watched for saves outside the pair
         self._stray_base: dict | None = None   # foreign slot files when the run started
         self._stray_seen = False             # this run's stray save is already logged
@@ -257,7 +282,7 @@ class App(tk.Tk):
             self.stop_btn.pack(side="left")
             self.auto_wait_var = tk.StringVar(value="")   # AUTO_WAIT during the quiet time only
             ttk.Label(bar, textvariable=self.auto_wait_var).pack(side="left", padx=(12, 0))
-            ttk.Label(self._auto_frame, text=AUTO_HINT, wraplength=560,
+            ttk.Label(self._auto_frame, text=auto_hint(menustate.FOUND), wraplength=560,
                       justify="left").pack(anchor="w", pady=(2, 0))
 
     # -- helpers ---------------------------------------------------------
@@ -363,6 +388,7 @@ class App(tk.Tk):
         except Exception as e:
             self.log("Errore nell'elenco copie: %s" % e)
         self._note_change()
+        self._note_ready()
         if self._auto_running():
             self._check_stray()
         self._update_auto_buttons()
@@ -375,6 +401,17 @@ class App(tk.Tk):
         if key != self._poll_key:
             self._poll_key = key
             self._last_change = self.clock()
+
+    def _note_ready(self) -> None:
+        """Remember since when every refresh read the menu as ready; a read
+        error, no world loaded or any other reading starts it over."""
+        st = self._status
+        ready = (st is not None and st.state == monitor.LOADED
+                 and getattr(st, "menu", menustate.UNKNOWN).ready is True)
+        if not ready:
+            self._ready_since = None
+        elif self._ready_since is None:
+            self._ready_since = self.clock()
 
     # -- switch panel ----------------------------------------------------
     def _world_of(self, role: str) -> config.World:
@@ -604,8 +641,8 @@ class App(tk.Tk):
 
     def _update_auto_buttons(self) -> None:
         """While a run goes on only «Ferma» works. «Esegui passaggio» only when
-        the engine can start from the last poll, no restore is running and
-        nothing changed for QUIET_TIME seconds (see _auto_can_start)."""
+        the engine can start from the last poll, no restore is running and the
+        menu signal allows it (see _auto_can_start and _menu_gate)."""
         running = self._auto_running()
         st = self._status
         loaded = st is not None and st.state == monitor.LOADED
@@ -618,32 +655,63 @@ class App(tk.Tk):
         self.recover_btn.configure(state=state)
         try:
             ready = self._auto_can_start(need_quiet=False)
-            can = ready and self._quiet()
+            can, line, _ = self._menu_gate() if ready else (False, "", False)
             self._auto_error_shown = None
         except Exception as e:
             ready = can = False
+            line = ""
             if str(e) != self._auto_error_shown:
                 self._auto_error_shown = str(e)
                 self.log("Errore nel passaggio automatico: %s" % e)
         self.auto_btn.configure(state="normal" if can else "disabled")
         self.stop_btn.configure(state="normal" if running else "disabled")
-        # the waiting text only when the quiet time is the one thing missing
-        self.auto_wait_var.set(AUTO_WAIT if ready and not can else "")
+        # a line only when the menu condition is the one thing left
+        self.auto_wait_var.set(line if ready else "")
 
     def _quiet(self) -> bool:
         return self.clock() - self._last_change >= QUIET_TIME - 1e-9
 
+    def _ready_quiet(self) -> bool:
+        """The menu read ready in every refresh of the last QUIET_READY
+        seconds, and the last run ended at least QUIET_READY seconds ago."""
+        now = self.clock()
+        return (self._ready_since is not None
+                and now - self._ready_since >= QUIET_READY - 1e-9
+                and (self._run_ended is None or now - self._run_ended >= QUIET_READY - 1e-9))
+
+    def _menu_gate(self) -> tuple[bool, str, bool]:
+        """The menu part of «Esegui passaggio», from the last poll: (whether
+        it allows a start, the line next to the buttons, whether it allows it
+        only through the "menu non riconosciuto" fallback). Unknown (None)
+        never counts as yes: it falls back on the quiet time."""
+        st = self._status
+        m = getattr(st, "menu", menustate.UNKNOWN) if st is not None else menustate.UNKNOWN
+        if m.ready is False:
+            # the counters of level 1 may read otherwise on another game: after
+            # the quiet time the button works anyway, with a warning, unless a
+            # submenu or dialog is seen
+            if m.on_advance is not False and m.clear is not False and self._quiet():
+                return True, AUTO_UNRECOGNISED, True
+            return False, AUTO_MENU_WAIT, False
+        if m.on_advance is False:
+            return False, AUTO_ON_ADVANCE, False
+        if m.clear is False:
+            return False, AUTO_CLEAR, False
+        ok = self._ready_quiet() if m.ready is True else self._quiet()
+        return ok, "" if ok else AUTO_WAIT, False
+
     def _auto_can_start(self, need_quiet: bool = True) -> bool:
         """Whether «Esegui passaggio» may start a run now, from the status and
-        advice of the last periodic poll. With need_quiet=False the quiet time
-        is left out (to tell whether it is the only thing missing). May raise
-        what switcher.can_start raises."""
+        advice of the last periodic poll. With need_quiet=False the menu
+        condition (_menu_gate: menu signal and quiet times) is left out, to
+        tell whether it is the only thing missing. May raise what
+        switcher.can_start raises."""
         st, adv = self._status, self._advice
         return (self.switcher is not None and self.sender is not None
                 and self.tracker is not None and not self._restoring
                 and not self._auto_running() and st is not None and adv is not None
                 and self.switcher.can_start(st, adv)
-                and (not need_quiet or self._quiet()))
+                and (not need_quiet or self._menu_gate()[0]))
 
     def _start_auto(self) -> None:
         """«Esegui passaggio»: the only way a run starts. One click, one run."""
@@ -659,9 +727,10 @@ class App(tk.Tk):
                 self._update_auto_buttons()
                 return
             from_load = advice.kind == advisor.LOAD
+            unrecognised = self._menu_gate()[2]   # the same poll as the check above
             if not self.sender.focus_game():
                 self.log(AUTO_FOCUS)   # the engine waits in FOCUS
-            self.switcher.start(self.clock(), status, advice)
+            self.switcher.start(self.clock(), status, advice, trust_ready=not unrecognised)
         except Exception as e:
             if self._auto_running():
                 self._halt(AUTO_ERROR % e)   # logs it
@@ -674,6 +743,8 @@ class App(tk.Tk):
         self._stray_seen = False
         self._stray_watch = True
         self.log(AUTO_STARTED_LOAD if from_load else AUTO_STARTED)
+        if unrecognised:
+            self.log(AUTO_UNRECOGNISED)
         self._auto_tick()
 
     # -- saves outside the pair during a run -------------------------------
@@ -761,7 +832,7 @@ class App(tk.Tk):
         """The run is over: no pending tick, the stray-save check, the final
         sound, buttons back after the quiet time."""
         self._cancel_auto_job()
-        self._last_change = self.clock()
+        self._last_change = self._run_ended = self.clock()
         self._end_stray_watch()
         if sound:
             self.notify(autoswitch.DONE if self.switcher.phase == autoswitch.DONE

@@ -1,6 +1,7 @@
 import dataclasses, datetime, os, shutil, tempfile, tkinter, unittest
 from unittest import mock
-from dualml import advisor, app, autoswitch, backups, blockmap as bm, config, monitor, slots, worldstate
+from dualml import (advisor, app, autoswitch, backups, blockmap as bm, config, menustate, monitor,
+                    slots, worldstate)
 
 class StubMonitor:
     def __init__(self, status): self.status = status
@@ -1089,7 +1090,10 @@ class FakeSwitcher:
         self.phase, self.ticks, self.calls, self.stopped = autoswitch.IDLE, list(ticks), [], []
     def running(self): return self.phase not in (autoswitch.IDLE, autoswitch.DONE, autoswitch.FAILED)
     def can_start(self, status, advice): return not self.running()
-    def start(self, now, status, advice): self.phase = autoswitch.FOCUS
+    trust = None
+    def start(self, now, status, advice, trust_ready=True):
+        self.trust = trust_ready
+        self.phase = autoswitch.FOCUS
     def stop(self, reason="Fermato."):
         self.stopped.append(reason)
         if self.running():
@@ -1100,7 +1104,7 @@ class FakeSwitcher:
         return autoswitch.Tick(keys, msg)
 
 
-QUIET = 15.0   # app.QUIET_TIME, pinned in test_quiet_time_texts_and_constant
+QUIET = 45.0   # app.QUIET_TIME, pinned in test_quiet_time_texts_and_constant
 AUTO_WAIT = "Attendo che il gioco sia fermo…"
 
 
@@ -1336,9 +1340,9 @@ class AutoSwitchTest(unittest.TestCase):
 
     def test_hint_text_shown(self):
         a = self.auto_app()
-        want = ("Premi «Esegui passaggio» solo dal menu della Master League, con il cursore su "
-                "«Avanzamento» e senza sottomenu aperti. Non toccare tastiera e controller "
-                "finché non finisce.")
+        want = app.auto_hint(menustate.FOUND)
+        if all(menustate.FOUND.values()):
+            self.assertEqual(want, "Non toccare tastiera e controller finché non finisce.")
         def texts(w):
             out = []
             for c in w.winfo_children():
@@ -1502,12 +1506,13 @@ class AutoSwitchTest(unittest.TestCase):
 
     # -- B1: quiet time ----------------------------------------------------
     def test_quiet_time_texts_and_constant(self):
-        self.assertEqual(app.QUIET_TIME, 15.0)
+        self.assertEqual(app.QUIET_TIME, QUIET)
+        self.assertEqual(QUIET, 45.0)
         self.assertEqual(app.AUTO_WAIT, AUTO_WAIT)
 
     def assert_waits_then_ready(self, a, since):
         """Button disabled with the waiting text until QUIET seconds after `since`."""
-        self.now = since + 14.9
+        self.now = since + QUIET - 0.1
         a.refresh()
         self.assertEqual(self.st(a.auto_btn), "disabled")
         self.assertEqual(a.auto_wait_var.get(), AUTO_WAIT)
@@ -1551,7 +1556,7 @@ class AutoSwitchTest(unittest.TestCase):
 
     def test_start_inside_quiet_time_starts_nothing(self):
         a = self.auto_app(quiet=False)
-        self.now += 14.9
+        self.now += QUIET - 0.1
         a._start_auto()
         self.assertFalse(a.switcher.running())
         self.assertEqual(self.sender.focused, 0)
@@ -1817,4 +1822,231 @@ class AutoSwitchTest(unittest.TestCase):
         refresh.assert_not_called()
         self.assertEqual(a.store.restored, [])
         self.assertEqual(self.lines(a), before)
+        self.assertTrue(a.switcher.running())
+
+
+READY = dict(ready=True, on_advance=True, clear=True)
+MENU_WAIT = "Attendo il menu della Master League…"
+UNRECOGNISED = ("Menu non riconosciuto: premi solo dal menu della Master League, con il cursore "
+                "su «Avanzamento» e senza sottomenu aperti.")
+QUIET_READY = 3.0   # app.QUIET_READY, pinned in test_constants_and_texts
+
+
+class MenuGateTest(unittest.TestCase):
+    """2c: «Esegui passaggio» and its waiting line follow the menu signal."""
+    setUp = SwitchPanelTest.setUp
+    make_panel = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+    auto_app = AutoSwitchTest.auto_app
+    write_save = AutoSwitchTest.write_save
+    fake_after = AutoSwitchTest.fake_after
+    fake_cancel = AutoSwitchTest.fake_cancel
+    step = AutoSwitchTest.step
+    st = AutoSwitchTest.st
+    lines = AutoSwitchTest.lines
+
+    def status(self, date=D(2026, 8, 5), **menu):
+        return dataclasses.replace(loaded("master", date), menu=menustate.MenuState(**menu))
+
+    def menu_app(self, quiet=False, switcher=None, **menu):
+        """SAVE advice for the loaded master with the given menu signal; the
+        clock reads 100.0 at the last refresh."""
+        return self.auto_app(self.status(**menu), known((SHA_M, "master", D(2026, 8, 4))),
+                             FakeTracker({"master": SHA_M, "slave": None}), quiet=quiet,
+                             switcher=switcher)
+
+    def set_menu(self, a, at, **menu):
+        """One periodic refresh at time `at` reading the given menu signal."""
+        self.now = at
+        a.mon.status = self.status(**menu)
+        a.refresh()
+
+    def assert_off(self, a, line):
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        self.assertEqual(a.auto_wait_var.get(), line)
+
+    def assert_on(self, a, line=""):
+        self.assertEqual(self.st(a.auto_btn), "normal")
+        self.assertEqual(a.auto_wait_var.get(), line)
+
+    def test_constants_and_texts(self):
+        self.assertEqual(app.QUIET_TIME, 45.0)
+        self.assertEqual(app.QUIET_READY, QUIET_READY)
+        self.assertEqual(QUIET_READY, 3.0)
+        self.assertEqual(app.AUTO_UNRECOGNISED, UNRECOGNISED)
+
+    def test_the_waiting_lines_in_order(self):
+        cases = (   # menu signal, quiet time over, line; the button is off in each
+            (dict(ready=False), False, MENU_WAIT),
+            (dict(ready=False, clear=False), True, MENU_WAIT),
+            (dict(ready=True, on_advance=False, clear=True), True,
+             "Porta il cursore su «Avanzamento»."),
+            (dict(clear=False), True, "Chiudi il sottomenu."),
+            (dict(on_advance=False, clear=False), True, "Porta il cursore su «Avanzamento»."),
+            (READY, False, AUTO_WAIT),
+            ({}, False, AUTO_WAIT),
+        )
+        for menu, quiet, line in cases:
+            with self.subTest(menu=menu, quiet=quiet):
+                a = self.menu_app(quiet=quiet, **menu)
+                self.assert_off(a, line)
+                if quiet:
+                    self.now += 600.0                 # however long it lasts
+                    a.refresh()
+                    self.assert_off(a, line)
+
+    def test_lines_only_when_everything_else_is_true(self):
+        a = self.auto_app(loaded("master", D(2026, 8, 3)),
+                          known((SHA_M, "master", D(2026, 8, 3)), (SHA_S, "slave", D(2026, 8, 5))),
+                          FakeTracker({"master": SHA_M, "slave": SHA_S}))
+        self.assertEqual(a._advice.kind, advisor.PLAY)
+        for menu in (dict(ready=False), dict(ready=True, on_advance=False, clear=True),
+                     dict(clear=False), READY):
+            with self.subTest(menu=menu):
+                a.mon.status = dataclasses.replace(loaded("master", D(2026, 8, 3)),
+                                                   menu=menustate.MenuState(**menu))
+                a.refresh()
+                self.assert_off(a, "")
+
+    def test_ready_enables_after_quiet_ready_and_not_before(self):
+        a = self.menu_app(**READY)                  # first reading at 100.0
+        self.assert_off(a, AUTO_WAIT)
+        for t in (101.0, 102.0, 102.9):
+            self.set_menu(a, t, **READY)
+            self.assert_off(a, AUTO_WAIT)
+        a._start_auto()                             # refused inside the 3 s
+        self.assertFalse(a.switcher.running())
+        self.assertIn(app.AUTO_REFUSED, self.lines(a))
+        self.set_menu(a, 103.0, **READY)
+        self.assert_on(a)
+
+    def test_one_reading_not_ready_restarts_the_3_seconds(self):
+        a = self.menu_app(**READY)
+        self.set_menu(a, 101.0, **READY)
+        self.set_menu(a, 102.0, ready=False)
+        self.assert_off(a, MENU_WAIT)
+        self.set_menu(a, 103.0, **READY)
+        self.assert_off(a, AUTO_WAIT)
+        self.set_menu(a, 105.9, **READY)
+        self.assert_off(a, AUTO_WAIT)
+        self.set_menu(a, 106.0, **READY)
+        self.assert_on(a)
+
+    def test_unknown_reading_or_read_error_restarts_the_3_seconds(self):
+        a = self.menu_app(**READY)
+        self.set_menu(a, 101.0)                     # ready None for one reading
+        self.set_menu(a, 102.0, **READY)
+        self.set_menu(a, 104.9, **READY)
+        self.assert_off(a, AUTO_WAIT)
+        self.set_menu(a, 105.0, **READY)
+        self.assert_on(a)
+        self.now = 106.0
+        with mock.patch.object(a.mon, "poll", side_effect=RuntimeError("lettura")):
+            a.refresh()
+        self.set_menu(a, 107.0, **READY)
+        self.assert_off(a, AUTO_WAIT)
+        self.set_menu(a, 110.0, **READY)
+        self.assert_on(a)
+
+    def test_ready_none_needs_the_quiet_time(self):
+        a = self.menu_app()
+        self.set_menu(a, 100.0 + QUIET - 0.1)
+        self.assert_off(a, AUTO_WAIT)
+        self.set_menu(a, 100.0 + QUIET)
+        self.assert_on(a)
+
+    def test_3_seconds_after_the_end_of_a_run(self):
+        sw = FakeSwitcher([(autoswitch.FOCUS, (), ""), (autoswitch.DONE, (), autoswitch.MSG_DONE)])
+        a = self.menu_app(switcher=sw, **READY)
+        self.set_menu(a, 103.0, **READY)
+        self.assert_on(a)
+        a._start_auto()
+        self.assertIs(sw.trust, True)
+        self.step(a, 1.0)                           # the run ends at 104.0
+        self.assertEqual(sw.phase, autoswitch.DONE)
+        self.assert_off(a, AUTO_WAIT)
+        self.set_menu(a, 106.9, **READY)
+        self.assert_off(a, AUTO_WAIT)
+        self.set_menu(a, 107.0, **READY)
+        self.assert_on(a)
+
+    def test_ready_start_trusts_the_signal(self):
+        a = self.menu_app(**READY)
+        self.set_menu(a, 103.0, **READY)
+        with mock.patch.object(a.switcher, "start", wraps=a.switcher.start) as start:
+            a._start_auto()
+        start.assert_called_once_with(mock.ANY, a._status, a._advice, trust_ready=True)
+        self.assertNotIn(UNRECOGNISED, self.lines(a))
+
+    def test_auto_hint(self):
+        tail = "Non toccare tastiera e controller finché non finisce."
+        self.assertEqual(app.auto_hint(dict(ready=True, on_advance=True, clear=True)), tail)
+        self.assertEqual(app.auto_hint(dict(ready=False, on_advance=False, clear=False)),
+                         "Premi «Esegui passaggio» solo dal menu della Master League, con il "
+                         "cursore su «Avanzamento» e senza sottomenu aperti. " + tail)
+        self.assertEqual(app.auto_hint(dict(ready=True, on_advance=True, clear=False)),
+                         "Premi «Esegui passaggio» solo senza sottomenu aperti. " + tail)
+        self.assertEqual(app.auto_hint(dict(ready=False, on_advance=True, clear=False)),
+                         "Premi «Esegui passaggio» solo dal menu della Master League e senza "
+                         "sottomenu aperti. " + tail)
+
+    def test_menu_change_alone_is_not_a_change(self):
+        a = self.menu_app(ready=False)
+        self.set_menu(a, 120.0)                     # unknown for a while
+        self.set_menu(a, 130.0, ready=False, clear=False)
+        self.set_menu(a, 140.0, ready=False)
+        self.set_menu(a, 100.0 + QUIET)
+        self.assert_on(a)                           # 45 s from 100.0: the menu changes did not count
+
+    # -- the "menu non riconosciuto" fallback --------------------------------
+    def test_unrecognised_menu_enables_after_the_quiet_time(self):
+        a = self.menu_app(ready=False)
+        self.set_menu(a, 100.0 + QUIET - 0.1, ready=False)
+        self.assert_off(a, MENU_WAIT)
+        self.set_menu(a, 100.0 + QUIET, ready=False)
+        self.assert_on(a, UNRECOGNISED)
+
+    def test_unrecognised_menu_with_a_submenu_stays_off(self):
+        a = self.menu_app(ready=False, clear=False)
+        self.set_menu(a, 100.0 + QUIET, ready=False, clear=False)
+        self.assert_off(a, MENU_WAIT)
+        self.set_menu(a, 1000.0, ready=False, clear=False)
+        self.assert_off(a, MENU_WAIT)
+        a._start_auto()
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(self.sender.focused, 0)
+
+    def test_unrecognised_menu_wait_restarts_on_a_state_change(self):
+        a = self.menu_app(ready=False)
+        self.now = 120.0
+        a.mon.status = self.status(D(2026, 8, 6), ready=False)   # an "avanti"
+        a.refresh()
+        self.now = 100.0 + QUIET
+        a.refresh()
+        self.assert_off(a, MENU_WAIT)
+        self.now = 120.0 + QUIET
+        a.refresh()
+        self.assert_on(a, UNRECOGNISED)
+
+    def test_unrecognised_start_does_not_trust_ready_and_logs_it(self):
+        a = self.menu_app(ready=False)
+        self.set_menu(a, 100.0 + QUIET, ready=False)
+        with mock.patch.object(a.switcher, "start", wraps=a.switcher.start) as start:
+            a._start_auto()
+        start.assert_called_once_with(mock.ANY, a._status, a._advice, trust_ready=False)
+        self.assertEqual(self.lines(a).count(UNRECOGNISED), 1)
+        self.assertEqual(self.lines(a).count(app.AUTO_STARTED), 1)
+        self.step(a, 2.5)                           # ready=False does not hold the keys
+        self.assertEqual(self.sender.pressed, ["right"])
+
+    def test_unrecognised_start_still_held_by_a_submenu(self):
+        a = self.menu_app(ready=False)
+        self.set_menu(a, 100.0 + QUIET, ready=False)
+        a._start_auto()
+        self.assertTrue(a.switcher.running())
+        a.mon.status = self.status(ready=False, clear=False)   # a submenu opens meanwhile
+        a.refresh()
+        for _ in range(50):
+            self.step(a, 0.1)
+        self.assertEqual(self.sender.pressed, [])
         self.assertTrue(a.switcher.running())

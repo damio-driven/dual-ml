@@ -142,17 +142,40 @@ caricato dopo il suo ultimo salvataggio va perso: se serve, salva prima a mano.
 All'avvio il Registro dice "Passaggio automatico avviato: esco senza salvare e
 carico l'altro mondo.".
 
-Dopo qualsiasi cambiamento nel gioco (data, mondo caricato, consiglio) e dopo
-la fine di un passaggio il pulsante resta disattivato per 15 secondi e accanto
-compare "Attendo che il gioco sia fermo…". È un'attesa, non un controllo: dopo
-un "avanti" aspetta comunque che la riga delle schede sia tornata prima di
-premere.
+Il programma legge (senza scrivere nulla) lo stato del menu del gioco. Il
+pulsante si attiva solo quando la riga delle schede della Master League è sullo
+schermo e risponde ai tasti in tutte le letture degli ultimi 3 secondi, il
+cursore è su «Avanzamento», non c'è nessun sottomenu, elenco o domanda aperto e
+sono passati almeno 3 secondi dalla fine dell'ultimo passaggio. Accanto ai
+pulsanti una riga dice che cosa manca: "Attendo il menu della Master League…",
+"Porta il cursore su «Avanzamento».", "Chiudi il sottomenu." oppure "Attendo
+che il gioco sia fermo…". Lo stesso controllo si ripete subito prima del primo
+tasto: se il menu non è più pronto il passaggio non preme nulla e aspetta; se
+dopo 30 secondi non lo è ancora si ferma con "Passaggio automatico fermato: il
+menu del gioco non è pronto. Controlla il gioco e continua a mano.". Dopo il
+primo tasto il menu non si guarda più.
 
-Da dove premere: dal menu della Master League, con il cursore su
-«Avanzamento» e senza sottomenu aperti. Il programma porta il gioco in primo
-piano; se Windows non lo permette, il Registro dice "Porta il gioco in primo
-piano: il passaggio parte da solo.": clicca sulla finestra del gioco. I tasti
-partono solo verso la finestra del gioco, con un controllo prima di ogni tasto.
+Se il menu non si riesce a leggere (per esempio con un'altra versione del
+gioco), vale l'attesa di prima: dopo qualsiasi cambiamento nel gioco (data,
+mondo caricato, consiglio) e dopo la fine di un passaggio il pulsante resta
+disattivato per 45 secondi e accanto compare "Attendo che il gioco sia
+fermo…". È un'attesa, non un controllo: dopo un "avanti" aspetta comunque che
+la riga delle schede sia tornata prima di premere.
+
+Menu non riconosciuto: se il menu si legge ma non somiglia a quello conosciuto,
+il pulsante resta disattivato con "Attendo il menu della Master League…". Dopo
+45 secondi senza cambiamenti nel gioco si attiva lo stesso, a meno che non si
+veda un sottomenu aperto, e accanto compare "Menu non riconosciuto: premi solo
+dal menu della Master League, con il cursore su «Avanzamento» e senza sottomenu
+aperti."; la stessa frase va nel Registro all'avvio del passaggio. In questo
+caso tocca a te controllare di essere sul menu della Master League; il cursore
+su un'altra scheda o un sottomenu aperto, se il programma li vede, fermano
+ancora i tasti.
+
+Il programma porta il gioco in primo piano; se Windows non lo permette, il
+Registro dice "Porta il gioco in primo piano: il passaggio parte da solo.":
+clicca sulla finestra del gioco. I tasti partono solo verso la finestra del
+gioco, con un controllo prima di ogni tasto.
 
 Finché non finisce non toccare tastiera e controller e non cliccare altre
 finestre. Mentre gira, "Registra come …", "Copia ora", "Ripristina" e
@@ -181,8 +204,10 @@ premere di nuovo "Esegui passaggio".
 Dopo qualsiasi arresto il gioco può essere rimasto dentro un menu o in un
 elenco di slot: guarda il gioco prima di premere qualsiasi tasto.
 
-La regola «cursore su Avanzamento e nessun sottomenu aperto» non è
-facoltativa: se premi "Esegui passaggio" con un sottomenu aperto o con il
+Quando il menu non si legge o non è riconosciuto, la regola «menu della Master
+League, cursore su Avanzamento e nessun sottomenu aperto» torna a essere tua e
+non è facoltativa: se premi "Esegui passaggio" con un sottomenu aperto o con il
 cursore su un'altra scheda, i tasti partono alla cieca. Nella prova con il
 gioco vero questo ha creato un salvataggio in uno slot vuoto (gli slot
-registrati non sono stati toccati).
+registrati non sono stati toccati). Quello che resta sempre tuo: non toccare
+tastiera e controller finché il passaggio non finisce.

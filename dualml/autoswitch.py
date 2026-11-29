@@ -4,7 +4,7 @@ and returns at most one key to send. It never sleeps and never touches Windows.
 At any doubt it stops and sends nothing more."""
 from dataclasses import dataclass
 
-from dualml import advisor, config, monitor
+from dualml import advisor, config, menustate, monitor
 
 FOCUS_WAIT = 2.5        # secondi senza tasti dopo aver preso il primo piano
 KEY_PAUSE = 0.9         # secondi tra un tasto e il successivo
@@ -32,6 +32,7 @@ MSG_LOAD_TIMEOUT = _STOP + "il caricamento non è arrivato." + TAIL
 MSG_OTHER_WORLD = _STOP + "è stato caricato un altro mondo."
 MSG_NOT_RESPONDING = _STOP + "il gioco non risponde."
 MSG_STATE_CHANGED = _STOP + "lo stato del gioco è cambiato." + TAIL
+MSG_MENU = _STOP + "il menu del gioco non è pronto." + TAIL
 MSG_DONE = "Passaggio automatico completato."
 
 _DEAD = (monitor.NO_GAME, monitor.NO_ACCESS, monitor.NO_LIST, monitor.BAD_LAYOUT)
@@ -83,6 +84,8 @@ class Switcher:
         self._date = None              # date of the loaded world at start
         self._not_before = 0.0         # no key before this time (post-save / post-exit wait)
         self._focus_since: float | None = None
+        self._trust_ready = True       # False: the window starts from an unrecognised menu
+        self._menu_held = False        # FOCUS was last held back by the menu signal
         self._keys: list[str] = []
         self._next = 0
         self._last_key: float | None = None
@@ -104,10 +107,14 @@ class Switcher:
                      or (advice.kind == advisor.LOAD and advice.role in config.ROLES
                          and advice.role != status.role)))
 
-    def start(self, now: float, status, advice) -> None:
+    def start(self, now: float, status, advice, trust_ready: bool = True) -> None:
+        """With trust_ready=False (the window starts from an unrecognised menu)
+        menu.ready=False does not hold the keys back in FOCUS; on_advance and
+        clear still do."""
         if not self.can_start(status, advice):
             raise ValueError("cannot start the automatic switch now")
         self._reset()
+        self._trust_ready = trust_ready
         self._source = status.role               # the world loaded now
         self._date = status.date
         self._started = now
@@ -134,6 +141,12 @@ class Switcher:
                       EXITING: exit_keys,
                       LOADING: lambda: load_keys(self._slot(self._target))}[phase]()
         self._next = 0
+
+    def _menu_not_ready(self, status) -> bool:
+        """A field of the menu signal says no (None never holds anything back)."""
+        m = getattr(status, "menu", menustate.UNKNOWN)
+        return ((self._trust_ready and m.ready is False)
+                or m.on_advance is False or m.clear is False)
 
     def _guard(self, status, advice) -> Tick | None:
         """The world and the advice this phase expects; None if all is as expected."""
@@ -175,9 +188,14 @@ class Switcher:
 
         if self.phase == FOCUS:                   # rule 2
             if now - self._started >= FOCUS_TIMEOUT - _EPS:
-                return self._fail(MSG_FOREGROUND)
+                return self._fail(MSG_MENU if self._menu_held else MSG_FOREGROUND)
             if not in_front:
                 self._focus_since = None
+                self._menu_held = False
+                return Tick()
+            if self._menu_not_ready(status):      # a full FOCUS_WAIT again once it is not
+                self._focus_since = None
+                self._menu_held = True
                 return Tick()
             if self._focus_since is None:
                 self._focus_since = now
