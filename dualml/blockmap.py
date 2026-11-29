@@ -17,6 +17,10 @@ _PLAYER_JOINED_OFF = 0x138
 _DATE_OFF = 0x1642A34
 _USER_CLUB_OFF = 0x1642A3C
 
+# a pointer to an object on the game's heap; every world load rewrites it
+LIVE_POINTER_OFF = 0x1877070
+LIVE_POINTER_LEN = 8
+
 _CLUBS_OFF = 0xADF4CC
 _CLUB_STRIDE = 0x690
 _CLUB_NAME_OFF = 4

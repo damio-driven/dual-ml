@@ -280,8 +280,8 @@ diventato identico al dump in circa un secondo e il gioco non si è bloccato.
   cos'altro resti indietro (trattative, bilancio, statistiche e coppe non
   sono stati controllati).
 
-In entrambi i casi il ripristino rimette anche un puntatore interno del
-gioco con il valore vecchio (vedi "Limiti"). Usalo solo sulle carriere di
+In entrambi i casi il ripristino lascia com'è un puntatore interno del gioco
+(vedi "Limiti"). Usalo solo sulle carriere di
 prova e tieni una copia dei salvataggi. I dettagli delle prove sono in
 `docs/re-notes.md`, "Prova del ripristino di un dump".
 
@@ -343,7 +343,9 @@ stesso blocco, dello stesso club e alla stessa data, e che non sia partito un
 passaggio automatico; se no si ferma senza scrivere (il dump appena salvato
 resta).
 Poi scrive il dump al posto del blocco della Master League, lo rilegge e lo
-confronta:
+confronta. Lascia com'erano solo 8 byte che il gioco riscrive a ogni
+caricamento (un puntatore, vedi "Limiti"); tutto il resto del blocco viene
+scritto:
 
 - tutto uguale: "Ripristino completato. Controlla il menu del gioco, poi salva
   dal gioco nello slot giusto.". Vuol dire solo che il blocco in memoria è
@@ -370,9 +372,10 @@ Limiti:
   gioco non ha cambiato da solo nessun byte del blocco, quindi il confronto
   dopo la scrittura non dà falsi "NON riuscito";
 - 8 byte del blocco (a `0x1877070`) sono un puntatore del gioco, che ogni
-  caricamento riscrive. Il ripristino li rimette come erano quando hai preso
-  il dump, e a quel punto puntano a memoria che il gioco ha già riusato.
-  Nelle tre prove il gioco ha continuato senza problemi per 2-4 minuti, con
-  salvataggio e uscita, e il caricamento successivo ha rimesso il puntatore
+  caricamento riscrive. Il ripristino non li tocca: restano quelli che il
+  gioco ha in quel momento. Nelle tre prove, fatte quando il ripristino li
+  rimetteva ancora come erano quando hai preso il dump (a quel punto puntano
+  a memoria che il gioco ha già riusato), il gioco ha continuato senza
+  problemi per 2-4 minuti, con salvataggio e uscita, e il caricamento successivo ha rimesso il puntatore
   giusto; ma non si sa quando il gioco lo usa, quindi il rischio non è
   escluso. Dopo un ripristino salva, esci e ricarica prima di giocare.

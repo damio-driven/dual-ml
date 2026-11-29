@@ -9,6 +9,11 @@ def load(name):
 ROMA, FROS = 0x001F4023, 0x04228019
 
 class BlockmapTest(unittest.TestCase):
+    def test_live_pointer_range_is_inside_the_block(self):
+        self.assertEqual((bm.LIVE_POINTER_OFF, bm.LIVE_POINTER_LEN), (0x1877070, 8))
+        self.assertGreaterEqual(bm.LIVE_POINTER_OFF, 0)
+        self.assertLessEqual(bm.LIVE_POINTER_OFF + bm.LIVE_POINTER_LEN, bm.SIZE)
+
     @classmethod
     def setUpClass(cls):
         cls.roma = load("roma_start.bin")

@@ -7,8 +7,9 @@
 The only writer of the game's memory, through `blockwrite`. Nothing is
 written unless every check passed and the user typed `ripristina` (or
 passed `--si`); then the loaded block is saved as a new dump first, the
-dump is written once over the whole block, read back and compared. There is
-no second attempt. The window (`dualml.app`) never imports this module.
+dump is written once over the whole block (keeping the game's live pointer,
+blockmap.LIVE_POINTER_OFF, as the game has it now), read back and compared
+with what was written. There is no second attempt. The window (`dualml.app`) never imports this module.
 
 `run` is the testable core. Its `game` argument hides the real game behind
 this interface (`RealGame` is the real one, tests pass a fake):
@@ -134,6 +135,14 @@ def lock_age(path: str, clock) -> float | None:
     except (OSError, ValueError, UnicodeError):
         return None
     return clock() - written
+
+
+def _keep_live_pointer(dump: bytes, live: bytes) -> bytes:
+    """The dump with the game's live pointer taken from `live`: every load
+    rewrites it, so the dump's old value would point into reused memory.
+    A new bytes object; `dump` is not changed."""
+    a, b = blockmap.LIVE_POINTER_OFF, blockmap.LIVE_POINTER_OFF + blockmap.LIVE_POINTER_LEN
+    return dump[:a] + live[a:b] + dump[b:]
 
 
 def _loaded(game) -> tuple[int | None, bytes | None]:
@@ -266,8 +275,9 @@ def _restore(arg, yes, store, game, out, ask, clock) -> int:
     if _young(lock_age(LOCK_PATH, clock)):
         _say(out, AUTO_RUNNING)
         return 1
+    data = _keep_live_pointer(dump, now)
     try:
-        ok = bool(game.write(base, dump))
+        ok = bool(game.write(base, data))
     except Exception:
         ok = False
     back = None
@@ -276,7 +286,7 @@ def _restore(arg, yes, store, game, out, ask, clock) -> int:
             back = game.read_block(base)
         except Exception:
             back = None
-    if ok and back == dump:
+    if ok and back == data:
         _say(out, DONE)
         return 0
     _say(out, FAILED % before.number)

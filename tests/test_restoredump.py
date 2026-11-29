@@ -509,6 +509,74 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.game.writes, [])
 
 
+    # -- the live pointer the game rewrites at every load ---------------------
+    def with_pointer(self, block, value):
+        off, n = bm.LIVE_POINTER_OFF, bm.LIVE_POINTER_LEN
+        return block[:off] + struct.pack("<Q", value) + block[off + n:]
+
+    def pointer(self, block):
+        off = bm.LIVE_POINTER_OFF
+        return struct.unpack_from("<Q", block, off)[0]
+
+    def pointer_case(self, live=0x1D2C3B4A0, old=0x1A0B0C0D0, **kw):
+        self.live = self.with_pointer(GAME_BLOCK, live)
+        self.dump = self.with_pointer(DUMP_BLOCK, old)
+        store = FakeStore(self.events, dumps={4: (self.dump, info())}, **kw)
+        return store
+
+    def test_written_data_keeps_the_live_pointer(self):
+        store = self.pointer_case()
+        self.assertEqual(self.run_rd(["4", "--si"], store=store, blocks=[(BASE, self.live)]), 0)
+        (base, written), = self.game.writes
+        off, n = bm.LIVE_POINTER_OFF, bm.LIVE_POINTER_LEN
+        self.assertEqual(base, BASE)
+        self.assertEqual(len(written), bm.SIZE)
+        self.assertEqual(self.pointer(written), 0x1D2C3B4A0)
+        self.assertEqual(written[:off], self.dump[:off])
+        self.assertEqual(written[off + n:], self.dump[off + n:])
+        self.assertNotEqual(written[:off], self.live[:off])    # the rest is the dump
+
+    def test_read_back_is_compared_with_the_patched_data(self):
+        store = self.pointer_case()
+        self.assertEqual(self.run_rd(["4", "--si"], store=store, blocks=[(BASE, self.live)]), 0)
+        self.assertEqual(self.out[-1], DONE)
+        self.events.clear()
+        self.out.clear()
+        store = self.pointer_case()
+        code = self.run_rd(["4", "--si"], store=store, blocks=[(BASE, self.live)],
+                           readback=self.dump)            # the old pointer came back
+        self.assertEqual((code, self.out[-1]), (1, FAILED % 7))
+
+    def test_live_pointer_comes_from_the_last_read_before_the_write(self):
+        game = FakeGame(self.events)
+        store = self.pointer_case(on_save=lambda: setattr(
+            game, "_blocks", [(BASE, self.with_pointer(GAME_BLOCK, 0x1EEEE0000))]))
+        game._blocks = [(BASE, self.live)]
+        self.assertEqual(self.run_rd(["4", "--si"], game=game, store=store), 0)
+        self.assertEqual(self.pointer(game.writes[0][1]), 0x1EEEE0000)
+        self.assertEqual(self.pointer(store.saved[0][3]), 0x1D2C3B4A0)   # dumped as read
+
+    def test_dump_is_not_changed(self):
+        store = self.pointer_case()
+        original = bytes(self.dump)
+        self.run_rd(["4", "--si"], store=store, blocks=[(BASE, self.live)])
+        self.assertIs(store.load(4)[0], self.dump)
+        self.assertEqual(self.dump, original)
+
+    def test_dump_file_is_not_changed(self):
+        root = os.path.join(self.tmp.name, "predump")
+        real = predump.PreDumpStore(root)
+        dump = self.with_pointer(DUMP_BLOCK, 0x1A0B0C0D0)
+        real.save("master", ROMA, "AS Roma", dump, D(2026, 8, 12))
+        paths = [os.path.join(root, "000001" + ext) for ext in (".bin.z", ".json")]
+        before = [open(p, "rb").read() for p in paths]
+        live = self.with_pointer(GAME_BLOCK, 0x1D2C3B4A0)
+        self.assertEqual(self.run_rd(["1", "--si"], store=real, blocks=[(BASE, live)]), 0)
+        self.assertEqual([open(p, "rb").read() for p in paths], before)
+        self.assertEqual(real.load(1)[0], dump)
+        self.assertEqual(self.pointer(real.load(2)[0]), 0x1D2C3B4A0)   # preventive, as read
+
+
 class RefusalTest(unittest.TestCase):
     def test_none_when_everything_is_fine(self):
         self.assertIsNone(rd.refusal(GAME_BLOCK, DUMP_BLOCK, info(), READY, None))
