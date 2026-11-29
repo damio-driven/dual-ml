@@ -89,6 +89,7 @@ class Switcher:
         self._not_before = 0.0         # no key before this time (post-save / post-exit wait)
         self._focus_since: float | None = None
         self._trust_ready = True       # False: the window starts from an unrecognised menu
+        self._require_ready = False    # True: the window starts from a ready reading
         self._menu_held = False        # FOCUS was last held back by the menu signal
         self._keys: list[str] = []
         self._next = 0
@@ -112,16 +113,19 @@ class Switcher:
                          and advice.role != status.role)))
 
     def start(self, now: float, status, advice, trust_ready: bool = True,
-              force_save: bool = False) -> None:
+              force_save: bool = False, require_ready: bool = False) -> None:
         """With trust_ready=False (the window starts from an unrecognised menu)
         menu.ready=False does not hold the keys back in FOCUS; on_advance and
-        clear still do. With force_save=True a start from the LOAD advice saves
-        first, then leaves only once `saved` was given to tick (ignored on a
-        start from the SAVE advice)."""
+        clear still do. With require_ready=True (the window starts from a
+        ready reading) FOCUS holds the keys back while menu.ready is not True,
+        so an unknown reading holds too. With force_save=True a start from the
+        LOAD advice saves first, then leaves only once `saved` was given to
+        tick (ignored on a start from the SAVE advice)."""
         if not self.can_start(status, advice):
             raise ValueError("cannot start the automatic switch now")
         self._reset()
         self._trust_ready = trust_ready
+        self._require_ready = require_ready
         self._source = status.role               # the world loaded now
         self._date = status.date
         self._started = now
@@ -153,9 +157,11 @@ class Switcher:
         self._next = 0
 
     def _menu_not_ready(self, status) -> bool:
-        """A field of the menu signal says no (None never holds anything back)."""
+        """A field of the menu signal says no. None holds nothing back, except
+        menu.ready when the run was started with require_ready."""
         m = getattr(status, "menu", menustate.UNKNOWN)
-        return ((self._trust_ready and m.ready is False)
+        return ((self._require_ready and m.ready is not True)
+                or (self._trust_ready and m.ready is False)
                 or m.on_advance is False or m.clear is False)
 
     def _guard(self, status, advice) -> Tick | None:

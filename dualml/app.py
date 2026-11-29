@@ -202,6 +202,7 @@ class App(tk.Tk):
         self._poll_key: tuple | None = None   # what the previous poll showed (quiet time)
         self._last_change = clock()          # last change in the game, or end of a run
         self._ready_since: float | None = None   # every refresh since then read menu.ready True
+        self._unknown_since: float | None = None  # every refresh since then read menu.ready None
         self._run_ended: float | None = None     # end of the last run
         # some refresh read menu.ready True since the last change of (state, role,
         # date): the menu is recognised here, so no "menu non riconosciuto" fallback
@@ -429,23 +430,30 @@ class App(tk.Tk):
             self._last_change = self.clock()
 
     def _note_ready(self) -> None:
-        """Remember since when every refresh read the menu as ready; a read
-        error, no world loaded or any other reading starts it over. Also
-        whether any refresh read it as ready since the game status (state,
-        role, date) last changed; the advice does not count."""
+        """Remember since when every refresh read the menu as ready, and
+        since when every refresh read it as unknown (a world loaded, ready
+        None); a read error, no world loaded or any other reading starts each
+        over. Also whether any refresh read it as ready since the game status
+        (state, role, date) last changed; the advice does not count."""
         st = self._status
         key = (st.state, st.role, st.date) if st is not None else None
         if st is None or key != self._world_key:
             self._ready_seen = False
         self._world_key = key
-        ready = (st is not None and st.state == monitor.LOADED
-                 and getattr(st, "menu", menustate.UNKNOWN).ready is True)
+        loaded = st is not None and st.state == monitor.LOADED
+        m_ready = getattr(st, "menu", menustate.UNKNOWN).ready if loaded else None
+        ready = m_ready is True
+        unknown = loaded and m_ready is None
         if ready:
             self._ready_seen = True
         if not ready:
             self._ready_since = None
         elif self._ready_since is None:
             self._ready_since = self.clock()
+        if not unknown:
+            self._unknown_since = None
+        elif self._unknown_since is None:
+            self._unknown_since = self.clock()
 
     # -- switch panel ----------------------------------------------------
     def _world_of(self, role: str) -> config.World:
@@ -725,7 +733,10 @@ class App(tk.Tk):
         """The menu part of «Esegui passaggio», from the last poll: (whether
         it allows a start, the line next to the buttons, whether it allows it
         only through the "menu non riconosciuto" fallback). Unknown (None)
-        never counts as yes: it falls back on the quiet time."""
+        never counts as yes: it allows a start only once both the quiet time
+        is over and every refresh of the last QUIET_TIME seconds read it as
+        unknown (a game where the signal is not available at all), never in
+        a short gap between two known readings."""
         st = self._status
         m = getattr(st, "menu", menustate.UNKNOWN) if st is not None else menustate.UNKNOWN
         if m.ready is False:
@@ -741,7 +752,11 @@ class App(tk.Tk):
             return False, AUTO_ON_ADVANCE, False
         if m.clear is False:
             return False, AUTO_CLEAR, False
-        ok = self._ready_quiet() if m.ready is True else self._quiet()
+        if m.ready is True:
+            ok = self._ready_quiet()
+        else:
+            ok = (self._quiet() and self._unknown_since is not None
+                  and self.clock() - self._unknown_since >= QUIET_TIME - 1e-9)
         return ok, "" if ok else AUTO_WAIT, False
 
     def _auto_can_start(self, need_quiet: bool = True) -> bool:
@@ -772,6 +787,9 @@ class App(tk.Tk):
                 return
             from_load = advice.kind == advisor.LOAD
             unrecognised = self._menu_gate()[2]   # the same poll as the check above
+            # a start from a ready reading: the engine holds the keys while the
+            # menu does not read ready, an unknown reading included
+            require_ready = getattr(status, "menu", menustate.UNKNOWN).ready is True
             if self.predumps is not None and not self._dump_before_start(status):
                 self._update_auto_buttons()
                 return
@@ -779,7 +797,7 @@ class App(tk.Tk):
             if not self.sender.focus_game():
                 self.log(AUTO_FOCUS)   # the engine waits in FOCUS
             self.switcher.start(self.clock(), status, advice, trust_ready=not unrecognised,
-                                force_save=force_save)
+                                force_save=force_save, require_ready=require_ready)
             self._write_lock()
             self._run_source, self._run_date = status.role, status.date
             self._run_saved = False

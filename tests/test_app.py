@@ -1090,9 +1090,10 @@ class FakeSwitcher:
         self.phase, self.ticks, self.calls, self.stopped = autoswitch.IDLE, list(ticks), [], []
     def running(self): return self.phase not in (autoswitch.IDLE, autoswitch.DONE, autoswitch.FAILED)
     def can_start(self, status, advice): return not self.running()
-    trust = None
-    def start(self, now, status, advice, trust_ready=True, force_save=False):
-        self.trust = trust_ready
+    trust = require = None
+    def start(self, now, status, advice, trust_ready=True, force_save=False,
+              require_ready=False):
+        self.trust, self.require = trust_ready, require_ready
         self.phase = autoswitch.FOCUS
     def stop(self, reason="Fermato."):
         self.stopped.append(reason)
@@ -1848,12 +1849,12 @@ class MenuGateTest(unittest.TestCase):
     def status(self, date=D(2026, 8, 5), **menu):
         return dataclasses.replace(loaded("master", date), menu=menustate.MenuState(**menu))
 
-    def menu_app(self, quiet=False, switcher=None, **menu):
+    def menu_app(self, quiet=False, switcher=None, app_kw=None, **menu):
         """SAVE advice for the loaded master with the given menu signal; the
-        clock reads 100.0 at the last refresh."""
+        clock reads 100.0 at the last refresh. `app_kw` goes to auto_app."""
         return self.auto_app(self.status(**menu), known((SHA_M, "master", D(2026, 8, 4))),
                              FakeTracker({"master": SHA_M, "slave": None}), quiet=quiet,
-                             switcher=switcher)
+                             switcher=switcher, **(app_kw or {}))
 
     def set_menu(self, a, at, **menu):
         """One periodic refresh at time `at` reading the given menu signal."""
@@ -1955,6 +1956,108 @@ class MenuGateTest(unittest.TestCase):
         self.set_menu(a, 100.0 + QUIET)
         self.assert_on(a)
 
+    # -- an unknown reading between known ones (Task 10) ---------------------
+    def ready_for_a_minute(self, app_kw=None):
+        """Ready in every refresh from 100.0 to 160.0, nothing else changed:
+        the button is on and the quiet time is long over."""
+        a = self.menu_app(app_kw=app_kw, **READY)
+        for t in range(101, 161):
+            self.set_menu(a, float(t), **READY)
+        self.assert_on(a)
+        return a
+
+    def test_one_unknown_reading_after_a_long_ready_turns_the_button_off(self):
+        a = self.ready_for_a_minute()
+        self.set_menu(a, 160.5)                     # the reader lost its selectors
+        self.assertTrue(a._quiet())                 # 60 s since the last change
+        self.assert_off(a, AUTO_WAIT)
+        self.set_menu(a, 161.0, **READY)
+        self.assert_off(a, AUTO_WAIT)               # QUIET_READY again from 161.0
+        self.set_menu(a, 163.9, **READY)
+        self.assert_off(a, AUTO_WAIT)
+        self.set_menu(a, 164.0, **READY)
+        self.assert_on(a)
+
+    def test_unknown_in_every_reading_enables_after_the_quiet_time(self):
+        a = self.menu_app()                         # unknown from 100.0
+        for t in range(101, 145):
+            self.set_menu(a, float(t))
+            self.assert_off(a, AUTO_WAIT)
+        self.set_menu(a, 144.9)
+        self.assert_off(a, AUTO_WAIT)
+        self.set_menu(a, 145.0)
+        self.assertTrue(a._quiet())
+        self.assert_on(a)
+
+    def test_a_known_reading_restarts_the_unknown_wait(self):
+        a = self.menu_app()                         # unknown from 100.0
+        for t in range(101, 141):
+            self.set_menu(a, float(t))
+        self.set_menu(a, 140.5, ready=False)
+        self.assert_off(a, MENU_WAIT)
+        self.set_menu(a, 141.0)                     # unknown again from 141.0
+        self.assert_off(a, AUTO_WAIT)
+        for t in (145.0, 150.0, 185.9):
+            self.set_menu(a, t)
+            self.assert_off(a, AUTO_WAIT)
+        self.set_menu(a, 186.0)
+        self.assert_on(a)
+
+    def test_a_read_error_or_no_world_restarts_the_unknown_wait(self):
+        a = self.menu_app()                         # unknown from 100.0
+        self.now = 140.0
+        with mock.patch.object(a.mon, "poll", side_effect=RuntimeError("lettura")):
+            a.refresh()
+        self.set_menu(a, 141.0)
+        self.set_menu(a, 145.0)
+        self.assert_off(a, AUTO_WAIT)
+        self.set_menu(a, 186.0)
+        self.assert_on(a)
+
+    def test_click_in_the_unknown_window_starts_nothing_and_saves_no_dump(self):
+        events = []
+        dumps = FakePreDumps(events)
+        mon = DumpMonitor(self.status(**READY))
+        mon.block = world_block()
+        a = self.ready_for_a_minute(app_kw=dict(mon=mon, predumps=dumps))
+        self.set_menu(a, 160.5)
+        a._start_auto()
+        self.assertFalse(a.switcher.running())
+        self.assertEqual(a.switcher.phase, autoswitch.IDLE)
+        self.assertEqual(self.sender.focused, 0)
+        self.assertEqual(events, [])
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(self.lines(a)[-1], app.AUTO_REFUSED)
+
+    def test_require_ready_follows_the_path_of_the_start(self):
+        sw = FakeSwitcher([])
+        a = self.menu_app(switcher=sw, **READY)
+        self.set_menu(a, 103.0, **READY)
+        a._start_auto()
+        self.assertEqual((sw.trust, sw.require), (True, True))
+        sw = FakeSwitcher([])
+        a = self.menu_app(switcher=sw)
+        self.set_menu(a, 100.0 + QUIET)             # the 45-s unknown path
+        a._start_auto()
+        self.assertEqual((sw.trust, sw.require), (True, False))
+        sw = FakeSwitcher([])
+        a = self.menu_app(switcher=sw, ready=False)
+        self.set_menu(a, 100.0 + QUIET, ready=False)   # the fallback
+        a._start_auto()
+        self.assertEqual((sw.trust, sw.require), (False, False))
+
+    def test_ready_start_holds_the_keys_on_an_unknown_reading(self):
+        a = self.menu_app(**READY)
+        self.set_menu(a, 103.0, **READY)
+        a._start_auto()
+        self.assertTrue(a.switcher.running())
+        a.mon.status = self.status()                # unknown meanwhile
+        a.refresh()
+        for _ in range(50):
+            self.step(a, 0.1)
+        self.assertEqual(self.sender.pressed, [])
+        self.assertTrue(a.switcher.running())
+
     def test_3_seconds_after_the_end_of_a_run(self):
         sw = FakeSwitcher([(autoswitch.FOCUS, (), ""), (autoswitch.DONE, (), autoswitch.MSG_DONE)])
         a = self.menu_app(switcher=sw, **READY)
@@ -1976,7 +2079,7 @@ class MenuGateTest(unittest.TestCase):
         with mock.patch.object(a.switcher, "start", wraps=a.switcher.start) as start:
             a._start_auto()
         start.assert_called_once_with(mock.ANY, a._status, a._advice, trust_ready=True,
-                                      force_save=False)
+                                      force_save=False, require_ready=True)
         self.assertNotIn(UNRECOGNISED, self.lines(a))
 
     def test_auto_hint(self):
@@ -1996,8 +2099,10 @@ class MenuGateTest(unittest.TestCase):
         self.set_menu(a, 120.0)                     # unknown for a while
         self.set_menu(a, 130.0, ready=False, clear=False)
         self.set_menu(a, 140.0, ready=False)
-        self.set_menu(a, 100.0 + QUIET)
-        self.assert_on(a)                           # 45 s from 100.0: the menu changes did not count
+        # the fallback uses the quiet time alone (an unknown reading would also
+        # need 45 s of unknown readings, Task 10)
+        self.set_menu(a, 100.0 + QUIET, ready=False)
+        self.assert_on(a, UNRECOGNISED)             # 45 s from 100.0: the menu changes did not count
 
     # -- the "menu non riconosciuto" fallback --------------------------------
     def test_unrecognised_menu_enables_after_the_quiet_time(self):
@@ -2035,7 +2140,7 @@ class MenuGateTest(unittest.TestCase):
         with mock.patch.object(a.switcher, "start", wraps=a.switcher.start) as start:
             a._start_auto()
         start.assert_called_once_with(mock.ANY, a._status, a._advice, trust_ready=False,
-                                      force_save=False)
+                                      force_save=False, require_ready=False)
         self.assertEqual(self.lines(a).count(UNRECOGNISED), 1)
         self.assertEqual(self.lines(a).count(app.AUTO_STARTED), 1)
         self.step(a, 2.5)                           # ready=False does not hold the keys
@@ -2458,7 +2563,7 @@ class AlwaysSaveTest(unittest.TestCase):
             a.always_chk.invoke()
             a._start_auto()
         start.assert_called_once_with(mock.ANY, a._status, a._advice, trust_ready=True,
-                                      force_save=True)
+                                      force_save=True, require_ready=False)
 
     def test_start_line_for_a_load_start_with_the_option(self):
         a = self.forced_app()

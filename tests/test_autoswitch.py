@@ -1105,6 +1105,72 @@ class MenuSignalTest(unittest.TestCase):
         h.run(5.0)
         self.assertEqual(h.keys(), [])
 
+    # -- require_ready: the window started from a ready reading (Task 10) ----
+    UNKNOWN_READY = ({}, {"ready": None, "on_advance": True, "clear": True})
+
+    def require_start(self, h):
+        h.sw.start(h.now, h.status, h.advice, require_ready=True)
+
+    def test_require_ready_holds_an_unknown_reading(self):
+        for fields in self.UNKNOWN_READY:
+            with self.subTest(fields=fields):
+                h = Harness(status=menu(**fields))
+                self.require_start(h)
+                h.run(5.0)
+                self.assertEqual(h.keys(), [])
+                self.assertEqual(h.sw.phase, au.FOCUS)
+
+    def test_require_ready_unknown_until_focus_timeout_fails_with_menu_message(self):
+        for fields in self.UNKNOWN_READY:
+            with self.subTest(fields=fields):
+                h = Harness(status=menu(**fields))
+                self.require_start(h)
+                h.run(29.8)
+                self.assertEqual(h.sw.phase, au.FOCUS)
+                h.run(0.5)
+                self.assertEqual(h.sw.phase, au.FAILED)
+                self.assertEqual(h.messages, [MENU_TEXT])
+                self.assertEqual(h.log, [])
+
+    def test_require_ready_unknown_then_ready_waits_a_full_focus_wait(self):
+        h = Harness(status=menu())
+        self.require_start(h)
+        h.run(1.0)
+        self.assertEqual(h.keys(), [])
+        h.status = menu(ready=True, on_advance=True, clear=True)   # first ready tick at 1.1
+        h.run(2.4)                                  # FOCUS_WAIT not over yet
+        self.assertEqual(h.keys(), [])
+        h.run(0.3)
+        self.assertEqual(h.keys(), ["right"])
+        self.assertEqual(h.sw.phase, au.SAVING)
+
+    def test_require_ready_with_ready_true_goes_as_usual(self):
+        h = Harness(status=menu(ready=True, on_advance=True, clear=True))
+        self.require_start(h)
+        h.run(2.4)
+        self.assertEqual(h.keys(), [])
+        h.run(0.3)
+        self.assertEqual(h.keys(), ["right"])
+
+    def test_require_ready_still_held_by_on_advance_and_clear(self):
+        for fields in ({"ready": True, "on_advance": False, "clear": True},
+                       {"ready": True, "on_advance": True, "clear": False}):
+            with self.subTest(fields=fields):
+                h = Harness(status=menu(**fields))
+                self.require_start(h)
+                h.run(10.0)
+                self.assertEqual(h.keys(), [])
+                self.assertEqual(h.sw.phase, au.FOCUS)
+
+    def test_require_ready_is_reset_by_the_next_start(self):
+        h = Harness(status=menu())
+        self.require_start(h)
+        h.sw.stop()
+        h.step()
+        h.start()                                 # default: unknown holds nothing again
+        h.run(2.7)
+        self.assertEqual(h.keys(), ["right"])
+
 
 SAVE_TIMEOUT_TEXT = "Passaggio automatico fermato: il salvataggio non è arrivato." + TAIL
 

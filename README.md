@@ -190,16 +190,18 @@ Cosa si è visto nella prova sul gioco vero (29/11/2026, date dal 23/09 al
 - con il cursore su un'altra scheda e con un sottomenu aperto (quello di
   «Sistema» e quello di «Avanzamento») il pulsante è rimasto disattivato e un
   clic sopra non ha fatto nulla;
-- limite: per circa un secondo dopo che apri un sottomenu, e per uno o due
-  secondi mentre passi da una schermata all'altra dentro i menu (per esempio
-  entrando o uscendo da «Schema di gioco»), il pulsante può risultare attivo.
-  In quei momenti il programma non riesce a leggere il menu e usa l'attesa
-  descritta sotto, che di solito è già passata. Nella prova un clic in quel
-  momento ha fatto partire il passaggio e salvare il dump, ma il controllo
-  prima del primo tasto lo ha trattenuto: nessun tasto premuto e, dopo 30
-  secondi, "Passaggio automatico fermato: il menu del gioco non è pronto.
-  Controlla il gioco e continua a mano.". Quindi premi il pulsante solo
-  quando la riga delle schede è ferma sullo schermo;
+- limite visto nella prova, chiuso dopo: per circa un secondo dopo che apri
+  un sottomenu, e per uno o due secondi mentre passi da una schermata
+  all'altra dentro i menu (per esempio entrando o uscendo da «Schema di
+  gioco»), il programma non riesce a leggere il menu. Nella prova in quei
+  momenti il pulsante risultava attivo, perché valeva l'attesa descritta
+  sotto, che di solito era già passata; un clic in quel momento ha fatto
+  partire il passaggio e salvare il dump, ma il controllo prima del primo
+  tasto lo ha trattenuto: nessun tasto premuto e, dopo 30 secondi,
+  "Passaggio automatico fermato: il menu del gioco non è pronto. Controlla il
+  gioco e continua a mano.". Ora un momento illeggibile spegne il pulsante
+  (vedi sotto). Premi comunque il pulsante solo quando la riga delle schede è
+  ferma sullo schermo;
 - una volta, uscendo da «Schema di gioco», il menu non è stato riconosciuto
   per almeno 44 secondi anche con la riga delle schede sullo schermo e il
   cursore su «Avanzamento»: il pulsante è rimasto disattivato con "Attendo il
@@ -207,12 +209,16 @@ Cosa si è visto nella prova sul gioco vero (29/11/2026, date dal 23/09 al
   menu, è stato riconosciuto subito.
 
 Se il menu non si riesce a leggere (per esempio con un'altra versione del
-gioco, oppure per un momento durante un cambio di schermata), vale l'attesa
-di prima: dopo qualsiasi cambiamento nel gioco (data, mondo caricato,
-consiglio) e dopo la fine di un passaggio il pulsante resta disattivato per
-45 secondi e accanto compare "Attendo che il gioco sia fermo…". È un'attesa,
-non un controllo: dopo un "avanti" aspetta comunque che la riga delle schede
-sia tornata prima di premere.
+gioco), vale l'attesa di prima: dopo qualsiasi cambiamento nel gioco (data,
+mondo caricato, consiglio) e dopo la fine di un passaggio il pulsante resta
+disattivato per 45 secondi e accanto compare "Attendo che il gioco sia
+fermo…". In più il menu deve essere risultato illeggibile in tutte le letture
+degli ultimi 45 secondi: un momento illeggibile durante un cambio di
+schermata spegne il pulsante, che torna attivo 3 secondi dopo che il menu è
+di nuovo pronto. Se il passaggio parte con il menu pronto, il controllo prima
+del primo tasto aspetta anche quando il menu non si riesce a leggere. È
+un'attesa, non un controllo: dopo un "avanti" aspetta comunque che la riga
+delle schede sia tornata prima di premere.
 
 Menu non riconosciuto: se il menu si legge ma non somiglia a quello conosciuto,
 il pulsante resta disattivato con "Attendo il menu della Master League…". Se
