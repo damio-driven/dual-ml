@@ -76,11 +76,27 @@
 Ricetta (base = base del modulo `FL_2027.exe` da `EnumProcessModulesEx`, finora sempre `0x140000000`; tutto in sola lettura):
 
 1. Contatori: c1 = i32 a base + `0x36F95E8`, con controllo i32 a base + `0x36F95F0` = 256; c2 = i32 a base + `0x372CFD8`, con controllo qword a base + `0x372CFD0` = base + `0x2999888`. Lettura fallita o controllo diverso → `UNKNOWN` (tutti e tre `None`).
-2. Selettori: oggetti dell'heap il cui primo qword vale base + `0x27C1AC0` e il cui qword a −8 (testa del blocco) `h` ha `(h & 0xF) == 3` e `0xB0 <= (h & ~0xF) <= 0x100`. Campi: i32 a +`0x90` indicatore (1 = finestra Sì/No), i32 a +`0x94` indice della voce selezionata. Ricerca: regioni `MEM_COMMIT` + `MEM_PRIVATE` (`0x20000`) + protezione esattamente `0x04` + dimensione ≤ `0x100000`, qword allineato a 8 (0,29-0,32 s). Indirizzi tenuti in memoria; a ogni lettura si rileggono `0xA0` byte da indirizzo − 8 (testa, tabella dei metodi, campi); un selettore che non torna più → nuova ricerca (al massimo una ogni 2 s); pid diverso → si butta tutto.
+2. Selettori: oggetti dell'heap il cui primo qword vale base + `0x27C1AC0` e il cui qword a −8 (testa del blocco) `h` ha `(h & 0xF) == 3` e `0xB0 <= (h & ~0xF) <= 0x100`. Campi: i32 a +`0x90` indicatore (1 = finestra Sì/No), i32 a +`0x94` indice della voce selezionata. Ricerca: regioni `MEM_COMMIT` + `MEM_PRIVATE` (`0x20000`) + protezione esattamente `0x04` + dimensione ≤ `0x100000`, qword allineato a 8 (0,29-0,32 s). Indirizzi tenuti in memoria; a ogni lettura si rileggono `0xA0` byte da indirizzo − 8 (testa, tabella dei metodi, campi); pid diverso → si butta tutto. Nuova ricerca, al massimo una ogni 2 s, in tre casi:
+   - un selettore tenuto non torna più;
+   - l'elenco tenuto è vuoto (dopo l'avvio, il titolo, un caricamento), e in particolare quando i contatori valgono (130, 57) senza nessun selettore tenuto. Senza questo caso nulla fallirebbe mai e il segnale resterebbe "non pronto" per sempre;
+   - (per `clear`, vedi sotto) i contatori sono diversi da (130, 57) e i selettori tenuti sono meno di due.
+
+   Un selettore nuovo (per esempio quello di un sottomenu) non si vede fino alla ricerca successiva. Per `ready` non è un pericolo, perché i contatori cambiano prima (entro 0,1 s dal tasto) e da soli dicono "non pronto".
 3. Stato: `ready` = (c1, c2) == (130, 57) e un solo selettore vivo, con indicatore 0 e indice 0…5. `on_advance` = indice == 0 se `ready`, altrimenti `None`. `clear` = `True` se `ready`; `False` se ci sono almeno due selettori vivi; altrimenti `None`.
+   - Il `True` di `clear` è affidabile, perché coincide con `ready`.
+   - Il `False` compare solo se il lettore rifà la ricerca mentre il sottomenu o la finestra è aperto (terzo caso del punto 2). Con quella regola compare al più circa 2,3 s dopo l'apertura. La regola non è stata misurata così: nella prova la ricerca girava di continuo in un thread, e il secondo selettore si vedeva 0,2-0,6 s dopo il cambio dei contatori.
+   - Senza il terzo caso, `clear` va trattato come "`True` quando pronto, altrimenti `None`": il `False` può mancare.
+   - Anche il menu principale dà `False` (due selettori).
 4. Tempi: lettura a regime 0,03-0,05 ms; nuova ricerca 0,29-0,32 s.
 
-Avvertenze per chi costruisce: dopo un tasto che apre qualcosa i contatori cambiano entro circa 0,1 s (il ricontrollo del motore subito prima del primo tasto resta necessario); c2 scende per 0,2-1,5 s dopo un cambio di scheda (falso "non pronto", tollerato); "sconosciuto" non vale mai "sì". Imprevisto della prova: salvataggio accidentale di AS Roma nello slot 4 vuoto (`ML00000003`, nuovo); slot 1, 2, 3 e 5 invariati.
+Avvertenze per chi costruisce:
+- **Falso "pronto" di circa 0,1 s dopo un tasto.** Dopo Invio o Esc sulla riga, il segnale dice ancora "pronto" per circa 0,1 s, finché i contatori non cambiano. Il criterio (b) tollera solo l'errore opposto, quindi il ricontrollo del motore subito prima del primo tasto resta necessario.
+- **Controllo a schermo con passo di 1 s.** Tre periodi "pronto" di 0,6 s non contengono nessuna schermata: li ho ricostruiti dai tempi dei tasti, non li ho visti a schermo.
+- **"Pronto" prima dell'immagine centrale.** Dopo un caricamento, "pronto" arriva circa 0,5 s prima che finisca di caricarsi l'immagine della notizia al centro del menu. La riga è già a schermo, e un tasto mandato in quel momento è stato accettato 5 volte su 5.
+- **Valori (130, 57) visti in un intervallo stretto.** Date dal 23/09 al 03/10/2026, una carriera AS Roma e una Frosinone. Mai visti: precampionato, finestra del mercato, fine stagione, messaggi a comparsa di infortuni o notizie, la schermata di una partita vera, una carriera nuova. Dove i valori sono diversi, il risultato resta lo stesso finché dura quel contenuto: `ready` = `False`, `on_advance` = `None`, `clear` = `None` o `False`. Il ripiego del prodotto per questo caso lo decide chi coordina (Task 3).
+- **Discese di c2.** c2 scende per 0,2-1,5 s dopo un cambio di scheda: falso "non pronto", tollerato.
+- **Sconosciuto.** "Sconosciuto" non vale mai "sì".
+- **Slot 4 fuori coppia.** Imprevisto della prova: salvataggio accidentale di AS Roma nello slot 4 vuoto. Slot 1, 2, 3 e 5 sono invariati. Il file `ML00000003` è ancora sul disco: le prove successive sul gioco vero devono considerarlo parte dello stato di partenza, come lo slot 5.
 
 ---
 
@@ -117,7 +133,7 @@ class MenuReader:
   - indirizzo tenuto in memoria che non contiene più l'oggetto → nuova ricerca; se non si ritrova, `None` (Review Focus 3);
   - `read()` non solleva nemmeno se il processo finto solleva `OSError`.
 - [ ] **Step 2:** eseguirli, vederli fallire.
-- [ ] **Step 3: Implementare `MenuReader`** secondo la ricetta del "Risultato del Task 1" (contatori a base + `0x36F95E8` / `0x372CFD8` con i due controlli, selettori con tabella dei metodi base + `0x27C1AC0` e testa del blocco, regole di `ready` / `on_advance` / `clear`; base del modulo da `EnumProcessModulesEx`). La ricerca completa è ammessa solo quando l'indirizzo tenuto in memoria non è più valido, e non più di una volta ogni 2 s. Se nessun livello è stato trovato, il modulo esiste lo stesso e `read()` restituisce `UNKNOWN`.
+- [ ] **Step 3: Implementare `MenuReader`** secondo la ricetta del "Risultato del Task 1" (contatori a base + `0x36F95E8` / `0x372CFD8` con i due controlli, selettori con tabella dei metodi base + `0x27C1AC0` e testa del blocco, regole di `ready` / `on_advance` / `clear`; base del modulo da `EnumProcessModulesEx`; i tre casi di nuova ricerca del punto 2, compreso l'elenco vuoto). La ricerca completa è ammessa solo nei tre casi del punto 2 della ricetta (indirizzo tenuto non più valido; elenco tenuto vuoto; contatori diversi da (130, 57) con meno di due selettori tenuti), e non più di una volta ogni 2 s. Se nessun livello è stato trovato, il modulo esiste lo stesso e `read()` restituisce `UNKNOWN`.
 - [ ] **Step 4: Monitor.** Test prima: `Status.menu` è quello del lettore quando lo stato è `LOADED`; è `UNKNOWN` in ogni altro stato; il lettore viene ricreato quando cambia il pid e lasciato in `_drop`; un lettore che solleva dà `UNKNOWN` e lo stato resta `LOADED`. I test esistenti che confrontano `Status` devono continuare a passare (campo con valore di base).
 - [ ] **Step 5:** suite completa verde.
 - [ ] **Step 6: Commit** `feat: read the Master League menu state`.

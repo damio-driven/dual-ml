@@ -48,6 +48,6 @@ I selettori di un campione sono quelli trovati dalla ricerca del momento (region
 | `menu_principale.bin` | menu `Campionato Master` dopo l'uscita | 564 | 787 | (0, 5), (0, 0) | no | — | no |
 | `elenco_carica.bin` | elenco `Carica` | 55 | 27 | (0, 1) | no | — | — |
 | `caricamento.bin` | schermata di caricamento dopo `ACCEDERE` | 20 | 15 | nessuno | no | — | — |
-| `titolo.bin` | schermata del titolo `ACCEDERE` (controllo di c1 = 0) | 19 | 17 | nessuno | — | — | — |
+| `titolo.bin` | schermata del titolo `ACCEDERE`; il campo di controllo (base + `0x36F95F0`) vale 0, quindi tutto è sconosciuto. Le colonne c1 e c2 mostrano i valori grezzi del file (19 e 17), che la ricetta non usa | 19 | 17 | nessuno | — | — | — |
 
 Nota: `menu_scheda2.bin`, `conferma_sovrascrivi.bin` e `messaggi.bin` vengono dalla prima e dalla seconda sessione, quando la ricerca accettava solo la testa `0xB3`; gli altri file vengono dalla quarta sessione, con la ricerca definitiva.
