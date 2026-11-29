@@ -41,13 +41,16 @@ cartella numerata con i file dei salvataggi.
 
 ## Il gioco non viene toccato
 
-Il programma legge soltanto la memoria del gioco e non ci scrive mai.
+La finestra legge soltanto la memoria del gioco e non ci scrive mai. L'unica
+eccezione è il comando di ripristino di un dump, che lanci tu da un terminale
+(vedi "Ripristino di un dump"): la finestra non lo usa.
 Preme tasti nel gioco solo dopo un tuo clic su "Esegui passaggio" (vedi
 "Passaggio automatico"). Scrive solo nella sua cartella e, quando premi
 "Ripristina" a gioco chiuso, nei file di salvataggio. Nella sua cartella ci
 sono `dualml.json` (le impostazioni), `backups` (le copie di sicurezza),
 `stato.json` (cosa contiene ogni slot e l'ultimo salvataggio giusto di ogni
-mondo) e `snapshots\` (le copie del mondo salvato).
+mondo), `snapshots\` (le copie del mondo salvato), `predump\` (i dump prima
+di ogni passaggio) e, solo mentre gira un passaggio automatico, `auto.lock`.
 
 ## Passaggio tra mondi
 
@@ -246,3 +249,80 @@ cursore su un'altra scheda, i tasti partono alla cieca. Nella prova con il
 gioco vero questo ha creato un salvataggio in uno slot vuoto (gli slot
 registrati non sono stati toccati). Quello che resta sempre tuo: non toccare
 tastiera e controller finché il passaggio non finisce.
+
+## Ripristino di un dump
+
+Affidabilità: **da provare**. Il ripristino non è ancora stato provato sul
+gioco vero: finché la prova non è fatta usalo solo sulle carriere di prova
+(slot 1 e 2) e tieni una copia dei salvataggi.
+
+Rimette nella memoria del gioco uno dei dump della cartella `predump` (vedi
+"Dump prima del passaggio"). È un comando da terminale, non un pulsante: la
+finestra non scrive mai nella memoria del gioco. Il gioco gira come
+amministratore, quindi apri il terminale come amministratore, nella cartella
+di DualML:
+
+    python -m dualml.restoredump
+
+senza argomenti elenca i dump, una riga per dump: numero, mondo, data del
+mondo e ora del dump.
+
+    python -m dualml.restoredump 3
+
+ripristina il dump n. 3. Al posto del numero puoi dare il percorso di un file
+`NNNNNN.bin.z` copiato altrove, con il suo `NNNNNN.json` accanto. Con `--si`
+in più il comando non chiede la conferma (serve per le prove).
+
+Come si usa: carica nel gioco la Master League del dump, fermati sul menu della
+Master League, poi lancia il comando. DualML può restare aperto, ma non deve
+essere in corso un passaggio automatico.
+
+Prima di scrivere controlla tutto, in quest'ordine; al primo controllo che non
+va si ferma, non scrive nulla e dice perché:
+
+- il gioco è avviato: altrimenti "Il gioco non è avviato.";
+- il gioco si può leggere: altrimenti "Avvia questo comando come
+  amministratore.";
+- nel gioco c'è una sola Master League caricata (il menu principale non
+  basta): altrimenti "Nessuna Master League caricata, oppure più di una:
+  carica il mondo giusto e fermati sul menu.";
+- il dump si legge ed è intatto (la sua impronta corrisponde): altrimenti
+  "Dump n. 3 non leggibile o alterato.";
+- il dump è dello stesso club caricato nel gioco: altrimenti "Il dump è di …,
+  nel gioco c'è …: carica il mondo giusto.";
+- il menu della Master League è pronto: altrimenti "Il menu della Master
+  League non è pronto.". Se il menu non si riesce a leggere questo controllo
+  non si fa, e tocca a te essere sul menu;
+- DualML non sta eseguendo un passaggio automatico: altrimenti "DualML sta
+  eseguendo un passaggio automatico: aspetta che finisca.". Durante un
+  passaggio DualML tiene nella sua cartella il file `auto.lock` e lo cancella
+  alla fine; se DualML si chiude male il file resta, ma dopo 5 minuti non
+  blocca più.
+
+Poi mostra il mondo e la data nel gioco ("Nel gioco: AS Roma al 05/08/2026") e
+nel dump ("Nel dump:  AS Roma al 12/08/2026") e chiede di scrivere
+`ripristina`. Qualsiasi altra risposta: "Annullato." e non scrive nulla. Dopo
+la conferma rifà tutti i controlli; se nel frattempo il gioco è cambiato dice
+"Il gioco è cambiato mentre aspettavo la conferma: non scrivo nulla.".
+
+Prima di scrivere salva il blocco che c'è adesso nel gioco come nuovo dump
+("Blocco attuale salvato come dump n. 8."); se non ci riesce non scrive nulla.
+Poi scrive il dump al posto del blocco della Master League, lo rilegge e lo
+confronta:
+
+- tutto uguale: "Ripristino completato. Controlla il menu del gioco, poi salva
+  dal gioco nello slot giusto.". Finché non salvi dal gioco il ripristino sta
+  solo in memoria: se esci senza salvare il gioco torna all'ultimo
+  salvataggio;
+- scrittura fallita o rilettura diversa: "Ripristino NON riuscito: la memoria
+  non corrisponde al dump. Per tornare indietro: ripristina il dump n. 8,
+  oppure esci senza salvare e ricarica.". Il comando non riprova da solo.
+
+Limiti:
+
+- scrive solo il blocco della Master League (25 MB), tutto intero, e niente
+  fuori da quel blocco;
+- le trattative in corso non stanno nel blocco: il ripristino non le riporta
+  indietro;
+- il gioco non sa di essere stato riscritto: per questo dopo il ripristino
+  controlla il menu prima di salvare.

@@ -1,4 +1,4 @@
-import dataclasses, datetime, os, shutil, tempfile, tkinter, unittest
+import dataclasses, datetime, os, shutil, tempfile, time, tkinter, unittest
 from unittest import mock
 from dualml import (advisor, app, autoswitch, backups, blockmap as bm, config, menustate, monitor,
                     slots, worldstate)
@@ -2595,3 +2595,107 @@ class AlwaysSaveTest(unittest.TestCase):
                 self.step(a, 0.1)
         self.assertEqual(tick.call_count, 31)
         self.assertTrue(all(c.kwargs["saved"] is False for c in tick.call_args_list))
+
+
+class AutoLockTest(unittest.TestCase):
+    """2c Task 7: the auto.lock placeholder restoredump looks at."""
+    setUp = SwitchPanelTest.setUp
+    make_panel = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+    auto_app = AutoSwitchTest.auto_app
+    play_app = AutoSwitchTest.play_app
+    write_save = AutoSwitchTest.write_save
+    fake_after = AutoSwitchTest.fake_after
+    fake_cancel = AutoSwitchTest.fake_cancel
+    step = AutoSwitchTest.step
+    lines = AutoSwitchTest.lines
+
+    def lock_app(self, **kw):
+        self.lock = os.path.join(self.tmp.name, "auto.lock")
+        return self.auto_app(lock_path=self.lock, **kw)
+
+    def lock_time(self):
+        with open(self.lock, encoding="utf-8") as f:
+            return float(f.read())
+
+    def test_written_when_the_run_starts(self):
+        a = self.lock_app()
+        self.assertFalse(os.path.exists(self.lock))
+        before = time.time()
+        a._start_auto()
+        after = time.time()
+        self.assertTrue(a.switcher.running())
+        self.assertTrue(before <= self.lock_time() <= after)
+
+    def test_written_only_after_the_engine_started(self):
+        a = self.lock_app()
+        seen = []
+        real = a.switcher.start
+        def start(*args, **kw):
+            seen.append(os.path.exists(self.lock))
+            return real(*args, **kw)
+        a.switcher.start = start
+        a._start_auto()
+        self.assertEqual(seen, [False])
+        self.assertTrue(os.path.exists(self.lock))
+
+    def test_removed_when_stopped(self):
+        a = self.lock_app()
+        a._start_auto()
+        a._stop_auto()
+        self.assertFalse(os.path.exists(self.lock))
+
+    def test_removed_when_the_run_ends(self):
+        a = self.lock_app(switcher=FakeSwitcher([(autoswitch.FOCUS, (), None),
+                                                 (autoswitch.DONE, (), None)]))
+        a._start_auto()
+        self.assertTrue(os.path.exists(self.lock))
+        self.step(a)
+        self.assertFalse(a.switcher.running())
+        self.assertFalse(os.path.exists(self.lock))
+
+    def test_removed_when_the_window_closes(self):
+        a = self.lock_app()
+        a._start_auto()
+        a.flush_on_close()
+        self.assertFalse(os.path.exists(self.lock))
+
+    def test_not_written_when_the_dump_is_refused(self):
+        a2 = self.lock_app(predumps=FakePreDumps([], exc=OSError("disco pieno")),
+                           mon=DumpMonitor(loaded("master", D(2026, 8, 5))))
+        a2.mon.block = world_block()
+        a2._start_auto()
+        self.assertFalse(a2.switcher.running())
+        self.assertFalse(os.path.exists(self.lock))
+
+    def test_not_written_when_the_engine_start_fails(self):
+        a = self.lock_app()
+        a.switcher.start = mock.Mock(side_effect=RuntimeError("motore"))
+        a._start_auto()
+        self.assertFalse(os.path.exists(self.lock))
+
+    def test_errors_are_ignored(self):
+        a = self.auto_app(lock_path=os.path.join(self.tmp.name, "manca", "auto.lock"))
+        a._start_auto()
+        self.assertTrue(a.switcher.running())
+        self.assertFalse([l for l in self.lines(a) if "lock" in l or "rrore" in l])
+        a._stop_auto()
+        self.assertFalse(a.switcher.running())
+
+    def test_already_removed_lock_is_ignored(self):
+        a = self.lock_app()
+        a._start_auto()
+        os.remove(self.lock)
+        a._stop_auto()
+        self.assertFalse(a.switcher.running())
+
+    def test_no_lock_without_a_path(self):
+        a = self.auto_app()
+        a._start_auto()
+        a._stop_auto()
+        self.assertNotIn("auto.lock", os.listdir(self.tmp.name))
+        self.assertNotIn("auto.lock", os.listdir(self.save_dir))
+
+    def test_run_passes_the_lock_in_the_program_folder(self):
+        import inspect
+        self.assertIn('lock_path=os.path.join(app_dir, "auto.lock")', inspect.getsource(app._run))

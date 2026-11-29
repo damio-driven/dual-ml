@@ -166,7 +166,7 @@ class App(tk.Tk):
     def __init__(self, mon, watcher, store, cfg, cfg_path, poll_ms: int = 1000, *,
                  tracker=None, state=None, state_path: str | None = None,
                  snaps=None, notify=None, switcher=None, sender=None, clock=time.monotonic,
-                 predumps=None):
+                 predumps=None, lock_path=None):
         super().__init__()
         self.mon, self.watcher, self.store = mon, watcher, store
         self.cfg, self.cfg_path = cfg, cfg_path
@@ -194,6 +194,7 @@ class App(tk.Tk):
         # automatic switch: buttons exist only with a switcher (and the panel)
         self.switcher, self.sender, self.clock = switcher, sender, clock
         self.predumps = predumps   # dump store; None: no dump before a run
+        self.lock_path = lock_path   # auto.lock while a run goes on; None: no lock
         self._auto_job = None      # the one pending auto tick, if any
         self._key_ok = True        # outcome of the key sent on the previous auto tick
         self._restoring = False
@@ -779,6 +780,7 @@ class App(tk.Tk):
                 self.log(AUTO_FOCUS)   # the engine waits in FOCUS
             self.switcher.start(self.clock(), status, advice, trust_ready=not unrecognised,
                                 force_save=force_save)
+            self._write_lock()
             self._run_source, self._run_date = status.role, status.date
             self._run_saved = False
         except Exception as e:
@@ -928,6 +930,7 @@ class App(tk.Tk):
         """The run is over: no pending tick, the stray-save check, the final
         sound, buttons back after the quiet time."""
         self._cancel_auto_job()
+        self._remove_lock()
         self._run_source = self._run_date = None
         self._run_saved = False
         self._last_change = self._run_ended = self.clock()
@@ -936,6 +939,24 @@ class App(tk.Tk):
             self.notify(autoswitch.DONE if self.switcher.phase == autoswitch.DONE
                         else autoswitch.FAILED)
         self._update_auto_buttons()
+
+    def _write_lock(self) -> None:
+        """auto.lock with the wall-clock time: restoredump refuses to write
+        while it is young. Any error is ignored: the lock is only a hint."""
+        if self.lock_path is None:
+            return
+        try:
+            snapshots.atomic_write(self.lock_path, repr(time.time()).encode("ascii"))
+        except Exception:
+            pass
+
+    def _remove_lock(self) -> None:
+        if self.lock_path is None:
+            return
+        try:
+            os.remove(self.lock_path)
+        except Exception:
+            pass
 
     def _auto_tick(self) -> None:
         """One turn of a run, every AUTO_MS while it runs: one engine tick, at
@@ -1198,7 +1219,8 @@ def _run() -> None:
               tracker=tracker, state=worldstate.load(state_path), state_path=state_path,
               snaps=snapshots.SnapshotStore(os.path.join(app_dir, "snapshots")),
               switcher=autoswitch.Switcher(cfg), sender=keys.KeySender(),
-              predumps=predump.PreDumpStore(os.path.join(app_dir, "predump")))
+              predumps=predump.PreDumpStore(os.path.join(app_dir, "predump")),
+              lock_path=os.path.join(app_dir, "auto.lock"))
     if note:
         win.log(note)
 
