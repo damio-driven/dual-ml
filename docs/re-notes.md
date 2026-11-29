@@ -17,6 +17,9 @@ Avviare con `python -I <script>` dalla cartella `tools`.
 - `calwrite.py` — scrive nel gioco il calendario di una competizione preso da un dump (`--details` anche le schede partita, `--user-first` riordina le giornate). Senza `--write` non scrive; con `--write` salva prima tutto il blocco. Solo per prove.
 - `resmap.py table|results|match|cmpres|find|ext|rankings|diff` — risultati, classifiche memorizzate (record dei club e righe fuori dal blocco), voci giocatore delle schede partita, confronto dei risultati tra due mondi, differenze di una giornata per categoria (29/11/2026, sotto "Esplorazione sincronizzazione — risultati e classifiche"). Sola lettura.
 - `reswrite.py set|copy|table|ext` — cambia un risultato o copia i risultati di alcune giornate da un dump, abbinando le partite per club; con `--table` riscrive le righe di classifica dei club, con `--ext` le righe fuori dal blocco. Senza `--write` non scrive; con `--write` salva prima il blocco (e le righe esterne). Solo per prove.
+- `trworld.py moves|squad|player|fields|find|clubrec|idrefs` — confronto di due mondi: giocatori con club diverso, rosa di un club, scheda giocatore campo per campo, record del club, riferimenti a un giocatore (29/11/2026, sotto "Esplorazione sincronizzazione — trapianto del mondo e trasferimenti IA"). Sola lettura.
+- `trtransplant.py` — scrive nel gioco il blocco di un altro mondo tranne le zone del club utente ("overlay") e il puntatore a `0x1877070`. Senza `--write` non scrive; con `--write` salva prima il blocco. Solo per prove.
+- `trtransfer.py` — replica nel gioco un trasferimento o un prestito tra club IA avvenuto in un altro mondo (campi della scheda, liste rosa, conteggio, numeri di maglia). Senza `--write` non scrive; con `--write` salva prima il blocco. Solo per prove.
 
 ## Copie del blocco (`dumps\`)
 
@@ -993,3 +996,108 @@ Dopo due righe esterne (giornata 2 in poi) `reswrite.py` sceglie come serie corr
 - Coppia B (Serie BKT nel mondo Roma dai risultati del mondo Benevento): non fatta per tempo.
 - Giornata 3 nella master dopo il caso delle date diverse: non giocata (fermata dall'imprevisto della Champions League); la giornata 3 è stata giocata solo nella slave.
 - Serie "precedente" delle righe esterne, cartellini, squalifiche, infortuni, significato di `+0x10E` e `+0x116`: non verificati.
+
+## Esplorazione sincronizzazione — trapianto del mondo e trasferimenti IA (29/11/2026)
+
+Spike, fase 3 (ramo `esplorazione-sync`), 23:01-23:55. Due avvii del gioco con `FL 2027 start.exe` e clic vero su `Ignora` (nessun crash); un arresto forzato durante una partita avviata per errore (sotto, "Imprevisti"). Strumenti nuovi: `tools\trworld.py` (sola lettura), `tools\trtransplant.py`, `tools\trtransfer.py` (scrivono solo con `--write`, dopo aver salvato il blocco). Dump in `dumps3\`, schermate `shots3\`, analisi `stage3\`, copie dei salvataggi `save_prove3\`, tutto in `.superpowers\spike\2026-11-29-esplorazione-sync\` (fuori da git). Offset relativi alla base del blocco. Le cose dedotte sono scritte come tali.
+
+Materiale di partenza: slot 3 = master (AS Roma, 31/08 ore 12:00, giornate 1-2 sincronizzate), slot 6 = slave (Cagliari, 31/08 ore 12:00, stesso calendario riordinato e stessi risultati di Serie A). Copia della cartella dei salvataggi all'inizio: `save_inizio_stage3\` (+ `.txt` con dimensioni, date, sha256).
+
+### Differenze tra i due mondi al 31/08
+
+Dump `M_0831_load` e `S_0831_load`, entrambi appena caricati, menu fermo. `caldump.py diff` e `resmap.py diff`, mappe in `stage3\diff_MS_0831*.txt`, `stage3\diffcat_MS_0831.txt`.
+
+- **152.814 byte diversi** in 100.047 intervalli (32.453 uniti a 16 byte). Al giorno zero erano 51.154.
+- Per struttura: schede giocatori 56.013 (19.140 giocatori toccati; dentro c'è anche la sorte del giorno zero: `+0x108` scadenza 12.423, `+0x117` 9.425); schede partita 30.185 (voci giocatore delle partite non di Serie A, ore e campo `+0x0C` a sorte) + 446 di punteggi (coppe, Champions, altre leghe: ogni mondo ha giocato le sue); record dei club `+0x154`-`+0x2EB` 17.995 (liste rosa, numeri di maglia, formazione) + righe di classifica `+0x2EC/+0x300/+0x314` 1.617; fogli squadra `0x0C36000`-`0x0CB7000` 11.584 (formazioni dei club IA); calendari e sorteggi di coppa 2.894; liste d'ordine delle classifiche 1.026; tabelle "solo club utente" e coda del blocco da `0x1642A30` 20.479; formazione dell'utente 213.
+- **Mondo contro club utente**: con l'overlay scelto sotto, 22.326 byte (15%) restano della slave e 130.488 (85%) arrivano dalla master. Tutte le 110 posizioni in cui la master ha il token della Roma e la slave quello del Cagliari stanno nella coda da `0x1642A30` (98), nel calendario e nelle schede della Serie A (24) e nella lista d'ordine `0x0C15820` (1).
+- **703 giocatori con club diverso** tra i due mondi, tutti agli stessi slot (26.475 su 26.475, stessi id): 299 spostati solo nella master, 302 solo nella slave, 87 in entrambe in modo diverso, 15 diversi già al giorno zero. La rosa del Cagliari (30 giocatori) è identica nei due mondi: né l'IA della master né l'utente della slave l'hanno toccata. L'IA della slave ha comprato per la Roma (Fumagalli, Amasifuén), cosa che nella master (Roma utente) non c'è.
+
+### Overlay usato (zone che restano della slave)
+
+| Nome | Zona | Perché |
+|---|---|---|
+| `tail` | `0x1642A30`-`0x1880000` (tranne gli 8 byte di `0x1877070`) | data, token del club utente, lista delle partite dell'utente, tabelle "solo club utente" (allenamento, sviluppo, contratti), budget, lista trasferimenti, messaggi, notizie, ultime partite dell'utente. Nel confronto dei due mondi questa zona è quasi tutta "club utente" (solo 14 intervalli su 326 sono nati dopo il giorno zero, tutti messaggi/notizie/liste dell'utente) |
+| `formation` | `0x0CB7000`-`0x0CB8000` | formazione e tattica dell'utente |
+| `league` | matrice della Serie A `0x0D6ACA4`-`0x0D6F9D4` + schede n. 380-759 | calendario con la partita dell'utente per prima; risultati già sincronizzati |
+| `order` | `0x0C15820`-`0x0C15870` | lista d'ordine della Serie A con l'utente per primo |
+| `clubflags` | record di Roma e Cagliari: `+0x28C`-`+0x293` e `+0x41C`-`+0x41F` | **segni del club utente nei record dei club**, trovati qui: `+0x41D` = `0x00` per il club utente, `0xFF` per tutti gli altri 730; `+0x28C` = `0x2DB` (731, "nessuno") e `+0x290` = `-11` per il club utente, mentre per un club IA `+0x28C` = indice del club e `+0x290` = id dell'allenatore (dedotto) |
+
+Tutto il resto dalla master, comprese le schede dei giocatori del Cagliari e il record del Cagliari (salvo i campi sopra).
+
+### Prova del trapianto
+
+`trtransplant.py dumps3\M_0831_load.bin.z --pre dumps3\X1_pre.bin.z --write` con lo slot 6 caricato: 30.365 intervalli, 391.482 byte scritti (130.488 diversi), riletti uguali.
+
+- **Menu e identità**: Cagliari utente, stemma e immagini del Cagliari, allenatore Luis Figo, budget della slave (`¥ 3.401.662.500`, valore in `0x16ECC04` = 27.213.300 della slave), `Schema di gioco` 3-3-2-2 della slave, rosa di 30, `Trattative`: "Al momento non hai trattative in corso".
+- **Contratti**: `Trattative → La mia squadra` mostra per Caprile la scadenza 31/8/2027, cioè quella della **tabella contratti dell'utente** (`0x181C3BC`, slave), mentre la scheda del giocatore ha ora `+0x108` = 31/08/2029 (master). Per 18 giocatori del Cagliari su 30 la scadenza nella scheda e quella nella tabella dell'utente non coincidono più; anche `+0x120`-`+0x127` (gli 8 byte copiati nella tabella contratti) sono diversi in 29 su 30. Il gioco non ha protestato; cosa succede alla scadenza o al rinnovo non è stato provato.
+- **Classifica e risultati**: uguali (risultati già sincronizzati); dopo le giornate righe dei club = classifica dalle schede (`resmap.py table`: 20 su 20).
+- **Altri club**: `Database → Informazioni squadra → Atalanta` mostra la rosa della master (Pedro Velurtas, svincolato nella slave, c'è).
+- **Notizie di calciomercato** (`Database`): mostrano i trasferimenti **della slave** (Copley in prestito al Nottingham Forest, Moura ai Tampines Rovers), non quelli della master che ora stanno nelle schede. Alla chiusura del mercato il gioco ha generato la notizia "Raya dall'Arsenal al Manchester City", trasferimento che esiste solo nella slave. Queste righe **non stanno nel blocco**: record da `0x30` byte in una piccola regione dell'heap (64 KB, indirizzo diverso a ogni sessione, una seconda copia altrove): u32 slot, u32 id, u32 club di arrivo, u32 club di partenza, u32 costo (÷100, in euro: 28.552 = ¥ 356.900.000), data, flag, puntatore. Si salvano nel file (stessa lista dopo il ricaricamento). Prestito o cessione: campo non decodificato.
+- **Salvataggio e ricaricamento** (slot 7): blocco ricaricato = blocco scritto salvo 4 byte del puntatore. Menu uguale.
+- **Avanzamento**: 31/08 → 19/09 (giornata 3, `Salta l'incontro`), 23/09 (giornata 4), 26/09 (5), 03/10 (6), 17/10 (Coppa Italia, turno 2), nessun blocco e nessun crash; il gioco ha riconosciuto ogni volta la partita del Cagliari come partita dell'utente (controller accanto al Cagliari) e gli avversari erano quelli del calendario.
+- **Coppa Italia**: il sorteggio è quello della master (Venezia-Cagliari, n. 5480; nella slave era Cagliari-Frosinone, n. 5493). Il gioco ha giocato Venezia-Cagliari come partita dell'utente (2-3 dopo i supplementari), ma la striscia del menu mostrava come "Prossima" e poi come ultimo risultato **Udinese-Parma** (n. 5493 nel sorteggio della master). Causa: la **lista delle partite dell'utente** a `0x1642A40` (nella coda, quindi della slave) contiene i numeri partita: voci da `0x10` byte, u16 numero partita, u16 competizione, u32 turno, u32 (2), u32 token del club utente; voce vuota `ffffffff 00000037 00000003 ffffffff`. (Correzione: la nota "serie di eventi/obiettivi da `0x1642A3C`" è questa lista.)
+
+**Verdetto (A)**: la slave che riceve il mondo intero della master, con l'overlay sopra, si carica, si salva, si ricarica e avanza (5 giornate di campionato e un turno di coppa) senza blocchi. Quello che resta incoerente sono le strutture in cui il club utente e il mondo si toccano.
+
+### Dove club utente e mondo si toccano
+
+1. **Record dei club** (`0xADF4CC + indice × 0x690`): segni del club utente `+0x28C`, `+0x290`, `+0x41D` per entrambi i club utente (risolto nell'overlay). Nei club IA della slave anche `+0x254`-`+0x260` (coppie u32 ?, u32 id: gli ultimi acquisti, dedotto; vuoti per un club utente).
+2. **Schede dei giocatori del club utente** (mondo) contro **tabelle "solo club utente"** (coda): `+0x108` scadenza e `+0x120`-`+0x127` sono doppi; le schermate dell'utente leggono la tabella. Le tabelle sono indicizzate per slot del giocatore: con rose uguali nei due mondi (questo caso) gli slot coincidono; con una rosa diversa non si potrebbero tenere.
+3. **Lista delle partite dell'utente** `0x1642A40` (coda) contro calendari e sorteggi (mondo): numeri partita. Va ricostruita dal calendario trapiantato.
+4. **Notizie di calciomercato** fuori dal blocco: restano del mondo vecchio.
+5. **Calendario della lega dell'utente** e lista d'ordine: l'utente è primo (risolto nell'overlay).
+
+### Cosa è successo alla rosa del Cagliari
+
+Stessi 30 giocatori negli stessi slot nei due mondi, quindi la rosa a schermo è giusta. Le schede vengono dalla master: scadenze (`+0x108`, sorte del giorno zero: 18 diverse), `+0x120`-`+0x127`, presenze e forma (`+0x10C`, `+0x10E`), `+0x116`, `+0x117`, `+0x11A`, `+0x125` sono quelle della master (il Cagliari della master è stato guidato dall'IA). Le tabelle dell'utente (contratti, allenamento, sviluppo) e la formazione sono quelle della slave.
+
+Cosa il programma dovrebbe copiare slave → master per il club B (dedotto da quanto sopra): le schede dei giocatori del club B (tutti i campi, almeno club, contratto, `+0x120`, presenze), il record del club B (lista rosa `+0x14C`, numeri `+0x294`, conteggio `+0x426`, formazione; non i segni del club utente), il foglio squadra del club B (`0x0C36000`…), le partite del club B (risultato e voci, già fatto in fase 2) e, per ogni acquisto o cessione del club B, anche i record dell'altro club coinvolto e la notizia di mercato.
+
+### Trasferimenti e prestiti dei club IA
+
+Confronto della master tra il 01/08 (caricata) e il 31/08: 119 trasferimenti, 120 prestiti, 179 ingaggi di svincolati, 0 giocatori passati da un club agli svincolati. Campi della scheda che cambiano (percentuale dei giocatori, `stage3\master_only_moves.txt`):
+
+| Campo | Trasferimento | Prestito | Svincolato ingaggiato |
+|---|---|---|---|
+| `+0xFC` club | nuovo club | club del prestito | nuovo club |
+| `+0x108` scadenza contratto | nuova (73%) | invariata (contratto col proprietario) | nuova |
+| `+0x12C` u32 (ingaggio o valore, dedotto) | cambia (86%) | invariato | cambia |
+| `+0x130` club precedente (`0xFFFFFFFF` = nessuno) | club di partenza | **club proprietario** | resta `0xFFFFFFFF` |
+| `+0x134` | invariato (club a inizio stagione; la nota "club di arrivo" era sbagliata) | invariato | invariato |
+| `+0x138` data | data del trasferimento | invariata | data dell'ingaggio |
+| `+0x13C` | `0x0000FFFF` | **fine del prestito** (u16 anno, u8 mese, u8 giorno: 31/12/2026) | `0x0000FFFF` |
+| `+0x10C` bit 0-5 | `0x30` acceso | `0x30` acceso | — |
+| `+0x11A` | 82% | `06` → `01` | — |
+| `+0xCC`-`+0xD7` storico club | si aggiorna | si aggiorna | si aggiorna |
+
+- **Prestito** = `+0x13C` con una data e `+0x130` = proprietario. **Opzione o obbligo di riscatto: non trovati** nella scheda (nessun altro campo distingue i prestiti); forse nel record di notizia fuori dal blocco o altrove, non cercato oltre.
+- Fuori dalla scheda: **lista rosa nel record del club**, da `+0x14C`, 40 voci da 8 byte (u32 slot, u32 id), voci libere `(0xFFFF, 0)`; chi parte viene tolto e le voci dopo salgono, chi arriva va in coda. **Conteggio della rosa a `+0x426`** (u8). A `+0x294` 40 u16 paralleli alla lista (numeri di maglia, dedotto: chi arriva prende numeri come 60, 61, 62). Correzione: la "tabella globale posizione→id a `0xAEDC74`" di una nota vecchia è la lista rosa della Roma. Formazioni dei club IA nei record (`+0x294`…`+0x2EB`) e nei fogli squadra `0x0C36000`-`0x0CB7000`: cambiano anche loro, non decodificate. Budget dei club IA: non trovati. Notizie di mercato: fuori dal blocco (sopra).
+
+### Prova di scrittura dei trasferimenti
+
+Slot 6 (slave al 31/08) caricato, `trtransfer.py dumps3\M_0831_load.bin.z <id> --write` per tre movimenti avvenuti solo nella master: Christian Comotto (178102) Milan → Torino, trasferimento del 26/08; Federico Bergonzi (153957) Atalanta → Wolverhampton, prestito fino al 31/12/2026; Romano Floriani (148223) Lazio → EC Bahia, prestito.
+
+- **Prima versione** (scheda + liste rosa, senza conteggio): salvato nello slot 8 e ricaricato, **il caricamento ha reso svincolati Comotto e Bergonzi** (`+0xFC` = `0xFFFFFFFF`, bit `0x08000000` di `+0x110` spento) e ha scritto il token del Milan nel campo club di un record fantasma subito dopo l'array dei giocatori (`0x0998410` = slot 26.475). Spiegazione (dedotta, coerente con quanto visto): il caricamento ricostruisce il club di ogni giocatore dalle liste rosa leggendo solo `+0x426` voci: il Torino con 34 ignorava la 35ª (Comotto), il Milan con 38 leggeva come 38ª la voce vuota (id 0 → slot fuori dall'array).
+- **Seconda versione** (in più conteggio `+0x426` e numeri `+0x294`): salvata nello slot 8, ricaricata: blocco = scritto salvo 2 byte di `+0x113` e il puntatore. Dopo un "avanti" al 19/09 e la giornata 3 (`Salta l'incontro`): Comotto ancora al Torino, Bergonzi al Wolverhampton e **in campo** per il Wolverhampton (Wolverhampton-Burnley del 19/09, presenze 881 → 882), Floriani al Bahia; lista e conteggio del Torino 35, del Milan 37. Nessun blocco.
+- **Ma le schermate della rosa non seguono**: `Database → Informazioni squadra → Torino → Rosa squadra` mostra 34 giocatori senza Comotto, sia subito dopo la scrittura sia dopo salvataggio e ricaricamento; il Milan mostrava ancora 38. Quindi la schermata della rosa dei club IA legge un'altra struttura (probabilmente il foglio squadra `0x0C36000`…, dove stanno liste di indici di formazione, dedotto; non trovata). Comotto non ha giocato nella giornata 3 (non dice niente: non giocava neanche nella master).
+
+Verdetto (B): i campi della scheda, la lista rosa e il conteggio bastano perché il trasferimento regga al salvataggio, al caricamento e a una giornata, e un prestito è stato schierato dal nuovo club; per un trasferimento completo mancano la formazione/foglio squadra dei due club (schermata della rosa), il budget e la notizia di mercato.
+
+### Svincolati, ritiri, giovani
+
+Nessun giocatore nuovo e nessuno sparito al 31/08: stessi 26.475 id agli stessi slot nei due mondi. In agosto la master ha ingaggiato 179 svincolati, la slave 192; nessun club ha svincolato giocatori. Ritiri e giovani non ancora visti (probabilmente a fine stagione).
+
+### Imprevisti
+
+- **Partita vera avviata per errore** (23:20): `run2.ps1` ha mandato `invio, giù×3, invio` mentre il menu stava ancora cambiando giorno: il primo invio è andato perso, il secondo ha aperto il sottomenu e l'ultimo ha scelto `Prossima partita`. Gioco chiuso con `Stop-Process` durante la presentazione delle squadre (nulla salvato dopo le 23:15), riavviato senza problemi. Da lì in poi `stage3\safeskip.ps1`: legge i pixel del sottomenu (testo rosso sulla riga `Prossima partita`, sfondo chiaro sulla riga `Salta l'incontro`), manda `giù×3`, controlla che la riga rossa sia `Salta l'incontro` e solo allora preme invio. Un secondo invio andato nella schermata pre-partita (`Calcio d'inizio`) è stato annullato con `Indietro` + `Sì`.
+
+### Stato finale
+
+Slot 1, 2, 4, 5: giorno zero (sha256 uguali a `save_giorno0\`). Slot 3 (master 31/08) e slot 6 (slave 31/08): mai sovrascritti. Slot 7 (`ML00000006`): slave trapiantata al 31/08 (`0a973411…`). Slot 8 (`ML00000007`, nuovo): slave al 31/08 con i tre trasferimenti replicati, seconda versione (`fc3f600d…`). Copie in `save_prove3\`, elenco finale in `save_fine_stage3.txt`. Gioco chiuso con `WM_CLOSE` dal menu principale, `awake.py` fermato.
+
+### Domande aperte
+
+- La struttura che usa la schermata `Rosa squadra` dei club IA (foglio squadra?) e la formazione dei club IA.
+- Opzione di riscatto dei prestiti, budget dei club IA, tipo (prestito/cessione) nel record di notizia.
+- Cosa fa il gioco alla scadenza di un contratto quando scheda e tabella dell'utente non coincidono.
+- Come ricostruire la lista delle partite dell'utente (`0x1642A40`) dopo un trapianto.
