@@ -166,3 +166,20 @@ SEASON_FIRST_MONTH = 7            # season year = year if month >= 7 else year -
 
 def table_block_off(index: int) -> int:
     return TABLE_BLOCK_OFF + index * TABLE_BLOCK_STRIDE
+
+# --- Task 9: turns ---
+# (AGENDA_OFF/ENTRY/COUNT/KIND/DATE/NUMBER/COMP/OPPONENT are defined in the agenda section above)
+
+# Agenda, sec 1.9.4 (proven): 12 month blocks x 16 entries, August first
+AGENDA_MONTHS = 12
+AGENDA_MONTH_ENTRIES = 16
+AGENDA_END = 0x1822D7C
+AGENDA_ROUND = 0x10               # u32 round (seen once)
+AGENDA_EXTRA = 0x1C               # u32: for kind 0x0E, which stop (proven)
+AGENDA_KIND_STOP = 0x0E
+AGENDA_EMPTY_YEAR = 0xFFFF
+
+# Fixed stop dates of the next-stop predictor, sec 5 (measured): (month, day) of the
+# current calendar year, and of the next calendar year
+STOP_DAYS_THIS_YEAR = ((6, 30), (7, 1), (8, 27), (8, 31), (12, 31))
+STOP_DAYS_NEXT_YEAR = ((1, 1),)
