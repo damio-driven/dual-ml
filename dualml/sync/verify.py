@@ -57,23 +57,27 @@ def _intersect(ranges: list[Range], lo: int, hi: int) -> list[Range]:
     return [(max(a, lo), min(b, hi)) for a, b in ranges if a < hi and b > lo]
 
 
-def _flag_bytes(ranges: list[Range]) -> list[Range]:
-    """The `+0x113` byte of every player record that lies inside `ranges`."""
+def _flag_bytes(ranges: list[Range], written: bytes, reloaded: bytes) -> list[Range]:
+    """The `+0x113` bytes inside `ranges` that differ in bits 6-7 only."""
     out: list[Range] = []
     for lo, hi in _intersect(ranges, L.PLAYERS_OFF, L.player_off(L.PLAYER_COUNT)):
         first = L.PLAYERS_OFF + L.PLAYER_FLAGS_REL
         k = max(-(-(lo - first) // L.PLAYER_STRIDE), 0)
         off = first + k * L.PLAYER_STRIDE
         while off < hi:
-            out.append((off, off + 1))
+            if (written[off] ^ reloaded[off]) & L.PLAYER_FLAGS_KEEP_MASK == 0:
+                out.append((off, off + 1))
             off += L.PLAYER_STRIDE
     return out
 
 
 def _sheet_lists(ranges: list[Range]) -> dict[int, list[Range]]:
-    """Parts of `ranges` inside a team-sheet list area, by sheet entry index."""
+    """Parts of `ranges` inside a club's team-sheet list area, by sheet entry index.
+
+    Only the entries of the CLUB_COUNT clubs count; entry 731 (user formation) does not.
+    """
     found: dict[int, list[Range]] = {}
-    for index in range(L.SHEET_COUNT):
+    for index in range(L.CLUB_COUNT):
         start = L.SHEET_OFF + index * L.SHEET_STRIDE
         part = _intersect(ranges, start + L.SHEET_LIST_REL, start + L.SHEET_STRIDE)
         if part:
@@ -84,14 +88,15 @@ def _sheet_lists(ranges: list[Range]) -> dict[int, list[Range]]:
 def unexpected_after_reload(written: bytes, reloaded: bytes) -> list[Range]:
     """Differing ranges between a written block and its reload that sec 6 does not expect.
 
-    Expected: the live pointer; byte `+0x113` of any player record; the squad-index
-    list area of at most one team-sheet entry (`sheet_off + 0x220` to the entry end).
+    Expected: the live pointer; bits 6-7 of byte `+0x113` of any player record; the squad-index
+    list area of at most one club's team-sheet entry (`sheet_off + 0x220` to the entry end,
+    which also covers the role bytes).
     When the lists of more than one entry differ, none of them is expected.
     """
     _check_size(written, "written block")
     _check_size(reloaded, "reloaded block")
     rest = _subtract(_diff(written, reloaded), [L.POINTER])
-    rest = _subtract(rest, _flag_bytes(rest))
+    rest = _subtract(rest, _flag_bytes(rest, written, reloaded))
     lists = _sheet_lists(rest)
     if len(lists) <= 1:
         return _subtract(rest, [r for part in lists.values() for r in part])
@@ -109,6 +114,13 @@ def outside_overlay(master: bytes, slave: bytes, a: int, b: int,
     """
     _check_size(master, "master block")
     _check_size(slave, "slave block")
+    if a == b:
+        raise SyncError("clubs A and B are the same club 0x%X" % a)
+    for what, block in (("master", master), ("slave", slave)):
+        known = blockmap.clubs(block)
+        for club in (a, b):
+            if club not in known:
+                raise SyncError("club 0x%X is not in the %s's club records" % (club, what))
     allowed = [L.TAIL, L.FORMATION, L.POINTER]
     for club in (a, b):
         base = L.club_off(club)
