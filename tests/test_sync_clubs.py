@@ -114,6 +114,23 @@ class TableTest(unittest.TestCase):
         with self.assertRaises(SyncError):
             clubs.computed_table(bytes(block), 0x12)
 
+    def test_detail_of_other_clubs_or_competition_raises(self):
+        for name, edit in (
+                ("other home", lambda b: struct.pack_into("<I", b, layout.detail_off(2) + layout.DETAIL_HOME, 0x00100005)),
+                ("swapped sides", lambda b: struct.pack_into("<II", b, layout.detail_off(2) + layout.DETAIL_HOME, Y, X)),
+                ("other competition", lambda b: struct.pack_into("<H", b, layout.detail_off(2) + layout.DETAIL_COMP, 0x13))):
+            with self.subTest(name):
+                block = table_block()
+                edit(block)
+                with self.assertRaisesRegex(SyncError, "match 2 "):
+                    clubs.computed_table(bytes(block), 0x12)
+                set_slot_comp(block, X, layout.STAT_SLOTS_REL[0], 0x12)
+                set_slot_comp(block, Y, layout.STAT_SLOTS_REL[0], 0x12)
+                before = bytes(block)
+                with self.assertRaises(SyncError):
+                    clubs.apply_table(block, 0x12)
+                self.assertEqual(bytes(block), before)
+
     def test_apply_table_writes_only_matching_slot(self):
         block = table_block()
         for t in (X, Y):

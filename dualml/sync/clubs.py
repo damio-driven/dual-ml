@@ -106,7 +106,11 @@ def read_stat(block: bytes, club: int, comp: int) -> Stat | None:
 
 
 def computed_table(block: bytes, comp: int) -> dict[int, Stat]:
-    """Table of `comp` from its played detail records; every club of its fixtures is a member."""
+    """Table of `comp` from its played detail records; every club of its fixtures is a member.
+
+    Each fixture's detail record must hold the fixture's clubs on the same sides and
+    the same competition, else SyncError (the record is found by number only).
+    """
     check_size(block)
     rows: dict[int, list[int]] = {}   # points, played, won, drawn, lost, away wins, gf, ga, agf
     for md in matches.league_matchdays(block, comp):
@@ -116,6 +120,10 @@ def computed_table(block: bytes, comp: int) -> dict[int, Stat]:
             d = matches.detail(block, fx.number)
             if d is None:
                 raise SyncError("match %d of competition 0x%X has no detail record" % (fx.number, comp))
+            if (d.home, d.away, d.comp) != (fx.home, fx.away, comp):
+                raise SyncError("match %d of competition 0x%X: the detail record holds 0x%X - 0x%X in "
+                                "competition 0x%X, the matchday record 0x%X - 0x%X"
+                                % (fx.number, comp, d.home, d.away, d.comp, fx.home, fx.away))
             if not d.played:
                 continue
             hg, ag = d.home_goals, d.away_goals
