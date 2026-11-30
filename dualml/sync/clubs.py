@@ -1,0 +1,149 @@
+"""Readers of club squads and stat slots, and the league table recomputation."""
+import struct
+from dataclasses import dataclass
+
+from dualml import blockmap
+from dualml.sync import SyncError, layout as L, matches
+
+
+@dataclass(frozen=True)
+class Stat:
+    comp: int
+    points: int
+    played: int
+    won: int
+    drawn: int
+    lost: int
+    away_wins: int
+    goals_for: int
+    goals_against: int
+    away_goals_for: int
+
+
+def _check_size(block: bytes) -> None:
+    if len(block) != blockmap.SIZE:
+        raise SyncError("block has %d bytes, expected %d" % (len(block), blockmap.SIZE))
+
+
+def _check_club(club: int) -> None:
+    if (club & L.CLUB_INDEX_MASK) >= L.CLUB_COUNT:
+        raise SyncError("club token 0x%X is outside the club records" % club)
+
+
+def _count(block: bytes, club: int) -> int:
+    count = block[L.club_off(club) + L.SQUAD_COUNT_REL]
+    if count > L.SQUAD_MAX:
+        raise SyncError("club 0x%X squad count %d is above %d" % (club, count, L.SQUAD_MAX))
+    return count
+
+
+def squad(block: bytes, club: int) -> list[tuple[int, int]]:
+    """(slot, id) of the first `count` squad entries of `club`."""
+    _check_size(block)
+    _check_club(club)
+    base = L.club_off(club) + L.SQUAD_LIST_REL
+    return [struct.unpack_from("<II", block, base + i * L.SQUAD_ENTRY)
+            for i in range(_count(block, club))]
+
+
+def check_squad(block: bytes, club: int) -> None:
+    """Raise SyncError unless every counted entry is a real player of that slot."""
+    for slot, pid in squad(block, club):
+        if (slot, pid) == L.SQUAD_FREE:
+            raise SyncError("club 0x%X squad has a free entry within its count" % club)
+        if slot >= L.PLAYER_COUNT:
+            raise SyncError("club 0x%X squad slot %d is past the last player slot" % (club, slot))
+        found = struct.unpack_from("<I", block, L.player_off(slot))[0]
+        if found != pid:
+            raise SyncError("club 0x%X squad slot %d holds id %d, expected %d"
+                            % (club, slot, found, pid))
+
+
+def club_player_slots(block_a: bytes, block_b: bytes, club: int) -> list[int]:
+    """Sorted slots whose club field is `club` in either block."""
+    _check_size(block_a)
+    _check_size(block_b)
+    slots = set()
+    for block in (block_a, block_b):
+        for slot in range(L.PLAYER_COUNT):
+            if struct.unpack_from("<I", block, L.player_off(slot) + L.PLAYER_CLUB_FIELD)[0] == club:
+                slots.add(slot)
+    return sorted(slots)
+
+
+def stat_slot_off(block: bytes, club: int, comp: int) -> int | None:
+    """Absolute offset of the stat slot of `club` holding `comp`, or None."""
+    _check_size(block)
+    _check_club(club)
+    if comp == L.STAT_NONE:
+        return None
+    for rel in L.STAT_SLOTS_REL:
+        off = L.club_off(club) + rel
+        if struct.unpack_from("<H", block, off)[0] == comp:
+            return off
+    return None
+
+
+def read_stat(block: bytes, club: int, comp: int) -> Stat | None:
+    off = stat_slot_off(block, club, comp)
+    if off is None:
+        return None
+    head = struct.unpack_from(L.STAT_HEAD_FORMAT, block, off)
+    goals = struct.unpack_from(L.STAT_GOALS_FORMAT, block, off + L.STAT_GOALS_REL)
+    return Stat(*head, *goals)
+
+
+def computed_table(block: bytes, comp: int) -> dict[int, Stat]:
+    """Table of `comp` from its played detail records; every club of its fixtures is a member."""
+    _check_size(block)
+    rows: dict[int, list[int]] = {}   # points, played, won, drawn, lost, away wins, gf, ga, agf
+    for md in matches.league_matchdays(block, comp):
+        for fx in md.fixtures:
+            home = rows.setdefault(fx.home, [0] * 9)
+            away = rows.setdefault(fx.away, [0] * 9)
+            d = matches.detail(block, fx.number)
+            if d is None:
+                raise SyncError("match %d of competition 0x%X has no detail record" % (fx.number, comp))
+            if not d.played:
+                continue
+            hg, ag = d.home_goals, d.away_goals
+            home[1] += 1
+            away[1] += 1
+            home[6] += hg
+            home[7] += ag
+            away[6] += ag
+            away[7] += hg
+            away[8] += ag
+            if hg > ag:
+                home[0] += L.POINTS_WIN
+                home[2] += 1
+                away[4] += 1
+            elif hg < ag:
+                away[0] += L.POINTS_WIN
+                away[2] += 1
+                away[5] += 1
+                home[4] += 1
+            else:
+                home[0] += L.POINTS_DRAW
+                away[0] += L.POINTS_DRAW
+                home[3] += 1
+                away[3] += 1
+    return {club: Stat(comp, *r) for club, r in rows.items()}
+
+
+def apply_table(block: bytearray, comp: int) -> None:
+    """Write the computed table into every member's slot for `comp` (mutates `block`)."""
+    table = computed_table(bytes(block), comp)
+    writes = []
+    for club, s in table.items():
+        off = stat_slot_off(block, club, comp)
+        if off is None:
+            raise SyncError("club 0x%X has no stat slot for competition 0x%X" % (club, comp))
+        if max(s.points, s.played, s.won, s.drawn, s.lost, s.away_wins) > 0xFF:
+            raise SyncError("club 0x%X stat does not fit a byte" % club)
+        writes.append((off, s))
+    for off, s in writes:
+        struct.pack_into("<BBBBBB", block, off + L.STAT_POINTS_REL,
+                         s.points, s.played, s.won, s.drawn, s.lost, s.away_wins)
+        struct.pack_into(L.STAT_GOALS_FORMAT, block, off + L.STAT_GOALS_REL,
+                         s.goals_for, s.goals_against, s.away_goals_for)

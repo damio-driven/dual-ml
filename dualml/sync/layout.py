@@ -15,6 +15,26 @@ CLUBS_OFF = 0xADF4CC
 CLUB_STRIDE = 0x690
 CLUB_COUNT = 731
 CLUB_NAME_FIELD = 4               # NUL-ended, 46 bytes max (proven)
+SQUAD_LIST_REL = 0x14C            # 40 x (u32 slot, u32 id) (proven)
+SQUAD_MAX = 40
+SQUAD_ENTRY = 8
+SQUAD_FREE = (0xFFFF, 0)          # free entry (slot, id) (proven)
+SQUAD_COUNT_REL = 0x426           # u8, valid entries; the load reads only this many (proven)
+# Copy unit of a club-B copy, half-open ranges: squad list + user markers gap
+# excluded, shirt numbers and unknowns up to the stat slots, squad count (proven)
+SQUAD_PARTS_REL = ((0x14C, 0x28C), (0x294, 0x2EC), (0x426, 0x427))
+# Never copied: user markers (proven as overlay, meaning inferred)
+USER_MARKERS_REL = ((0x28C, 0x294), (0x41C, 0x420))
+# Stat slots, sec 1.3 / 2.2: league (proven), national cup (seen once), continental (seen once)
+STAT_SLOTS_REL = (0x2EC, 0x300, 0x314)
+STAT_SLOT_SIZE = 0x14
+STAT_NONE = 0xFFFF                # competition code of an unused slot
+STAT_HEAD_FORMAT = "<HBBBBBB"     # comp, points, played, won, drawn, lost, away wins (proven)
+STAT_GOALS_REL = 0x08             # 3 x u32: goals for, against, away goals for (proven)
+STAT_GOALS_FORMAT = "<III"
+STAT_POINTS_REL = 0x02            # first byte after the comp code; rewritten with the rest
+POINTS_WIN = 3                    # computed rule, sec 2.2 (proven)
+POINTS_DRAW = 1
 
 # Detail records, sec 1.6 / 2.3 (proven)
 DETAIL_OFF = 0xE9FF18

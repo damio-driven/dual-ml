@@ -40,6 +40,17 @@ def put_player(block: bytearray, slot: int, player_id: int, club: int) -> None:
     struct.pack_into("<I", block, off + L.PLAYER_CLUB_FIELD, club)
 
 
+def put_squad(block: bytearray, token: int, entries: list[tuple[int, int]]) -> None:
+    """Write the squad list and count of a club; unused entries become free."""
+    if len(entries) > L.SQUAD_MAX:
+        raise ValueError("too many squad entries")
+    base = L.club_off(token) + L.SQUAD_LIST_REL
+    for i in range(L.SQUAD_MAX):
+        slot, pid = entries[i] if i < len(entries) else L.SQUAD_FREE
+        struct.pack_into("<II", block, base + i * L.SQUAD_ENTRY, slot, pid)
+    block[L.club_off(token) + L.SQUAD_COUNT_REL] = len(entries)
+
+
 def put_matchday(block: bytearray, off: int, comp: int, round: int,
                  pairs: list[tuple[int, int, int]]) -> None:
     """Write a matchday at `off`; `pairs` are (number, home, away), at most 16."""
