@@ -94,3 +94,22 @@ def set_user(block: bytearray, token: int) -> None:
 
 def set_date(block: bytearray, date: datetime.date) -> None:
     struct.pack_into("<HBB", block, L.DATE_OFF, date.year, date.month, date.day)
+
+
+def diff_ranges(x: bytes, y: bytes, chunk: int = 4096) -> list[tuple[int, int]]:
+    """Half-open ranges where `x` and `y` differ (blocks of equal length), in order."""
+    if len(x) != len(y):
+        raise ValueError("lengths differ: %d and %d" % (len(x), len(y)))
+    mx, my = memoryview(x), memoryview(y)
+    out: list[tuple[int, int]] = []
+    for base in range(0, len(x), chunk):
+        if mx[base:base + chunk] == my[base:base + chunk]:
+            continue
+        for off in range(base, min(base + chunk, len(x))):
+            if x[off] == y[off]:
+                continue
+            if out and out[-1][1] == off:
+                out[-1] = (out[-1][0], off + 1)
+            else:
+                out.append((off, off + 1))
+    return out

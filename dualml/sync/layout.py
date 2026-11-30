@@ -74,6 +74,11 @@ RECORD_POSITION_ROUND = 0x0E      # u16 (position << 6) | round
 NO_TOKEN = 0xFFFFFFFF
 LEAGUE_MIN_RECORDS = 30           # a league: >= 30 records of the club (proven, lpsync.py)
 
+# Competition membership / order lists, sec 1.4 (proven): a league's list is found by
+# scanning this area in 4-byte steps for its member set (lpsync.py:order_off)
+ORDER_SCAN = (0x0C13000, 0x0C36000)
+ORDER_TOKEN = 4                   # u32 token per list entry
+
 # Team sheets, sec 1.7 (proven)
 SHEET_OFF = 0x0C4CA1C
 SHEET_STRIDE = 0x258
