@@ -2075,3 +2075,32 @@ Fermate vere: registro del programma di avanzamento (`stage6\drive_log.txt`: 88 
 - Regola a pari punti in Germania, Russia e in Italia durante la stagione; classifiche marcatori a pari gol (non analizzate).
 - Significato di `+0x100`-`+0x103`, `+0x119`, `+0x121`-`+0x124`, `+0x14F`-`+0x167`, `+0x168` (rigenerati?) e del bit 5 di `+0x10F`.
 - Cosa sceglie i 295 svincolati tra i 9.353 giocatori arrivati il 01/07/2026.
+
+## Esplorazione sincronizzazione — sessione A interrotta: sessione di Windows scollegata (30/11/2026)
+
+Stadio 10 dello spike (rapporto `.superpowers\spike\2026-11-29-esplorazione-sync\stage-10-report.md`). Nessuna prova sul gioco: la sessione di Windows dell'utente era **scollegata** e il gioco non è partito. Tutti gli slot sono rimasti identici (sha256).
+
+### Cosa si è visto
+
+- `query user`: sessione 1 dell'utente nello stato **`Disc`** (scollegata), con `LogonUI.exe` attivo dalle 17:59.
+- `FL 2027 start.exe` ha avviato `FL_2027.exe`, ma la sola finestra del gioco era una finestra standard (`#32770`) con il testo **"Accesso in remoto non disponibile"** e un pulsante `OK`, senza la finestra della VRAM. Lo stesso messaggio si vede in una sessione RDP (sezione "Ambiente").
+- Con `OK` premuto da `helpers\dlg.py` (`BM_CLICK`) il gioco si è chiuso da solo, senza crash.
+- Nella sessione scollegata non si può né vedere né guidare il gioco. La copia dello schermo (`CopyFromScreen`) fallisce con "Handle non valido" e `OpenInputDesktop` fallisce con l'errore 5. I comandi che toccano finestre o schermo (`EnumWindows` con `GetWindowText`, `CopyFromScreen`) hanno impiegato 60-120 s a tornare; `Get-Process` e il lavoro sui file erano normali.
+- Prima della prima schermata del gioco il campo di controllo di c1 (base + `0x36F95F0`) vale 0 e `menustate` dà tutto sconosciuto, come previsto dalla ricetta ("Segnale del menu").
+
+### Regola per le prove sul gioco vero
+
+Prima delle copie di sicurezza e dell'avvio del gioco:
+1. Controllare che la sessione dell'utente sia attiva: `query user` deve dire `Attivo` / `Active`, non `Disc`.
+2. Fare una schermata di prova con `helpers\shot.ps1` e controllare che mostri il desktop.
+
+Se uno dei due controlli fallisce, la prova non si può fare. Solo l'utente può ricollegare la sessione: allo schermo fisico o con AnyDesk, non con RDP.
+
+### Strumento nuovo
+
+`tools\pmmenu.py` (sola lettura) usa il lettore del prodotto `dualml.menustate.MenuReader` su `dualml.process.GameProcess`, senza modificarli. Comandi:
+- `state`: letture con c1, c2, selettori tenuti e data del gioco;
+- `log OUT`: una riga a ogni cambio, più un battito ogni 10 s, con l'ora al millesimo, da confrontare con le schermate a orario noto;
+- `sample OUT`: campione nel formato di `tests\data\menu\README.md`.
+
+Serve all'elemento 1 della sessione A (segnale del menu lungo la stagione), che resta da fare.
