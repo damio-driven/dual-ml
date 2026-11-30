@@ -99,9 +99,7 @@ def keep_club_players(out: bytearray, source: bytes, other: bytes, club: int,
         if theirs != ours:
             raise SyncError("slot %d (player %d) is at club 0x%X in the source and 0x%X in the "
                             "output block: a move between clubs is not copied" % (slot, want, theirs, ours))
-    base = L.club_off(club)
-    ranges = [(L.player_off(s), L.player_off(s) + L.PLAYER_STRIDE) for s in slots]
-    ranges += [(base + lo, base + hi) for lo, hi in L.SQUAD_PARTS_REL]
+    ranges = clubs.player_ranges(club, slots)
     saved = [(lo, bytes(out[lo:hi])) for lo, hi in ranges]
     for lo, hi in ranges:
         out[lo:hi] = source[lo:hi]
@@ -112,6 +110,27 @@ def keep_club_players(out: bytearray, source: bytes, other: bytes, club: int,
             out[lo:lo + len(old)] = old
         raise
     return slots
+
+
+def club_player_differences(out: bytes, source: bytes, other: bytes, club: int) -> tuple[int, bool]:
+    """(records that differ, squad parts differ) between `out` and `source` for `club`.
+
+    The slots are those `keep_club_players` would copy (club field `club` in
+    `source` or in `other`); a record counts when any byte other than the volatile
+    +0x113 (sec 6) differs. Squad parts: the ranges of SQUAD_PARTS_REL.
+    """
+    check_size(out, "output block")
+    slots = clubs.club_player_slots(source, other, club)
+    flag = L.PLAYER_FLAGS_REL
+    records = 0
+    for slot in slots:
+        lo, hi = L.player_off(slot), L.player_off(slot) + L.PLAYER_STRIDE
+        x, y = out[lo:hi], source[lo:hi]
+        if x[:flag] != y[:flag] or x[flag + 1:] != y[flag + 1:]:
+            records += 1
+    base = L.club_off(club)
+    squad = any(out[base + lo:base + hi] != source[base + lo:base + hi] for lo, hi in L.SQUAD_PARTS_REL)
+    return records, squad
 
 
 def rebuild_daycal(out: bytearray, club: int) -> int:

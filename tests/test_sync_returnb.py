@@ -3,7 +3,7 @@ import datetime
 import struct
 import unittest
 
-from dualml.sync import SyncError, clubs, layout, overlay, returnb
+from dualml.sync import SyncError, clubs, layout, overlay, returnb, transplant
 from tests import golden, syncfake
 from tests import test_sync_birth as diff
 from tests import test_sync_loop as loop
@@ -188,7 +188,6 @@ class CrossClubTest(unittest.TestCase):
             returnb.return_b(bytes(master), bytes(slave), A, B)
 
     def test_loop_keep_b_players_refuses_a_moved_player(self):
-        from dualml.sync import transplant
         for build in (bought_from_c, moved_to_c):
             with self.subTest(build.__name__):
                 master, slave = build()
@@ -196,7 +195,6 @@ class CrossClubTest(unittest.TestCase):
                     transplant.loop_slave(bytes(master), bytes(slave), A, B, keep_b_players=True)
 
     def test_births_refuse_a_moved_player(self):
-        from dualml.sync import transplant
         master, slave = moved_to_c()
         for recipe in (transplant.birth_slave, transplant.birth_master):
             with self.subTest(recipe.__name__):
@@ -237,6 +235,14 @@ def cup_pair(date=D(2026, 9, 10)):
     return master, slave
 
 
+PLACED_RECORD = CUP_MD + 2 * layout.MATCHDAY_STRIDE + layout.MATCHDAY_RECORDS + layout.RECORD_HOME
+PLACED_DETAIL = layout.detail_off(5480) + layout.DETAIL_HOME
+
+
+def placement_ranges():
+    return [(PLACED_RECORD, PLACED_RECORD + 4), (PLACED_DETAIL, PLACED_DETAIL + 4)]
+
+
 class CupPlacementTest(unittest.TestCase):
     def test_cup_placement_only_fills_empty_sides(self):
         master, slave = cup_pair()
@@ -244,28 +250,81 @@ class CupPlacementTest(unittest.TestCase):
         res = returnb.return_b(m0, s0, A, B)
         self.assertEqual(res.cup_placements, 1)
         self.assertEqual((res.matches, res.overwritten, res.skipped), ((), (), ()))
-        record = CUP_MD + 2 * layout.MATCHDAY_STRIDE + layout.MATCHDAY_RECORDS + layout.RECORD_HOME
-        detail = layout.detail_off(5480) + layout.DETAIL_HOME
-        self.assertEqual(syncfake.diff_ranges(bytes(res.block), m0),
-                         [(record, record + 4), (detail, detail + 4)])
-        self.assertEqual(struct.unpack_from("<I", res.block, record)[0], E)
-        self.assertEqual(struct.unpack_from("<I", res.block, detail)[0], E)
+        self.assertEqual(syncfake.diff_ranges(bytes(res.block), m0), placement_ranges())
+        self.assertEqual(struct.unpack_from("<I", res.block, PLACED_RECORD)[0], E)
+        self.assertEqual(struct.unpack_from("<I", res.block, PLACED_DETAIL)[0], E)
+        # #5481 (detail side holds A), #5482 (A there) and #5483 (another number there)
+        self.assertEqual(res.cup_not_placed, (5473,))
         self.assertEqual((bytes(master), bytes(slave)), (m0, s0))
 
-    def test_cup_placement_ignores_a_skipped_match(self):
+    def test_cup_placement_reports_a_skipped_match(self):
         master, slave = cup_pair()
         struct.pack_into("<I", master, layout.detail_off(5473) + layout.DETAIL_AWAY, C)   # other clubs
         m0 = bytes(master)
         res = returnb.return_b(m0, bytes(slave), A, B)
         self.assertEqual(res.skipped, (5473,))
-        self.assertEqual(res.cup_placements, 0)
+        self.assertEqual((res.cup_placements, res.cup_not_placed), (0, (5473,)))
         self.assertEqual(bytes(res.block), m0)
 
     def test_cup_placement_waits_for_the_round_day(self):
         master, slave = cup_pair(date=D(2026, 9, 1))          # the master is on the match day
         res = returnb.return_b(bytes(master), bytes(slave), A, B)
-        self.assertEqual(res.cup_placements, 0)
+        self.assertEqual((res.cup_placements, res.cup_not_placed), (0, ()))
         self.assertEqual(bytes(res.block), bytes(master))
+
+    def test_place_cup_winners_with_the_master_ahead(self):
+        master, slave = cup_pair()
+        syncfake.set_date(master, D(2026, 9, 12))             # the master passed the slave
+        m0, s0 = bytes(master), bytes(slave)
+        with self.assertRaisesRegex(SyncError, "later"):
+            returnb.return_b(m0, s0, A, B)
+        out, placed, not_placed = returnb.place_cup_winners(m0, s0, A, B)
+        self.assertIsInstance(out, bytearray)
+        self.assertEqual((placed, not_placed), ((5473,), (5473,)))
+        self.assertEqual(syncfake.diff_ranges(bytes(out), m0), placement_ranges())
+        self.assertEqual((bytes(master), bytes(slave)), (m0, s0))
+
+    def test_place_cup_winners_requires_the_same_result_in_the_master(self):
+        for name, edit in (("unplayed", lambda m: syncfake.set_detail_flags(m, 5473, layout.FLAGS_UNPLAYED)),
+                           ("other result", lambda m: play(m, 5473, 1, 0, entry=0x11))):
+            with self.subTest(name):
+                master, slave = cup_pair()
+                edit(master)
+                m0 = bytes(master)
+                out, placed, not_placed = returnb.place_cup_winners(m0, bytes(slave), A, B)
+                self.assertEqual((placed, not_placed), ((), (5473,)))
+                self.assertEqual(bytes(out), m0)
+
+    def test_place_cup_winners_twice_places_nothing_more(self):
+        master, slave = cup_pair()
+        once, _, _ = returnb.place_cup_winners(bytes(master), bytes(slave), A, B)
+        twice, placed, _ = returnb.place_cup_winners(bytes(once), bytes(slave), A, B)
+        self.assertEqual((bytes(twice), placed), (bytes(once), ()))
+
+    def test_place_cup_winners_rejects_a_pair_that_is_not_one(self):
+        master, slave = cup_pair()
+        with self.assertRaises(SyncError):
+            returnb.place_cup_winners(bytes(slave), bytes(master), A, B)
+
+    def test_loop_reports_the_placement_it_erases(self):
+        master, slave = cup_pair()
+        for master_date in (D(2026, 9, 10), D(2026, 9, 12)):  # same date, master ahead
+            with self.subTest(master=master_date):
+                syncfake.set_date(master, master_date)
+                res = transplant.loop_slave(bytes(master), bytes(slave), A, B)
+                self.assertEqual(res.lost_cup_placements, (5473,))
+                self.assertEqual(struct.unpack_from("<I", res.block, PLACED_DETAIL)[0], layout.NO_TOKEN)
+
+    def test_loop_after_the_return_loses_no_placement(self):
+        master, slave = cup_pair()
+        placed, _, _ = returnb.place_cup_winners(bytes(master), bytes(slave), A, B)
+        for number, side in ((5481, layout.RECORD_AWAY), (5482, layout.RECORD_HOME),
+                             (5483, layout.RECORD_HOME)):
+            rec = CUP_MD + 2 * layout.MATCHDAY_STRIDE + layout.MATCHDAY_RECORDS \
+                + (number - 5480) * layout.MATCHDAY_RECORD_STRIDE + side
+            struct.pack_into("<I", slave, rec, layout.NO_TOKEN)        # leave only #5480 in the slave
+        res = transplant.loop_slave(bytes(placed), bytes(slave), A, B)
+        self.assertEqual(res.lost_cup_placements, ())
 
 
 class SameLeagueReturnTest(unittest.TestCase):
@@ -327,7 +386,7 @@ class GoldenReturnDiffTest(GoldenReturnMixin, unittest.TestCase):
         self.assertFalse(self.res.players_copied)
         self.assertEqual((self.res.matches, self.res.overwritten, self.res.skipped), ((3694,), (), ()))
         self.assertEqual(self.res.recomputed, (0x52,))                  # Serie BKT
-        self.assertEqual(self.res.cup_placements, 0)
+        self.assertEqual((self.res.cup_placements, self.res.cup_not_placed), (0, ()))
         with_players = bytearray(self.out)
         overlay.keep_club_players(with_players, self.slave, self.master, self.b)
         self.assert_same(bytes(with_players), self.written)
@@ -355,7 +414,8 @@ class GoldenReturnSameTest(GoldenReturnMixin, unittest.TestCase):
         self.assert_same(self.out, self.written)
         self.assertTrue(self.res.players_copied)
         self.assertEqual((self.res.matches, self.res.overwritten, self.res.recomputed,
-                          self.res.cup_placements, self.res.skipped), ((), (), (), 0, ()))
+                          self.res.cup_placements, self.res.skipped, self.res.cup_not_placed),
+                         ((), (), (), 0, (), ()))
 
 
 @golden.needs("return_cup_with_cupfix")
@@ -366,7 +426,22 @@ class GoldenReturnCupTest(GoldenReturnMixin, unittest.TestCase):
         self.assert_same(self.out, self.written)
         self.assertTrue(self.res.players_copied)
         self.assertEqual((self.res.matches, self.res.overwritten, self.res.recomputed,
-                          self.res.cup_placements, self.res.skipped), ((), (), (), 1, ()))
+                          self.res.cup_placements, self.res.skipped, self.res.cup_not_placed),
+                         ((), (), (), 1, (), ()))
+
+    def test_place_cup_winners_reproduces_cupfix(self):
+        out, placed, not_placed = returnb.place_cup_winners(self.after_clubb, self.slave, self.a, self.b)
+        self.assertEqual((placed, not_placed), ((5480,), ()))
+        self.assert_same(bytes(out), self.written)
+
+    def test_loop_first_reports_the_erased_placement(self):
+        # F1: the loop takes the master's empty side; the slave held the winner of #5480
+        res = transplant.loop_slave(self.master, self.slave, self.a, self.b)
+        self.assertEqual(res.lost_cup_placements, (5480,))
+        self.assertEqual((res.ai_played_b_matches, res.kept_b_matches, res.skipped_b_matches), ((), (), ()))
+        # and nothing is left to place after it: neither world holds the winner
+        _, placed, _ = returnb.place_cup_winners(self.master, bytes(res.block), self.a, self.b)
+        self.assertEqual(placed, ())
 
     def test_cupfix_is_the_only_change_after_clubb(self):
         ranges = syncfake.diff_ranges(self.out, self.after_clubb)

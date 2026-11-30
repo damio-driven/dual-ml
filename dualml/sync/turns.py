@@ -4,7 +4,7 @@ import struct
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import SyncError, check_size, layout as L, matches
+from dualml.sync import SyncError, bmatches, check_size, layout as L, matches, overlay
 
 
 @dataclass(frozen=True)
@@ -105,3 +105,19 @@ def master_may_advance(master: bytes, slave: bytes, a: int, b: int) -> bool:
     if match is None or match.date is None:
         return True
     return next_stop(master) <= match.date
+
+
+def master_passed_b_match(master: bytes, slave: bytes, a: int, b: int) -> tuple[int, ...]:
+    """B's matches the master's AI played that the slave did not (design sec 5.4).
+
+    The detection `transplant.loop_slave` refuses by default
+    (`bmatches.ai_played_b_matches` on the master's world in the slave's numbering):
+    B's matches played in the master against an opponent other than A, whose record
+    in the slave is not played with the same clubs. A non-empty tuple means the
+    master went past a match of club B: warn before any transplant and propose the
+    restore of the last pair copy. Raises SyncError for a pair that is not A/B or,
+    same league, for calendars that differ.
+    """
+    overlay.check_pair(master, slave, a, b)
+    world, _, _ = bmatches.master_world(master, slave, a, b)
+    return bmatches.ai_played_b_matches(world, slave, a, b)

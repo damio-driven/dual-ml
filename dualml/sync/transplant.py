@@ -3,10 +3,11 @@
 Inputs are never mutated. A recipe that cannot run safely raises SyncError and
 returns nothing. The live pointer of the receiving block is never changed.
 """
+import datetime
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import SyncError, bmatches, clubs, layout as L, matches, order, overlay
+from dualml.sync import SyncError, bmatches, clubs, layout as L, order, overlay
 
 
 @dataclass(frozen=True)
@@ -22,8 +23,15 @@ class LoopResult:
     recomputed: tuple[int, ...]       # competitions whose stat slots were recomputed
     skipped_b_matches: tuple[int, ...]  # B's matches played in the slave with no usable master record
     # B's matches the master's AI played (opponent not A) that the slave has not
-    # played: a non-empty tuple means the master went past a match of club B
+    # played: non-empty only with `accept_ai_played` (the master went past a match of B)
     ai_played_b_matches: tuple[int, ...]
+    # B's cup matches whose next-round side the slave holds and the block does not
+    lost_cup_placements: tuple[int, ...]
+    b_records_differ: int             # B's player records differing slave / master world (+0x113 ignored)
+    b_squad_differs: bool             # B's squad parts differ slave / master world
+    # kept_b_matches the master's world held played with another result part
+    replaced_master_results: tuple[bmatches.Overwritten, ...]
+    needs_timestate: bool             # jump out of deadline day: step 5 must be added
 
 
 def _check_dates(master: bytes, slave: bytes) -> None:
@@ -126,76 +134,90 @@ def _days_jumped(master: bytes, slave: bytes) -> int:
     return (dm - ds).days
 
 
-def _ai_played_b_matches(out: bytes, slave: bytes, a: int, b: int) -> list[int]:
-    """Sec 4.e "a B match inside the jump (M's AI already played it)": reported only.
-
-    Matches of B played in `out` (the master's world; same league: already in the
-    B-first order, so numbers match the slave's as in step 6) against an opponent
-    other than A, whose record of the same number in the slave is not played with
-    the same clubs (unplayed, absent or other clubs). The clash with A, played by
-    the master's user, is the legitimate case and is not listed. In (date, number)
-    order.
-    """
-    found = []
-    for d in matches.club_details(out, b):
-        if not d.played or a in (d.home, d.away):
-            continue
-        s = matches.detail(slave, d.number)
-        if s is not None and s.played and (s.home, s.away) == (d.home, d.away):
-            continue
-        found.append(d.number)
-    return found
+def _deadline_day(day: datetime.date) -> bool:
+    return (day.month, day.day) in L.DEADLINE_DAYS
 
 
-def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool = False) -> LoopResult:
+def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool = False, *,
+               accept_ai_played: bool = False, allow_deadline_jump: bool = False) -> LoopResult:
     """Sec 4.d / 4.e: the slave's block after a loop transplant from the master.
 
     The master's date must be the slave's (sec 4.d) or later (sec 4.e date jump);
-    an earlier master date raises SyncError (backward jump refused).
+    an earlier master date raises SyncError (backward jump refused). A jump
+    (master later) out of a transfer deadline day (slave on 31/08 or 31/01) needs
+    `TIMESTATE` (sec 1.9.5, sec 4.e: hang without it), which this function does not
+    write: it raises SyncError unless `allow_deadline_jump`, and then sets
+    `needs_timestate` (the caller must add step 5).
     1. The master's block; same league: `L` reordered B-first (`order.reorder`),
        whose pairings must then equal the slave's (`slsync.py:cmd_loop_slave`).
     2. The slave's user overlay: tail, formation, pointer, user markers of A and B.
     3. Same league only: `L`'s membership list from the slave.
     4. The date unit from the master.
+    Before step 6, B's matches that the master's AI played and the slave did not
+       (`bmatches.ai_played_b_matches`, the same detection as
+       `turns.master_passed_b_match`; the clash with A is not one) make the
+       function raise SyncError listing them (sec 4.e "avoid" case, design sec
+       5.4: the master went past a match of club B; restore the last pair copy).
+       With `accept_ai_played` the block is built and they are listed in
+       `ai_played_b_matches`; their bytes are the master's.
+       B's records are compared too (before step 6 and before the optional copy):
+       `b_records_differ` counts B's player slots (club field B in the slave or in
+       the master) whose record differs between the slave and the output, byte
+       +0x113 ignored; `b_squad_differs` says whether B's squad parts differ.
+       Sec 4.d assumes the master already holds B's records as the slave has them
+       (0 and False at the same date); otherwise, without `keep_b_players`, the
+       slave's changes to B since the last same-date return are replaced by the
+       master's version and the caller must stop or ask.
     6. B's matches played in the slave that `out` lacks (unplayed or another
-       result part) keep the slave's result part (`bmatches.keep_b_results`). Those with
-       no usable record in the master (number missing, or other clubs there) are
-       left out of the block and listed in `skipped_b_matches` (e.g. B's
-       friendlies that only the slave holds). Before step 6, B's matches that
-       the master's AI played and the slave did not are listed in
-       `ai_played_b_matches` (sec 4.e "avoid" case; the clash with A is not
-       listed); the caller must treat a non-empty tuple as "the master went past
-       a match of club B". Bytes are not changed for them.
+       result part) keep the slave's result part (`bmatches.keep_b_results`):
+       `kept_b_matches`. Under the correct order (return after every slave turn)
+       the master already holds them and the tuple is empty: a non-empty tuple is
+       always an anomaly (a skipped return when the master had them unplayed; a
+       result counted twice in the master's world when it had another result,
+       those also listed in `replaced_master_results`). Those with no usable
+       record in the master (number missing, or other clubs there) are left out
+       of the block and listed in `skipped_b_matches` (e.g. B's friendlies that
+       only the slave holds).
     7. When step 6 touched B's league `L`: every club's stat slot of `L`
        recomputed from the detail records. No other competition is recomputed.
     `keep_b_players` (sec 4.e `--keep-b`): then B's player records and squad
-       parts from the slave.
+       parts from the slave (`overlay.keep_club_players`, which refuses a player
+       whose club differs between the worlds).
     8. B's per-day calendar rebuilt; same league: the agenda fix for B.
+    Last, cup placements (sec 1.6, sec 4.f step 6): the slave's game placed the
+    winners of B's cup matches it played; the output takes the master's array
+    and details, so B's cup matches with a next-round side the slave holds and
+    the output does not are listed in `lost_cup_placements` (place them in the
+    master first: `returnb.place_cup_winners`).
     Step 5 (`TIMESTATE`) and step 9 (outside region) are not done here.
     """
     overlay.check_pair(master, slave, a, b)
     days = _days_jumped(master, slave)
-    league, same = bmatches.league_case(master, slave, a, b)
+    needs_timestate = days > 0 and _deadline_day(blockmap.current_date(slave))
+    if needs_timestate and not allow_deadline_jump:
+        raise SyncError("the slave is on deadline day %s and the master is %d days later: a jump "
+                        "out of deadline day needs TIMESTATE, not written here"
+                        % (blockmap.current_date(slave), days))
+    world, league, same = bmatches.master_world(master, slave, a, b)
+    ai_played = bmatches.ai_played_b_matches(world, slave, a, b)
+    if ai_played and not accept_ai_played:
+        raise SyncError("the master's AI played club B's matches %s that the slave did not play"
+                        % ", ".join(str(n) for n in ai_played))
+    out = overlay.start_from_master(world, slave, a, b)
     if same:
         lo, hi = _list_range(master, slave, league)
-        world = order.reorder(master, league, b)
-        if bmatches.league_pairings(bytes(world), league) != bmatches.league_pairings(slave, league):
-            raise SyncError("calendar of competition 0x%X: the master's in B-first order differs "
-                            "from the slave's" % league)
-        out = overlay.start_from_master(world, slave, a, b)
         out[lo:hi] = slave[lo:hi]
-    else:
-        out = overlay.start_from_master(master, slave, a, b)
     overlay.copy_date(out, master)
-    ai_played = _ai_played_b_matches(bytes(out), slave, a, b)
-    kept, comps, skipped = bmatches.keep_b_results(out, slave, b)
+    records_differ, squad_differs = overlay.club_player_differences(out, slave, master, b)
+    done = bmatches.keep_b_results(out, slave, b)
     recomputed: tuple[int, ...] = ()
-    if league in comps:
+    if league in done.comps:
         clubs.apply_table(out, league)
         recomputed = (league,)
     if keep_b_players:
         overlay.keep_club_players(out, slave, master, b)
     daycal = overlay.rebuild_daycal(out, b)
     agenda = overlay.fix_agenda(out, b) if same else 0
-    return LoopResult(out, days, tuple(kept), daycal, agenda, recomputed, tuple(skipped),
-                      tuple(ai_played))
+    lost = bmatches.lost_placements(slave, bytes(out), b, league)
+    return LoopResult(out, days, done.kept, daycal, agenda, recomputed, done.skipped, ai_played,
+                      lost, records_differ, squad_differs, done.overwritten, needs_timestate)

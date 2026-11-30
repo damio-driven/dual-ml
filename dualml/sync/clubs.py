@@ -75,6 +75,14 @@ def club_player_slots(block_a: bytes, block_b: bytes, club: int) -> list[int]:
     return sorted(slots)
 
 
+def player_ranges(club: int, slots: list[int]) -> list[tuple[int, int]]:
+    """Copy unit of `club`'s players (sec 4.a step 6): the whole records of `slots`,
+    then the club's squad parts, as half-open ranges."""
+    base = L.club_off(club)
+    return ([(L.player_off(s), L.player_off(s) + L.PLAYER_STRIDE) for s in slots]
+            + [(base + lo, base + hi) for lo, hi in L.SQUAD_PARTS_REL])
+
+
 def stat_slot_off(block: bytes, club: int, comp: int) -> int | None:
     """Absolute offset of the stat slot of `club` holding `comp`, or None."""
     check_size(block)

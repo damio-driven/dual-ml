@@ -3,7 +3,7 @@ import datetime
 import struct
 import unittest
 
-from dualml.sync import SyncError, clubs, layout, order, overlay, transplant
+from dualml.sync import SyncError, bmatches, clubs, layout, order, overlay, transplant, turns
 from tests import golden, syncfake
 from tests import test_sync_birth as diff
 from tests import test_sync_same_league as same
@@ -88,6 +88,8 @@ class LoopTest(unittest.TestCase):
                          s0[layout.POINTER[0]:layout.POINTER[1]])
         self.assertEqual((res.days_jumped, res.kept_b_matches, res.recomputed, res.agenda_changed,
                           res.skipped_b_matches, res.ai_played_b_matches), (0, (), (), 0, (), ()))
+        self.assertEqual((res.lost_cup_placements, res.b_records_differ, res.b_squad_differs,
+                          res.replaced_master_results, res.needs_timestate), ((), 0, False, (), False))
         self.assertEqual(res.daycal_changed, changed)
         self.assertGreater(changed, 0)
         self.assertEqual((bytes(master), bytes(slave)), (m0, s0))
@@ -120,6 +122,13 @@ class LoopTest(unittest.TestCase):
         lo, hi = layout.DETAIL_RESULT_REL
         self.assertEqual(bytes(res.block[off + lo:off + hi]), bytes(slave[off + lo:off + hi]))
         self.assertEqual(res.kept_b_matches, (B_MATCH,))
+        self.assertEqual(res.replaced_master_results, (bmatches.Overwritten(B_MATCH, (0, 0), (2, 1)),))
+
+    def test_loop_master_unplayed_is_not_a_replaced_result(self):
+        master, slave = loop_pair()
+        play(slave, B_MATCH, 2, 1, entry=0x33)
+        res = transplant.loop_slave(bytes(master), bytes(slave), A, B)
+        self.assertEqual((res.kept_b_matches, res.replaced_master_results), ((B_MATCH,), ()))
 
     def test_loop_does_not_copy_a_match_the_master_already_holds(self):
         master, slave = loop_pair()
@@ -176,7 +185,10 @@ class LoopTest(unittest.TestCase):
             syncfake.put_detail(block, clash, CUP, 0, D(2026, 8, 24), A, B)
         play(master, clash, 0, 2)
         m0 = bytes(master)
-        res = transplant.loop_slave(m0, bytes(slave), A, B)
+        with self.assertRaisesRegex(SyncError, "AI.*%d" % B_MATCH):
+            transplant.loop_slave(m0, bytes(slave), A, B)
+        self.assertEqual(turns.master_passed_b_match(m0, bytes(slave), A, B), (B_MATCH,))
+        res = transplant.loop_slave(m0, bytes(slave), A, B, accept_ai_played=True)
         self.assertEqual(res.ai_played_b_matches, (B_MATCH,))
         self.assertEqual(res.kept_b_matches, ())
         for number in (B_MATCH, clash):                       # bytes are the master's
@@ -217,6 +229,45 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(kept[shirt], s0[shirt])
         differ = syncfake.diff_ranges(bytes(plain), bytes(kept))
         self.assertTrue(all(p <= lo and hi <= p + layout.PLAYER_STRIDE or lo == shirt for lo, hi in differ))
+
+    def test_loop_reports_b_records_that_differ(self):
+        master, slave = loop_pair()
+        for block in (master, slave):
+            syncfake.put_player(block, 5, 77, B)
+            syncfake.put_player(block, 6, 78, B)
+            syncfake.put_squad(block, B, [(5, 77), (6, 78)])
+        res = transplant.loop_slave(bytes(master), bytes(slave), A, B)
+        self.assertEqual((res.b_records_differ, res.b_squad_differs), (0, False))
+        slave[layout.player_off(6) + layout.PLAYER_FLAGS_REL] ^= 0xC0     # volatile byte: ignored
+        res = transplant.loop_slave(bytes(master), bytes(slave), A, B)
+        self.assertEqual((res.b_records_differ, res.b_squad_differs), (0, False))
+        slave[layout.player_off(5) + 0x30] = 9                             # a renewal in the slave
+        slave[layout.club_off(B) + 0x29A] = 7                              # a shirt number
+        for keep in (False, True):                                          # counted before the copy
+            with self.subTest(keep_b_players=keep):
+                res = transplant.loop_slave(bytes(master), bytes(slave), A, B, keep_b_players=keep)
+                self.assertEqual((res.b_records_differ, res.b_squad_differs), (1, True))
+
+    def test_loop_refuses_a_jump_out_of_deadline_day(self):
+        for deadline, later in ((D(2026, 8, 31), D(2026, 9, 2)), (D(2027, 1, 31), D(2027, 2, 3))):
+            with self.subTest(deadline=deadline):
+                master, slave = loop_pair()
+                syncfake.set_date(master, later)
+                syncfake.set_date(slave, deadline)
+                with self.assertRaisesRegex(SyncError, "deadline"):
+                    transplant.loop_slave(bytes(master), bytes(slave), A, B)
+                res = transplant.loop_slave(bytes(master), bytes(slave), A, B, allow_deadline_jump=True)
+                self.assertTrue(res.needs_timestate)
+                self.assertEqual(res.days_jumped, (later - deadline).days)
+
+    def test_loop_on_deadline_day_without_jump_or_from_another_day(self):
+        for slave_date, master_date in ((D(2026, 8, 31), D(2026, 8, 31)), (D(2026, 8, 30), D(2026, 9, 2))):
+            with self.subTest(slave=slave_date, master=master_date):
+                master, slave = loop_pair()
+                syncfake.set_date(master, master_date)
+                syncfake.set_date(slave, slave_date)
+                res = transplant.loop_slave(bytes(master), bytes(slave), A, B)
+                self.assertFalse(res.needs_timestate)
 
     def test_loop_date_jump_takes_the_masters_date(self):
         master, slave = loop_pair()
@@ -260,8 +311,19 @@ class SameLeagueLoopTest(unittest.TestCase):
     def test_loop_same_league_reports_ai_played_through_reorder(self):
         master, slave = same_league_loop_pair()
         play(master, same.FIRST + 1, 0, 0)                    # C2 - B, second in the master's order
-        res = transplant.loop_slave(bytes(master), bytes(slave), same.A, same.B)
+        m0, s0 = bytes(master), bytes(slave)
+        with self.assertRaisesRegex(SyncError, "AI.*%d" % same.FIRST):
+            transplant.loop_slave(m0, s0, same.A, same.B)
+        self.assertEqual(turns.master_passed_b_match(m0, s0, same.A, same.B), (same.FIRST,))
+        res = transplant.loop_slave(m0, s0, same.A, same.B, accept_ai_played=True)
         self.assertEqual(res.ai_played_b_matches, (same.FIRST,))
+
+    def test_master_passed_b_match_is_empty_without_ai_match(self):
+        master, slave = same_league_loop_pair()
+        play(slave, same.FIRST, 1, 0)                         # played by the slave only
+        self.assertEqual(turns.master_passed_b_match(bytes(master), bytes(slave), same.A, same.B), ())
+        with self.assertRaises(SyncError):
+            turns.master_passed_b_match(bytes(slave), bytes(master), same.A, same.B)
 
     def test_loop_same_league_rejects_another_calendar(self):
         master, slave = same_league_loop_pair()
@@ -298,16 +360,25 @@ class GoldenLoopMixin:
     def tearDownClass(cls):
         cls.res = cls.out = cls.written = None
 
+    b_records_differ = 0
+
     def check_written(self):
         ranges = syncfake.diff_ranges(self.out, self.written)
         self.assertEqual(ranges, [], "\n" + diff.describe(ranges, self.a, self.b))
         self.assertEqual(self.res.skipped_b_matches, ())
         self.assertEqual(self.res.ai_played_b_matches, ())
+        r = self.res
+        self.assertEqual((r.kept_b_matches, r.lost_cup_placements, r.b_squad_differs,
+                          r.replaced_master_results, r.needs_timestate), ((), (), False, (), False))
+        # measured: same date diff r3 has 11 records differing only in +0x116
+        # (condition) and one also in +0x10E (form), daily dynamics of sec 1.1
+        self.assertEqual(r.b_records_differ, self.b_records_differ)
 
 
 @golden.needs("loop_same_date_diff_r3")
 class GoldenLoopSameDateDiffTest(GoldenLoopMixin, unittest.TestCase):
     case_id = "loop_same_date_diff_r3"
+    b_records_differ = 11
 
     def test_loop_same_date_diff_r3(self):
         self.check_written()
@@ -327,6 +398,7 @@ class GoldenLoopSameDateSameTest(GoldenLoopMixin, unittest.TestCase):
 class GoldenLoopJumpKeepBTest(GoldenLoopMixin, unittest.TestCase):
     case_id = "loop_jump_keep_b"
     keep_b = True
+    b_records_differ = 30
 
     def test_loop_jump_keep_b(self):
         self.check_written()
@@ -336,6 +408,7 @@ class GoldenLoopJumpKeepBTest(GoldenLoopMixin, unittest.TestCase):
 @golden.needs("loop_jump_clash")
 class GoldenLoopJumpClashTest(GoldenLoopMixin, unittest.TestCase):
     case_id = "loop_jump_clash"
+    b_records_differ = 18
 
     def test_loop_jump_clash(self):
         self.check_written()

@@ -11,12 +11,8 @@ from dualml import blockmap
 from dualml.sync import SyncError, bmatches, clubs, layout as L, matches, order, overlay
 
 
-@dataclass(frozen=True)
-class Overwritten:
-    """A B match the master's AI had played with another result part."""
-    number: int
-    master_score: tuple[int, int]     # (home, away) goals the master had
-    slave_score: tuple[int, int]      # (home, away) goals written from the slave
+# Defined next to the shared result copy; kept here under its old name.
+Overwritten = bmatches.Overwritten
 
 
 @dataclass(frozen=True)
@@ -29,57 +25,64 @@ class ReturnResult:
     players_copied: bool              # B's player records and squad parts copied (same date only)
     cup_placements: int               # cup sides filled by step 6
     skipped: tuple[int, ...]          # B's matches played in the slave with no usable master record
+    # B's cup matches with a next-round side the slave holds that step 6 could not
+    # place (see `place_cup_winners`); a non-empty tuple is a stop for a person
+    cup_not_placed: tuple[int, ...]
 
 
-def _score(d: matches.Detail) -> tuple[int, int]:
-    return d.home_goals, d.away_goals
+def _place_cup_winners(out: bytearray, slave: bytes, b: int, league: int) -> tuple[list[int], list[int]]:
+    """Step 6 on `out` (the master's world); returns (placed, not placed), see `place_cup_winners`."""
+    today = blockmap.current_date(out)
+    placed: list[int] = []
+    not_placed: list[int] = []
+    for s in bmatches.cup_sides(slave, b, league):
+        if s.date is None or s.date >= today:
+            continue                     # the master has not passed the round day yet
+        x, y = matches.detail(slave, s.match), matches.detail(out, s.match)
+        same = (y is not None and y.played and (y.home, y.away) == (x.home, x.away)
+                and bmatches.result_part(out, y) == bmatches.result_part(slave, x))
+        got = bmatches.side_in(out, s) if same else None
+        if got == (s.club, s.club):
+            continue                     # already placed
+        if got == (L.NO_TOKEN, L.NO_TOKEN):
+            struct.pack_into("<I", out, s.array_side, s.club)
+            struct.pack_into("<I", out, s.detail_side, s.club)
+            placed.append(s.match)
+        elif s.match not in not_placed:
+            not_placed.append(s.match)
+    return placed, not_placed
 
 
-def _place_cup_winners(out: bytearray, master: bytes, slave: bytes, b: int, league: int,
-                       skipped: set[int]) -> int:
-    """Sec 4.f step 6 (`slsync.py:cmd_cupfix`); returns the sides written.
+def place_cup_winners(master: bytes, slave: bytes, a: int, b: int
+                      ) -> tuple[bytearray, tuple[int, ...], tuple[int, ...]]:
+    """Sec 4.f step 6 (`slsync.py:cmd_cupfix`): cup winners the master's game did not place.
 
-    For each match of B played in the slave, outside B's league, not in `skipped`
-    (step 2 found no usable master record for it), whose date the master has
-    passed (the round day is behind it): in every matchday of that
-    competition after the one holding the match (slave's array order), each
-    record side holding one of the match's two clubs is written into the master's
-    record at the same array position, when that record has the same match number
-    and both its array side (home / away) and its detail side (+0x14 / +0x18) are
-    0xFFFFFFFF in the master. Anything else is left as it is.
+    The game does not place the winner of a match written from outside (sec 1.6):
+    only the slave, which played it, holds the placement. Returns (the master's
+    block with the placements, placed, not placed). Unlike `return_b` this has no
+    "master later than the slave" refusal: it copies no result and no player, it
+    only fills an empty side.
+
+    Scan (`bmatches.cup_sides`): for each match of B played in the slave outside
+    B's league, each later-round record side of that competition holding one of
+    its two clubs in the slave. A side is considered only when the master's date
+    is after the match date (the master passed the round day). Then:
+    - placed (one entry per side written, the number of B's match): the master
+      holds B's match played with the same clubs and the same result part as the
+      slave, the master's record at the same array position has the same
+      competition and match number, and both its array side (home / away) and its
+      detail side (+0x14 / +0x18) are 0xFFFFFFFF; the slave's club is written to
+      both;
+    - nothing to do: both sides already hold that club;
+    - not placed (distinct numbers of B's matches): anything else (B's match
+      missing, unplayed or with another result in the master; no record of that
+      number at that place; a side holding another value).
     """
-    today = blockmap.current_date(master)
-    written = 0
-    for x in matches.club_details(slave, b):
-        if not x.played or x.comp == league or x.number in skipped or x.date is None or x.date >= today:
-            continue
-        pair = {x.home, x.away}
-        mds = matches.league_matchdays(slave, x.comp)
-        holding = [i for i, md in enumerate(mds) if any(f.number == x.number for f in md.fixtures)]
-        if not holding:
-            continue
-        for md in mds[holding[0] + 1:]:
-            if struct.unpack_from("<I", master, md.off + L.MATCHDAY_COMP)[0] != md.comp:
-                continue
-            for f in md.fixtures:
-                rec = L.record_off(md.off, f.position)
-                if struct.unpack_from("<H", master, rec + L.RECORD_NUMBER)[0] != f.number:
-                    continue
-                target = matches.detail(master, f.number)
-                if target is None:
-                    continue
-                for rec_side, det_side, club in ((L.RECORD_HOME, L.DETAIL_HOME, f.home),
-                                                 (L.RECORD_AWAY, L.DETAIL_AWAY, f.away)):
-                    if club not in pair:
-                        continue
-                    arr, det = rec + rec_side, target.off + det_side
-                    if struct.unpack_from("<I", out, arr)[0] != L.NO_TOKEN \
-                            or struct.unpack_from("<I", out, det)[0] != L.NO_TOKEN:
-                        continue
-                    struct.pack_into("<I", out, arr, club)
-                    struct.pack_into("<I", out, det, club)
-                    written += 1
-    return written
+    overlay.check_pair(master, slave, a, b)
+    league, _ = bmatches.league_case(master, slave, a, b)
+    out = bytearray(master)
+    placed, not_placed = _place_cup_winners(out, slave, b, league)
+    return out, tuple(placed), tuple(not_placed)
 
 
 def return_b(master: bytes, slave: bytes, a: int, b: int) -> ReturnResult:
@@ -87,7 +90,11 @@ def return_b(master: bytes, slave: bytes, a: int, b: int) -> ReturnResult:
 
     A master dated later than the slave raises SyncError before any write: its
     AI may have played B's matches between the two dates (sec 4 rule 5, sec 4.e
-    "avoid" case); the slave is first transplanted forward (`loop_slave`).
+    "avoid" case); the slave is first transplanted forward (`loop_slave`). That
+    refusal protects results and players only: the cup winners the slave placed
+    are lost by the forward transplant (`LoopResult.lost_cup_placements`), so in
+    that case call `place_cup_winners` (step 6 alone, no date refusal) before
+    `loop_slave`.
     1. Same league: the slave's `L` put back in the master's order
        (`order.reorder(slave, L, A)`); any (matchday, position) pairing then
        differing from the master's raises SyncError.
@@ -104,7 +111,8 @@ def return_b(master: bytes, slave: bytes, a: int, b: int) -> ReturnResult:
        continental slots) is recomputed.
     4. Only when the two blocks are at the same date: B's whole player records
        and squad parts from the slave (`players_copied`).
-    6. Cup winners the master did not place (`_place_cup_winners`).
+    6. Cup winners the master did not place (`place_cup_winners`); sides it
+       could not place are listed in `cup_not_placed`.
     Step 5 (outside region) is not done here.
     """
     overlay.check_pair(master, slave, a, b)
@@ -120,18 +128,14 @@ def return_b(master: bytes, slave: bytes, a: int, b: int) -> ReturnResult:
             raise SyncError("calendar of competition 0x%X: the slave's in A-first order differs "
                             "from the master's" % league)
     out = bytearray(master)
-    kept, comps, skipped = bmatches.keep_b_results(out, source, b)
-    overwritten = []
-    for number in kept:
-        before = matches.detail(master, number)
-        if before.played:
-            overwritten.append(Overwritten(number, _score(before), _score(matches.detail(source, number))))
+    done = bmatches.keep_b_results(out, source, b)
     recomputed: tuple[int, ...] = ()
-    if league in comps:
+    if league in done.comps:
         clubs.apply_table(out, league)
         recomputed = (league,)
     players = dm == ds
     if players:
         overlay.keep_club_players(out, slave, master, b)
-    placed = _place_cup_winners(out, master, slave, b, league, set(skipped))
-    return ReturnResult(out, tuple(kept), tuple(overwritten), recomputed, players, placed, tuple(skipped))
+    placed, not_placed = _place_cup_winners(out, slave, b, league)
+    return ReturnResult(out, done.kept, done.overwritten, recomputed, players, len(placed),
+                        done.skipped, tuple(not_placed))

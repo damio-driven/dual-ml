@@ -4,7 +4,11 @@
 Sec 4.d step 6 and sec 4.f step 2 are the same copy of B's result parts; both
 recipes first decide the league case of the pair and compare league pairings.
 """
-from dualml.sync import SyncError, layout as L, matches
+import datetime
+import struct
+from dataclasses import dataclass
+
+from dualml.sync import SyncError, layout as L, matches, order
 
 
 def _leagues(master: bytes, slave: bytes, a: int, b: int) -> tuple[int, int]:
@@ -39,7 +43,51 @@ def league_pairings(block: bytes, comp: int) -> list[tuple]:
             for md in matches.league_matchdays(block, comp) for f in md.fixtures]
 
 
-def keep_b_results(out: bytearray, slave: bytes, b: int) -> tuple[list[int], set[int], list[int]]:
+@dataclass(frozen=True)
+class Overwritten:
+    """A B match the receiving block held played with another result part."""
+    number: int
+    master_score: tuple[int, int]     # (home, away) goals the receiving block had
+    slave_score: tuple[int, int]      # (home, away) goals written from the slave
+
+
+@dataclass(frozen=True)
+class BResults:
+    """What `keep_b_results` did."""
+    kept: tuple[int, ...]             # numbers whose result part came from the slave
+    comps: frozenset[int]             # their competitions
+    skipped: tuple[int, ...]          # played in the slave, no usable record in `out`
+    overwritten: tuple[Overwritten, ...]   # those of `kept` that `out` held played
+
+
+def _score(d: matches.Detail) -> tuple[int, int]:
+    return d.home_goals, d.away_goals
+
+
+def result_part(block: bytes, d: matches.Detail) -> bytes:
+    """The result bytes of detail record `d` (sec 2.3 copy unit, without the flags)."""
+    lo, hi = L.DETAIL_RESULT_REL
+    return bytes(block[d.off + lo:d.off + hi])
+
+
+def master_world(master: bytes, slave: bytes, a: int, b: int) -> tuple[bytes, int, bool]:
+    """(the master's world with numbers as in the slave, B's league `L`, same league).
+
+    Different leagues: the master's block. Same league: `L` reordered B-first
+    (`order.reorder`), whose pairings must then equal the slave's
+    (`slsync.py:cmd_loop_slave`), else SyncError. The pair is already checked.
+    """
+    league, same = league_case(master, slave, a, b)
+    if not same:
+        return master, league, same
+    world = bytes(order.reorder(master, league, b))
+    if league_pairings(world, league) != league_pairings(slave, league):
+        raise SyncError("calendar of competition 0x%X: the master's in B-first order differs "
+                        "from the slave's" % league)
+    return world, league, same
+
+
+def keep_b_results(out: bytearray, slave: bytes, b: int) -> BResults:
     """Sec 4.d step 6 = sec 4.f step 2 (`lpsync.py:b_match_copy`): B's played results from the slave.
 
     For each match of B played in the slave, in (date, number) order: the record of
@@ -48,10 +96,11 @@ def keep_b_results(out: bytearray, slave: bytes, b: int) -> tuple[list[int], set
     other clubs there; same league: no record with the same (matchday, home, away)
     after the reorder). When `out` has it unplayed, or played with another result
     part, the flags become `out`'s with the slave's played bit and the result bytes
-    come from the slave. Returns (numbers copied, their competitions, numbers skipped).
+    come from the slave; when `out` held it played, it is also listed in
+    `overwritten` with both scores.
     """
     lo, hi = L.DETAIL_RESULT_REL
-    kept, comps, skipped = [], set(), []
+    kept, comps, skipped, overwritten = [], set(), [], []
     for x in matches.club_details(slave, b):
         if not x.played:
             continue
@@ -62,9 +111,102 @@ def keep_b_results(out: bytearray, slave: bytes, b: int) -> tuple[list[int], set
         off = y.off
         if y.played and out[off + lo:off + hi] == slave[off + lo:off + hi]:
             continue
+        if y.played:
+            overwritten.append(Overwritten(x.number, _score(y), _score(x)))
         flags = off + L.DETAIL_FLAGS
         out[flags] = (out[flags] & ~L.FLAG_PLAYED) | (slave[flags] & L.FLAG_PLAYED)
         out[off + lo:off + hi] = slave[off + lo:off + hi]
         kept.append(x.number)
         comps.add(x.comp)
-    return kept, comps, skipped
+    return BResults(tuple(kept), frozenset(comps), tuple(skipped), tuple(overwritten))
+
+
+def ai_played_b_matches(world: bytes, slave: bytes, a: int, b: int) -> tuple[int, ...]:
+    """Sec 4.e "a B match inside the jump (M's AI already played it)".
+
+    Matches of B played in `world` (the master's world; same league: already in the
+    B-first order, so numbers match the slave's) against an opponent other than A,
+    whose record of the same number in the slave is not played with the same clubs
+    (unplayed, absent or other clubs). The clash with A, played by the master's
+    user, is the legitimate case and is not listed. In (date, number) order.
+    """
+    found = []
+    for d in matches.club_details(world, b):
+        if not d.played or a in (d.home, d.away):
+            continue
+        s = matches.detail(slave, d.number)
+        if s is not None and s.played and (s.home, s.away) == (d.home, d.away):
+            continue
+        found.append(d.number)
+    return tuple(found)
+
+
+@dataclass(frozen=True)
+class CupSide:
+    """A later-round record side that holds one of the clubs of B's cup match `match`."""
+    match: int            # B's cup match, played in the slave
+    date: datetime.date | None   # its date in the slave
+    comp: int             # its competition
+    matchday_off: int     # matchday of the later round
+    record: int           # offset of the later-round record in the matchday array
+    number: int           # its match number
+    array_side: int       # offset of the side in the matchday array (home or away token)
+    detail_side: int      # offset of the side in the detail record of `number`
+    club: int             # the club the slave holds there
+
+
+def cup_sides(slave: bytes, b: int, league: int) -> list[CupSide]:
+    """Sec 4.f step 6 scan (`slsync.py:cmd_cupfix`), read in the slave only.
+
+    For each match of B played in the slave outside B's league `league`, in (date,
+    number) order: in every matchday of that competition after the one holding the
+    match (slave's array order), each record side holding one of the match's two
+    clubs. The slave is the world that played the match, so its game placed the
+    winner (sec 1.6) once it went past the round day.
+    """
+    found = []
+    for x in matches.club_details(slave, b):
+        if not x.played or x.comp == league:
+            continue
+        pair = {x.home, x.away}
+        mds = matches.league_matchdays(slave, x.comp)
+        holding = [i for i, md in enumerate(mds) if any(f.number == x.number for f in md.fixtures)]
+        if not holding:
+            continue
+        for md in mds[holding[0] + 1:]:
+            for f in md.fixtures:
+                rec = L.record_off(md.off, f.position)
+                for rec_side, det_side, club in ((L.RECORD_HOME, L.DETAIL_HOME, f.home),
+                                                 (L.RECORD_AWAY, L.DETAIL_AWAY, f.away)):
+                    if club in pair:
+                        found.append(CupSide(x.number, x.date, x.comp, md.off, rec, f.number,
+                                             rec + rec_side, L.detail_off(f.number) + det_side, club))
+    return found
+
+
+def side_in(block: bytes, side: CupSide) -> tuple[int, int] | None:
+    """(array token, detail token) of `side` in `block`, or None when `block` has no
+    record of the same competition and number at that array place, or no detail
+    record of that number."""
+    if struct.unpack_from("<I", block, side.matchday_off + L.MATCHDAY_COMP)[0] != side.comp:
+        return None
+    if struct.unpack_from("<H", block, side.record + L.RECORD_NUMBER)[0] != side.number:
+        return None
+    if matches.detail(block, side.number) is None:
+        return None
+    return (struct.unpack_from("<I", block, side.array_side)[0],
+            struct.unpack_from("<I", block, side.detail_side)[0])
+
+
+def lost_placements(slave: bytes, out: bytes, b: int, league: int) -> tuple[int, ...]:
+    """B's cup matches whose next-round side the slave holds and `out` does not.
+
+    A side counts as lost when `out` holds another value there (empty, another
+    club, or no record of that number at that place) in the array or the detail
+    record. Distinct match numbers, in scan order.
+    """
+    lost: list[int] = []
+    for s in cup_sides(slave, b, league):
+        if side_in(out, s) != (s.club, s.club) and s.match not in lost:
+            lost.append(s.match)
+    return tuple(lost)

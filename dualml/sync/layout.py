@@ -142,6 +142,10 @@ AGENDA_COMP_MASK = 0xFFFF         # the u32 competition compared with a detail's
 # current calendar year, and of the next calendar year
 STOP_DAYS_THIS_YEAR = ((6, 30), (7, 1), (8, 27), (8, 31), (12, 31))
 STOP_DAYS_NEXT_YEAR = ((1, 1),)
+# Transfer deadline days (month, day): summer 31/08, winter 31/01 (sec 5 "Transfer
+# window", inferred). A date jump out of one needs TIMESTATE (sec 1.9.5, sec 4.e:
+# hang without it, seen once)
+DEADLINE_DAYS = ((8, 31), (1, 31))
 
 CLUB_INDEX_MASK = 0x3FFF
 
