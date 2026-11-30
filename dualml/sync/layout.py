@@ -145,3 +145,24 @@ def detail_off(number: int) -> int:
 
 def sheet_off(token: int) -> int:
     return SHEET_OFF + (token & CLUB_INDEX_MASK) * SHEET_STRIDE
+
+
+# --- Task 10: outside region ---
+# Sec 3. Base changes at every load; the region is found by size, then checked by magic.
+REGION_SIZE = 0x3B0000            # exactly this size (proven); region of displayed tables
+REGION_MAGIC_OFF = 0x08           # u32 (seen once)
+REGION_MAGIC = 0x003AFFE0         # REGION_SIZE - 0x20 (seen once)
+TABLE_BLOCK_OFF = 0x4660          # block k at TABLE_BLOCK_OFF + k * stride (proven, 34 addresses)
+TABLE_BLOCK_STRIDE = 0x187C       # also the block size (proven)
+TABLE_BLOCK_COUNT = (REGION_SIZE - TABLE_BLOCK_OFF) // TABLE_BLOCK_STRIDE   # whole blocks; derived
+TABLE_HEADER_COMP = 0x00          # u16 match competition code (seen once)
+TABLE_HEADER_YEAR = 0x02          # u16 season year (seen once); 0 / 0 = empty block (inferred)
+TABLE_ROWS_REL = 0x318            # current table (proven)
+PREV_ROWS_REL = 0x6DC             # previous table, after its row count (seen)
+SCORERS_REL = 0xAD8               # 40 rows (proven)
+ASSISTS_REL = 0xE04               # 40 rows (proven)
+SEASON_FIRST_MONTH = 7            # season year = year if month >= 7 else year - 1 (inferred)
+
+
+def table_block_off(index: int) -> int:
+    return TABLE_BLOCK_OFF + index * TABLE_BLOCK_STRIDE
