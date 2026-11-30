@@ -89,3 +89,28 @@ def detail_off(number: int) -> int:
 
 def sheet_off(token: int) -> int:
     return SHEET_OFF + (token & CLUB_INDEX_MASK) * SHEET_STRIDE
+
+
+# --- Task 9: turns ---
+
+# Agenda, sec 1.9.4 (proven): 12 month blocks x 16 entries, August first
+AGENDA_OFF = 0x182157C
+AGENDA_ENTRY = 0x20
+AGENDA_MONTHS = 12
+AGENDA_MONTH_ENTRIES = 16
+AGENDA_COUNT = AGENDA_MONTHS * AGENDA_MONTH_ENTRIES   # 192, end 0x1822D7C
+AGENDA_END = 0x1822D7C
+AGENDA_KIND = 0x00                # u32: 1, 4, 7 matches; 0x0E non-match stop; 0 + year 0xFFFF = empty
+AGENDA_DATE = 0x04                # date4 (proven)
+AGENDA_NUMBER = 0x08              # u32 match number (proven)
+AGENDA_COMP = 0x0C                # u32 competition (proven)
+AGENDA_ROUND = 0x10               # u32 round (seen once)
+AGENDA_OPPONENT = 0x18            # u32 opponent token (proven)
+AGENDA_EXTRA = 0x1C               # u32: for kind 0x0E, which stop (proven)
+AGENDA_KIND_STOP = 0x0E
+AGENDA_EMPTY_YEAR = 0xFFFF
+
+# Fixed stop dates of the next-stop predictor, sec 5 (measured): (month, day) of the
+# current calendar year, and of the next calendar year
+STOP_DAYS_THIS_YEAR = ((6, 30), (7, 1), (8, 27), (8, 31), (12, 31))
+STOP_DAYS_NEXT_YEAR = ((1, 1),)

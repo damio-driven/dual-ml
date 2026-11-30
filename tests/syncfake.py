@@ -83,3 +83,29 @@ def set_user(block: bytearray, token: int) -> None:
 
 def set_date(block: bytearray, date: datetime.date) -> None:
     struct.pack_into("<HBB", block, L.DATE_OFF, date.year, date.month, date.day)
+
+
+# --- Task 9: turns ---
+
+def put_agenda(block: bytearray, index: int, kind: int, date: datetime.date | None,
+               extra: int = 0) -> None:
+    """Write agenda entry `index` (0-based over the 12 month blocks); `date` None = empty year."""
+    off = L.AGENDA_OFF + index * L.AGENDA_ENTRY
+    block[off:off + L.AGENDA_ENTRY] = bytes(L.AGENDA_ENTRY)
+    struct.pack_into("<I", block, off + L.AGENDA_KIND, kind)
+    if date is None:
+        struct.pack_into("<HBB", block, off + L.AGENDA_DATE, L.AGENDA_EMPTY_YEAR, 0, 0)
+    else:
+        struct.pack_into("<HBB", block, off + L.AGENDA_DATE, date.year, date.month, date.day)
+    struct.pack_into("<I", block, off + L.AGENDA_EXTRA, extra)
+
+
+def put_daycal(block: bytearray, day: int, number: int, comp: int, round: int,
+               token: int) -> None:
+    """Write per-day calendar entry `day` (day of year, 0-based); number 0xFFFF = placeholder."""
+    off = L.DAYCAL_OFF + day * L.DAYCAL_ENTRY
+    struct.pack_into("<HHIII", block, off, number, comp, round, 2, token)
+
+
+def set_detail_flags(block: bytearray, number: int, flags: int) -> None:
+    block[L.detail_off(number) + L.DETAIL_FLAGS] = flags
