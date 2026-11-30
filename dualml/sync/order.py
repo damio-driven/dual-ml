@@ -46,7 +46,9 @@ def league_ranges(block: bytes, comp: int) -> tuple[tuple[int, int], tuple[int, 
 
     Array: from the first matchday to the end of the last; the league's matchdays
     must be consecutive (sec 1.5). Details: `[D(min n), D(max n + 1))` over the
-    match numbers of its records; each must have a valid detail record.
+    match numbers of its records; each must have a valid detail record, and the
+    numbers must be one run without gaps or repeats (max - min + 1 = records), so
+    the range holds the league's records and nothing else.
     """
     mds = matches.league_matchdays(block, comp)
     if not mds:
@@ -58,6 +60,10 @@ def league_ranges(block: bytes, comp: int) -> tuple[tuple[int, int], tuple[int, 
     numbers = sorted(f.number for md in mds for f in md.fixtures)
     if not numbers:
         raise SyncError("competition 0x%X has no match record" % comp)
+    if numbers[-1] - numbers[0] + 1 != len(numbers):
+        raise SyncError("match numbers of competition 0x%X are not one run (%d records, %d to %d): "
+                        "the detail range would hold other records" % (comp, len(numbers), numbers[0],
+                                                                        numbers[-1]))
     for n in numbers:
         if matches.detail(block, n) is None:
             raise SyncError("match %d of competition 0x%X has no detail record" % (n, comp))

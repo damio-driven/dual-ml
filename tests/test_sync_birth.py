@@ -85,6 +85,18 @@ class OrderTest(unittest.TestCase):
         with self.assertRaises(SyncError):
             order.league_ranges(bytes(master), LB)
 
+    def test_league_ranges_rejects_a_foreign_number_inside_the_detail_range(self):
+        master, slave = pair()
+        last = 3684 + ROUNDS - 1                      # LB's last match moves one number up
+        syncfake.put_matchday(master, md_off(2 * ROUNDS - 1), LB, ROUNDS - 1, [(last + 1, E, B)])
+        syncfake.put_detail(master, last + 1, LB, ROUNDS - 1, D(2027, 3, 1), E, B)
+        with self.assertRaisesRegex(SyncError, "not one run"):
+            order.league_ranges(bytes(master), LB)
+        for lo, hi in order.league_ranges(bytes(slave), LB):   # the slave still has one run
+            self.assertLess(lo, hi)
+        with self.assertRaises(SyncError):
+            transplant.birth_master(bytes(master), bytes(slave), A, B)
+
     def test_list_off_finds_the_one_list(self):
         master, slave = pair()
         self.assertEqual(order.list_off(bytes(master), LB), LIST_B)
