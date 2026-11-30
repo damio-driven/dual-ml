@@ -114,6 +114,11 @@ def return_b(master: bytes, slave: bytes, a: int, b: int) -> ReturnResult:
     6. Cup winners the master did not place (`place_cup_winners`); sides it
        could not place are listed in `cup_not_placed`.
     Step 5 (outside region) is not done here.
+    Step order: a next-round cup match that the slave already played while the
+    master's record of it still has the empty side is listed in `skipped` by
+    step 2 (other clubs there), and step 6 of the same call then fills that side.
+    The match is returned by the next call: call `return_b` again when
+    `cup_placements > 0` and `skipped` is not empty.
     """
     overlay.check_pair(master, slave, a, b)
     dm, ds = blockmap.current_date(master), blockmap.current_date(slave)

@@ -99,6 +99,13 @@ def master_may_advance(master: bytes, slave: bytes, a: int, b: int) -> bool:
     did not return yet, or one neither world played. The predictor errs only toward
     a later date than the real stop, so a True is safe. The slave block is read only
     to check that the pair is A/B.
+
+    B's match on the master's stop day itself gives True (the design's "supera":
+    the stop does not pass it). That is safe only because `whose_turn` gives that
+    day to the slave first (`b_match <= stop`): the orchestrator must always ask
+    `whose_turn` before this function, and never let A play while B's match of
+    that day is unreturned. Whether reaching the stop, or A's match of that day,
+    makes the master's AI play B's match is not known yet (real-game probe).
     """
     _check_pair(master, slave, a, b)
     match = matches.next_unplayed(master, b)
