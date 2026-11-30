@@ -2104,3 +2104,41 @@ Se uno dei due controlli fallisce, la prova non si può fare. Solo l'utente può
 - `sample OUT`: campione nel formato di `tests\data\menu\README.md`.
 
 Serve all'elemento 1 della sessione A (segnale del menu lungo la stagione), che resta da fare.
+
+## Esplorazione sincronizzazione — sessione A: segnale del menu, partite giocate, coppe, trattative, Europa League (30/11-01/12/2026)
+
+Stadio 10 dello spike, seconda prova (30/11 21:34 → 01/12 00:05), rapporto `.superpowers\spike\2026-11-29-esplorazione-sync\stage-10-report.md`. Controllo preliminare superato (sessione `Attivo`, schermata di prova con il desktop). Un avvio con `FL 2027 start.exe` e clic vero su `Ignora`, chiusura con `WM_CLOSE` dal menu principale; nessun blocco, nessun crash. Slot protetti identici alla fine (sha256). Strumenti nuovi: `tools\pmcup.py`, `tools\pmdeal.py`, `tools\pmext.py`; `tools\pmmenu.py` corretto (data letta anche quando due regioni superano il controllo della testa: `GameProcess.find_block()` dà `None` in quel caso).
+
+### Segnale del menu lungo la stagione
+
+(130, 57) più un solo selettore sulla riga delle schede in tutte le date provate: giorno zero (master e slave), precampionato, mercato aperto, ultimo giorno di mercato a ogni ora (15-23, `Salta 1 ora`), autunno, gennaio (master e slave), fine stagione, 30/06 (solo `Stagione successiva`), cambio di stagione, 01/07, luglio (slave). Mai "pronto" su altre schermate. Valori nuovi: schermata dell'ora del mercato 68/18, scene animate (offerta, consiglio, presentazione di un acquisto) 39/17, finestra "Avanzerai alla prossima giornata… il periodo di trasferimento terminerà" sopra il sottomenu 161/69, schermate del cambio di stagione 58/20 e 59/51, partita vera 94/32 e 90/31 (replay 105/33), intervallo 141/38 e 161/49, `Schema di gioco` in partita 271/380. Nell'elenco `Carica` l'indice del selettore è la **riga visibile** (0-2), non lo slot. Nell'ultimo giorno di mercato `Avanti` chiude subito il mercato (finestra "periodo di trasferimento terminerà" → `Sì`) e salta alla fermata successiva; per le fermate orarie serve `Salta 1 ora`.
+
+### Partita giocata davvero
+
+Sottomenu del giorno di partita: `Prossima partita`, `Procedi alla partita in Modalità allenatore`, `Impostazioni partecipanti`, `Salta l'incontro`. La modalità allenatore fa giocare la partita intera al motore (circa 20 minuti reali con intervallo e replay); all'intervallo `Schema di gioco → Schieramento/Modifica posizione` permette le sostituzioni (Invio sul titolare, destra fino alla panchina, Invio). Esc durante il gioco non apre nulla. Dopo la partita: statistiche, momenti salienti (`Avanti` uno per uno), pagelle, risultati del turno, tabellone; poi l'avanzamento prosegue da solo fino alla fermata successiva, come con `Salta l'incontro`. Il record partita viene scritto solo dopo queste schermate.
+
+Record di una partita giocata: panchina e sostituti salvati (14 e 12 voci), minuti veri nei bit 0-6 di `+0x0C` (45/45 per un cambio all'intervallo, 0 per chi resta in panchina). Il cartellino non sta nella voce (`+0x0A`/`+0x0B` restano 0) ma nel record del giocatore: `+0xC0`-`+0xFB` sono 15 coppie (u16 competizione, u16 valore) e il valore della Coppa Italia (`0x18`) è salito di 1 (dedotto: contatori disciplinari per competizione).
+
+### Supplementari e rigori
+
+Per lato tre byte: home `+0x1C..+0x1E`, away `+0x1F..+0x21` = gol nei tempi regolamentari, gol nei supplementari, rigori segnati. A schermo il punteggio è regolamentari + supplementari, con "TS" sopra e "Rig 7 6" sotto. Flag `0x60` invariato. I gol delle voci giocatore includono i supplementari. Chi passa = più gol, poi più rigori (8 casi su 8 uguali al posizionamento del gioco).
+
+Il gioco mette il vincitore nel turno successivo alla prima data scritta dopo il giorno del turno (17/10 → 20/10 nella master con le fermate di Europa League), mai per una partita già giocata (scritta da fuori). Posizionamento scritto dallo strumento: resta dopo salvataggio, ricaricamento e avanzamenti successivi. La simulazione **non è deterministica**: lo stesso file ha dato risultati diversi (Venezia 4-0 Cagliari nella fase 9, 0-1 ora).
+
+### Trattative in corso a un passaggio
+
+Offerta a un club IA, rinnovo e offerta ricevuta non stanno nel blocco (rinnovo: 0 byte; offerta: 1 byte in coda a `0x1795D3D`). Restano tutte e tre dopo salvataggio, caricamento dell'altro mondo, ricaricamento e trapianto, sia alla stessa data sia con un salto di 11 giorni, e il gioco le porta avanti normalmente ("I termini … sono stati finalizzati").
+
+### Acquisto del club B da un club IA
+
+Accettato un acquisto in un giorno normale, il blocco cambia solo budget, conti ed eventi; giocatore, liste e foglio squadra cambiano al cambio di giorno successivo. Nella master, dopo la copia dei giocatori del club B, il giocatore resta anche nella lista del club venditore: `pmdeal.py aiside` lo toglie (lista chiusa, numero di maglia tolto, conteggio − 1, foglio squadra rimappato); lista, maglie e conteggio diventano uguali a quelli della slave. Vista per la prima volta anche una cessione dell'IA della master di un giocatore del club B (Morucci all'Espanyol): prima cambia la scheda, le liste dopo.
+
+### Europa League, fase campionato
+
+Solo 24 dei 36 club hanno uno slot `0x405` (un club ha al massimo 3 slot: la Roma ha campionato, coppa nazionale e il preliminare di Champions perso). La classifica a schermo (`Database → Info Competizione → Competizioni int. (Club) → UEFA Europa League → Fase a gironi`) è il blocco fuori dal blocco k 64 (codice `0x405`). Il gioco lo ricostruisce a ogni giornata dalle statistiche per club (lo slot `0x405` dove c'è; per i club senza slot non trovato dove), quindi le partite scritte da fuori non contano: dopo la giornata successiva Roma, AZ e Stella Rossa avevano esattamente le partite scritte in meno. In un mondo nato da trapianto il blocco aveva righe a zero e un elenco di club sbagliato; un blocco intero scritto dall'altro mondo si vede subito e resta dopo salvataggio e ricaricamento.
+
+### Strumenti nuovi
+
+- `tools\pmcup.py`: `show` (decodifica supplementari e rigori), `copy` (risultato di partite qualsiasi da un altro mondo), `place` (vincitore nel turno successivo, come `slsync.py cupfix`).
+- `tools\pmdeal.py`: `restore` (blocco intero da un dump, tranne il puntatore), `aiside` (club IA controparte di un affare del club B).
+- `tools\pmext.py`: `blocks`, `show CODE`, `calc SRC CODE` (sola lettura), `write` (un blocco della zona fuori dal blocco, solo carriere di prova).

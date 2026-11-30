@@ -72,7 +72,15 @@ class Probe:
     def date(self):
         try:
             if self.block is None:
-                self.block = self.proc.find_block()
+                # find_block() gives None when two regions pass the head
+                # check (seen in stage 10): take the first with a valid date
+                for b in self.proc.find_blocks():
+                    d = self.proc.read(b + DATE_AT, 4)
+                    if d and len(d) == 4:
+                        y, m, dd = struct.unpack("<HBB", d)
+                        if 2000 < y < 2100 and 1 <= m <= 12 and 1 <= dd <= 31:
+                            self.block = b
+                            break
             if self.block is None:
                 return "-"
             d = self.proc.read(self.block + DATE_AT, 4)
