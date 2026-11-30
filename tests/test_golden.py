@@ -1,9 +1,11 @@
 import datetime
 import hashlib
+import os
 import unittest
+from unittest import mock
 
 from dualml import blockmap as bm
-from tests import golden
+from tests import golden, syncfake
 
 REQUIRED = [
     "birth_slave_diff", "birth_master_diff", "birth_slave_brentford",
@@ -32,6 +34,19 @@ class ManifestTest(unittest.TestCase):
     def test_unknown_case(self):
         with self.assertRaises(KeyError):
             golden.case("nope")
+
+    def test_every_manifest_case_is_available(self):
+        """Without the golden data the recipes are not proven: fail, unless allowed."""
+        if os.environ.get("DUALML_GOLDEN") == "optional":
+            self.skipTest("DUALML_GOLDEN=optional: golden cases may be absent")
+        self.assertEqual(golden.unavailable(), [],
+                         "golden cases not available on this checkout; copy the dumps into "
+                         "tests/golden_data or set DUALML_GOLDEN=optional")
+
+    def test_unavailable_sees_a_missing_dump(self):
+        golden.cases()                       # the manifest is read (and cached) first
+        with mock.patch.object(golden, "DATA", golden.DATA / "no-such-folder"):
+            self.assertEqual(golden.unavailable(), DUMP_CASES)
 
     def test_spike_dir_holds_the_exploration(self):
         d = golden.spike_dir()
@@ -86,10 +101,12 @@ class DumpCaseTest(unittest.TestCase):
         c = golden.case("return_cup_with_cupfix")
         pre, mid, post = (golden.load(c[k]) for k in ("live_before", "after_clubb", "written"))
         self.assertEqual(bm.current_date(pre), bm.current_date(post))
-        self.assertTrue(len({pre, mid, post}) == 3)
-        diff = lambda x, y: sum(1 for i, j in zip(x, y) if i != j)
-        self.assertEqual(diff(mid, post), 8)  # cupfix writes 8 bytes
-        self.assertGreater(diff(pre, mid), 8)  # clubb writes the players
+        self.assertEqual(len({pre, mid, post}), 3)
+
+        def changed(x, y):
+            return sum(hi - lo for lo, hi in syncfake.diff_ranges(x, y))
+        self.assertEqual(changed(mid, post), 8)   # cupfix writes 8 bytes
+        self.assertGreater(changed(pre, mid), 8)  # clubb writes the players
 
     def test_the_jump_cases_really_jump(self):
         for cid, days in (("loop_jump_keep_b", 3), ("loop_jump_clash", 12)):

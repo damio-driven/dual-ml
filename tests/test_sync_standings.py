@@ -136,7 +136,9 @@ class StandingsGoldenTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with open(_snapshot(), "rb") as f:
-            regs = pickle.loads(zlib.decompress(f.read()))  # known local spike file
+            # pickle runs code while loading: this is only safe because the file is the
+            # spike's own local snapshot. Never point this loader at a downloaded file.
+            regs = pickle.loads(zlib.decompress(f.read()))
         found = [d for d in regs.values() if len(d) == L.REGION_SIZE]
         cls.region = found[0] if len(found) == 1 else None
 

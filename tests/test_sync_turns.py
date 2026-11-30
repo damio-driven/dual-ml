@@ -166,8 +166,9 @@ class TurnTest(unittest.TestCase):
         self.assertFalse(turns.master_may_advance(master, slave, A, B))
 
 
-# Scores of the offline analysis (offline-1 item 5): transitions between real stops.
-OFFLINE_SCORES = {"stops_6a": (87, 74), "stops_6b": (44, 43)}
+# Exact predictions measured on the golden dump lists (all consecutive pairs, 276 and
+# 443 of them): floors, so a predictor that gets worse fails.
+EXACT_FLOOR = {"stops_6a": 75, "stops_6b": 61}
 
 # Dumps whose date was written by a transplant tool, not reached by an advance of the
 # game (stage-6b report sec 2-4: T2, T2n and T3 load the slave at 30/06 or 23/05 and
@@ -209,10 +210,9 @@ class GoldenStopsTest(unittest.TestCase):
         names = {p.name for p, _ in golden.stop_files(case_id)}
         self.assertLessEqual(TOOL_WRITES[case_id], names)
         counts = score(case_id)
+        self.assertGreater(counts["pairs"], 0)
         self.assertEqual(counts["late"], [])
-        pairs, exact = OFFLINE_SCORES[case_id]
-        if counts["pairs"] == pairs:
-            self.assertGreaterEqual(counts["exact"], exact)
+        self.assertGreaterEqual(counts["exact"], EXACT_FLOOR[case_id])
 
     @golden.needs("stops_6a")
     def test_golden_stops_6a_never_late(self):

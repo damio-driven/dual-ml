@@ -56,6 +56,9 @@ def path(name: str) -> pathlib.Path:
     return DATA / (name + ".bin.z")
 
 
+# Up to 8 decompressed blocks of 25 MB stay cached (about 200 MB) for the whole run,
+# plus the blocks the golden test classes keep until their tearDownClass: measured
+# acceptable on the development machine; lower maxsize if memory becomes a problem.
 @functools.lru_cache(maxsize=8)
 def load(name: str) -> bytes:
     """Decompressed block of `golden_data/<name>.bin.z` (length `blockmap.SIZE`)."""
@@ -72,6 +75,11 @@ def available(case_id: str) -> bool:
         d = spike_dir()
         return d is not None and (d / c["folder"]).is_dir()
     return all(path(n).is_file() for n in c["sha256"])
+
+
+def unavailable() -> list[str]:
+    """Ids of the manifest cases that are not usable on this checkout."""
+    return [c["id"] for c in cases() if not available(c["id"])]
 
 
 def needs(case_id: str):
