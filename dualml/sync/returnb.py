@@ -8,11 +8,7 @@ import struct
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import SyncError, clubs, layout as L, matches, order, overlay
-# Shared with the loop transplant (same package): the league case of the pair,
-# the pairings of a league and the copy of B's result parts (sec 4.d step 6 =
-# sec 4.f step 2).
-from dualml.sync.transplant import _keep_b_results, _league_case, _pairings
+from dualml.sync import SyncError, bmatches, clubs, layout as L, matches, order, overlay
 
 
 @dataclass(frozen=True)
@@ -116,15 +112,15 @@ def return_b(master: bytes, slave: bytes, a: int, b: int) -> ReturnResult:
     if dm > ds:
         raise SyncError("the master's date %s is later than the slave's %s: its AI may have played "
                         "club B's matches in between; transplant the slave forward first" % (dm, ds))
-    league, same = _league_case(master, slave, a, b)
+    league, same = bmatches.league_case(master, slave, a, b)
     source = slave
     if same:
         source = bytes(order.reorder(slave, league, a))
-        if _pairings(source, league) != _pairings(master, league):
+        if bmatches.league_pairings(source, league) != bmatches.league_pairings(master, league):
             raise SyncError("calendar of competition 0x%X: the slave's in A-first order differs "
                             "from the master's" % league)
     out = bytearray(master)
-    kept, comps, skipped = _keep_b_results(out, source, b)
+    kept, comps, skipped = bmatches.keep_b_results(out, source, b)
     overwritten = []
     for number in kept:
         before = matches.detail(master, number)

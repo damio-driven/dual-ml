@@ -6,7 +6,7 @@ returns nothing. The live pointer of the receiving block is never changed.
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import SyncError, clubs, layout as L, matches, order, overlay
+from dualml.sync import SyncError, bmatches, clubs, layout as L, matches, order, overlay
 
 
 @dataclass(frozen=True)
@@ -32,24 +32,6 @@ def _check_dates(master: bytes, slave: bytes) -> None:
         raise SyncError("the blocks are at different dates (master %s, slave %s)" % (dm, ds))
 
 
-def _leagues(master: bytes, slave: bytes, a: int, b: int) -> tuple[int, int]:
-    """(A's league in the master, B's league `L` in the slave)."""
-    la, lb = matches.league_of(master, a), matches.league_of(slave, b)
-    if lb is None:
-        raise SyncError("club 0x%X has no league in the slave" % b)
-    if la is None:
-        raise SyncError("club 0x%X has no league in the master" % a)
-    return la, lb
-
-
-def _check_same_league(master: bytes, slave: bytes, a: int, b: int, comp: int) -> None:
-    """A and B must both play `comp` in both blocks (one common calendar)."""
-    for what, block in (("master", master), ("slave", slave)):
-        for club in (a, b):
-            if matches.league_of(block, club) != comp:
-                raise SyncError("club 0x%X does not play competition 0x%X in the %s" % (club, comp, what))
-
-
 def _list_range(master: bytes, slave: bytes, comp: int) -> tuple[int, int]:
     """`comp`'s membership list in the slave; it must lie at the same offset in the master."""
     off = order.list_off(slave, comp)
@@ -70,19 +52,11 @@ def _league_copy(master: bytes, slave: bytes, comp: int) -> list[tuple[int, int]
     return [*ranges, _list_range(master, slave, comp)]
 
 
-def _league_case(master: bytes, slave: bytes, a: int, b: int) -> tuple[int, bool]:
-    """(B's league `L`, True when A plays `L` too); the pair is already checked."""
-    la, lb = _leagues(master, slave, a, b)
-    if la == lb:
-        _check_same_league(master, slave, a, b, lb)
-    return lb, la == lb
-
-
 def _prepare(master: bytes, slave: bytes, a: int, b: int) -> tuple[int, bool]:
     """(B's league `L`, True when A plays `L` too) after the pair and date checks."""
     overlay.check_pair(master, slave, a, b)
     _check_dates(master, slave)
-    return _league_case(master, slave, a, b)
+    return bmatches.league_case(master, slave, a, b)
 
 
 def birth_slave(master: bytes, slave: bytes, a: int, b: int) -> bytearray:
@@ -152,12 +126,6 @@ def _days_jumped(master: bytes, slave: bytes) -> int:
     return (dm - ds).days
 
 
-def _pairings(block: bytes, comp: int) -> list[tuple]:
-    """Every (matchday offset, position, number, home, away) of `comp`."""
-    return [(md.off, f.position, f.number, f.home, f.away)
-            for md in matches.league_matchdays(block, comp) for f in md.fixtures]
-
-
 def _ai_played_b_matches(out: bytes, slave: bytes, a: int, b: int) -> list[int]:
     """Sec 4.e "a B match inside the jump (M's AI already played it)": reported only.
 
@@ -179,37 +147,6 @@ def _ai_played_b_matches(out: bytes, slave: bytes, a: int, b: int) -> list[int]:
     return found
 
 
-def _keep_b_results(out: bytearray, slave: bytes, b: int) -> tuple[list[int], set[int], list[int]]:
-    """Sec 4.d step 6 (`lpsync.py:b_match_copy`): B's played results from the slave.
-
-    For each match of B played in the slave, in (date, number) order: the record of
-    the same number in `out` must hold the same clubs, else it is left alone (the
-    tool's rule) and its number is reported as skipped (number missing in `out`, or
-    other clubs there; same league: no record with the same (matchday, home, away)
-    after the reorder). When `out` has it unplayed, or played with another result
-    part, the flags become `out`'s with the slave's played bit and the result bytes
-    come from the slave. Returns (numbers copied, their competitions, numbers skipped).
-    """
-    lo, hi = L.DETAIL_RESULT_REL
-    kept, comps, skipped = [], set(), []
-    for x in matches.club_details(slave, b):
-        if not x.played:
-            continue
-        y = matches.detail(out, x.number)
-        if y is None or (y.home, y.away) != (x.home, x.away):
-            skipped.append(x.number)
-            continue
-        off = y.off
-        if y.played and out[off + lo:off + hi] == slave[off + lo:off + hi]:
-            continue
-        flags = off + L.DETAIL_FLAGS
-        out[flags] = (out[flags] & ~L.FLAG_PLAYED) | (slave[flags] & L.FLAG_PLAYED)
-        out[off + lo:off + hi] = slave[off + lo:off + hi]
-        kept.append(x.number)
-        comps.add(x.comp)
-    return kept, comps, skipped
-
-
 def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool = False) -> LoopResult:
     """Sec 4.d / 4.e: the slave's block after a loop transplant from the master.
 
@@ -221,7 +158,7 @@ def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool
     3. Same league only: `L`'s membership list from the slave.
     4. The date unit from the master.
     6. B's matches played in the slave that `out` lacks (unplayed or another
-       result part) keep the slave's result part (`_keep_b_results`). Those with
+       result part) keep the slave's result part (`bmatches.keep_b_results`). Those with
        no usable record in the master (number missing, or other clubs there) are
        left out of the block and listed in `skipped_b_matches` (e.g. B's
        friendlies that only the slave holds). Before step 6, B's matches that
@@ -238,11 +175,11 @@ def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool
     """
     overlay.check_pair(master, slave, a, b)
     days = _days_jumped(master, slave)
-    league, same = _league_case(master, slave, a, b)
+    league, same = bmatches.league_case(master, slave, a, b)
     if same:
         lo, hi = _list_range(master, slave, league)
         world = order.reorder(master, league, b)
-        if _pairings(bytes(world), league) != _pairings(slave, league):
+        if bmatches.league_pairings(bytes(world), league) != bmatches.league_pairings(slave, league):
             raise SyncError("calendar of competition 0x%X: the master's in B-first order differs "
                             "from the slave's" % league)
         out = overlay.start_from_master(world, slave, a, b)
@@ -251,7 +188,7 @@ def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool
         out = overlay.start_from_master(master, slave, a, b)
     overlay.copy_date(out, master)
     ai_played = _ai_played_b_matches(bytes(out), slave, a, b)
-    kept, comps, skipped = _keep_b_results(out, slave, b)
+    kept, comps, skipped = bmatches.keep_b_results(out, slave, b)
     recomputed: tuple[int, ...] = ()
     if league in comps:
         clubs.apply_table(out, league)
