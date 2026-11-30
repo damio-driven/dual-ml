@@ -4,7 +4,8 @@ The region holds the displayed league tables, scorers and assists as fixed-size
 blocks after a directory. This module only reads headers and copies whole blocks.
 
 Status: `copy_tables` is inferred, not run on the real game. Its first real-game
-run belongs to the integration plan.
+run belongs to the integration plan. Block validity (layout `TABLE_BLOCK_ONE`,
+`TABLE_YEARS`) and the free header are read from one snapshot only.
 """
 import dataclasses
 import datetime
@@ -39,13 +40,26 @@ def _header(region: bytes, index: int) -> tuple[int, int]:
             struct.unpack_from("<H", region, off + L.TABLE_HEADER_YEAR)[0])
 
 
+def _valid(region: bytes, index: int) -> bool:
+    """A table block: plausible season year and the fixed u32 1 at +0x08."""
+    lo, hi = L.TABLE_YEARS
+    off = L.table_block_off(index)
+    return (lo <= _header(region, index)[1] < hi
+            and struct.unpack_from("<I", region, off + L.TABLE_BLOCK_ONE)[0] == L.TABLE_BLOCK_ONE_VALUE)
+
+
+def _free(region: bytes, index: int) -> bool:
+    return _header(region, index) == L.TABLE_HEADER_FREE
+
+
 def table_blocks(region: bytes) -> list[TableBlock]:
-    """Blocks with a non-empty header, in index order."""
+    """Valid table blocks (see `_valid`), in index order; free positions and
+    positions holding other data are left out."""
     _check(region, "region")
     out = []
     for k in range(L.TABLE_BLOCK_COUNT):
-        comp, year = _header(region, k)
-        if comp or year:
+        if _valid(region, k):
+            comp, year = _header(region, k)
             out.append(TableBlock(k, L.table_block_off(k), comp, year))
     return out
 
@@ -64,22 +78,31 @@ def block_for(region: bytes, comp: int, date: datetime.date) -> TableBlock | Non
     return found
 
 
-def copy_tables(master_region: bytes, slave_region: bytes) -> tuple[bytearray, list[TableBlock]]:
-    """Slave's region with the master's table blocks copied in.
+def copy_tables(master_region: bytes, slave_region: bytes
+                ) -> tuple[bytearray, list[TableBlock], list[TableBlock]]:
+    """Slave's region with the master's table blocks copied in: (region, skipped, filled_free).
 
-    A master block is copied when the slave's block at the same index has the same
-    header or is empty. Blocks whose headers differ are left as in the slave and
-    returned (master side) as skipped. Everything else is the slave's.
+    Only the master's valid blocks (`table_blocks`) are copied, whole, and only into
+    a slave position that is a valid block with the same header, or a free block
+    (header FFFF FFFF; those are also returned in `filled_free`). The directory at
+    +0x10 is NOT updated for a filled free position (its format is seen once, sec
+    3): the game may not list that block. Any other slave position (another
+    header, or data that is no block) is left as it is and the master's block is
+    returned in `skipped`. Positions that are no valid block in the master are
+    never touched; everything else is the slave's.
     """
     _check(master_region, "master region")
     _check(slave_region, "slave region")
     out = bytearray(slave_region)
-    skipped = []
+    skipped, filled = [], []
     for b in table_blocks(master_region):
-        s_comp, s_year = _header(slave_region, b.index)
-        if (s_comp, s_year) == (b.comp, b.year) or not (s_comp or s_year):
-            end = b.off + L.TABLE_BLOCK_STRIDE
-            out[b.off:end] = master_region[b.off:end]
-        else:
+        same = _valid(slave_region, b.index) and _header(slave_region, b.index) == (b.comp, b.year)
+        free = _free(slave_region, b.index)
+        if not (same or free):
             skipped.append(b)
-    return out, skipped
+            continue
+        end = b.off + L.TABLE_BLOCK_STRIDE
+        out[b.off:end] = master_region[b.off:end]
+        if free:
+            filled.append(b)
+    return out, skipped, filled

@@ -179,7 +179,17 @@ TABLE_BLOCK_OFF = 0x4660          # block k at TABLE_BLOCK_OFF + k * stride (pro
 TABLE_BLOCK_STRIDE = 0x187C       # also the block size (proven)
 TABLE_BLOCK_COUNT = (REGION_SIZE - TABLE_BLOCK_OFF) // TABLE_BLOCK_STRIDE   # whole blocks; derived
 TABLE_HEADER_COMP = 0x00          # u16 match competition code (seen once)
-TABLE_HEADER_YEAR = 0x02          # u16 season year (seen once); 0 / 0 = empty block (inferred)
+TABLE_HEADER_YEAR = 0x02          # u16 season year (seen once)
+# A valid table block (rule of the final-fix rulings): a plausible season year and
+# u32 1 at +0x08 (sec 3 "then u32 code, u32 1, u32 1", seen once). Measured on the one
+# snapshot (stage5 rs_open): 65 positions hold year 2026, but +0x08 is 1 in only 20 of
+# them (0-14, 16, 20, 60, 61, 64); 3 in 32, 2 in 3, 6 in 2, 0 in 8 (meaning unknown),
+# so the rule keeps those 20. A free block: header FFFF FFFF (seen, 535 positions of
+# that snapshot). Any other header (0 / 0 included) is no block (seen: 14 positions)
+TABLE_BLOCK_ONE = 0x08
+TABLE_BLOCK_ONE_VALUE = 1
+TABLE_YEARS = (2000, 2200)        # plausible season years, half-open (inferred)
+TABLE_HEADER_FREE = (0xFFFF, 0xFFFF)
 TABLE_ROWS_REL = 0x318            # current table (proven)
 PREV_ROWS_REL = 0x6DC             # previous table, after its row count (seen)
 SCORERS_REL = 0xAD8               # 40 rows (proven)
