@@ -42,8 +42,8 @@ class Detail:
 
 
 def _check_size(block: bytes) -> None:
-    if len(block) < blockmap.SIZE:
-        raise SyncError("block is too short: %d bytes" % len(block))
+    if len(block) != blockmap.SIZE:
+        raise SyncError("block has %d bytes, expected %d" % (len(block), blockmap.SIZE))
 
 
 def _read_matchday(block: bytes, off: int, comp: int) -> Matchday:
@@ -56,7 +56,7 @@ def _read_matchday(block: bytes, off: int, comp: int) -> Matchday:
         number = struct.unpack_from("<H", block, rec + L.RECORD_NUMBER)[0]
         fixtures.append(Fixture(comp, off, pos, number, home, away))
     trailer = struct.unpack_from("<I", block, off + L.MATCHDAY_TRAILER)[0]
-    return Matchday(off, comp, (trailer >> 24) >> 2, tuple(fixtures))
+    return Matchday(off, comp, (trailer >> L.TRAILER_ROUND_BYTE_SHIFT) >> L.TRAILER_ROUND_SHIFT, tuple(fixtures))
 
 
 def matchdays(block: bytes) -> list[Matchday]:
@@ -77,11 +77,14 @@ def league_matchdays(block: bytes, comp: int) -> list[Matchday]:
 
 def detail(block: bytes, number: int) -> Detail | None:
     """Detail record of match `number`, or None when the slot holds another number."""
+    _check_size(block)
+    return _detail_at(block, number)
+
+
+def _detail_at(block: bytes, number: int) -> Detail | None:
     if not 0 <= number < L.DETAIL_SCAN_COUNT:
         return None
     off = L.detail_off(number)
-    if off + L.DETAIL_STRIDE > len(block):
-        return None
     if struct.unpack_from("<I", block, off + L.DETAIL_NUMBER)[0] != number:
         return None
     flags = block[off + L.DETAIL_FLAGS]
@@ -101,8 +104,13 @@ def detail(block: bytes, number: int) -> Detail | None:
 
 
 def details(block: bytes) -> Iterator[Detail]:
+    _check_size(block)   # eager: raises at the call, not at the first next()
+    return _scan_details(block)
+
+
+def _scan_details(block: bytes) -> Iterator[Detail]:
     for number in range(L.DETAIL_SCAN_COUNT):
-        d = detail(block, number)
+        d = _detail_at(block, number)
         if d is not None:
             yield d
 

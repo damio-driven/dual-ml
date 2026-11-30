@@ -2,7 +2,7 @@ import datetime
 import unittest
 
 from dualml import blockmap
-from dualml.sync import layout, matches
+from dualml.sync import SyncError, layout, matches
 from tests import golden, syncfake
 
 D = datetime.date
@@ -103,9 +103,33 @@ class MatchesTest(unittest.TestCase):
         self.assertIsNone(matches.league_of(block, 0x777))
 
     def test_inputs_not_mutated(self):
-        block = bytes(syncfake.blank_block())
+        block = syncfake.blank_block()
+        syncfake.put_matchday(block, md_off(0), 0x12, 0, [(380, X, Y)])
+        syncfake.put_detail(block, 380, 0x12, 0, D(2026, 8, 22), X, Y)
+        before = bytes(block)
         matches.matchdays(block)
+        matches.league_matchdays(block, 0x12)
+        matches.detail(block, 380)
+        list(matches.details(block))
+        matches.club_details(block, X)
         matches.next_unplayed(block, X)
+        matches.league_of(block, X)
+        self.assertEqual(bytes(block), before)
+
+    def test_short_block_is_rejected(self):
+        short = bytes(blockmap.SIZE - 1)
+        calls = [
+            lambda: matches.matchdays(short),
+            lambda: matches.league_matchdays(short, 0x12),
+            lambda: matches.detail(short, 380),
+            lambda: matches.details(short),
+            lambda: matches.club_details(short, X),
+            lambda: matches.next_unplayed(short, X),
+            lambda: matches.league_of(short, X),
+        ]
+        for i, call in enumerate(calls):
+            with self.subTest(i), self.assertRaises(SyncError):
+                call()
 
 
 class GoldenTest(unittest.TestCase):

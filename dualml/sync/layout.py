@@ -43,6 +43,8 @@ MATCHDAY_RECORDS = 0x04           # 16 records of 0x20
 MATCHDAY_RECORD_STRIDE = 0x20
 MATCHDAY_RECORD_COUNT = 16
 MATCHDAY_TRAILER = 0x204          # u32: low byte = matches, top byte >> 2 = round
+TRAILER_ROUND_BYTE_SHIFT = 24     # top byte of the trailer
+TRAILER_ROUND_SHIFT = 2           # round index = top byte >> 2
 RECORD_HOME = 0x00                # u32, 0xFFFFFFFF = not decided
 RECORD_AWAY = 0x04                # u32
 RECORD_NUMBER = 0x08              # u16 match number
