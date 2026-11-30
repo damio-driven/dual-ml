@@ -1839,3 +1839,132 @@ Nessun blocco, nessun crash, nessuna chiusura forzata, mai dentro una partita. D
 - Una cessione o un prestito di un giocatore del club B decisi dall'IA della master; rinnovi a schermo.
 - Cartellini, squalifiche, infortuni: `+0x10F` solo candidato; infortuni non trovati.
 - Storia degli acquisti, conti, eventi, messaggi e notizie per gli affari scritti (mai scritti; nessuna schermata vista ne ha sentito la mancanza).
+
+## Esplorazione sincronizzazione — stessa lega, scontro diretto e salto di data (30/11/2026)
+
+Spike, fase 9 (ramo `esplorazione-sync`), 30/11 09:37-11:25. Un avvio del gioco con `FL 2027 start.exe` e clic vero su `Ignora`, nessun crash, nessun blocco, nessuna chiusura forzata; chiuso con `WM_CLOSE` dal menu principale. Domande: far nascere una coppia con i due club nella stessa lega (un solo calendario, partita dell'utente prima in ogni mondo), il ciclo su più giornate con i due club che giocano negli stessi giorni, lo scontro diretto giocato una volta sola, un salto di data vero dentro il ciclo. Strumento nuovo `tools\slsync.py` (scrive solo con `--write`, dopo aver salvato tutto il blocco, e rilegge):
+- `order`: posizione dei club in ogni giornata della lega comune;
+- `birth-slave DUMP_MASTER [--whole]`: trapianto del giorno zero per la stessa lega;
+- `birth-master DUMP_SLAVE`: giocatori e rosa del club B nella master;
+- `clubb DUMP_SLAVE [--no-players]`: partite giocate dal club B (numeri della slave riportati a quelli della master), righe nei record dei club, giocatori;
+- `loop-slave DUMP_MASTER [--keep-b] [--timestate]`: trapianto del ciclo, stessa data o salto di data;
+- `cupfix DUMP_SLAVE`: vincitore di una partita di coppa del club B scritta da fuori, messo nel turno dopo della master (problema nuovo, sotto);
+- `cmp MASTER SLAVE`: differenze che restano tolto l'ordine documentato dentro le giornate.
+
+Dove sta il materiale (dentro `.superpowers\spike\2026-11-29-esplorazione-sync\`, fuori da git): dump `dumps9\`, schermate `shots9\`, programmi e registri `stage9\` (copie dei programmi della fase 8, più `progscan.ps1` e `pgcheck.py` per leggere `Programma` con l'OCR, `jumpcmp.py`, `notes.txt`, mappe `cmp_*.txt`), copie dei salvataggi `save_prove9\` (file vecchi degli slot usati in `old_slots\`), copia della cartella all'inizio `save_inizio_stage9\`, rapporto `stage-9-report.md`.
+
+Slot usati: 6 = copia dello slot 1 (master della coppia C, Roma, giorno zero), 7 = copia dello slot 2 (slave, Cagliari), 9 = slave prima dello scontro diretto (prova di controllo), 12 = copia dello slot 2 (prova dell'altra numerazione), 8 = copia dello slot 1 non usata.
+
+### Nascita della coppia nella stessa lega (Serie A)
+
+Sorteggio della master: Roma prima in tutte le 38 giornate, Cagliari dalla posizione 0 alla 6; **scontro diretto alla giornata 6, 03/10/2026, n. 430** (e giornata 25, 01/02/2027, n. 620), con la partita in posizione 0 in tutti e due i mondi. Numeri di partita 380 + 10 × giornata + posizione.
+
+Due modi per mettere prima la partita del club B nella slave:
+- **(P) il numero resta con la posizione** (usato per la coppia): in ogni giornata si scambiano le *coppie di squadre* del record 0 e del record del club B; numero e campo `(slot << 6 | giornata)` restano al loro posto; nelle schede partita si scambia tutto il corpo da `+0x07` (giocata, data, `+0x0C`, ora, casa, ospite, risultato, giocatori) tra i due numeri, la testa (`+0x00` numero, `+0x04` competizione, `+0x06` turno) resta. È la forma che il gioco usa nei suoi sorteggi (la partita dell'utente ha sempre il primo numero della giornata). La stessa partita del club B ha **numeri diversi nei due mondi** (giornata 1 Monza - Cagliari: n. 385 nella master, n. 380 nella slave), salvo negli scontri diretti. Si riconosce in tutti e due i mondi da (giornata, casa, ospite); `slsync.reorder` porta un mondo sull'altro ed è l'inverso di se stesso.
+- **(W) il numero va con la coppia** (`--whole`, solo prova, slot 12): i due record da 0x20 si scambiano interi, le schede partita restano quelle della master.
+
+Nella slave (`birth-slave`): tutto il blocco della master con la Serie A nell'ordine (P), salvo, tenuti dalla slave: coda `0x1642A30-0x1880000`, formazione, puntatore, segni dell'utente nei record dei due club, **lista d'ordine della Serie A `0x0C15820`** (Cagliari primo), le 30 schede del Cagliari e le parti della rosa. 36 giornate riordinate; calendario per giorni: 1 voce cambiata (17/10 Coppa Italia, n. 5493 → n. 5480 Venezia - Cagliari); agenda: nessuna. 19.018 intervalli, 83.821 byte (31.453 diversi). Nella master (`birth-master`): schede e rosa del Cagliari, 30 intervalli, 119 byte (40 diversi). Entrambe salvate e ricaricate: blocco = scritto salvo il puntatore.
+
+**Differenza tra i mondi nati**: senza togliere l'ordine, giornate della Serie A 448 byte e schede partita 550 byte; dopo `reorder` **0 e 0**. Il resto, 19.585 byte, è tutto parte utente (tabelle della coda, contratti, calendario per giorni, formazione, agenda, lista d'ordine 58 byte, segni dell'utente 14). Nessuna scheda di giocatore, rosa, scheda partita o foglio squadra diverso.
+
+A schermo: menu della slave con il Cagliari primo e la striscia del sorteggio della master (22/08 Monza - Cagliari, 29/08 Cagliari - Bologna, 19/09 Napoli - Cagliari, 23/09 Cagliari - Udinese); menu della master invariato. `Programma` di tutta la stagione letto con l'OCR (22 schermate per mondo, 14 giorni per schermata) e confrontato con il blocco **dell'altro mondo**: Roma 41 partite su 41, Cagliari 39 su 39 (38 di campionato e la Coppa Italia), avversari e date giusti (un errore di lettura: "aotogna" per Bologna).
+
+**L'altra numerazione (W), prova sullo slot 12**: calendario per giorni **37 voci cambiate** (le voci di gennaio-marzo 2027 della slave tengono la partita dell'utente come primo numero della giornata) e la voce dell'agenda del 22/08 n. 380 → 385; striscia giusta; una giornata: partita del Cagliari giocata come partita dell'utente con `Salta l'incontro` (Monza 2-0 Cagliari nella scheda n. 385), 10 partite giocate e nelle schede giuste, classifica = calcolata 20 su 20. Quindi **il numero non deve per forza restare con la posizione** (visto per una giornata): vanno bene tutte e due. (P) tiene la forma nativa e i numeri del calendario per giorni e dell'agenda della slave (0 voci cambiate); (W) tiene uguali le schede partita nei due mondi ma vuole rinumerati calendario per giorni e agenda.
+
+Agenda (vista, non corretta): la slave ha la voce `tipo 1, 22/08, n. 380, avversario Monza` del suo sorteggio, dove il Cagliari giocava in casa; nel calendario comune gioca fuori. Numero e avversario coincidono per caso; il significato casa/fuori del tipo 1 non è provato. Nessun effetto visto.
+
+Giudizio: **funziona**. Un solo calendario di Serie A, Roma prima nella master, Cagliari prima nella slave, lo scontro diretto primo in tutte e due; dopo la nascita i mondi differiscono solo nella parte utente e nell'ordine dentro le giornate.
+
+### Ciclo sulla stessa lega (sei giri)
+
+Per ogni giro: (1) slave: `Salta l'incontro` fino alla prima fermata dopo la partita del club B; dump, salvataggio; (2) master: `slsync.py clubb --no-players` (solo partite, a qualsiasi data) e `reswrite.py ext 0x12`; (3) master avanti finché la sua data è >= quella della slave; alla stessa data `slsync.py clubb` con i giocatori; righe marcatori e assist della master salvate (`dlrank.py save 69b4` e `6ce0`); dump, salvataggio; (4) slave: `slsync.py loop-slave` (con `--keep-b` se c'è un salto), `reswrite.py ext 0x12`, righe marcatori e assist della master, salvataggio, ricaricamento, confronto, schermate.
+
+| Giro | Partita del club B (slave) | Fermate slave | Fermate master (Roma) | Trapianto | Byte nella slave | Differenza dopo |
+|---|---|---|---|---|---|---|
+| 1 | g1 22/08 Monza 1-0 Cagliari | 01/08, 04/08, 16/08, 21/08, 22/08, **23/08** | 01/08, 04/08, 16/08, 19/08 (CL), 21/08, 22/08 (Roma 1-1 Venezia), **26/08** | **23/08 → 26/08**, `--keep-b` | 216.455 | 20.920 |
+| 2 | g2 29/08 Cagliari 2-2 Bologna | 26/08, 27/08, 29/08, **31/08** | 26/08 (CL, Roma fuori → Europa League), 27/08, 28/08, 29/08 (Como 4-0 Roma), **31/08** | 31/08 → 31/08 | 129.015 | 20.965 |
+| 3 | g3 19/09 Napoli 0-0 Cagliari | 31/08, 19/09, **22/09** | 31/08, 09/09 (EL), 16/09 (EL), 19/09 (Roma 0-1 Atalanta), **22/09** | 22/09 → 22/09 | 179.553 | 21.359 |
+| 4+5 | g4 23/09 Cagliari 0-0 Udinese, g5 26/09 Frosinone 1-0 Cagliari | 22/09, 23/09, 26/09, **03/10** (scontro, non giocato) | 22/09, 23/09, 26/09, 01/10 (EL), **03/10** | (scontro diretto, sotto) | | |
+| scontro | — | — | 03/10 **Cagliari 2-0 Roma** → **15/10** | **03/10 → 15/10** | 259.638 | 21.685 |
+| 6 | Coppa Italia 17/10 Venezia 4-0 Cagliari (fuori) | 15/10, 17/10, **24/10** | 15/10 (EL), 17/10 (Avellino 0-0 Roma), 22/10 (EL), **24/10** | 24/10 → 24/10 | 106.204 | 21.721 |
+
+"Differenza dopo" = master contro slave ricaricata, tolto l'ordine: in ogni giro giornate 0 byte e schede partita 0 byte; il resto è parte utente, più i byte `+0x113` del caricamento (176, 96, poi 0), le 30 schede del Cagliari tenute dalla slave nel giro 1 (`--keep-b`) e 20 byte di un foglio squadra (`0x0C527A5`, elemento 39) riscritti dal gioco al caricamento nel giro 6 (noto dalla fase 7).
+
+- **Ordine (visto in ogni giro)**: prima la slave, poi le partite del club B nella master prima che la master arrivi a quella data (da 1 a 23 giorni prima), la master recupera, i giocatori del club B solo alla stessa data, trapianto. **Nessuna partita del club B è stata rigiocata** dalla master (n. 385, 395, 404, 414, 423, 5480: risultato e giocatori della slave). Nella master classifica salvata = calcolata 20 su 20 e righe esterne = calcolate 20 su 20 dopo ogni giro: le righe del club B sono giuste.
+- **La simulazione della slave sparisce senza tracce (visto)**: nel giro 3 la slave aveva simulato da sola la giornata 3; dopo il trapianto 7 partite di quella giornata hanno un altro risultato (quello della master) e il confronto con la master dà schede partita 0 byte, schede dei giocatori 0 byte, record dei club solo i segni dell'utente. Lo stesso negli altri giri. Le frecce (serie "classifica precedente" fuori dal blocco) restano quelle della slave.
+- **A schermo**: `Database → Serie A → Classifica` della slave dopo il giro 3 = classifica calcolata dalle schede della master (Sassuolo 9, Fiorentina 7, Atalanta 7, Genoa 7 … Cagliari 2); nei menu dei due mondi stessi punti per ogni club. **I numeri di posizione dei club a pari punti sono diversi**: nella slave, dopo `reswrite.py ext`, la posizione per soli punti (tutti i club a 2 punti "14"), nella master quella del gioco (Parma 14, Lecce 14, Cagliari 16). Regola del gioco ancora sconosciuta.
+- **Marcatori**: in Serie A le classifiche stanno nella regione esterna a **`+0x69B4` (gol) e `+0x6CE0` (assist)**, stesse posizioni nei due mondi. Dal giro 2 in poi le righe della master sono state scritte nella slave (`dlrank.py write`); `Classifica gol` della slave dopo il giro 3 = lista della master (Da Cunha 4, Ghion 3, Berardi 2 …). Nel giro 1 non scritte (righe della master non salvate prima di lasciarla).
+
+**Problema nuovo (visto, giro 6): il vincitore di una partita di coppa scritta da fuori non passa al turno dopo.** Scritto Venezia 4-0 Cagliari (n. 5480) nella master con `clubb`, la master ha passato il 17/10 e la partita del turno dopo n. 5495 è rimasta **"AC Milan - (vuoto)"**; nella slave, che l'aveva giocata, il gioco aveva messo il Venezia (n. 5495 Carrarese - Venezia; la squadra di casa diversa perché la slave aveva un altro risultato di Milan - Carrarese). La master salta una partita già giocata e non fa per lei il passaggio del vincitore. `slsync.py cupfix` copia la posizione della slave dove la master ha il lato vuoto: matrice `+0x04` e scheda `+0x18` del n. 5495 = Venezia (8 byte); dopo, il record è uguale a quello della slave salvo la squadra di casa. Non controllati: altri campi del passaggio (riga di coppa `+0x300` dei club, collegamenti) e cosa avrebbe fatto il gioco con il lato vuoto. La master della coppia B della fase 7 (Mantova 4-2 Benevento scritto da fuori) ha probabilmente lo stesso buco (dedotto, non controllato).
+
+Giudizio: **funziona**, con `cupfix` per le coppe. Sei giri, nessun blocco.
+
+### Scontro diretto Roma - Cagliari (giornata 6, 03/10, n. 430)
+
+Calendario naturale (la giornata 6 è vicina): nessun calendario scritto, nessuna seconda coppia.
+1. La slave ha giocato le giornate 4 e 5 e si è fermata il **03/10 prima della partita** (il programma di avanzamento si ferma sulla riga delle schede quando la data arriva al 03/10, senza aprire il sottomenu della partita). Salvata negli slot 7 e 9.
+2. Master: partite 4 e 5 del Cagliari al 22/09 (`clubb --no-players`), poi 23/09, 26/09, 01/10, 03/10; giocatori del Cagliari al 03/10.
+3. Master: la Roma con `Salta l'incontro`, il Cagliari con l'IA della master: **Cagliari 2-0 Roma**, partita giocata una volta sola; l'avanzamento è andato fino al **15/10** (Europa League). Prossima partita del Cagliari: Coppa Italia 17/10, quindi nessuna partita del club B nel salto.
+4. Slave (03/10, prima dello scontro): `loop-slave` dal dump della master al 15/10 (senza `--keep-b`: le schede del Cagliari della master contengono già quelle della slave al 03/10 più lo scontro; senza `--timestate`), righe esterne e marcatori. 14.998 intervalli, 259.638 byte (96.281 diversi); salvata e ricaricata = scritto salvo il puntatore; differenza con la master 21.685 byte, solo parte utente.
+
+Controlli nella slave (visti):
+- **Non chiede di giocare lo scontro**: data 15/10, riga normale; l'avanzamento successivo è andato al 17/10 (Coppa Italia, giocata), poi al 24/10.
+- Striscia: **03/10 Cagliari 2-0 Roma**, poi 17/10 Venezia - Cagliari in Coppa Italia (stadio "Allianz Stadium": stadio sbagliato anche qui, come lo "Stadio Olimpico" della fase 7), 24/10, 28/10. Classifica: Cagliari 6, Roma 5 = master. `Programma`: "3 ottobre, Serie A TIM Giornata 6, Cagliari Calcio 2-0 AS Roma".
+- **Presenze contate una volta**: per gli 11 giocatori del Cagliari nella scheda n. 430 il contatore delle presenze (`+0x10C` >> 6, parte bassa) cresce di 1 dalla slave al 03/10 alla master dopo la partita, ed è lo stesso nella slave dopo il salto (Sherri 176908 → 176909 → 176909).
+
+**Cosa perde il club B nel salto (visto).** Controllo: lo slot 9 (la stessa slave al 03/10) ha giocato lo scontro da sola (Cagliari 2-4 Roma, simulazione sua) ed è arrivato alla fermata dopo, il **17/10**; la slave col salto è andata 15/10 → 17/10. Al 17/10: **3.078 byte diversi nella parte utente** (`0x16Cxxxx` 2.256, `0x16Bxxxx` 257, `0x167xxxx` 164, lista trasferimenti 117, messaggi 76, `0x17Bxxxx` 65, `0x16Exxxx` 35, `0x183xxxx` 32, formazione 31, contratti 11, altro); per confronto il controllo ha cambiato 3.158 byte della parte utente dal 03/10 al 17/10, la slave col salto 1.842 (quasi tutti nei 2 giorni vissuti dopo). Nessuna trattativa aperta, quindi nulla di sospeso da perdere; lista trasferimenti e messaggi sono le notizie dei 12 giorni che la slave col salto non ha avuto (dedotto).
+
+**Stato del tempo (gli intervalli della fase 4): qui non servono (visto).** Alla stessa data master e slave hanno **gli stessi byte** in tutti e 9 gli intervalli di `TIMESTATE` (controllato al 03/10): sono stato del mondo. Dopo il salto quelli della master sono diversi (`0x1674DA4` mese, `0x178948A` seconda data, `0x17894C2`, `0x1789518`). Non copiati, la slave è andata avanti normalmente (15/10 → 17/10 con la partita di coppa → 24/10). Il blocco della fase 4 veniva da un salto partito dall'ultimo giorno di mercato (modo a ore); questo salto (ottobre) e quello del giro 1 (agosto, mercato aperto) non ne hanno avuto bisogno (dedotto da 2 casi). Copiarli resta la regola più sicura, perché alla stessa data sono uguali nei due mondi.
+
+Giudizio: **funziona**. Lo scontro si gioca una volta, nella master; la slave ferma prima della partita riceve la master dopo la partita (salto di 12 giorni); niente richiesta di giocarla, risultato della master in striscia, classifica e `Programma`, presenze contate una volta, avanzamento normale fino alla partita successiva.
+
+### Salto di data causato dalle fermate della master (giro 1)
+
+- Dopo la giornata 1 (22/08) la slave si è fermata il **23/08** (fermata solo della slave, nessun evento visto; la slave della prova (W) non si è fermata il 23/08 e si è fermata il 14/08 invece del 16/08: fermate casuali, dedotto). La master non aveva fermate il 23/08: 22/08 → **26/08** (ritorno del preliminare di Champions League della Roma). Prossima partita del Cagliari 29/08: nessuna partita del club B nel salto.
+- Trapianto con salto 23/08 → 26/08 (**3 giorni**) con `--keep-b`: le schede e la rosa del Cagliari restano quelle della slave, perché le copie della master non avevano ancora gli effetti della giornata 1 (i giocatori vanno nella master solo alla stessa data; 160 byte diversi). Senza `--timestate`. Poi il giro 2 e gli altri, nessun blocco.
+- **Cosa ha perso** (controllo: la stessa slave al 23/08 fatta avanzare normalmente fino alla sua fermata dopo, il **27/08**; la slave col salto 26/08 → 27/08): **1.809 byte diversi nella parte utente** (`0x16Cxxxx` 1.580, `0x16Bxxxx` 172, `0x16Exxxx` 34, `0x182xxxx` 14, lista trasferimenti 4, `0x178xxxx` 1); il controllo ha cambiato 2.326 byte della parte utente dal 23/08 al 27/08. Schede del Cagliari: 65 byte (`+0x116` condizione di 11 giocatori, `+0x121`-`+0x124` e pochi altri): le schede tenute dalla slave non hanno i 3 giorni di recupero del mondo della master, e `--keep-b` non può darglieli.
+- Calendario per giorni e agenda: nessun cambiamento. `reswrite.py ext` non ha trovato nulla da scrivere (il menu dopo il ricaricamento mostrava la classifica della master; perché le righe coincidessero già non è spiegato).
+
+Giudizio: **fatto**. Salto naturale di 3 giorni dovuto alle fermate della master, nessuna partita del club B dentro, il ciclo è andato avanti per altri cinque giri.
+
+### Coppa Italia in date diverse dello stesso turno
+
+Non fatto: Roma e Cagliari hanno giocato lo stesso turno ("Turno 2") **nello stesso giorno**, il 17/10 (Avellino 0-0 Roma, Venezia 4-0 Cagliari), e sono uscite tutte e due (la Roma ai rigori, dedotto: nel turno dopo c'è l'Avellino).
+
+### Ricetta: nascita nella stessa lega
+
+1. Caricare il file della master, salvare (cambiamento del primo caricamento), dump; lo stesso per la slave.
+2. Slave: `slsync.py birth-slave`: blocco della master, lega comune con la partita del club B per prima (si scambiano le coppie di squadre nella matrice e i corpi delle schede da `+0x07`; numeri e slot restano al loro posto); tenuti dalla slave coda, formazione, puntatore, segni dell'utente, **lista d'ordine della lega**, schede e rosa del club B; calendario per giorni ricostruito; agenda controllata. Salvare, ricaricare, confrontare.
+3. Master: `slsync.py birth-master`: schede e rosa del club B. Salvare, ricaricare.
+4. `slsync.py cmp`: dopo il riordino giornate 0 e schede partita 0; il resto solo parte utente.
+5. Nel ciclo ogni copia di dati della lega tra i due mondi passa per `reorder`; la partita del club B si riconosce da (giornata, casa, ospite) e ha un numero diverso nei due mondi salvo negli scontri diretti.
+
+### Ricetta: scontro diretto
+
+1. La slave si ferma alla data dello scontro prima della partita (non premere `Salta l'incontro`); salvare.
+2. Master: partite precedenti del club B, recupero fino alla data dello scontro, giocatori del club B a quella data.
+3. Master: lo scontro si gioca una volta (il club B con l'IA della master); l'avanzamento si ferma alla fermata successiva della master. La partita dopo del club B deve venire in quella data o dopo (altrimenti prima la slave).
+4. Slave: `loop-slave` con salto di data (schede del club B dalla master, che contengono lo scontro), righe esterne, marcatori; salvare, ricaricare, controllare.
+
+### Imprevisti
+
+- Nessun blocco, nessun crash, mai trovato il gioco dentro una partita.
+- Un caricamento fermato da `reload.ps1` perché l'elenco mostrava "31/8/2026 12:00" (ora dell'ultimo giorno di mercato) invece del testo atteso: schermata letta, Invio dato a mano.
+- Domande dei filmati con la prima risposta: "Come si sente alla prospettiva della prima partita?" (tutti e due i mondi), "…prima partita della fase a gironi?" e "Avete perso anche schierando sempre i giocatori migliori…" (master).
+- La navigazione verso `Classifica gol` è finita una volta nella Serie BKT (Esc ha fatto due livelli); letto a schermo, nessun danno. Lo slot 12 è stato riempito copiando il file a gioco aperto (elencato e caricato normalmente).
+
+### Stato finale
+
+- Slot 1, 2, 4, 5, 10, 11, 13-16, 19: non toccati (sha256 uguali a `save_inizio_stage9\`). Slot 3, 17, 18, 20: non usati.
+- Slot 6 (`ML00000005`): master Roma 24/10/2026 dopo il giro 6 (vincitore di coppa sistemato). Slot 7 (`ML00000006`): slave Cagliari 24/10/2026 sincronizzata. Slot 8 (`ML00000007`): copia dello slot 1, non usata. Slot 9 (`ML00000008`): slave al 03/10 prima dello scontro. Slot 12 (`ML0000000B`): prova (W) nata al 01/08. Elenco: `save_fine_stage9.txt`.
+- Gioco chiuso con `WM_CLOSE` dal menu principale; `sealog.py` e `awake.py` fermati.
+
+### Domande aperte
+
+- Voce di tipo 1 dell'agenda della slave al 22/08 (partita in casa che nel calendario comune è fuori): nessun effetto visto.
+- Stadio della partita di coppa nella striscia della slave ("Allianz Stadium" per Venezia - Cagliari).
+- Regola del gioco per le posizioni a pari punti.
+- Passaggio del vincitore in coppa: altri campi (righe di coppa dei club, collegamenti); se la master della coppia B della fase 7 ha lo stesso buco.
+- La fermata del 23/08 solo nella slave (caso o qualcosa della slave).
+- Coppa nelle date diverse dello stesso turno; trattative aperte attraverso un salto.
+- La numerazione (W) provata per una sola giornata.
