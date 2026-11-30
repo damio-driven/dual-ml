@@ -1627,3 +1627,101 @@ T2 (saltare il cambio) funziona anch'esso ed è la strada di riserva se la slave
 - Quando compare il nuovo budget ingaggi in una slave che ha saltato il cambio (tra il 05/07 e il 07/08).
 - Se i segnaposto delle coppe nel calendario per giorni sono giusti dopo T2/T3 (giornate di coppa non raggiunte; prima partita di coppa del Cagliari il 17/10).
 - Da dove la schermata dei contratti prenda la scadenza: dopo T1 ha mostrato la scheda della master (Caprile 2032), nella fase 4 no.
+
+## Esplorazione sincronizzazione — nascita della coppia e ciclo completo (30/11/2026)
+
+Spike, fase 7 (ramo `esplorazione-sync`), 30/11 05:47-07:45. Un avvio del gioco con `FL 2027 start.exe` e clic vero su `Ignora`, nessun crash, nessun blocco, nessuna chiusura forzata; chiuso con `WM_CLOSE` dal menu principale. Domande: far nascere una coppia con lo stesso mondo, provare tutto il ciclo dell'architettura B su più giornate, il caso di due nazioni diverse, la classifica a zero dopo il trapianto del cambio di stagione. Strumento nuovo `tools\lpsync.py` (scrive solo con `--write`, dopo aver salvato tutto il blocco):
+- `dump`: salva il blocco vivo;
+- `birth-slave DUMP_MASTER`: trapianto del giorno zero master → slave;
+- `birth-master DUMP_SLAVE`: calendario della lega della slave, lista d'ordine, giocatori e parti della rosa del club B nella master;
+- `clubb DUMP_SLAVE`: partite giocate dal club B (qualsiasi competizione, stesso numero partita), righe di classifica nei record dei club, giocatori e rosa del club B nella master;
+- `loop-slave DUMP_MASTER`: trapianto del ciclo master → slave (solo in avanti nel tempo; le partite del club B restano della slave se la master le ha diverse; calendario per giorni ricostruito);
+- `diff`: differenze per zona (per competizione, per club, per tabella della coda);
+- `squad`: giocatori di un club.
+Le righe di classifica fuori dal blocco sono scritte con `reswrite.py ext` e `ssnext.py write`.
+
+Dove sta il materiale (dentro `.superpowers\spike\2026-11-29-esplorazione-sync\`, fuori da git): dump `dumps7\` (nominati, più quelli del registratore con `index.txt` e `dates.txt`); schermate `shots7\`; programmi e registri `stage7\` (copie dei programmi della fase 6b, mappe delle differenze `diff_*.txt`); copie dei salvataggi `save_prove7\` (`list.txt`, file vecchi degli slot usati in `old_slots\`); copia della cartella dei salvataggi all'inizio `save_inizio_stage7\`; rapporto `stage-7-report.md`. Offset relativi alla base del blocco. Le cose dedotte sono scritte come tali.
+
+Slot usati: 10 = copia dello slot 4 (master della coppia B, Roma), 11 = copia dello slot 5 (slave, Benevento), 7 = copia dello slot 4 (master del punto 3), 12 = carriera nuova (Brentford), 8 = punto 4. Dopo ogni primo caricamento di un file del giorno zero si è salvato prima di fare il dump (il primo caricamento cambia 165.107 byte). **Nuovo**: due primi caricamenti dello stesso file (slot 10 e slot 7, entrambi copie dello slot 4) danno lo stesso blocco salvo il puntatore: il cambiamento del primo caricamento non è casuale (visto una volta).
+
+### Nascita della coppia (coppia B, giorno zero)
+
+Nella slave (`birth-slave`): tutto il blocco della master salvo, tenuti dalla slave:
+- coda `0x1642A30-0x1880000` (puntatore `0x1877070` mai scritto) e formazione `0x0CB7000-0x0CB8000`;
+- segni dell'utente nei record dei due club utente (`+0x28C`-`+0x293`, `+0x41C`-`+0x41F`);
+- **la lega della slave**: Serie BKT (`0x52`), giornate e schede n. 3684-4063;
+- **la sua lista d'ordine**: Serie BKT a `0x0C1D968` (trovata cercando l'insieme dei club in `0x0C13000-0x0C36000`; Serie A `0x0C15820`, Premier League `0x0C1550C`);
+- **le 33 schede intere dei giocatori del club B e le parti della rosa** nel suo record (`+0x14C`-`+0x28B`, `+0x294`-`+0x2EB`, numero `+0x426`), così le schede coincidono con la tabella contratti dell'utente della slave;
+- calendario per giorni ricostruito: 1 voce cambiata (12/09 Coppa Italia: sorteggio della slave n. 5477 → sorteggio della master n. 5473 Mantova - Benevento).
+
+18.659 intervalli, 82.985 byte (31.651 diversi). Nella master (`birth-master`): giornate e schede della Serie BKT della slave (sorteggio mescolato, Benevento primo), lista d'ordine, schede e rosa del Benevento: 793 intervalli, 7.599 byte (5.364 diversi). Entrambe salvate e ricaricate: blocco = scritto salvo il puntatore.
+
+**Differenza tra i due mondi nati**: 18.513 byte, **tutti della parte utente**: tabelle per giocatore della coda (`0x167xxxx`, `0x168xxxx`, `0x16Bxxxx`, `0x16Cxxxx`, `0x16Exxxx`: circa 16.400), calendario per giorni 623, tabella contratti dell'utente 414, `0x187xxxx` 306, formazione 265, zona dell'allenatore `0x17B5xxx` 157, agenda 64, altre tabelle della coda 245, segni dell'utente nei due record dei club 14, puntatore 4. Nessuna scheda di giocatore, calendario, scheda partita, lista d'ordine o foglio squadra diverso.
+
+A schermo: menu della slave con la Serie BKT e il Benevento primo, striscia con la Coppa Italia della master (12/09 Mantova - Benevento, ma con lo stadio "Stadio Olimpico": causa non trovata); `Database → Informazioni squadra → Benevento` nella master: 33 giocatori = la rosa della slave. Le classifiche delle leghe non dell'utente a 0 punti sono **in ordine alfabetico in tutti e due i mondi** (Serie BKT nella master, Serie A nella slave): la lista d'ordine conta solo per la lega dell'utente (dedotto). Il calendario completo di un'altra lega non si vede a schermo (solo il `Programma` dell'utente): verificato dal confronto dei blocchi.
+
+Giudizio: **funziona**; dopo la nascita i mondi differiscono solo nella parte dell'utente.
+
+### Ciclo completo, coppia B, 3 giornate di campionato più una di coppa
+
+Per ogni giro: (1) slave: `Salta l'incontro` fino alla prima fermata dopo la partita del club B; (2) dump, salvataggio, caricamento della master; (3) master: `lpsync.py clubb` (partita, righe nei record dei club, giocatori, rosa) e `reswrite.py ext 0x52` se esiste la serie esterna della Serie BKT; (4) master avanti finché la sua data è >= quella della slave, senza passare la prossima partita del club B; dump, salvataggio; (5) slave: `lpsync.py loop-slave` + `reswrite.py ext 0x52` e `ext 0x12`, salvataggio, ricaricamento, confronto, schermate.
+
+| Giro | Partita del club B (slave) | Fermate slave | Scritto nella master (data) | Fermate master (Roma) | Trapianto | Byte nella slave | Differenza dopo |
+|---|---|---|---|---|---|---|---|
+| 1 | SB g1 22/08 Benevento 1-0 Catanzaro | 01/08, 04/08, 16/08, 21/08, 22/08, **27/08** | n. 3684 + 2 righe + 33 giocatori (359 byte), al 01/08 | 01/08, 04/08, 13/08, 19/08, 21/08, 22/08 (Roma 0-4 Milan), 26/08, **27/08** | 27/08 → 27/08 | 86.605 | 20.002 |
+| 2 | Coppa Italia 12/09 Mantova 4-2 Benevento | 27/08, 30/08, 31/08 (ultimo giorno di mercato), 12/09, **19/09** | n. 5473 + 33 giocatori (329 byte), al 27/08 | 27/08, 29/08, 31/08, 09/09, 15/09, **19/09** | 19/09 → 19/09 | 67.717 | 20.435 |
+| 3 | SB g2 19/09 Entella 1-0 Benevento | 19/09, **22/09** | n. 3694 + 2 righe + 33 giocatori (246 byte) + righe esterne SB, al 19/09 | 19/09 (Roma 3-1 Torino), **22/09** | 22/09 → 22/09 | 19.092 | 20.432 |
+| 4 | SB g3 26/09 Benevento 2-0 Juve Stabia | 22/09, 26/09, **03/10** | n. 3704 + 2 righe + 33 giocatori (319 byte) + righe esterne, al 22/09 | 22/09, 23/09, 26/09, 30/09, **03/10** | 03/10 → 03/10 | 54.182 | 20.679 |
+
+"Differenza dopo" = master contro slave ricaricata: solo parte utente, più i byte `+0x113` che ogni caricamento cambia (198 e 109) e un elemento dei fogli squadra riscritto dal gioco al caricamento della slave (17 byte a `0x0C7D404` nel giro 2, 21 byte a `0x0C7AC2D` nel giro 4; liste di indici, probabilmente la formazione del club B ricostruita dalla formazione dell'utente: dedotto).
+
+- **Ordine di gioco**: in ogni giro la slave ha giocato per prima e **ha aspettato** mentre la master recuperava con 1-6 fermate. La master ha sempre avuto una fermata proprio alla data della slave: **nessun salto di data**, 0 giorni saltati, 0 byte persi dalla slave per un salto.
+- **La partita del club B è entrata nella master prima che la master arrivasse a quella data** (da 1 a 21 giorni prima); la master non l'ha rigiocata (scheda giocata → saltata; visto 4 volte su 4). Niente da annullare.
+- **Cosa ha fatto l'IA della master al club B nel frattempo**: nessun risultato suo, nessun trasferimento (33 giocatori nei due mondi dopo ogni giro, parti della rosa uguali; mercato chiuso il 31/08 in tutti e due).
+- **A schermo dopo ogni giro**: classifiche di Serie BKT e di Serie A, risultati del club B e del club A uguali nei due mondi (stessi punti, partite, gol).
+- **Differenze rimaste**: (1) ordine delle squadre a pari punti, differenza reti e gol fatti (la slave usa l'ordinamento di `reswrite.py`, il gioco un'altra regola, non trovata); (2) classifica marcatori della slave: è la sua finché la giornata dopo non la ricostruisce, e allora mescola le partite vecchie della master con la sua simulazione dell'ultima giornata (sta fuori dal blocco, nessuno strumento la scrive); (3) frecce (serie "classifica precedente" fuori dal blocco) della slave; (4) stadio della partita di coppa nella striscia.
+- **Righe esterne**: la regione esterna ha una serie per lega a posizioni fisse: Premier League `+0x4978`, Serie A `+0x61F4`, Serie BKT `+0x13E50` (base `0x7ff4e5240000` per tutti i caricamenti dei punti 1-3, `0x7ff4e4de0000` col caricamento dello slot 8: la base può cambiare). Esiste anche per una lega non dell'utente (la slave del Benevento ha quella di Serie A, la master quella di Serie BKT, creata alla prima giornata della lega: dedotto, al 01/08 non c'era). Dopo ogni trapianto vanno riscritte tutte e due nella slave.
+
+Giudizio: **funziona**. Regola usata: la slave gioca per prima la partita del club B; la partita entra nella master prima che la master arrivi a quella data; la master recupera fino alla data della slave; trapianto alla stessa data. Non provati: un salto di data vero, un trasferimento del club B fatto dall'IA della master.
+
+### Due nazioni diverse (Brentford, Premier League)
+
+- Club: Brentford FC (`0x04150003`), il primo della Premier League (in ordine alfabetico) senza coppe europee nel mondo della master. Creazione: `Campionato Master → Nuovo → Formazione club → OK → Premier League (2 giù da Jupiler Pro League) → Brentford (3 giù) → aspetto 1 → OK → Impostazioni allenatore → Impostazioni generali` (predefinite, come nella fase 1). Nei filmati **tre** domande, tutte con la prima risposta: obiettivo ("…arrivare in 6ª posizione…" → "Sono d'accordo."), conferenza stampa ("Quali sono i suoi piani?" → "Ho le mie idee."; "Che stile di gioco…?" → "Voglio vedere un calcio pulito e sportivo."). Salvata nello slot 12. Master: slot 7 = file dello slot 4.
+- Nascita: `birth-slave` 26.034 intervalli, 91.985 byte (39.045 diversi); calendario per giorni: 17/10 Coppa di Lega (`0x17`) n. 5449 Ipswich - Brentford della slave → n. 5445 "- - Brentford" della master (nel sorteggio della master il Brentford aspetta la vincente di un turno prima). `birth-master` 791 intervalli, 7.016 byte. Mondi nati: 19.471 byte di differenza, solo parte utente.
+- Un giro: slave 01/08, 04/08, 13/08, 21/08, 22/08 (**Brentford 3-0 Tottenham**), 27/08; nella master al 01/08: n. 0 + 2 righe + 32 giocatori (368 byte); master fino al 27/08 (Roma 4-0 Milan); trapianto 27/08 → 27/08 (85.477 byte), righe esterne di Premier League e Serie A riscritte; differenza dopo 20.751 byte (parte utente + 197 byte di caricamento). A schermo Premier League e Serie A uguali.
+- **Differenze rispetto alla stessa nazione**: differenza del giorno zero più grande (63.163 byte contro 55.511) con un **campo nuovo: giocatore `+0x17A` diverso per 7.083 giocatori** (dagli slot 19.500 circa in su), che nella coppia B (due carriere create il 29/11) non c'era; causa non trovata (giorno di creazione o file di modifica, dedotto); il trapianto prende quello della master. La lega dell'utente della slave è la Premier League (lista `0x0C1550C`, serie esterna `+0x4978`); le due leghe italiane nella slave vengono tutte dalla master. Le date di agosto-settembre della Premier League sono le stesse della Serie A, quindi stesse fermate. Nient'altro di diverso.
+
+Giudizio: **funziona come nella stessa nazione**. Non fatti: un secondo giro, una partita di coppa inglese, una nazione con date diverse dalla Serie A.
+
+### Classifica a zero dopo il trapianto del cambio di stagione (slot 8)
+
+- **Causa (vista)**: dopo il cambio di stagione fatto dalla slave, la classifica di Serie A mostrata (menu e `Classifica`) **non** è la serie a `+0x61F4`. Lì (e a `+0x65B8`, la precedente) lo slot 8 ha ancora la **classifica finale 2026-27** (Roma 79…, con Sassuolo, Frosinone, Monza). Quella mostrata è una serie nuova a `+0xC8778` della regione esterna: 20 righe costruite dal cambio di stagione della slave **con i club della sua Serie A 2027-28** (Benevento dentro, Hellas Verona fuori), seguite da 5 righe vuote (club e posizione `0xFFFFFFFF`). Dopo il trapianto la lega ha il Verona e non il Benevento; alla giornata 1 e 2 il gioco ha solo riordinato le righe, con tutti i valori a 0 (dedotto: se i club della serie non coincidono con la lega, i valori non vengono riempiti).
+- `ssnext.py find 0x12` elenca questa serie ("19 of 20 are current members") tra 26 candidate; la riparazione della fase 6b scrive la serie vecchia a `+0x61F4`, che è quella mostrata solo se la slave ha saltato il cambio (T2, T3).
+- **Riparazione (vista)**: una prima scrittura alla riga sbagliata (`+0xC87DC`, prima riga con i club giusti) ha dato a schermo una classifica di 25 righe; annullata con i 400 byte salvati. Poi `ssnext.py write 0x12 <base+0xC8778> --write`: `Classifica` giusta subito (Juventus 5-0 in testa, Verona presente, Benevento sparito); salvato nello slot 8 e ricaricato: menu giusto; una giornata (29/08/2027, Cagliari 0-1 Inter): il gioco ha aggiornato da solo la serie, righe = classifica dalle schede 20 su 20.
+- Giudizio: **trovato e riparato**. Il prodotto deve riscrivere la serie **corrente** della lega dell'utente, che dopo un cambio di stagione fatto dalla slave è una serie nuova (qui `+0xC8778`), non `+0x61F4`. Come trovarla in generale (oltre a "la serie con i club della stagione nuova della slave") resta aperto.
+
+### Cartellini, squalifiche, infortuni
+
+Non fatto: nessun giocatore del Benevento era infortunato, squalificato o ammonito (`Info sulla mia squadra → Stato giocatore` al 03/10: "Nessun giocatore è assente"; pagine "Squadre nazionali", "Assenti dalla competizione", "Squadra"). Nessuna posizione trovata.
+
+### Imprevisti
+
+- Nessun blocco, nessun crash. Il programma di avanzamento si è fermato una volta sul lungo video della Champions League (09/09, "schermata sconosciuta" dopo 40 s); ripartito con un'attesa più lunga.
+- Scivolate di navigazione (tutte lette dalle schermate prima di un tasto di conferma): un Invio ha aperto `Diventa un Mito` invece di `Campionato Master`; due volte il menu `Database` ha aperto la lega sbagliata. Una scrittura esterna sbagliata nel punto 4, annullata prima del salvataggio.
+
+### Stato finale
+
+- Slot 1, 2, 4, 5, 19: non toccati (sha256 uguali a `save_inizio_stage7\`).
+- Slot 7 (`ML00000006`): master del punto 3, Roma 27/08/2026 sincronizzata col Brentford. Slot 8 (`ML00000007`): slave T1 Cagliari 27/08/2027 con le righe esterne riparate. Slot 10 (`ML00000009`): master della coppia B, Roma 03/10/2026 dopo il giro 4. Slot 11 (`ML0000000A`): slave della coppia B, Benevento 03/10/2026 sincronizzata. Slot 12 (`ML0000000B`): slave del punto 3, Brentford 27/08/2026 sincronizzata. Slot 14-18 non usati. Elenco: `save_fine_stage7.txt`.
+- Gioco chiuso con `WM_CLOSE` dal menu principale; `sealog.py` e `awake.py` fermati.
+
+### Domande aperte
+
+- Un salto di data vero nel ciclo e i dati dell'utente che la slave perderebbe (misurati nella fase 4 per 19 giorni).
+- Trasferimenti del club B fatti dall'IA della master (non successi).
+- Regola del gioco per l'ordine a pari merito; classifiche marcatori e assist e serie "precedente" fuori dal blocco (non scritte).
+- Gli elementi dei fogli squadra riscritti al caricamento della slave (di chi sono, se la master deve riceverli).
+- Campo `+0x17A` del giocatore (differenza del giorno zero nella carriera nuova).
+- Stadio "Stadio Olimpico" per una partita di Coppa Italia nella striscia della slave.
+- Come trovare in generale la serie esterna corrente di una lega.
+- Cartellini, squalifiche, infortuni.
