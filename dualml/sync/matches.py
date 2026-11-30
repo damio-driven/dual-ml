@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import SyncError, check_size, layout as L
+from dualml.sync import check_size, layout as L
 
 
 @dataclass(frozen=True)
