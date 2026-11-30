@@ -137,6 +137,16 @@ class ReturnTest(unittest.TestCase):
         self.assertFalse(res.players_copied)
         self.assertEqual(bytes(res.block), m0)
 
+    def test_return_refuses_master_ahead_of_slave(self):
+        master, slave = loop.loop_pair()
+        play(slave, B_MATCH, 2, 1)
+        syncfake.set_date(master, D(2026, 8, 4))
+        syncfake.set_date(slave, D(2026, 8, 1))
+        m0, s0 = bytes(master), bytes(slave)
+        with self.assertRaisesRegex(SyncError, "later"):
+            returnb.return_b(m0, s0, A, B)
+        self.assertEqual((bytes(master), bytes(slave)), (m0, s0))
+
     def test_return_rejects_a_pair_that_is_not_one(self):
         master, slave = loop.loop_pair()
         with self.assertRaises(SyncError):
@@ -190,6 +200,15 @@ class CupPlacementTest(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<I", res.block, record)[0], E)
         self.assertEqual(struct.unpack_from("<I", res.block, detail)[0], E)
         self.assertEqual((bytes(master), bytes(slave)), (m0, s0))
+
+    def test_cup_placement_ignores_a_skipped_match(self):
+        master, slave = cup_pair()
+        struct.pack_into("<I", master, layout.detail_off(5473) + layout.DETAIL_AWAY, C)   # other clubs
+        m0 = bytes(master)
+        res = returnb.return_b(m0, bytes(slave), A, B)
+        self.assertEqual(res.skipped, (5473,))
+        self.assertEqual(res.cup_placements, 0)
+        self.assertEqual(bytes(res.block), m0)
 
     def test_cup_placement_waits_for_the_round_day(self):
         master, slave = cup_pair(date=D(2026, 9, 1))          # the master is on the match day
@@ -256,11 +275,20 @@ class GoldenReturnDiffTest(GoldenReturnMixin, unittest.TestCase):
         # different dates, so the written block is the output plus that copy.
         self.assertFalse(self.res.players_copied)
         self.assertEqual((self.res.matches, self.res.overwritten, self.res.skipped), ((3694,), (), ()))
-        self.assertEqual(self.res.recomputed, (LB,))
+        self.assertEqual(self.res.recomputed, (0x52,))                  # Serie BKT
         self.assertEqual(self.res.cup_placements, 0)
         with_players = bytearray(self.out)
         overlay.keep_club_players(with_players, self.slave, self.master, self.b)
         self.assert_same(bytes(with_players), self.written)
+        # written with the master's bytes back in every range that copy touches
+        expected = bytearray(self.written)
+        base = layout.club_off(self.b)
+        ranges = [(layout.player_off(s), layout.player_off(s + 1))
+                  for s in clubs.club_player_slots(self.slave, self.master, self.b)]
+        ranges += [(base + lo, base + hi) for lo, hi in layout.SQUAD_PARTS_REL]
+        for lo, hi in ranges:
+            expected[lo:hi] = self.master[lo:hi]
+        self.assert_same(self.out, bytes(expected))
 
     def test_return_leaves_b_players_at_different_dates(self):
         slots = clubs.club_player_slots(self.slave, self.master, self.b)

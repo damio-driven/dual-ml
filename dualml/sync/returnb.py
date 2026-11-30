@@ -43,11 +43,13 @@ def _record_off(matchday_off: int, position: int) -> int:
     return matchday_off + L.MATCHDAY_RECORDS + position * L.MATCHDAY_RECORD_STRIDE
 
 
-def _place_cup_winners(out: bytearray, master: bytes, slave: bytes, b: int, league: int) -> int:
+def _place_cup_winners(out: bytearray, master: bytes, slave: bytes, b: int, league: int,
+                       skipped: set[int]) -> int:
     """Sec 4.f step 6 (`slsync.py:cmd_cupfix`); returns the sides written.
 
-    For each match of B played in the slave, outside B's league, whose date the
-    master has passed (the round day is behind it): in every matchday of that
+    For each match of B played in the slave, outside B's league, not in `skipped`
+    (step 2 found no usable master record for it), whose date the master has
+    passed (the round day is behind it): in every matchday of that
     competition after the one holding the match (slave's array order), each
     record side holding one of the match's two clubs is written into the master's
     record at the same array position, when that record has the same match number
@@ -57,7 +59,7 @@ def _place_cup_winners(out: bytearray, master: bytes, slave: bytes, b: int, leag
     today = blockmap.current_date(master)
     written = 0
     for x in matches.club_details(slave, b):
-        if not x.played or x.comp == league or x.date is None or x.date >= today:
+        if not x.played or x.comp == league or x.number in skipped or x.date is None or x.date >= today:
             continue
         pair = {x.home, x.away}
         mds = matches.league_matchdays(slave, x.comp)
@@ -91,6 +93,9 @@ def _place_cup_winners(out: bytearray, master: bytes, slave: bytes, b: int, leag
 def return_b(master: bytes, slave: bytes, a: int, b: int) -> ReturnResult:
     """Sec 4.f steps 1-4 and 6: club B's season from the slave into the master.
 
+    A master dated later than the slave raises SyncError before any write: its
+    AI may have played B's matches between the two dates (sec 4 rule 5, sec 4.e
+    "avoid" case); the slave is first transplanted forward (`loop_slave`).
     1. Same league: the slave's `L` put back in the master's order
        (`order.reorder(slave, L, A)`); any (matchday, position) pairing then
        differing from the master's raises SyncError.
@@ -111,6 +116,10 @@ def return_b(master: bytes, slave: bytes, a: int, b: int) -> ReturnResult:
     Step 5 (outside region) is not done here.
     """
     overlay.check_pair(master, slave, a, b)
+    dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
+    if dm > ds:
+        raise SyncError("the master's date %s is later than the slave's %s: its AI may have played "
+                        "club B's matches in between; transplant the slave forward first" % (dm, ds))
     league, same = _league_case(master, slave, a, b)
     source = slave
     if same:
@@ -129,8 +138,8 @@ def return_b(master: bytes, slave: bytes, a: int, b: int) -> ReturnResult:
     if league in comps:
         clubs.apply_table(out, league)
         recomputed = (league,)
-    players = blockmap.current_date(master) == blockmap.current_date(slave)
+    players = dm == ds
     if players:
         overlay.keep_club_players(out, slave, master, b)
-    placed = _place_cup_winners(out, master, slave, b, league)
+    placed = _place_cup_winners(out, master, slave, b, league, set(skipped))
     return ReturnResult(out, tuple(kept), tuple(overwritten), recomputed, players, placed, tuple(skipped))
