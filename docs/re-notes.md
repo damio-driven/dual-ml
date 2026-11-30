@@ -1725,3 +1725,117 @@ Non fatto: nessun giocatore del Benevento era infortunato, squalificato o ammoni
 - Stadio "Stadio Olimpico" per una partita di Coppa Italia nella striscia della slave.
 - Come trovare in generale la serie esterna corrente di una lega.
 - Cartellini, squalifiche, infortuni.
+
+## Esplorazione sincronizzazione — affari tra i due club (30/11/2026)
+
+Spike, fase 8 (ramo `esplorazione-sync`), 30/11 07:48-09:45. Un avvio del gioco con `FL 2027 start.exe` e clic vero su `Ignora`; nessun crash, nessun blocco, nessuna chiusura forzata; chiuso con `WM_CLOSE` dal menu principale. Domande: scrivere da fuori, nei due mondi, gli affari tra il club A (utente della master) e il club B (utente della slave): cessione A → B, acquisto B → A, scambio, prestito A → B con opzione di riscatto (fine prestito senza riscatto e riscatto esercitato da fuori), prestito B → A; se l'IA della master tocca i giocatori del club B col mercato aperto e come annullarlo. Strumenti nuovi:
+- `tools\dlwrite.py` (scrive solo con `--write`, dopo aver salvato tutto il blocco): `sell` (cessione o prestito in uscita con `--loan-end`), `buy` (acquisto o prestito in entrata), `swap` (scambio), `exercise` (riscatto esercitato da fuori, lato proprietario o lato club in prestito), `slave` (trapianto del ciclo master → slave più la parte utente del club B ricavata dalle due liste rosa), `undo` (annulla nella master le mosse dell'IA sul club B), `restore` (rimette il blocco vivo com'era in un dump), `sheets` (liste dei fogli squadra);
+- `tools\dlwatch.py` (sola lettura): `moves` e `series`, cosa è cambiato a un club e a dei giocatori tra due dump o lungo tutti i dump del registratore;
+- `tools\dlrank.py`: `save`, `write`, `calc`, righe di marcatori e assist fuori dal blocco.
+
+Dove sta il materiale (dentro `.superpowers\spike\2026-11-29-esplorazione-sync\`, fuori da git): dump `dumps8\`; schermate `shots8\`; programmi e registri `stage8\` (copie dei programmi della fase 7, `diff_*.txt`); copie dei salvataggi `save_prove8\` (`list.txt`, file vecchi degli slot usati in `old_slots\`); copia della cartella dei salvataggi all'inizio `save_inizio_stage8\`; rapporto `stage-8-report.md`. Offset relativi alla base del blocco; denaro in yen come a schermo (valore × 12.500). Le cose dedotte sono scritte come tali.
+
+Slot usati: 13 = `save_prove7\m10_born_ML00000009` (master della coppia B nata al giorno zero, Roma, 01/08/2026), 14 = `save_prove7\s11_born_ML0000000A` (slave, Benevento, 01/08/2026): mercato estivo aperto; 15 e 16 = copie degli slot 10 e 11 (coppia B al 03/10/2026) per la fine del prestito.
+
+### Fogli squadra: come trovarli senza confronto (nuovo)
+
+Servono a ogni affare (la `Rosa squadra` dei club IA e la formazione IA li leggono, fase 5).
+- Elementi di `0x258` byte da `0x0C4CA1C`; **indice = token del club & 0x3FFF** (= indice del record del club); `+0` u32 l'indice stesso, `+4` u32 id dell'allenatore (= `+0x290` del record di un club IA), `+8` nome dell'allenatore, poi i moduli salvati, a `+0x20C` l'intestazione, **a `+0x220` la lista di 40 u8 (indici della lista rosa, titolari per primi)**, a `+0x248..+0x24D` e `+0x251` i ruoli.
+- Controllato su Cagliari (22), Como (23), Torino (37) nei dump della fase 5 e su Roma (35) e Benevento (315) qui.
+- **L'elemento 731 (uno dopo l'ultimo club) è la formazione dell'utente**: `0x0C4CA1C + 731 × 0x258 + 0x220 = 0x0CB7D84`. L'elemento del club utente ha la stessa lista (Roma 35 nella master = elemento 731; Benevento 315 nella slave = elemento 731 della slave).
+- `dlwrite.py sheets SRC TOKEN…` le stampa. Ogni affare rimappa le liste dei club coinvolti come fa il gioco (indice uscito tolto, indici più alti − 1, un titolare uscito sostituito dal primo della panchina, ruoli spostati; l'indice di chi arriva c'era già come segnaposto, quindi all'arrivo la lista non cambia).
+
+### I cinque affari della coppia nata (01/08/2026)
+
+| | Affare | Giocatori | Condizioni scritte |
+|---|---|---|---|
+| D1 | cessione A → B | Devyne Rensch (139830) | ¥ 600.000.000, contratto 31/08/2029, ingaggio ¥ 75.000.000 |
+| D2 | acquisto B → A | Simone Verdi (41011) | ¥ 250.000.000, 31/08/2028, ¥ 150.000.000 |
+| D3 | scambio | Davide Lamesta (184019) B → A, Emanuele Lulli (179091) A → B | la Roma paga ¥ 100.000.000; Lamesta 31/08/2030 ¥ 60.000.000, Lulli 31/08/2029 ¥ 50.000.000 |
+| D4 | prestito A → B, 1 anno | Niccolò Pisilli (160615) | ¥ 50.000.000, fine 30/06/2027; opzione ¥ 900.000.000 (+ ingaggio ¥ 100.000.000) solo nei dati di DualML |
+| D5 | prestito B → A | David Okereke (112461) | ¥ 30.000.000, fine 30/06/2027 |
+
+**Nella master** (`dlwrite.py sell/buy/swap`, un `--pre` per affare; 80/43/83/73/43 intervalli, 766/386/914/596/359 byte):
+- scheda: definitivo → `+0xFC` nuovo club, `+0x130` vecchio club, `+0x138` data, `+0x108` scadenza, `+0x12C` ingaggio, `+0x10C |= 0x30`; verso l'utente coppia `0003:02C0` aggiunta allo storico, dall'utente coppia tolta e `+0x117 |= 0x40` (come la cessione del gioco); prestito → `+0xFC` chi lo prende, `+0x130` proprietario, `+0x13C` fine, `+0x11A = 1`, `+0x10C |= 0x30`, in uscita anche `+0x117 |= 0x41` (come il prestito in uscita del gioco); contratto e ingaggio invariati;
+- record dei due club: lista rosa `+0x14C`, numeri di maglia `+0x29A` (il più basso libero), numero `+0x426`;
+- fogli squadra: formazione dell'utente (elemento 731), elemento 35 della Roma, elemento 315 del Benevento, rimappati;
+- tabelle dell'utente A: cessione → righe azzerate, copie `0x6C` chiuse, stato C3; acquisto → prima riga libera (corpi copiati da Mancini), stato C1; prestito in entrata → stato C2; **prestito in uscita → righe "fill" tenute, copie `0x6C` chiuse, riga di stato spostata in fondo alle righe usate con C2** (regola del gioco, fase 5 (d));
+- budget `0x16ECC04`: ¥ 13.146.250.000 → **¥ 13.416.250.000**.
+
+**Nella slave** (`dlwrite.py slave dumps8\M_deals_reload --budget -270000000 --template 131142`, una scrittura, 87 intervalli, 1.874 byte): il trapianto del ciclo (regole di `lpsync loop-slave`) porta le sei schede, le parti delle rose e i fogli; la parte utente del club B si ricava dalla lista rosa prima (slave) e dopo (master): uscita definitiva (Verdi, Lamesta) → righe azzerate, C3; uscita con `+0x13C` e proprietario Benevento (Okereke) → regola del prestito in uscita; entrata senza fine prestito (Rensch, Lulli) → prima riga libera (corpi da Maita), C1, riga contratti con la data; entrata in prestito (Pisilli) → C2; formazione rimappata; budget − ¥ 270.000.000 → **¥ 1.932.912.500**.
+
+**A schermo** (01/08): master — `Schema di gioco` con Okereke, Lamesta, Verdi titolari (scritti nelle posizioni 8-10); `Trattative` ¥ 13.416.250.000; `La mia squadra` 32 giocatori su 33 (Okereke in prestito non c'è, come col prestito del gioco), Verdi 31/8/2028, Lamesta 31/8/2030; `Database → Benevento`: Rensch, Lulli, "Altri 1", nessun buco. Slave — `Schema di gioco` con Pisilli, Lulli, Rensch (valore di squadra 45: il valore di prima non è stato guardato); `La mia squadra` ¥ 1.932.912.500, Rensch e Lulli 31/8/2029, Pisilli assente; `Database → Roma`: Verdi, Lamesta, Okereke nell'ordine dei titolari; pagina di Okereke con la maglia della Roma. Le 9 pagine del giocatore non hanno contratto né storia. `Notizie di calciomercato` e `Titoli vinti` sono spenti al 01/08: la storia dei trasferimenti non si è potuta vedere. **Storia degli acquisti, conti e notizie esterne non scritti.**
+
+**Salvataggio, ricaricamento, partite**: master ricaricata = scritto salvo `+0x113` dei 6 giocatori e il puntatore; slave ricaricata = scritto salvo il puntatore. **Mondi dopo gli affari: 18.730 byte, solo parte utente** (più 6 byte della formazione del Benevento scelta nella slave); nessuna scheda e nessuna parte di rosa diversa. Slave 22/08 Serie BKT g1 (`Salta l'incontro`): Benevento 0-3 Catanzaro, **Rensch, Lulli, Pisilli nella scheda partita, 90 minuti**. Master 22/08 Serie A g1: Roma 1-3 Milan, **Verdi, Lamesta, Okereke 90 minuti**. Nessun blocco.
+
+### L'IA della master e il club B (mercato aperto)
+
+Giro del ciclo con gli affari dentro: slave 01/08 → 27/08 (partita del 22/08), `lpsync.py clubb` nella master al 01/08, master 01/08 → 27/08 (8 fermate, mercato aperto). Cosa ha fatto l'IA della master (`dlwatch.py series`, tutti i dump giornalieri):
+- **07/08: ha comprato per il Benevento Michał Perchel** (90722) dallo Jagiellonia: `+0xFC`, `+0x130`, contratto 31/01/2028 → 31/08/2027, ingaggio 622 → 706, data 06/08, `+0x11A` 4 → 0; rosa del Benevento 33 → 34;
+- **07/08: ha messo in lista trasferimenti** Romano, Del Gaudio, Donatiello, Giugliano (`+0x11A` 0 → 2);
+- nessuna cessione, prestito, rinnovo o svincolo; **niente sui sei giocatori degli affari**; la partita del club B non è stata rigiocata.
+- Nella slave l'IA (la Roma è IA lì) ha messo in lista trasferimenti Lamesta (07/08) e Verdi (22/08) e ha mandato Perchel allo Strasburgo: roba della slave, il trapianto la cancella.
+
+Cosa deve riscrivere la sincronizzazione dalla slave: le schede del club B (bandierine comprese; `clubb` già le copia); **per un arrivo deciso dall'IA**, la scheda del giocatore com'era **nella master** prima della mossa (la copia della slave è un giocatore di un altro club: qui dello Strasburgo), fuori dalla lista del club B e **di nuovo nella lista, nei numeri e nel conteggio del suo vecchio club** (fase 3: una scheda che la lista del suo club non contiene diventa svincolato al caricamento), fogli squadra dei due club rimappati; le parti della rosa del club B dalla slave; per simmetria (non visto) una partenza decisa dall'IA → di nuovo nel club B e fuori dalla lista del compratore.
+
+**Annullamento provato** (`dlwrite.py undo dumps8\S_0827 dumps8\M_0801b`, 39 intervalli, 193 byte, al 27/08): Perchel rimesso com'era al 01/08 e nella lista dello Jagiellonia; schede e rosa del Benevento dalla slave; fogli rimappati. Salvato, ricaricato: blocco = scritto salvo 198 byte `+0x113` e il puntatore; **Perchel allo Jagiellonia, Benevento 33 giocatori, le quattro bandierine a 0**. Non visto a schermo.
+
+Trapianto nella slave al 27/08 (`dlwrite.py slave`, 230.043 byte, 83.713 diversi; rosa del club B uguale, quindi nessuna parte utente) + `reswrite.py ext 0x52` e `0x12`: salvato, ricaricato; **mondi diversi per 20.107 byte, solo parte utente** (come il giro 1 della fase 7).
+
+Giudizio: **sì, l'IA della master tocca il club B a mercato aperto** (un acquisto per il club B, bandierine di lista, e nel gennaio della coppia B 19 rinnovi di contratto del Benevento al 01/01 e due giocatori anche in lista prestiti al 03/01), ma in questa prova mai i giocatori degli affari e mai una cessione. `clubb` (schede e rosa del club B dalla slave, alla stessa data) annulla bandierine e rinnovi; un arrivo o una partenza decisi dall'IA vogliono anche il club di provenienza (`dlwrite.py undo`), provato una volta, regge al ricaricamento. Non visti: una cessione o un prestito di un giocatore del club B decisi dall'IA.
+
+### Prestito con opzione: fine senza riscatto e riscatto da fuori
+
+**Scostamento dichiarato**: il prestito di 1 anno (Pisilli, D4, fine 30/06/2027) è stato scritto e controllato come gli altri affari, ma la sua fine **non** è stata raggiunta. La fine del prestito è stata provata con **prestiti di 6 mesi (fine 31/12/2026)** su una copia della coppia B al 03/10/2026 (slot 15/16), e i due rami (a) e (b) **nella stessa coppia di mondi con due giocatori** invece che su due copie.
+
+| Giocatore | Prestito | Opzione (dati di DualML) | Ramo |
+|---|---|---|---|
+| Rodrigo Mora (170711) | Roma → Benevento, ¥ 20.000.000, fine 31/12/2026 | ¥ 500.000.000 | (a) non usata |
+| Edoardo Morucci (182082) | Roma → Benevento, ¥ 20.000.000, fine 31/12/2026 | ¥ 400.000.000, ingaggio ¥ 40.000.000, contratto 31/08/2029 | (b) esercitata da fuori il 18/11 |
+
+Passi: master al 03/10 `dlwrite.py sell … --loan-end 31/12/2026` (due volte), salvata, ricaricata; slave al 03/10 `dlwrite.py slave` (due arrivi in prestito, C2, − ¥ 40.000.000) + righe esterne; slave fino al 18/11 (6 fermate); master: `clubb` e fino al 18/11 (10 fermate; nessuna mossa dell'IA sul Benevento in ottobre-novembre); master al 18/11 **`dlwrite.py exercise 182082 --fee 400000000 --wage 40000000 --end 31/08/2029`** (scheda: `+0x13C` tolto, data, scadenza, ingaggio; righe della Roma azzerate, stato C2 → C3; budget + ¥ 400.000.000); slave al 18/11 `dlwrite.py slave` (stato C2 → C1, budget − ¥ 400.000.000); slave fino al 03/01/2027 (11 fermate); master fino al 03/01.
+
+- **Slave**: **il 01/01/2027 Mora è tornato alla Roma da solo** (`+0xFC` ← proprietario, `+0x130` ← Benevento, `+0x13C` tolto, `+0x11A` 1 → 0); poi la Roma (IA nella slave) lo ha rinnovato al 2030. Tabelle dell'utente del Benevento (fatto dal gioco): righe "fill", riga contratti e copie `0x6C` **tolte**, riga di stato **spostata in fondo e lasciata a C2**. **Morucci è rimasto al Benevento**: niente è tornato indietro al 31/12 → 01/01.
+- **Master**: il 01/01 Mora alla Roma; righe della Roma tenute, copie `0x6C` rimesse dal gioco, stato C2; `La mia squadra` della Roma lo elenca (31/8/2027). Morucci al Benevento.
+- **Ordine della sincronizzazione (errore mio, annullato)**: un primo `clubb` con la master al 18/11 e il dump della slave al 03/01 ha copiato la scheda di Mora **già tornato** alla Roma e la rosa del Benevento senza di lui in una master al 18/11, la cui lista della Roma non lo contiene (al caricamento sarebbe diventato svincolato, fase 3). Annullato subito con `dlwrite.py restore`; rifatto con `clubb --no-players` al 18/11 e `clubb` completo al 03/01. **Regola: le partite del club B possono entrare prima; schede e rosa del club B solo alla stessa data.**
+- Trapianto al 03/01 (403.087 byte diversi dopo 2 mesi e mezzo): mondi diversi per 24.540 byte, solo parte utente (+ 29 byte di un foglio squadra riscritto al caricamento).
+- **Trovato: `+0x11A = 1` segna "in prestito" e `La mia squadra` ne dipende.** Dopo il riscatto, nella slave `La mia squadra` elencava 33 giocatori su 34, **senza Morucci** (al 18/11 e al 03/01, dopo ricaricamento). Aggiungere la sua riga alle due tabelle esterne di `La mia squadra` (40 × 0x10, solo giocatori di proprietà; due copie in questa sessione) non ha cambiato niente (righe rimesse com'erano). **Portare `+0x11A` da 1 a 0** sì: 34/34, Morucci 31/8/2029, budget ingaggi − ¥ 40.000.000. Anche il rientro del gioco lo azzera. `dlwrite.py exercise` ora scrive `+0x11A = 0` (nella prova scritto a mano con `dealwrite.py poke 0x6F816 01 00` nei due mondi al 03/01).
+
+Giudizio: **(a)** il gioco riporta da solo un prestito scritto da fuori alla sua scadenza nei due mondi (visto per il 31/12); **(b)** un riscatto scritto da fuori (scheda + righe + denaro nei due mondi, più `+0x11A = 0`) regge al 31/12 → 01/01 e al ricaricamento. Non visti: la fine al 30/06 con il cambio di stagione; se lo stato C2 rimasto sui prestiti rientrati conti più avanti.
+
+### Avanzi: cartellini e classifica marcatori
+
+- **Cartellini, squalifiche, infortuni (parziale)**: nelle 3.118 partite giocate della master al 03/01 ogni giocatore ha 90 minuti e i due byte "sempre 0" sono 0: **le partite simulate non registrano cartellini, cambi o infortuni nella scheda partita**. Nessun giocatore dell'utente assente (`Stato giocatore` della Roma al 03/01). Candidato (dedotto, non confermato a schermo): **giocatore `+0x10F`**, 0/1: dal 07/11 al 18/11 passa a 1 per 64 giocatori, tutti scesi in campo, e torna a 0 per 20 giocatori, nessuno sceso in campo; 515 giocatori a 1 al 18/11. Sembra "ammonito una volta / squalifica da scontare". Nessuna durata di infortunio trovata.
+- **Classifica marcatori della slave (fatto)**: sta nella regione esterna (dimensione `resmap.EXT_REGION_SIZE`), **marcatori della Serie BKT a `+0x14610`, assist a `+0x1493C`**, 40 righe da 0x14 (slot, id, club, posizione, numero), stesse posizioni nei due mondi. Dopo il trapianto del 03/01 la slave mostrava la sua lista vecchia; `dlrank.py write` con le righe della master: `Classifica gol` subito uguale alla master, ed è uguale ai gol contati dalle schede partita della slave (20 su 20). Salvato e ricaricato: righe uguali (stanno nel salvataggio). Dopo una giornata (03/01, `Salta l'incontro`): lista aggiornata e ancora uguale alle schede partita (20 su 20). **La copia della master regge.** Con la fase 7 (dedotto): il gioco ricostruisce la lista dalle schede partita a ogni giornata; la scrittura serve solo tra il trapianto e la giornata dopo.
+
+### Ricetta minima per affare e per mondo
+
+Offset: scheda `P = 0x40 + slot × 0x17C`; club `C = 0xADF4CC + (token & 0x3FFF) × 0x690`; lista del foglio `S(t) = 0x0C4CA1C + (token & 0x3FFF) × 0x258 + 0x220`; formazione dell'utente `U = 0x0CB7D84`; tabelle dell'utente come `dealwrite.TABLES`; stato `0x17B5AB4` (`+0xC`); budget `0x16ECC04`. Prima la master (da fuori), poi la slave col trapianto del ciclo e la sua parte utente, alla stessa data.
+- **Definitivo A → B** — master: `+0xFC` B, `+0x130` A, `+0x138`, `+0x108`, `+0x12C`, `+0x10C |= 0x30`, `+0x117 |= 0x40`, coppia dello storico di A tolta; liste, numeri e conteggi dei due club; rimappa U, S(A), S(B); righe di A azzerate, copie `0x6C` chiuse, stato C3; budget + prezzo. Slave: righe nuove (corpi da un modello), riga contratti, stato C1; rimappa U; budget − prezzo.
+- **Definitivo B → A** — lo specchio (coppia `0003:02C0` aggiunta; righe di A nuove, C1; nella slave righe azzerate, C3).
+- **Scambio** — cessione poi acquisto (così chi arriva prende le righe liberate), più il conguaglio nei due budget.
+- **Prestito A → B** — master: `+0xFC` B, `+0x130` A, `+0x13C` fine, `+0x11A = 1`, `+0x10C |= 0x30`, `+0x117 |= 0x41`; liste; rimappa; righe di A **tenute**, copie `0x6C` chiuse, riga di stato in fondo con C2; budget + costo; opzione solo nei dati di DualML. Slave: righe nuove con stato C2; rimappa U; budget − costo.
+- **Prestito B → A** — master come un acquisto con `+0x13C`, `+0x11A = 1`, proprietario B; stato C2. Slave: regola del prestito in uscita; budget + costo.
+- **Riscatto** — scheda: `+0x13C = 0x0000FFFF`, **`+0x11A = 0`**, data, scadenza, ingaggio; lato proprietario righe azzerate e C3, budget + prezzo; lato club in prestito stato C2 → C1, budget − prezzo.
+- **Fine del prestito** — niente: il gioco riporta il giocatore nei due mondi.
+- **Mossa dell'IA sul club B nella master** — `clubb` alla stessa data; per un arrivo o una partenza anche il club di provenienza, i fogli e la scheda della master di prima (`dlwrite.py undo`).
+- Dopo ogni trapianto: `reswrite.py ext` per le due leghe; righe di marcatori e assist (`dlrank.py write`) se lo schermo deve essere giusto prima della giornata successiva.
+- Non serve per niente di visto: storia degli acquisti, conti, eventi di mercato, messaggi, notizie esterne, nodi esterni dei contratti, tabelle esterne di `La mia squadra`.
+
+### Imprevisti
+
+Nessun blocco, nessun crash, nessuna chiusura forzata, mai dentro una partita. Due filmati di conferenza stampa con `Salta` sono andati avanti da soli. Scivolate di navigazione lette dalle schermate prima di ogni conferma (`Diario` aperto dal tab, sottomenu del Database che ricorda l'ultima voce). Una scrittura sbagliata (il `clubb` anticipato), annullata subito.
+
+### Stato finale
+
+- Slot 1, 2, 4, 5, 10, 11, 19: non toccati (sha256 uguali a `save_inizio_stage8\`).
+- Slot 13 (`ML0000000C`): master della coppia nata, Roma 27/08/2026 con i cinque affari, un giro e l'acquisto dell'IA annullato. Slot 14 (`ML0000000D`): slave, Benevento 27/08/2026 sincronizzata. Slot 15 (`ML0000000E`): copia della master della coppia B, Roma 03/01/2027 (Mora rientrato, Morucci riscattato, `+0x11A` corretto). Slot 16 (`ML0000000F`): copia della slave, Benevento 03/01/2027 sincronizzata, con `+0x11A` corretto e le righe dei marcatori della master. Elenco: `save_fine_stage8.txt`.
+- Gioco chiuso con `WM_CLOSE` dal menu principale; `sealog.py` e `awake.py` fermati.
+
+### Domande aperte
+
+- La fine di un prestito al 30/06 con il cambio di stagione, nei due versi; lo stato C2 lasciato sui prestiti rientrati.
+- Il valore di squadra 45 nella slave dopo gli affari (non confrontato).
+- Una cessione o un prestito di un giocatore del club B decisi dall'IA della master; rinnovi a schermo.
+- Cartellini, squalifiche, infortuni: `+0x10F` solo candidato; infortuni non trovati.
+- Storia degli acquisti, conti, eventi, messaggi e notizie per gli affari scritti (mai scritti; nessuna schermata vista ne ha sentito la mancanza).
