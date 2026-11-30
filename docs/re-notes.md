@@ -1326,3 +1326,201 @@ Slot 1, 2, 4, 5: giorno zero (sha256 uguali a `save_giorno0\`). Slot 3, 6-14: no
 - Valori iniziali delle righe di un giocatore nuovo (abilità, crescita, allenamento): copiati da un modello.
 - Ingaggio di uno svincolato.
 - Come trovare il foglio squadra di un club IA senza confronto (qui trovato dal diff).
+
+## Esplorazione sincronizzazione — coppe e cambio stagione (30/11/2026)
+
+Spike, fase 6a (ramo `esplorazione-sync`), 30/11 01:58-04:10. Un avvio del gioco con `FL 2027 start.exe` e clic vero su `Ignora`, nessun crash, nessun blocco. Una sola carriera: la master della coppia C (AS Roma) del giorno zero, copiata da `save_giorno0\ML00000000` nello slot 19 (`ML00000012`) e portata dal 01/08/2026 all'08/09/2027: stagione intera, cambio di stagione, giornate 1 e 2 della stagione 2027-28. Strumenti nuovi, tutti in sola lettura:
+- `tools\sealog.py`: registratore; fa un dump di tutto il blocco a ogni data scritta dal gioco e a ogni menu fermo;
+- `tools\seacal.py`: sorteggi, turni, agenda, riepilogo delle competizioni;
+- `tools\seaseason.py`: liste delle competizioni, giocatori, club, coda.
+
+Dove sta il materiale (tutto dentro `.superpowers\spike\2026-11-29-esplorazione-sync\`, fuori da git):
+- dump: `dumps6\` (349 dump, indice `dumps6\index.txt`, date `dumps6\dates.txt`);
+- schermate: `shots6\`;
+- tabelle e appunti: `stage6\` (`rounds.txt`, `draws_all.txt`, `summary_*.txt`, `drive_log.txt`);
+- copie dei salvataggi: `save_prove6\` (`list.txt`);
+- rapporto: `stage-6a-report.md`.
+
+Offset relativi alla base del blocco. Le cose dedotte sono scritte come tali.
+
+Avanzamento: programma `stage6\drive.ps1` (Windows PowerShell 5.1). A ogni passo fa una schermata, la legge con l'OCR di Windows e preme un tasto solo su schermate già note. Prima di ogni tasto di conferma controlla a pixel che la voce giusta sia evidenziata (testo rosso). Ogni schermata sconosciuta che resta 30-60 secondi lo ferma. Ogni partita dell'utente è stata saltata con `Salta l'incontro`.
+
+### Come passa il tempo in una stagione
+
+- Durante la stagione la data scritta salta i giorni vuoti, come nella fase 4.
+- **Dal 01/07 al 31/08 la data viene scritta ogni giorno** (un dump per giorno). Dopo torna a saltare (01/09 → 08/09/2027).
+- Le fermate senza partita sono nell'agenda (`0x182157C`): voci di tipo `0x0E`, dove il campo "extra" dice cosa succede:
+
+  | Extra | Significato | Date |
+  |---|---|---|
+  | `0x16` | convocazioni in nazionale | 21/08, 22/09, 30/10, 16/03, 26/05, 23/06 |
+  | `0x1C` | giorno del sorteggio della fase a campionato | 27/08 |
+  | `0x05`, `0x08` | ultimi giorni di mercato | 31/08, 31/01 |
+  | `0x06` | apertura del mercato | 01/01 |
+  | `0x1B` | non chiarito | 02/12 |
+  | `0x1E`, `0x1D` | premi "Calciatore dell'anno" Asia e Sud America, classifica dei club (dedotto dai messaggi) | 29/12, 30/12 |
+  | `0x03` | nuova stagione | 01/07 |
+
+- Altre fermate senza partita a fine stagione: 26/05, 13/06, 23/06, 26/06 (invito al torneo estivo), 28/06.
+- **L'agenda è divisa per mesi**: 12 blocchi da 16 voci di `0x20` byte, agosto per primo (agosto `0x182157C`, settembre `0x182177C`, …). Al cambio di stagione non viene azzerata: all'08/09/2027 conteneva ancora le voci dell'agosto 2026, più la nuova voce del 01/07/2027.
+
+### Sorteggi durante la stagione
+
+| Competizione | Turno | Accoppiamenti in memoria | Si gioca | Note |
+|---|---|---|---|---|
+| Coppe nazionali (tutte e 13) | 1° turno | alla creazione della carriera (01/08) | 12/09 | sorte del giorno zero, diversa tra due mondi (fase 1) |
+| | 2° turno | 15/09 (primo giorno scritto dopo il 12/09) | 17/10 | **non è un sorteggio**: il tabellone è fisso dalla creazione, i vincitori entrano nei posti collegati |
+| | 3° turno, quarti, semifinali, finale | 20/10, 11/01, 15/02, 07/04 | 10/01, 14/02, 28/03, 16/05 | come sopra: tabellone fisso, posti riempiti il giorno dopo il turno precedente |
+| Supercoppe nazionali | unica | alla creazione; il 02/07 per la stagione dopo | 16/08 | squadre per regola (campione e vincitrice della coppa), dedotto |
+| Supercoppa UEFA | unica | alla creazione; il 02/07 | 11/08 | come sopra |
+| Preliminari di Champions (8 doppi confronti) | unico | alla creazione; il 02/07 | 19/08 e 26/08 | sorte (diversi tra due mondi al giorno zero) |
+| Torneo estivo (2 gironi da 4, competizioni `0x69`/`0x6B`) | gironi | alla creazione; **il 26/06/2027** per la stagione dopo | 02, 05, 08/08 | sorte (diversi tra due mondi al giorno zero) |
+| Champions League, fase a campionato (`0x403`) | 8 giornate (16 "giornate" da 9 nel vettore) | **27/08**, in entrambe le stagioni (il giorno dopo il ritorno dei preliminari) | dall'08/09 al 09/12 | sorte; 144 schede partita nuove (n. 5760-5903) |
+| Europa League, fase a campionato (`0x405`) | 8 giornate | 27/08 | dal 09/09 al 10/12 | sorte; n. 5904-6047 |
+| Champions League, eliminazione diretta (`0x04`) | spareggi e ottavi | **10/12** (il giorno dopo l'ultima giornata, 09/12) | dal 10/02 al 30/05 | un solo sorteggio: spareggi e incroci degli ottavi (con le teste di serie già messe); quarti, semifinali e finale seguono un tabellone fisso (collegamenti nei 16 byte finali dei record) |
+| Europa League, eliminazione diretta (`0x06`) | spareggi e ottavi | **12/12** (ultima giornata il 10/12) | dal 18/02 al 20/05 | come sopra |
+| Coppa del mondo per club (`0x01`: PSG, Al Sadd, Flamengo, Wydad) | semifinali e finale | 01/12 | 16/12 e 19/12 | squadre per regola (dedotto) |
+| Torneo invernale sudamericano (`0x6A`) | girone | 28/12 | dal 02 all'08/01 | |
+| Campionati ad anno solare (Brasile `0x1D`, Argentina `0x1E`, MLS `0xA6`/`0xA7`, …) | calendario intero | **01/01** | da febbraio | primo accoppiamento in ordine alfabetico, come i campionati IA al giorno zero |
+| Tornei per nazionali (gironi `0x42C` … `0x1829`, eliminazione `0x2E`) | gironi | 05/08/2027 | luglio 2028 | sorte (dedotto) |
+
+- **Regola osservata**: dopo il primo turno a eliminazione non c'è nessun sorteggio nuovo. Il tabellone è fissato alla creazione (coppe nazionali) o al primo sorteggio (coppe europee). I posti si riempiono al primo giorno scritto dopo la fine del turno precedente.
+- I sorteggi veri sono:
+  - alla creazione, e poi il 02/07 (o il 26/06) per la stagione dopo: 1° turno delle coppe nazionali, preliminari UEFA, supercoppe, torneo estivo;
+  - il 27/08: fasi a campionato europee;
+  - il giorno dopo l'ultima giornata (10/12 e 12/12): spareggi e ottavi europei.
+- **Partecipazione dell'utente**: nessuna differenza vista nei sorteggi. Non c'è "utente per primo" fuori dal campionato dell'utente. La Roma, eliminata ai preliminari, è finita in Europa League.
+- Tutti i sorteggi cadono in un giorno fisso, uguale per tutto il mondo. Nessuno dipende da una schermata dell'utente, tranne quelli che seguono il passaggio `Stagione successiva` (sotto).
+
+### Altri fatti casuali datati (non studiati a fondo)
+
+- **Offerte di lavoro al manager dell'utente**:
+  - messaggio "Un posto in casa Como 1907" il 30/12/2026, con risposta entro il 31/12;
+  - "Un posto in casa Bologna FC" (maggio) e "Un posto in casa Real Madrid CF" (fine giugno);
+  - "Proposta come allenatore di nazionale" (luglio 2027).
+
+  Con un'offerta aperta, `Avanti` chiede "Rifiuterai il trasferimento e continuerai ad allenare questa squadra. Confermi?" oppure "Devi ancora scegliere una squadra nazionale… Confermi?". Risposto `Sì`: l'allenatore resta.
+- **Cambi di allenatore tra club IA** (campi `+0x28C`-`+0x293` del record del club, uno scambio a tre ogni volta):
+  - 10/01/2027: Genoa, Gil Vicente, Panetolikos;
+  - 06/07/2027: Zulte Waregem, Krylya Sovetov, Panetolikos.
+- **Premi**: "Calciatore dell'anno" Asia (29/12), Sud America (30/12), Europa (estate); "Miglior giocatore di Serie A"; "Gli 11 del mese" (mensile); "Migliore squadra della stagione" (schermata dopo l'ultima giornata, 23/05). Classifica mondiale dei club aggiornata il 29/12 e in altre date.
+- **Convocazioni in nazionale** alle date dell'agenda (sopra); messaggio "Affaticamento per partite internazionali".
+- **Giocatori in scadenza contattati da club IA**: dal 21/02/2027 la schermata "Uno dei tuoi giocatori sta per partire a titolo gratuito…" (`Indietro` / `Accetta offerta`) è comparsa a ogni `Salta l'incontro`, finché la questione è rimasta aperta. Risposto `Accetta offerta`.
+- **Rinnovi chiesti dai giocatori**: il 31/01 `Avanti` ha chiesto "Ci sono delle trattative per la proroga del contratto in attesa di risposta… accettate automaticamente. Vuoi davvero continuare?". Risposto `Sì`.
+- Il byte `+0x168` della scheda giocatore cresce di 1 per 26.474 giocatori su 26.475 al passaggio 31/12 → 01/01: è un passo annuale al 01/01. Non è l'età mostrata: i valori vanno da 17 a 234 (dedotto).
+
+### Fine stagione e nuova stagione (sequenza)
+
+| Data | Cosa succede | Come |
+|---|---|---|
+| 23/05/2027 | ultima giornata (Roma campione con 77 punti); schermate "Sono stati annunciati i migliori undici" e "Migliore squadra della stagione" (solo `Conferma`) | data fissa |
+| 26/05-28/06 | fermate senza partita (convocazioni, premi, invito al torneo estivo); finali delle coppe europee il 20/05 e il 30/05; il 26/06 sorteggio del torneo estivo della stagione dopo | date fisse |
+| 29/06 | amichevole già in calendario (Roma - The Old Boys, competizione `0x67`, n. 10277) | |
+| 30/06 | il sottomenu offre solo **`Stagione successiva`** | il gioco resta qui finché l'utente non lo sceglie |
+| 30/06 → 01/07 | passaggio dopo `Stagione successiva` (schermate e cambi del blocco subito sotto) | passaggio dell'utente |
+| 01/07 → 02/07 | primo `Avanti` dopo il passaggio (cambi subito sotto) | primo giorno elaborato dopo il passaggio |
+| luglio-agosto | mercato estivo, un giorno alla volta, con trasferimenti IA ogni giorno | |
+| 05/08 | sorteggio dei tornei per nazionali di luglio 2028 | |
+| 16/08 | supercoppe | |
+| 22/08 | giornata 1 della Serie A 2027-28 (n. 932, Roma - Pisa) | |
+| 27/08 | sorteggio della fase a campionato di Champions ed Europa League | |
+| 31/08 → 01/09 | chiusura del mercato (l'ultimo giorno ha di nuovo `Salta 1 ora`) e **scadenza dei contratti al 31/08**: i 72 giocatori ancora sotto contratto con scadenza 31/08/2027 diventano svincolati | data fissa |
+
+Passaggio 30/06 → 01/07, schermate in ordine:
+1. la domanda sull'offerta di lavoro aperta;
+2. "2027 Promozioni/Retrocessioni" (Serie A: salgono Ascoli, Pisa, Hellas Verona; scendono Sassuolo, Frosinone, Monza);
+3. "È ora in corso la stagione 2027 - 2028";
+4. un filmato con il direttore sportivo e la domanda sugli obiettivi ("dovremmo puntare a vincere il campionato. Tu che ne pensi?"), risposta con la prima opzione, "Sono d'accordo…";
+5. il menu al 01/07.
+
+Nel blocco, con questo passaggio: fine dei prestiti, 295 giocatori svincolati, rose e fogli squadra aggiornati, piccola variazione del budget. **Calendari, liste e classifiche dei club non cambiano ancora.**
+
+Primo `Avanti` dopo il passaggio (01/07 → 02/07):
+- sorteggiati insieme: **tutti i calendari dei campionati europei, i primi turni delle coppe nazionali, le supercoppe, i preliminari UEFA**;
+- liste dei campionati aggiornate (promozioni e retrocessioni);
+- righe di classifica dei club azzerate;
+- 3.617 rinnovi IA e 209 svincolati firmati;
+- i giocatori in scadenza che avevano già un accordo vengono trasferiti (data di arrivo 01/07).
+
+Dettagli:
+
+- **Prestiti** (30/06 → 01/07): 180 giocatori in prestito con fine 30/06/2027 tornano al proprietario.
+  - `+0xFC` diventa il proprietario e `+0x130` il club che li aveva in prestito: i due valori si scambiano.
+  - `+0x13C` diventa `0x0000FFFF`.
+  - Nessun prestito con fine diversa dal 30/06 è stato seguito.
+- **Opzione di riscatto dell'utente** (Zé Pedro, prestito fino al 30/06/2027, riscatto ¥ 1.689.575.000): **nessuna domanda e nessun riscatto**. Il giocatore è tornato al Cagliari il 01/07 come gli altri. Il 02/07 il Cagliari gli ha rinnovato il contratto (fino al 2029, ingaggio 10.210). L'opzione non ha avuto effetto (dedotto: il gioco non la usa, oppure serve un'azione dell'utente prima del 30/06 che non è stata cercata).
+- **Prestito chiesto il 01/08**: dal 04/08 la risposta del club era già "I termini sono stati finalizzati". Però `Altre squadre` mostrava "In attesa di risposta: Prestito" finché l'utente non ha scelto `Accetta termini`. Era il gioco ad aspettare l'utente, senza nessun promemoria.
+- **Svincolati il 01/07**: 295 giocatori.
+  - Nella scheda: club `0xFFFFFFFF`, `+0x130` = il club di prima, scadenza `0x0000FFFF`, bit `0x04` acceso nel byte basso di `+0x10C`, storico dei club aggiornato.
+  - Le scadenze di prima andavano dal 2027 al 2031: non sono scadenze di contratto.
+  - Il 02/07, 207 di loro sono stati rifirmati dallo stesso club (contratto nuovo, ingaggio più basso); 82 erano ancora svincolati il 02/08.
+  - Non sono ritiri veri (dedotto). Nessuna scheda di giocatore sparisce.
+- **Giocatori nuovi: nessuno.** Dal 01/08/2026 all'08/09/2027 le 26.475 schede hanno sempre gli stessi id negli stessi posti: nessuna scheda riusata, nessun id nuovo. Le giovanili della Primavera dell'utente non sono state seguite.
+- **Contratti in scadenza della Roma** (31/08/2027): tutti e 7 i giocatori (Balerdi, Ghilardi, Rensch, Lulli, Arena, Marcaccini, Panico) sono stati firmati da club IA a parametro zero, con data di arrivo 01/07/2027. Sono stati spostati il 02/07 (Panico a fine luglio). La Roma non ne ha rinnovato nessuno: l'utente non ha fatto nulla. Gli altri 72 giocatori con scadenza 31/08/2027 sono diventati svincolati il 01/09.
+- **Passo annuale del 02/07**:
+  - scadenza cambiata per 3.617 giocatori rimasti nello stesso club (rinnovi IA);
+  - ingaggio `+0x12C` cambiato per 4.041 giocatori;
+  - byte `+0x14F`-`+0x168` cambiati per circa il 30% dei giocatori (crescita e valori annuali, dedotto);
+  - `+0x120` e `+0x125` cambiati per circa 1.100 giocatori;
+  - messaggi "Cambio di ruolo per …" per i giocatori dell'utente.
+- **Club**:
+  - al 01/07 cambiano solo rose (`+0x14C`…), fogli squadra e conteggio `+0x426`;
+  - al 02/07 le righe di classifica (`+0x2EC` campionato, `+0x300` coppa, `+0x314` continentale) vengono azzerate e tengono solo il codice della competizione. La riga continentale della Roma passa da `0x403` a `0x59`, la Supercoppa.
+  - La classifica del menu era già a zero dal 01/07 (righe esterne al blocco).
+- **Liste delle competizioni** (da `0x0C1301C`, posti da `0x314` byte, gettoni dei club fino a `0xFFFFFFFF`): sono **la tabella che dice chi gioca in quale campionato**. Il 02/07:
+  - la lista della Serie A (`0x0C15820`) perde Monza, Frosinone e Sassuolo e prende Pisa, Hellas Verona e Ascoli; quella della Serie B (`0x0C1D968`) fa il contrario;
+  - le liste dei playoff di promozione (`0x0C1DC7C`…) vengono svuotate;
+  - le liste delle coppe europee e delle supercoppe vengono riempite con i qualificati.
+- **Nuovo ordine delle liste**:
+
+  | Lista | Ordine |
+  |---|---|
+  | campionato dell'utente | a caso, con l'utente per primo |
+  | Eredivisie | classifica finale (dal 1° al 18°) |
+  | Premier League | classifica finale al contrario (dal 17° al 1°), poi le tre promosse |
+  | Serie B | retrocesse per prime (20°, 19°, 18°) |
+
+  Per i campionati IA l'ordine dipende quindi dalla classifica (dedotto: senza sorte).
+- **Calendari della nuova stagione** (02/07):
+  - il vettore delle giornate viene ricostruito con un **ordine diverso**: Premier League, Championship, Serie A, Serie B, LaLiga, LaLiga 2, Ligue 1, Ligue 2, Eredivisie, …;
+  - **i numeri delle partite dei campionati cambiano**: Serie A n. 932-1311 (prima 380-759), Championship n. 380-931;
+  - coppe nazionali, supercoppe e preliminari tengono gli stessi numeri (5428-5759);
+  - le schede partita vengono riscritte sugli stessi numeri (squadre, date);
+  - ogni calendario è lo stesso modello applicato all'ordine della lista: il primo club della lista sta nel posto 0 di ogni giornata. **Nella Serie A 2027-28 la partita dell'utente è la prima in tutte le 38 giornate**, come al giorno zero;
+  - le coppe europee della stagione finita vengono liberate (posti `0xFFFF`); le nuove fasi a campionato prendono altri posti (dal 27/08).
+- **Budget dell'utente** (`0x16ECC04`): nessun nuovo budget a inizio stagione, solo piccole variazioni (incassi). Nessuna schermata di budget o di sponsor.
+- **Coda dell'utente**: al 01/07 cambiano 268 intervalli (tabelle dei giocatori, liste, messaggi, e `0x1789487`, `0x17894C8`, `0x1872AB7`, `0x1787B6C`: date e stato del tempo, dedotto). Il contatore delle stagioni non è stato isolato.
+
+### Cosa deciderebbe da solo un secondo mondo (la slave non deve deciderlo)
+
+| Cosa | La master lo ha dal | La slave non deve superare da sola |
+|---|---|---|
+| 1° turno di tutte le coppe nazionali, supercoppe, preliminari UEFA della stagione dopo | 02/07 (primo giorno dopo `Stagione successiva`) | il 01/07: non deve premere da sola `Stagione successiva` e poi `Avanti` |
+| Calendario del campionato dell'utente (ordine a caso, utente primo) | 02/07 | 01/07 |
+| Calendari dei campionati IA | 02/07 (senza sorte, dedotto, ma dipendono dai risultati) | 01/07 |
+| Torneo estivo | 26/06 | 25/06 |
+| Fase a campionato di Champions ed Europa League | 27/08 | 26/08 |
+| Spareggi e ottavi europei | 10/12 (CL), 12/12 (EL) | 09/12, 11/12 |
+| Turni successivi delle coppe (tabellone) | il giorno dopo il turno | il giorno del turno (dipendono dai risultati, non dalla sorte) |
+| Campionati ad anno solare | 01/01 | 31/12 |
+| Svincoli del 01/07, rinnovi e firme IA del 02/07, trasferimenti IA estivi | 01/07, 02/07, ogni giorno di luglio-agosto | il giorno prima |
+| Scadenze dei contratti | 01/09 | 31/08 |
+| Accordi a parametro zero con giocatori dell'utente o del club B | fino al 02/07 | — (dipende dall'utente: vedi fase 5) |
+| Cambi di allenatore IA, premi, convocazioni, tornei per nazionali | 10/01, 06/07, date dell'agenda, 05/08 | il giorno prima |
+
+Valgono anche le differenze del giorno zero: anni di contratto casuali alla creazione (12.050 giocatori), primo turno delle coppe, calendario della lega dell'utente.
+
+### Stato finale
+
+- Slot 1, 2, 4, 5: giorno zero (sha256 uguali a `save_giorno0\`); slot 3 e 6-18 non toccati.
+- Slot 19 (`ML00000012`, nuovo): Roma all'08/09/2027. Slot 20 non usato.
+- Copie datate in `save_prove6\`: 31/08/2026 ore 15:00, 01/10, 04/11, 02/12/2026, 01/01, 01/02, 07/03, 11/04, 02/05, 23/05, 30/06 (prima del cambio), 01/07 (dopo il cambio), 22/08, 08/09/2027.
+- Gioco chiuso con `WM_CLOSE` dal menu principale, aiutanti fermati.
+
+### Domande aperte
+
+- Il riscatto di un prestito da parte dell'utente: serve un'azione prima del 30/06? Non cercata.
+- Significato del bit `0x04` di `+0x10C` e dei 295 svincoli del 01/07: ritiri o rinegoziazioni?
+- Giovanili: promozioni dalla Primavera dell'utente e giocatori rigenerati non visti in 13 mesi.
+- I calendari dei campionati IA della stagione 2 sono identici in due mondi con la stessa classifica? Dedotto, non provato.
+- Stato del tempo nella coda a luglio (data scritta ogni giorno): quali byte copiare in un trapianto estivo.
