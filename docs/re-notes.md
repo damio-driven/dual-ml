@@ -1524,3 +1524,106 @@ Valgono anche le differenze del giorno zero: anni di contratto casuali alla crea
 - Giovanili: promozioni dalla Primavera dell'utente e giocatori rigenerati non visti in 13 mesi.
 - I calendari dei campionati IA della stagione 2 sono identici in due mondi con la stessa classifica? Dedotto, non provato.
 - Stato del tempo nella coda a luglio (data scritta ogni giorno): quali byte copiare in un trapianto estivo.
+
+## Esplorazione sincronizzazione — cambio stagione lato slave (30/11/2026)
+
+Spike, fase 6b (ramo `esplorazione-sync`), 30/11 03:55-06:00. Un avvio del gioco con `FL 2027 start.exe` e clic vero su `Ignora`, nessun crash, nessun blocco; chiuso con `WM_CLOSE` dal menu principale. Domanda: come passa la slave il cambio di stagione (30/06 → 01/07 → primi giorni) e l'estate, dato che i sorteggi della stagione nuova si fanno nella master. Strumenti nuovi:
+- `tools\ssntransplant.py`: trapianto per il cambio di stagione (scrive solo con `--write`, dopo aver salvato tutto il blocco); in più `cand` (candidati "stato del tempo") e `daycal` (controllo del calendario per giorni dell'utente), in sola lettura;
+- `tools\ssncheck.py`: sola lettura; budget, rosa e contratti dell'utente, ricerca del contatore di stagione, riassunto della lega dell'utente;
+- `tools\ssnext.py`: righe di classifica fuori dal blocco; trova la serie anche quando contiene ancora i club della stagione prima e la riscrive (solo con `--write`, righe vecchie salvate prima).
+
+Dove sta il materiale (dentro `.superpowers\spike\2026-11-29-esplorazione-sync\`, fuori da git): dump `dumps6b\` (523 dump, `index.txt`, `dates.txt`; dump prima di ogni scrittura `S0_0523_pre`, `T1_pre`, `T1_written`, `T2_pre`, `T2_written`, `T2n_pre`, `T3_pre`); schermate `shots6b\`; programmi e registri `stage6b\`; copie dei salvataggi `save_prove6b\` (`list.txt`); copia della cartella dei salvataggi all'inizio `save_inizio_stage6b\`; rapporto `stage-6b-report.md`. Offset relativi alla base del blocco. Le cose dedotte sono scritte come tali.
+
+Materiale: slave = slot 6 (Cagliari al 31/08/2026, la slave sincronizzata delle fasi 1-2) copiata nello slot 20 (`ML00000013`). Master = i dump della fase 6a (`dumps6\0245` 23/05/2027, `0279` 03/07/2027 scritto durante l'avanzamento, `0281` 05/07/2027, fermata vera del menu); nessuna nuova corsa della master. Un dump `t` preso alla data di una fermata è uguale al blocco del menu fermo (nella master al 05/07 e nella slave al 03/07 il registratore non ha accodato un dump `s` diverso).
+
+### La slave da sola fino al 30/06
+
+- Avanzamento con il programma della fase 6a (copiato in `stage6b\drive.ps1`), `Salta l'incontro` per tutte le partite dell'utente: circa 45 minuti per la stagione.
+- **La slave da sola è finita 19ª e retrocessa** (27 punti; il Cagliari della master guidato dall'IA è 15° con 43). Dopo l'avanti 26/06 → 28/06: filmato della dirigenza "Avevamo l'occasione di raggiungere i nostri obiettivi, ma devo constatare che non sei stato all'altezza…", poi "Hai lasciato la tua posizione di allenatore. Vai a «Ufficio allenatore» → «Carriera di allenatore» → «Offerte allenatore»…"; `Gestione squadra` e `Info sulla mia squadra` grigie. **Esonero.** Conseguenza per il prodotto: una slave senza risultati sincronizzati può perdere il posto a fine stagione mentre la master lo tiene; la lega della slave deve avere i risultati sincronizzati prima della valutazione di fine stagione.
+- Ripresa (non fa parte delle prove): uscito senza salvare, ricaricato il 23/05 (prima dell'ultima giornata), `tmtransplant.py dumps6\0245 --user-results --no-daycal --write` (mondo della master al 23/05, risultati del Cagliari compresi), `reswrite.py ext 0x12 --write`, salvato e ricaricato: Cagliari 15° con 43 punti. Poi giornata 38 saltata, filmato del 26/06 "Riprendersi dopo la spirale discendente… Prepariamoci per l'anno prossimo", **nessun esonero**. Difetto collaterale: la scheda dell'amichevole del 29/06 (n. 10277) è quella della master (Roma - The Old Boys), la slave ha perso la sua e non si è fermata il 29/06.
+- Schermata nuova del 13/06: "Abbiamo ricevuto un'offerta da un club disposto a pagare l'intero costo di rescissione…" (`Indietro` / `Accetta offerta`, cursore su `Indietro`); il programma insisteva con `Avanti` riaprendola. Aggiunta come accettazione (`Accetta offerta`), come l'avviso di partenza a parametro zero. Rivista in tutte le prove successive (26/07, 27/08, 04/08, 03/08).
+- **Nessuna fermata il 02/07**: dal 01/07 il primo `Avanti` porta al 03/07 nella slave (al 05/07 nella master). Il 02/07 c'è solo come dump `t` (`dumps6b\0260`). Le prove usano quindi la prima fermata dopo il 01/07.
+- Cambio di stagione della slave da sola: offerta di lavoro in sospeso ("Rifiuterai il trasferimento…", `Sì`), "Avanzerai… periodo di trasferimento terminerà" (`Sì`), "2027 Promozioni/Retrocessioni", "È ora in corso la stagione 2027 - 2028", filmato del direttore sportivo "Che ne dici di tentare di arrivare in 6ª posizione in campionato?" (prima risposta "Sono d'accordo.").
+- **Budget** (trovato qui): `0x16ECC04` u32 budget trasferimenti, `0x16ECC20` u32 budget ingaggi, unità ¥ 12.500. Al cambio 30/06 → 01/07: trasferimenti ¥ 4.952M → 4.955M, **ingaggi ¥ 870M → 1.510M**. La zona `0x17B59F4` (date 01/08/2026 - 30/06/2027 + token del club utente) non cambia a nessun cambio di stagione, neanche nella master.
+- Copie in `save_prove6b\`: 17/01, 23/05 (stagione della slave da sola, porta all'esonero), 23/05 sincronizzata (base di T3), 30/06 prima di `Stagione successiva` (base di T2), 01/07, 03/07 (base di T1), 17/07.
+
+### T1: cambio di stagione fatto da entrambi, poi trapianto
+
+`ssntransplant.py dumps6\0279 --timestate --write` sulla slave al suo 03/07 (slot 8). Tutto dalla master salvo: coda `0x1642A30-0x1880000`, formazione `0x0CB7000-0x0CB8000`, segni dell'utente nei record dei due club utente (`+0x28C`-`+0x293`, `+0x41C`-`+0x41F`), puntatore `0x1877070`. Diversamente da `tmtransplant.py` la Serie A **non** resta della slave: è quella nuova della master, riordinata con il Cagliari primo (36 giornate; i numeri partita restano, quindi sono gli stessi del sorteggio della slave: n. 932 + 10k); lista d'ordine `0x0C15820` della master con Roma e Cagliari scambiati; data e i 9 intervalli `TIMESTATE` dalla master; calendario per giorni ricostruito (1 voce cambiata). 60.653 intervalli, 906.403 byte. `reswrite.py ext` non trova righe fuori dal blocco ("0 runs found").
+
+- Salvato e ricaricato: **menu normale**; striscia = sorteggio della master (Juventus - Cagliari 22/08, Cagliari - Inter 29/08, Ascoli - Cagliari 19/09, Cagliari - Roma 23/09; prima c'era il sorteggio della slave: Cagliari - Juventus, Atalanta - Cagliari…). `Programma`: 22/08 "Serie A TIM Giornata 1 Juventus FC - Cagliari Calcio". Partecipanti della Serie A = lista della master, Cagliari primo (Pisa, Hellas Verona, Ascoli dentro; Sassuolo, Frosinone, Monza fuori). `Rapporto budget`: "Bonus da parte del proprietario… Guadagni di Giugno 2027", ¥ 4.954.612.500 / ¥ 1.509.787.500 (della slave).
+- `La mia squadra`: **31 giocatori = il Cagliari dell'IA della master** (la slave ne aveva 24). 7 sono del Cagliari solo nella master (Kofler, Fazzini, Akarakiri, Ciervo, Trepy, Rensch arrivato dalla Roma, Radunović svincolato nella slave); 12 giocatori comuni hanno scadenza o ingaggio diversi (rinnovi della master del 02/07). Caprile: **31/8/2032, cioè la scheda della master** (nella slave 31/08/2029); diversamente dalla fase 4, qui la schermata ha seguito la scheda. I 7 nuovi **non hanno voce nella tabella contratti dell'utente** (`0x181C000`…), che è della slave.
+- **Avanzamento senza blocchi**: 03/07 → 17/07 → 26/07 (offerta per la clausola, accettata) → 31/07 → 04/08 → 14/08 → 21/08 → 22/08 **giornata 1 Juventus 5-0 Cagliari** giocata come partita dell'utente → 27/08 → 28/08 → 29/08 **giornata 2 Cagliari 1-5 Inter** → 31/08. La data viene scritta ogni giorno, ma il menu si ferma solo in questi giorni: un avanzamento giorno per giorno non c'è neanche a luglio. Classifica nei record dei club = classifica dalle schede, 20 su 20. Salvataggi al 17/07 e al 27/08 regolari.
+- **Sbagliato: righe di classifica fuori dal blocco** (classifica del menu e `Info Competizione → Classifica`): club giusti ma **tutti i valori a 0** dopo la giornata 1 e dopo la 2; il gioco ha cambiato solo la colonna della posizione (1 / 11, poi 11 / 16 / 17). Controllo: la master al 08/09/2027 (copiata nello slot 13) mostra i punti giusti. Non riparato in T1 (la riparazione di T2 vale anche qui, dedotto).
+- Restano della slave (coda, per costruzione): budget (visto), obiettivo chiesto nel suo cambio (non visto a schermo), formazione e tabelle di allenamento (non aperte), messaggi e notizie. L'agenda (coda) è quella della slave: fermate senza partita diverse dalla master (17/07, 31/07, 14/08 contro 05/07, 19/07, 26/07, 02/08).
+- Giudizio T1: **funziona, con due difetti** (righe esterne; rosa della master con tabelle dell'utente senza le voci dei nuovi).
+
+### T2: la slave salta il cambio di stagione
+
+`ssntransplant.py dumps6\0281 --timestate --write` sulla slave al 30/06 prima di `Stagione successiva` (slot 9), master al 05/07. 79.688 intervalli, 3.442.875 byte; calendario per giorni: 40 voci cambiate.
+
+- Salvato e ricaricato: elenco "5/7/2027", **menu normale**, striscia della stagione nuova; **il sottomenu offre il solito `Avanti`** (non `Stagione successiva`).
+- **Nessun blocco**: 05/07 → 10/07 → 24/07 → 26/07 → 04/08 → 07/08 (salvato e ricaricato) → 16/08 → 21/08 → 22/08 **giornata 1 Juventus 4-2 Cagliari** → 27/08 → (righe riparate, salvato, ricaricato) → 29/08 **giornata 2 Cagliari 0-1 Inter** → 30/08. Classifica nei record = dalle schede, 20 su 20.
+- **Nessuna schermata del cambio**: niente promozioni, niente "È ora in corso la stagione…", **nessuna domanda sull'obiettivo** della stagione 2027-28 (dove stia l'obiettivo valutato dalla dirigenza non è stato trovato).
+- **Righe fuori dal blocco ancora della stagione prima**: club vecchi (Sassuolo, Frosinone, Monza) e punti vecchi (Roma 79, Venezia 47…); dopo la giornata 1 il gioco ha cambiato solo la posizione. `reswrite.py ext` non le trova (cerca una serie con i club di adesso). **Riparazione che funziona**: `ssnext.py find 0x12` (trova la serie a `+0x61F4` della regione esterna anche con i club vecchi) e `ssnext.py write 0x12 INDIRIZZO --write` (righe calcolate dalle schede, club nuovi). `Classifica` giusta subito; dopo salvataggio, ricaricamento e giornata 2 è rimasta giusta (Lazio 3, Parma 3, Como 2…).
+- **Budget ingaggi della stagione nuova all'inizio assente**: ¥ 870M al 05/07 (il cambio fatto dalla slave lo porta a 1.510M il 01/07); al 07/08 era ¥ 1.472M (impostato in luglio anche senza cambio; giorno non isolato).
+- Rosa = Cagliari della master (31 al 05/07; 26 al 07/08 dopo cessioni). Zé Pedro (rientrato dal prestito alla Roma) e Rensch senza voci nelle tabelle dell'utente. I giocatori in scadenza della slave (Radunović, Sulev, Zé Pedro al 31/08/2027) hanno i contratti rinnovati della master (2029-2030): i passi del 01/07 e del 02/07 della slave non sono mai stati fatti.
+- Contatore di stagione: non trovato (`ssncheck.py inc` sui due mondi 30/06 → 01/07: solo byte di data, byte di tabelle per giocatore `0x16C6D1C`… e campi di periodo `0x1837xxx`, `0x1872ABA`, `0x1874096`, nessuno confermato).
+- Giudizio T2: **funziona, con i difetti detti** (righe esterne riparabili con `ssnext.py`). Nessun intervallo in più è servito.
+
+### T3: salto dal 23/05 al 05/07
+
+`ssntransplant.py dumps6\0281 --timestate --write` sulla slave sincronizzata al 23/05 (slot 11). Salvato, ricaricato ("5/7/2027"), menu normale, **nessun blocco**: 05/07 → 06/07 → 20/07 → 26/07 → 03/08 → 04/08 → 17/08 → 21/08 → 22/08 giornata 1 (Juventus 4-2 Cagliari) → 27/08. Sbagliati: righe esterne (classifica dopo la giornata 37: Sassuolo 35, Como 60…); **budget fermo al 23/05** (trasferimenti ¥ 3.429M, ingaggi ¥ 838M al 05/07), cioè persi gli incassi di fine stagione della slave (circa ¥ 1,5 miliardi tra il 23/05 e il 30/06); giornata 38 della slave mai giocata; nessuna schermata del cambio, nessun obiettivo. Giudizio: **funziona, con i difetti di T2 più gli incassi persi**.
+
+Visto anche: stesso risultato della giornata 1 (Juventus 4-2 Cagliari) in T2, T2 senza stato del tempo e T3, partendo dallo stesso mondo della master: la simulazione sembra deterministica a parità di stato (dedotto da 3 corse).
+
+### Stato del tempo d'estate
+
+- **T2 senza `--timestate`** (slot 10): **nessun blocco** fino alla giornata 1 (05/07 → 10/07 → 24/07 → 26/07 → 04/08 → 07/08 → 21/08 → 22/08 → 25/08). Quindi a luglio **nessuno dei 9 intervalli serve** (visto una volta). Differenza: fermate un po' diverse (niente fermata il 16/08, una il 25/08 invece del 27/08); causa non trovata (dedotto: le copie della data rimaste vecchie).
+- I 9 intervalli d'estate:
+
+  | Intervallo | slave 30/06 | slave 03/07 | master 30/06 | master 03/07 | master 05/07 | Nota |
+  |---|---|---|---|---|---|---|
+  | `0x1674DA4` | 2027-06 | 2027-07 | 2027-06 | **2028**-07 | 2027-07 | copia della data (anno, mese); il 03/07 della master è preso durante l'avanzamento |
+  | `0x178948A` | 30/06 | 02/07 | 30/06 | 02/07 | 04/07 | copia della data (mese, giorno) = giorno prima |
+  | `0x182447D` | `080a` | `090b` | `0b0a` | `0c0b` | `0c0b` | **diverso tra i due mondi alla stessa data**: non solo tempo (dedotto) |
+  | `0x1872AB7` | periodo 01/05-23/05/2027 | vuoto `ffffff…` | uguale | vuoto | vuoto | periodo di fine stagione, azzerato al cambio |
+  | `0x17894A8`, `0x17894C2`, `0x1789518`, `0x1795D50`, `0x1795DCC` | 0 / 0 / 1 / 1 / 0 | uguale | uguale | uguale | uguale | stato dell'ultimo giorno di mercato: fisso d'estate |
+
+- `ssntransplant.py cand` (metodo della fase 4: byte della coda cambiati dal cambio della slave 30/06 → 03/07 e uguali alla master al 03/07): **126.821 byte in 1.488 intervalli** (`stage6b\cand_0630_0703.txt`): il cambio di stagione riscrive grandi parti della coda allo stesso modo nei due mondi (tabelle dei giocatori `0x168xxxx`-`0x16Bxxxx`…). Il metodo non isola uno "stato del tempo estivo"; T2 e T2 senza stato del tempo mostrano che per caricare e avanzare non ne serve nessuno.
+- Risposta: non sono gli stessi 9 della fase 4 nei fatti. A luglio dalla master serve solo la data; il blocco della fase 4 veniva dallo stato dell'ultimo giorno di mercato, che d'estate è uguale nei due mondi.
+
+### Prestito di 6 mesi al 31/12 (solo dai dump della master)
+
+Nessun prestito dell'utente in scadenza il 31/12 trovato negli slot 15-18 (Zé Pedro e Arena scadono il 30/06/2027). Dai dump della fase 6a (`dumps6\0123` 31/12/2026, `0125` 01/01/2027): 70 giocatori in prestito fino al 31/12/2026; il 01/01 **67 sono tornati al proprietario** (`+0xFC` = proprietario, `+0x130` = club del prestito, `+0x13C` = `ffff0000`, come i rientri del 01/07), 3 sono andati altrove. Una slave farebbe lo stesso nel suo mondo (dedotto, non provato in una slave).
+
+### Procedura consigliata per la slave
+
+1. Fino al 23/05 e per tutto giugno la lega della slave resta sincronizzata (risultati del club B dalla slave, gli altri dalla master: fase 2), altrimenti la valutazione di fine stagione può esonerare l'utente della slave (visto).
+2. La slave gioca da sola la sua fine stagione fino al 30/06 e **preme lei `Stagione successiva`** (strada di T1): ha così gli incassi di fine stagione, il nuovo budget ingaggi, le schermate e la domanda sull'obiettivo, tutto nella sua coda.
+3. Poi, **alla prima fermata della master dopo il suo cambio** (stessa data della fermata della slave, oppure più avanti con salto di data), trapianto con `ssntransplant.py DUMP_MASTER --write` (lega dell'utente dalla master riordinata, lista d'ordine scambiata, data, calendario per giorni ricostruito; `--timestate` facoltativo a luglio), salvataggio e ricaricamento.
+4. **Riscrivere le righe di classifica fuori dal blocco** della lega dell'utente (`ssnext.py find` + `write`) dopo il trapianto e dopo la prima giornata (per T1 dedotto: stesso difetto, stessa riparazione).
+5. Rosa del club B: il trapianto porta la versione dell'IA della master. Il prodotto deve aver tenuto il club B sincronizzato slave → master prima del 30/06 (fase 4, più i passi dei contratti del 01/07 e del 02/07), altrimenti rosa e tabelle dell'utente non coincidono (qui 7 giocatori senza voci).
+
+T2 (saltare il cambio) funziona anch'esso ed è la strada di riserva se la slave non può premere `Stagione successiva` in tempo; perde i passi del cambio lato utente (obiettivo, budget ingaggi subito, schermate) e richiede di scrivere le righe esterne. T3 perde anche gli incassi di fine stagione.
+
+### Imprevisti
+
+- Nessun blocco, nessun crash. Esonero della slave da sola (sopra), gestito uscendo senza salvare e ricaricando il 23/05.
+- Programma di avanzamento: un giro a vuoto sulla schermata nuova del 13/06 (circa 2 minuti di `Avanti` che riaprivano solo la finestra, `Indietro` di partenza); due volte l'OCR non ha letto il sottomenu `Avanti` su uno sfondo (Invio a mano dopo una schermata).
+- `Get-FileHash` manca nel Windows PowerShell 5.1 lanciato da pwsh: `save_prove6b\list.txt` rifatto alla fine.
+
+### Stato finale
+
+- Slot 1, 2, 4, 5: giorno zero (sha256 uguali a `save_giorno0\`). Slot 19 non toccato (Roma 08/09/2027).
+- Slot 8 (`ML00000007`): T1 al 27/08/2027. Slot 9 (`ML00000008`): T2 al 27/08/2027 con righe riparate. Slot 10 (`ML00000009`): T2 senza stato del tempo, appena scritto (05/07). Slot 11 (`ML0000000A`): T3 appena scritto (05/07). Slot 13 (`ML0000000C`): copia della master al 08/09/2027 (controllo). Slot 20 (`ML00000013`): la slave con il suo cambio di stagione, al 17/07/2027. Slot 7, 12, 14 non scritti; i file vecchi degli slot 7-14 in `save_prove6b\old_slots\`. Elenco: `save_fine_stage6b.txt`.
+- Gioco chiuso con `WM_CLOSE` dal menu principale, aiutanti fermati.
+
+### Domande aperte
+
+- Perché dopo un trapianto le righe esterne non vengono riempite alla giornata 1 (T1: club giusti, valori a 0; nella master vera sono giuste); se riscriverle una volta basta per tutta la stagione (visto solo per la giornata 2).
+- Dove sta l'obiettivo della stagione nuova e contro quale obiettivo vengono valutate le slave di T2 e T3.
+- Il contatore di stagione.
+- Quando compare il nuovo budget ingaggi in una slave che ha saltato il cambio (tra il 05/07 e il 07/08).
+- Se i segnaposto delle coppe nel calendario per giorni sono giusti dopo T2/T3 (giornate di coppa non raggiunte; prima partita di coppa del Cagliari il 17/10).
+- Da dove la schermata dei contratti prenda la scadenza: dopo T1 ha mostrato la scheda della master (Caprile 2032), nella fase 4 no.
