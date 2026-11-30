@@ -269,7 +269,7 @@ Change class (`offline-1 item 1`): `a` never changes; `b` world/time-driven (mat
 | `+0x10E` | u8 | form: +4/+8 played, −4 not; +4/+12 on the 1st of each month | b | 57.9 / 76.2 / 47.2 / 0.9 % | proven (measured) | `offline-1 item 1` |
 | `+0x10F` | u8 | bit 0 "selected" marker (set by playing or month start, cleared when the club plays without him); bit 2 set 31/12 and 30/06, cleared 182 days later (01/07 release marker); bit 5 set 02/07 for 40 | b | 2.8 / 1.9 / 0.4 / 0 | inferred (meaning) | `offline-1 item 2` |
 | `+0x110` | u32 | bit `0x08000000` = "has club", rewritten at load | a | 0 | seen once | `stage-3 B2` |
-| `+0x113` | u8 | bits 6-7 toggle; rewritten at every load for ~100-200 players | volatile | 0.4-1.5 % | proven | `offline-1 item 1` |
+| `+0x113` | u8 | bits 6-7 toggle; rewritten at every load for ~100-200 players; at the reload after a date jump bits 3-5 change instead (175 players, bits 6-7 equal: golden `loop_jump_keep_b`, sync-nucleo Task 11) | volatile | 0.4-1.5 % | proven | `offline-1 item 1` |
 | `+0x114`-`+0x115` | 2 | – | a | 0 | – | `offline-1 item 1` |
 | `+0x116` | u8 | condition: 100 max; user club −16…−34 per match, +5/+6 per written day; AI only around call-ups | d (daily) | 19.0 / 37.4 / 0.1 / 0.0 % | inferred (meaning), measured (dynamics) | `offline-1 item 1` |
 | `+0x117` | u8 | daily random walk ±1…±4; day zero `0x12`/`0x52` for 4,277 players; game sale `0x12 → 0x52`; tool writes `\|= 0x40` (sale) / `\|= 0x41` (loan out) | b | 54.8 / 52.5 / 52.7 / 2.5 % | measured; meaning unknown | `offline-1 item 1`; `stage-5 §2.1`; `dlwrite.py:do_sell` |
@@ -335,7 +335,7 @@ Detail record (`0x254`):
 | `+0x00` | u32 match number | proven | `calmap.py:detail` |
 | `+0x04` | u16 competition | proven | same |
 | `+0x06` | u8 round index | proven | same |
-| `+0x07` | u8 flags: `0x20` unplayed, `0x60` played (`0x40` = played); `0x50` seen once on a CL qualifier return leg decided "3-4" on the strip (penalties, inferred) | proven (`0x40`) / seen once (`0x50`) | `stage-1 §3`; `stage-7 §2` |
+| `+0x07` | u8 flags: `0x20` unplayed, `0x60` played (`0x40` = played); qualifier ties #5732-#5747 (comp `0x0402`…`0x2002`) carry `0x00` (first leg) / `0x10` (second leg) when unplayed and `0x40` / `0x50` when played, so `0x50` = played second leg, not penalties; "unplayed" is only "bit `0x40` clear" | proven (`0x40`) / seen in 2 dumps (`0x00`, `0x10`, `0x50`: day-zero master and 22/09 master of stage 7, sync-nucleo Task 2) | `stage-1 §3`; `stage-7 §2` |
 | `+0x08` | date4 (same for a whole league matchday; equal in both worlds) | proven | `stage-1 §3` |
 | `+0x0C` | u32 0/1, random per creation, meaning unknown | proven (random) | `stage-1 §3` |
 | `+0x10` | u32 kick-off hour, random per creation | proven | `stage-1 §3` |
@@ -484,7 +484,7 @@ Slave (live), same date:
 3. S: `L`'s membership list (B first).
 4. S: B's player records + squad parts (4.a step 6).
 5. C: per-day calendar for B (§4.e rule).
-6. C: agenda fix (`slsync.py:fix_agenda`): for each of the 192 entries with kind ∉ {0, `0xFFFFFFFF`}, comp ≠ `0xFFFF`: if `D(num)` involves B on the entry date, keep; else take B's single match on that date (same comp, else any comp) and write its number at `+0x08`, opponent at `+0x18`; leave it if 0 or ≥ 2 matches.
+6. C: agenda fix (`slsync.py:fix_agenda`): for each of the 192 entries with kind ∉ {0, `0xFFFFFFFF`}, comp ≠ `0xFFFF`, match number below the detail scan bound (12,975; entries at or past it are skipped, as the tool does): if `D(num)` involves B on the entry date, keep; else take B's single match on that date (same comp, else any comp) and write its number at `+0x08`, opponent at `+0x18`; leave it if 0 or ≥ 2 matches.
 
 Master (live): B's player records + squad parts only (`L` is the master's own).
 
@@ -623,7 +623,7 @@ Not written and not missed on any screen: signing history, ledger, `0x181EC58`/`
 | Bytes | When | Size seen | Conf | Source |
 |---|---|---|---|---|
 | Live pointer `0x1877070`-`0x1877077` | every load (low 3-4 bytes change; high 4 bytes 0 below 4 GB) | 3-4 bytes | proven | `re-notes §Il campo a 0x1877070`; all stages |
-| Player `+0x113` (bits 6-7) | every load: some players (192 in stage 2; 198/109 in stage 7; 175/96/0 in stage 9); players whose club changed (2 in stage 3, 1 in stage 5, 6 in stage 8) | ~0-200 bytes | proven | `stage-2 §2`; `stage-7 §2`; `stage-9 §2`; `stage-8 §2.4` |
+| Player `+0x113` (whole byte: bits 6-7; bits 3-5 after a date jump, 175 players in stage 9) | every load: some players (192 in stage 2; 198/109 in stage 7; 175/96/0 in stage 9); players whose club changed (2 in stage 3, 1 in stage 5, 6 in stage 8) | ~0-200 bytes | proven | `stage-2 §2`; `stage-7 §2`; `stage-9 §2`; `stage-8 §2.4` |
 | One team-sheet list (slave load) | rewritten by the game at the slave's load: `0x0C7D404` 17 bytes, `0x0C7AC2D` 21 bytes (stage 7), entry 325 28 bytes, entry 316 29 bytes (stage 8), `0x0C527A5` 20 bytes (entry 39, stage 9) | 17-29 bytes | proven (happens), meaning inferred | `stage-7 §2`; `stage-8 §4`; `stage-9 §2` |
 | First load of a freshly created career | all players `+0x104`, `+0x110`-`+0x113`, club records, zone `0x0AD…`-`0x0C3…` | 165,107 bytes | seen (size in stage 1; same block from two first loads of one file: seen once) | `stage-1 §2`; `stage-7 §0` |
 | `0x181F6EC` (or `0x181F69C`) | opening `Messaggi` with unread messages (1 → 0) | 1 byte | seen | `re-notes §Rumore` |
