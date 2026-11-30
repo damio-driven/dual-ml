@@ -142,3 +142,10 @@ def detail_off(number: int) -> int:
 
 def sheet_off(token: int) -> int:
     return SHEET_OFF + (token & CLUB_INDEX_MASK) * SHEET_STRIDE
+
+
+# --- Task 11: verify ---
+# Sec 6 expected differences after a write + save + reload
+PLAYER_FLAGS_REL = 0x113          # byte with bits 6-7 rewritten at every load (proven)
+SHEET_LIST_REL = 0x220            # squad-index list of a team sheet, to the entry end (proven)
+SHEET_COUNT = CLUB_COUNT + 1      # entries 0..731; 731 = user formation (sec 1.7)
