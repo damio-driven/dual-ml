@@ -1,0 +1,125 @@
+import datetime
+import hashlib
+import unittest
+
+from dualml import blockmap as bm
+from tests import golden
+
+REQUIRED = [
+    "birth_slave_diff", "birth_master_diff", "birth_slave_brentford",
+    "birth_slave_same", "birth_master_same",
+    "loop_same_date_diff_r3", "loop_same_date_same", "loop_jump_keep_b", "loop_jump_clash",
+    "return_league_diff_r3", "return_league_same", "return_cup_with_cupfix",
+    "stops_6a", "stops_6b",
+]
+DUMP_CASES = [c for c in REQUIRED if not c.startswith("stops_")]
+ROLES = ("master", "slave", "live_before", "written", "reloaded")
+
+
+class ManifestTest(unittest.TestCase):
+    def test_all_required_cases_are_listed(self):
+        self.assertEqual([c["id"] for c in golden.cases()], REQUIRED)
+
+    def test_entries_have_the_documented_fields(self):
+        keys = {"id", "recipe", "source", "tool", "master", "slave", "live_before", "written",
+                "reloaded", "a", "b", "same_league", "sha256"}
+        for c in golden.cases():
+            with self.subTest(c["id"]):
+                self.assertLessEqual(keys, set(c))
+                self.assertIsInstance(c["same_league"], bool)
+                self.assertNotEqual(c["a"], c["b"])
+
+    def test_unknown_case(self):
+        with self.assertRaises(KeyError):
+            golden.case("nope")
+
+    def test_spike_dir_holds_the_exploration(self):
+        d = golden.spike_dir()
+        if d is None:
+            self.skipTest("spike folder not found")
+        self.assertTrue((d / "stage-9-report.md").is_file())
+
+
+class DumpCaseTest(unittest.TestCase):
+    def cases(self):
+        for cid in DUMP_CASES:
+            with self.subTest(cid):
+                if not golden.available(cid):
+                    self.skipTest("%s not available" % cid)
+                yield golden.case(cid)
+
+    def test_files_load_with_the_recorded_hash_and_are_consistent(self):
+        for c in self.cases():
+            self.assertEqual(len(c["sha256"]), len({c[r] for r in ROLES if c[r]}))
+            for name, digest in c["sha256"].items():
+                blk = golden.load(name)
+                self.assertEqual(len(blk), bm.SIZE, name)
+                self.assertEqual(hashlib.sha256(blk).hexdigest(), digest, name)
+                self.assertTrue(bm.is_consistent(blk), name)
+
+    def test_user_club_of_every_file_follows_its_world(self):
+        for c in self.cases():
+            if c["target"] == "slave":
+                # master is the input, the slave is written
+                self.assertIsNotNone(c["master"])
+                self.assertIsNone(c["slave"])
+                own, other_role, other = "b", "master", "a"
+            else:
+                self.assertEqual(c["target"], "master")
+                self.assertIsNotNone(c["slave"])
+                self.assertIsNone(c["master"])
+                own, other_role, other = "a", "slave", "b"
+            for role in ("live_before", "written", "reloaded"):
+                if c[role]:
+                    self.assertEqual(bm.user_club_token(golden.load(c[role])), c[own], role)
+            self.assertEqual(bm.user_club_token(golden.load(c[other_role])), c[other])
+
+    def test_a_write_changes_the_block_and_never_goes_back_in_time(self):
+        for c in self.cases():
+            before, written = golden.load(c["live_before"]), golden.load(c["written"])
+            self.assertNotEqual(before, written)
+            self.assertGreaterEqual(bm.current_date(written), bm.current_date(before))
+
+    def test_the_jump_cases_really_jump(self):
+        for cid, days in (("loop_jump_keep_b", 3), ("loop_jump_clash", 12)):
+            with self.subTest(cid):
+                if not golden.available(cid):
+                    self.skipTest("%s not available" % cid)
+                c = golden.case(cid)
+                d0 = bm.current_date(golden.load(c["live_before"]))
+                d1 = bm.current_date(golden.load(c["written"]))
+                self.assertEqual((d1 - d0).days, days)
+                self.assertEqual(d1, bm.current_date(golden.load(c["master"])))
+
+    def test_needs_decorator(self):
+        ran = []
+
+        @golden.needs("birth_slave_diff")
+        def body():
+            ran.append(True)
+        body()
+        self.assertEqual(ran, [True] if golden.available("birth_slave_diff") else [])
+
+
+class StopsTest(unittest.TestCase):
+    def test_stop_lists(self):
+        for cid, folder, n in (("stops_6a", "dumps6", 349), ("stops_6b", "dumps6b", 529)):
+            with self.subTest(cid):
+                if not golden.available(cid):
+                    self.skipTest("spike folder not found")
+                self.assertEqual(golden.case(cid)["folder"], folder)
+                files = golden.stop_files(cid)
+                self.assertEqual([p.name[:4] for p, _ in files], ["%04d" % i for i in range(n)])
+                for p, iso in files:
+                    self.assertTrue(p.is_file(), p)
+                    self.assertEqual(p.name[5:13], iso.replace("-", ""))
+                    datetime.date.fromisoformat(iso)
+
+    def test_stop_lists_span_what_the_reports_say(self):
+        a = golden.case("stops_6a")["files"]
+        self.assertEqual((a[0]["date"], a[-1]["date"]), ("2026-08-01", "2027-09-08"))
+        self.assertEqual(golden.case("stops_6b")["files"][0]["date"], "2026-08-31")
+
+
+if __name__ == "__main__":
+    unittest.main()
