@@ -52,6 +52,9 @@ DETAIL_AWAY_GOALS = 0x1F          # u8 (proven)
 FLAG_PLAYED = 0x40
 FLAGS_UNPLAYED = 0x20
 FLAGS_PLAYED = 0x60
+# Body of a detail record that a same-league reorder moves between two numbers:
+# from the flags to the end; the head (number, competition, round) stays (sec 4.c, proven)
+DETAIL_BODY_REL = (0x07, 0x254)
 
 # Matchday array, sec 1.5 / 2.3 (proven)
 MATCHDAY_OFF = 0x0D65F74
@@ -71,6 +74,9 @@ RECORD_NUMBER = 0x08              # u16 match number
 RECORD_NUMBER_PAD = 0x0A          # u16 0xFFFF
 RECORD_COMP = 0x0C                # u16
 RECORD_POSITION_ROUND = 0x0E      # u16 (position << 6) | round
+# Pairing of a match record (home, away) that a same-league reorder swaps; the
+# number, 0xFFFF, competition and (position << 6 | round) stay (sec 4.c, proven)
+RECORD_PAIRING_REL = (0x00, 0x08)
 NO_TOKEN = 0xFFFFFFFF
 LEAGUE_MIN_RECORDS = 30           # a league: >= 30 records of the club (proven, lpsync.py)
 

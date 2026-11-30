@@ -130,14 +130,6 @@ class BirthTest(unittest.TestCase):
         with self.assertRaises(SyncError):
             transplant.birth_slave(bytes(master), bytes(slave), A, B)
 
-    def test_same_league_is_refused_until_task_6(self):
-        master, slave = pair()
-        for block in (master, slave):                         # A's league becomes LB too
-            put_league(block, LB, 0, 3684 + ROUNDS, A, B)
-        for name in ("birth_slave", "birth_master"):
-            with self.assertRaisesRegex(SyncError, "same league"):
-                getattr(transplant, name)(bytes(master), bytes(slave), A, B)
-
     def test_birth_slave_takes_the_slaves_league_and_list(self):
         master, slave = pair()
         m0, s0 = bytes(master), bytes(slave)

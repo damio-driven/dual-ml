@@ -1,6 +1,7 @@
-"""League members, membership / order lists and the ranges a league occupies.
+"""League members, membership / order lists, the ranges a league occupies and the
+same-league reorder.
 
-Reference sec 1.4 (order lists), sec 1.5 (matchday array), sec 4.a step 4.
+Reference sec 1.4 (order lists), sec 1.5 (matchday array), sec 4.a step 4, sec 4.c.
 """
 import struct
 
@@ -70,3 +71,42 @@ def league_ranges(block: bytes, comp: int) -> tuple[tuple[int, int], tuple[int, 
     array = (mds[0].off, mds[-1].off + L.MATCHDAY_STRIDE)
     details = (L.detail_off(numbers[0]), L.detail_off(numbers[-1] + 1))
     return array, details
+
+
+def reorder(block: bytes, comp: int, club: int) -> bytearray:
+    """Sec 4.c (`slsync.py:reorder`): `club`'s match first in every matchday of `comp`.
+
+    In each matchday where `club`'s record is at position `k != 0`:
+    - array: the pairings (home, away) of records 0 and `k` swap; the match
+      number, 0xFFFF, competition and (position << 6 | round) stay in place;
+    - details: the bodies (flags to the end) of `D(n0)` and `D(nk)` swap; the
+      heads (number, competition, round) stay.
+    So the match number goes with the position. A matchday without `club`, or
+    with `club` already first (the clash of the two users), is left alone. For a
+    block whose order puts club X first, `reorder(reorder(block, comp, T), comp, X)`
+    gives the block back.
+    """
+    _check_size(block)
+    mds = matches.league_matchdays(block, comp)
+    if not mds:
+        raise SyncError("competition 0x%X has no matchday in the array" % comp)
+    out = bytearray(block)
+    plo, phi = L.RECORD_PAIRING_REL
+    blo, bhi = L.DETAIL_BODY_REL
+    for md in mds:
+        mine = [f for f in md.fixtures if club in (f.home, f.away)]
+        if not mine or mine[0].position == 0:
+            continue
+        first, other = md.fixtures[0], mine[0]
+        if first.position != 0:
+            raise SyncError("matchday at 0x%X of competition 0x%X has no record at position 0"
+                            % (md.off, comp))
+        for f in (first, other):
+            if matches.detail(block, f.number) is None:
+                raise SyncError("match %d of competition 0x%X has no detail record" % (f.number, comp))
+        r0 = md.off + L.MATCHDAY_RECORDS
+        rk = r0 + other.position * L.MATCHDAY_RECORD_STRIDE
+        out[r0 + plo:r0 + phi], out[rk + plo:rk + phi] = block[rk + plo:rk + phi], block[r0 + plo:r0 + phi]
+        d0, dk = L.detail_off(first.number), L.detail_off(other.number)
+        out[d0 + blo:d0 + bhi], out[dk + blo:dk + bhi] = block[dk + blo:dk + bhi], block[d0 + blo:d0 + bhi]
+    return out
