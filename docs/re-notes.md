@@ -23,7 +23,10 @@ Avviare con `python -I <script>` dalla cartella `tools`.
 - `tmtime.py date|next|watch` — campi della data, prossime partite dell'utente di tutte le competizioni (anche le schede oltre la n. 5759), calendario per giorni a `0x1642A40`, osservatore della data durante un "avanti" (29/11/2026, sotto "Esplorazione sincronizzazione — tempo e trapianto con salto di data"). Sola lettura.
 - `tmtransplant.py` — trapianto del mondo con salto di data: come `trtransplant.py`, più data dalla sorgente, calendario per giorni ricostruito, risultati della lega dell'utente copiati, con `--timestate` lo stato del tempo della coda. Senza `--write` non scrive. Solo per prove.
 - `tmunplay.py` — rimette "non giocata" una partita (scheda da un dump di prima, righe dei club ricalcolate, con `--date-from` data e stato del tempo da un altro dump). Senza `--write` non scrive. Solo per prove.
-- `tmclubb.py` — scrive nella master la parte del club B presa dalla slave (schede intere dei giocatori, lista rosa, formazione, numeri, conteggio del record del club). Senza `--write` non scrive. Solo per prove.
+- `tmclubb.py` — scrive nella master la parte del club B presa dalla slave (schede intere dei giocatori, lista rosa, formazione, numeri, conteggio del record del club). Senza `--write` non scrive.
+- `dealmap.py rows|tables|club|player|diff|cmpdeal` — affari del club utente (30/11/2026, sotto "Esplorazione sincronizzazione — affari del club utente"): righe di un giocatore nelle tabelle dell'utente, tabelle trovate, lista rosa e numeri di maglia di un club, campi di un affare nella scheda, differenze etichettate, confronto tra l'affare fatto dal gioco e lo stesso affare scritto da fuori. Sola lettura.
+- `dealscan.py find|u32|date|pair` — ricerca di valori in tutto il processo (anche fuori dal blocco), con la regione e il contesto. Sola lettura.
+- `dealwrite.py poke|pokeabs|buy|sell|swap|form-remove` — scrive un affare del club utente (acquisto, prestito in entrata, cessione, scambio) come lo scrive il gioco, e ripara formazione dell'utente e foglio squadra di un club IA. Senza `--write` non scrive; con `--write` salva prima il blocco. Solo per prove. Solo per prove.
 
 ## Copie del blocco (`dumps\`)
 
@@ -1198,3 +1201,128 @@ Slot 1, 2, 4, 5: giorno zero (sha256 uguali a `save_giorno0\`). Slot 3 e 6: mai 
 - Tabelle dell'utente saltate dal salto (allenamento, contatore a `0x16EE868`): come stimarle.
 - Offerta d'acquisto in sospeso su più giorni (fuori dall'ultimo giorno di mercato): non provata.
 - Formazione scelta dall'utente della slave e foglio squadra del club B nella master.
+
+## Esplorazione sincronizzazione — affari del club utente (30/11/2026)
+
+Spike, fase 5 (ramo `esplorazione-sync`), 30/11 00:46-01:58. Un avvio del gioco con `FL 2027 start.exe` e clic vero su `Ignora`, nessun crash, nessun blocco. Strumenti nuovi: `tools\dealmap.py`, `tools\dealscan.py` (sola lettura), `tools\dealwrite.py` (scrive solo con `--write`, dopo aver salvato tutto il blocco). Dump in `dumps5\`, schermate `shots5\`, confronti e appunti in `stage5\`, copie dei salvataggi in `save_prove5\`, rapporto `stage-5-report.md`, tutto dentro `.superpowers\spike\2026-11-29-esplorazione-sync\` (fuori da git). Offset relativi alla base del blocco. Le cose dedotte sono scritte come tali. Copia della cartella dei salvataggi all'inizio: `save_inizio_stage5\` (+ `.txt`).
+
+Materiale: slot 3 = master AS Roma al 31/08/2026 ore 12:00, ultimo giorno di mercato. Ogni passo di trattativa dura 2 ore di gioco e la finestra chiude alle 24:00, quindi un affare si chiude in 2-4 ore. Lo slot 3 è stato caricato tre volte e mai sovrascritto.
+
+**Diff pulito**: l'affare viene scritto tra il `Sì` e la schermata "Informazioni" ("Ora disponi di …"); le 2 ore di mondo (trasferimenti dell'IA, circa 20.000 byte) arrivano dopo la conferma di quella schermata. Il dump fatto sulla schermata "Informazioni" contiene solo l'affare (442 byte per l'acquisto).
+
+**Denaro**: valore memorizzato × 12.500 = yen a schermo, per budget (`0x16ECC04`), ingaggi, costi.
+
+### Cosa offrono i menu
+
+`Gestione squadra → Trattative`: `La mia squadra` (giocatori propri, offerte ricevute, rinnovo, `Politica trasferimenti`, `Svincola`), `Altre squadre` (trattative in corso), `Ricerca avanzata` (filtro per club → giocatore). Menu del giocatore di un club IA: `Avvia trattative per trasferimento`, `Richiesta prestito 1 anno`, `Richiesta prestito 6 mesi`.
+
+- **Trasferimento**: `Costo di trasferimento`, `Solidarietà`, `Gioc. da scambiare` (casella: si sceglie un proprio giocatore), `Ingaggio annuale`, `Anni di contratto` (scadenza = 31/8 + anni), `Costo di rescissione`, `Bonus presenze`, `Bonus vittoria`, `Zero gol subiti`.
+- **Prestito (6 mesi → 31/12/2026, 1 anno → 30/6/2027)**: `Costo di trasferimento` (costo del prestito), `Opzione di riscatto` (casella), `Costo trasfer. (riscatto)`, `Ingaggio annuale (acquistando un gioc.)`. **Niente obbligo di riscatto, niente quota d'ingaggio**: "Il club a cui è stato ceduto in prestito pagherà il suo ingaggio".
+- **Scambio**: un giocatore come contropartita, sulla schermata del trasferimento; il costo scende (Sugawara da ¥ 2.407.687.500 a ¥ 1.116.812.500 con Vásquez).
+- Svolgimento: offerta (2 ore) → risposta (messaggio + voce in `Altre squadre`: accettata, rilancio "Riproponi gli stessi termini" con costo più alto, o fallita) → `Accetta termini` (2 ore) → fatto. Un prestito è stato rifiutato dal giocatore ("temeva che non gli offrissimo occasioni").
+- Offerte ricevute: in `La mia squadra` (Pellegrini: Al Ahli ¥ 2.338.937.500). `Accetta termini` chiede "Lorenzo Pellegrini sarà svincolato" (traduzione sbagliata: è la cessione).
+- `Politica trasferimenti`: `Club offerenti` (`Aperto a offerte` / `Rifiuta tutte`), `Inserisci nella Lista dei trasferimenti`, `Aperto a offerte ragionevoli`, `Inserisci nella Lista dei prestiti`.
+
+### Affari fatti
+
+| Affare | Giocatore | Dump | Valori |
+|---|---|---|---|
+| acquisto | Yerry Mina (61468, slot 734) Cagliari → Roma | `A1_pre`, `A1_info`, `A1_post` | rilancio accettato: ¥ 2.804.825.000, ingaggio ¥ 297.475.000, 2 anni |
+| cessione | Lorenzo Pellegrini (108096, slot 1193) Roma → Al Ahli (`0x015141CB`) | `B1_*` | ¥ 2.338.937.500 |
+| prestito in entrata con opzione | Zé Pedro (126063, slot 733) Cagliari → Roma, 1 anno | `C1_pre`, `C1_info`, `R_0909` | ¥ 818.387.500 (rilancio), opzione ¥ 1.689.937.500, ingaggio se riscattato ¥ 243.787.500 |
+| scambio | Sugawara (124124, slot 739) entra, Devis Vásquez (120137, slot 1175) esce | `E1_*` | ¥ 1.116.812.500, ingaggio ¥ 248.437.500, 4 anni |
+| svincolo | Giorgio De Marzi (174258) il 09/09 | `F1_*` | liquidazione ¥ 7.025.000 |
+| prestito in uscita | Antonio Arena (177174, slot 1198) Roma → Cagliari, 1 anno; carriera del giorno zero (slot 1), Arena e Paratici in lista prestiti, `Avanti` 01/08 → 04/08 → 18/08: offerta del Cagliari | `L0_load`, `D1_pre`, `D1_info`, `D1_post`, `D1_0819` | ¥ 25.600.000, fine 30/6/2027, senza opzione; "Continueremo noi a pagare il suo ingaggio". Nell'ultimo giorno di mercato (Rensch, Lulli, 5 ore) nessuna offerta |
+
+**Prestito in uscita: due tempi, esiste uno stato intermedio.** Fuori dall'ultimo giorno di mercato la conferma ("Hai ceduto Antonio Arena", + ¥ 25.600.000) scrive solo budget, una riga dei conti (`0x16EF2E4`: + 2.048, tipo 2 = prestito, come per il prestito in entrata) e una voce di evento (`0x1819980`, tipo `0x6F`, 18/08). `Altre squadre` mostra "Accetta termini: Prestito — Il trasferimento avverrà il 8/19". **Il giocatore si sposta al cambio di giorno (19/08)**: scheda `+0xFC` Cagliari, `+0x130` Roma (proprietario), `+0x13C` 30/06/2027, `+0x10C |= 0x30`, `+0x117`/`+0x11A` cambiati, coppia `0002:C002` dello storico tolta; ingaggio e contratto invariati. Lista della Roma chiusa (33 → 32), Cagliari in coda (30 → 31, maglia 11), foglio del Cagliari aggiornato, **formazione dell'utente: indice 27 tolto** (stessa regola della cessione). **Tabelle dell'utente: le righe delle 8 tabelle "a riempimento" restano** (il giocatore è ancora della Roma), le tre copie `0x6C` della lista lo tolgono, la tabella di stato `0x17B5AB4` sposta la sua riga in fondo con stato **C2** (lo stesso codice del prestito in entrata; le altre righe salgono). La voce di evento viene cancellata allo spostamento. Nell'ultimo giorno di mercato invece lo spostamento è immediato (dedotto dall'acquisto). Per analogia anche gli altri affari in un giorno normale sono probabilmente "accordo subito, spostamento al cambio di giorno" (dedotto). Slot 18 (`ML00000011`) = questa carriera al 19/08.
+
+### Scheda del giocatore
+
+| Campo | Acquisto | Cessione | Prestito in entrata | Scambio (entra / esce) | Svincolo |
+|---|---|---|---|---|---|
+| `+0xFC` club | club utente | acquirente | club utente | utente / altro club | `0xFFFFFFFF` |
+| `+0x130` | club venditore | club utente | **club proprietario** | venditore / utente | club utente |
+| `+0x108` scadenza | dall'offerta | nuova (dell'acquirente) | invariata | offerta / invariata | `0x0000FFFF` |
+| `+0x12C` **ingaggio annuale** (× 12.500 yen) | dall'offerta | nuovo | invariato | offerta / nuovo | – |
+| `+0x138` data | data dell'affare | data | **invariata** | data | – |
+| `+0x13C` fine prestito | `0x0000FFFF` | – | **30/06/2027** | – | – |
+| `+0x10C` bit bassi | `\|= 0x30` | `\|= 0x30` | `\|= 0x30` | `\|= 0x30` | – |
+| `+0x11A` | – | – | 0 → 1 | – | – |
+| `+0xC0..+0xFB` storico | coppia `0003:02C0` aggiunta | ultime coppie riscritte | `0003:02C0` aggiunta | aggiunta / tolta | 3 coppie cancellate |
+
+- `+0x12C` è l'ingaggio annuale (verificato su 4 giocatori). Lista prestiti = bit `0x04` di `+0x11A` (Rensch 00 → 04).
+- **Opzione di riscatto: non memorizzata** né nella scheda né nel blocco. Ricerca in tutto il processo del costo (135.195, 13.519.500, 1.351.950, il valore in yen): nessun risultato. Unica traccia: un nodo fuori dal blocco `(slot, id, 31/08/2028, 19.503)` = scadenza e ingaggio del contratto dopo il riscatto. Nessuna scadenza dell'opzione, nessuna voce nell'agenda.
+- **Fine del prestito**: solo `+0x13C` (+ proprietario `+0x130`, `+0x11A` = 1). Nessuna voce nell'agenda `0x182157C`, nessuna copia nella coda. Il rientro a fine prestito non è stato osservato (il più corto finisce il 31/12/2026).
+
+### Record dei club
+
+- Lista rosa `+0x14C` (chi parte viene tolto e la lista si chiude, chi arriva va in coda) e conteggio `+0x426`.
+- **Correzione (fasi 3 e 4): i numeri di maglia sono u16 × 40 a `+0x29A`, paralleli alla lista**, non a `+0x294`. `+0x294` è un u16 (Roma 6, Cagliari 29), `+0x296` un u32 `0xFFFFFFFF`. Chi arriva prende il numero libero più basso (dedotto: Mina 6, Zé Pedro 7 lasciato da Pellegrini, Sugawara 6). `trtransfer.py` spostava l'array sbagliato di 3 voci; `tmclubb.py` copia `+0x294..+0x2EB` intero ed è giusto.
+- **Denaro dei club IA: nessun campo cambia** nell'acquisto (il record del Cagliari cambia solo in lista, numeri, conteggio).
+- **Foglio squadra del club IA** (zona `0x0C36000`-`0x0CB7000`; Cagliari: intestazione a `0x0C4FFB8`, lista a `0x0C4FFCC`): stessa forma della formazione dell'utente (sotto). Il gioco lo aggiorna nell'affare. La schermata `Database → Informazioni squadra → Rosa squadra` di un club IA legge questa lista (provato nella parte 2: risolve il mistero della fase 3).
+
+### Formazione dell'utente
+
+- `0x0CB7D84`: **40 × u8 indice nella lista rosa**, i primi 11 = titolari, poi panchina e riserve, segnaposto (indici ≥ conteggio) o `0xFF`. Byte dei ruoli (capitano, rigoristi, dedotto) a `0x0CB7DAC`-`0x0CB7DB1` e `0x0CB7DB5`, anch'essi indici.
+- Quando parte il giocatore di indice k: k tolto, gli indici > k diminuiti di 1, `0xFF` in coda, ruoli diminuiti allo stesso modo. Quando arriva: l'indice nuovo c'era già come segnaposto (Roma aveva 0..39); nel foglio di un club IA il nuovo ha preso il primo `0xFF` e l'IA ha messo subito il nuovo portiere tra i titolari. Un titolare che parte da un club IA viene sostituito da uno della panchina.
+
+### Tabelle "solo club utente"
+
+Righe con chiave `(u32 slot, u32 id)`. Righe 0 della carriera della Roma (la disposizione del blocco è fissa):
+
+| Tabella | Passo × righe | Contenuto (dedotto) | Chi arriva | Chi parte |
+|---|---|---|---|---|
+| `0x1674E38` | `0x18` × 40 | riga corta | prima riga libera (la rosa iniziale è scritta al contrario) | azzerata (`0xFFFF, 0, 0…`) |
+| `0x1675168` | `0x2C` × 69 | impostazioni di allenamento | prima riga libera | azzerata |
+| `0x16BF720` | `0x170` × 72 | valori di abilità/allenamento; righe 33-64 = 32 giocatori della Primavera | prima riga libera (65 per Mina) | azzerata |
+| `0x16E8E58` | `0xC0` × 72 | curva di crescita, anche Primavera | prima riga libera | azzerata |
+| `0x16EE864` | `0x34` × 40 | punti allenamento (fase 4) | prima riga libera | azzerata |
+| `0x1719B94` | `0x15FC` × 40 | periodi nei club: (data, club, tipo); la riga vuota usa `0xFFFF`/`0xFFFFFFFF` | prima riga libera, con "da Cagliari tipo 5" + "Roma tipo 1 (acquisto) / 2 (prestito)" | riportata alla riga vuota |
+| `0x17B5AB4` | `0x10` × 40 | **stato a `+0xC`**: C0 originale, C1 acquistato, C2 in prestito, C3 partito, C4 svincolato, C7 vuota | prima riga libera | **riga tenuta**, `+0xC` = C3/C4 |
+| `0x181C1C0` | `0x18` × 40 | (slot, id, 8 byte opachi, data di arrivo, 0): **non la scadenza** | prima riga libera (chiave `(0,0)`) | azzerata |
+| `0x1872FB0`, `0x187458C`, `0x1875B68` | `0x6C` × 40 | copie della lista rosa (`0x1872FB0` ricostruita al cambio di giorno) | in coda | **la lista si chiude** |
+
+- Nello scambio chi parte viene tolto prima, quindi chi arriva prende la sua riga.
+- Liste: **storia degli acquisti** `0x1837754` (`0x14`: slot, id, data, costo / 12.500, tipo 1 acquisto / 3 prestito; la più recente in testa); **conti del club** attorno a `0x16EF2E4` (righe `0x34`: chiave, importo con segno / 12.500, tipo 1 acquisto, 5 cessione, 2 prestito, 8 scambio; svincolo = − liquidazione); liste `0x181EC58` e `0x1836AF4` (`0xC`: slot, id, n); voci di eventi di mercato a `0x1819900…` (`0x38` byte, tipi `0x6E`, `0x41`, `0x1C`, `0x36`, `0x1F` svincolo); messaggi attorno a `0x181F1xx` (rilancio con la differenza: `0x1D6C` = ¥ 94.150.000).
+- Budget `0x16ECC04`: − costo (acquisto, prestito, scambio), + costo (cessione), − liquidazione (svincolo), tutto esatto. Il budget ingaggi a schermo è calcolato (nessun campo cambia).
+
+### Fuori dal blocco
+
+- **Scadenza mostrata da `La mia squadra`**: nodo nell'heap `(u32 slot, u32 id, u16 anno u8 mese u8 giorno, u32 ingaggio)` con etichetta di dimensione `0x23`, puntato da una tabella hash (Svilar: nodo `0x546F9980`, puntatore a `0x51B29950` in questa sessione). Prova: scrivere `+0x108` della scheda non cambia niente; scrivere la stessa data in un record della regione `0x780000` non cambia niente; scrivere la data del nodo cambia la schermata (31/8/2028; poi rimesso com'era). Spiega la fase 4. **Per un giocatore senza nodo** (scritto da fuori) la schermata ha mostrato `+0x108` della scheda, e dopo salvataggio e ricaricamento il gioco **aveva creato il nodo** dalla scheda (Sugawara: 31/08/2030, 19.875). Un giocatore che ha già un nodo lo tiene (fase 4).
+- **Lista di `La mia squadra` e flag "Rifiuta tutte"**: tabella fuori dal blocco, 40 righe da `0x10` `(slot, id, u32, u32)`, solo giocatori dell'utente, in ordine di slot, **solo quelli di proprietà** (Zé Pedro in prestito non c'è: 33 righe per 34 giocatori). **`Rifiuta tutte` = byte `+0xD` = 1** (il blocco non cambia; trovato con istantanee delle regioni, `stage5\regsnap.py`). Il gioco ha pubblicato "Mile Svilar è davvero un giocatore insostituibile per Luis Figo".
+- Nell'heap anche un record del prestito `(token del proprietario, slot, id, costo, costo, fine prestito)` e record della trattativa con la differenza del rilancio.
+
+### Prove di scrittura (parte 2)
+
+Slot 3 ricaricato (stato = `dumps5\W1_pre`). Scritti con `dealwrite.py` (ognuno con il suo `--pre`): (1) `buy 61468` (Mina, definitivo; righe delle tabelle copiate da Mancini come modello), (2) `sell 108096 0x015141cb` (Pellegrini), (3) `buy 126063 --loan-end 30/06/2027` (Zé Pedro in prestito; opzione non scritta: non c'è dove), (4) `swap 124124 120137 --number 6` (scambio), (5) riparazione: `form-remove 0x13 1` (formazione dell'utente) e la stessa regola sul foglio del Cagliari (rimossi 6, 5, 9, aggiunto 27).
+
+- **Formazione**: dopo 1-4 `Schema di gioco` mostrava giocatori sbagliati nei ruoli (5-2-3 con Arena punta, França difensore centrale): la formazione contiene indici della lista rosa, che si era chiusa. Dopo la riparazione: titolari giusti (valutazione 79).
+- **Rosa del Cagliari** (`Database`): prima due "---" e Vásquez; dopo la riparazione 27 giocatori senza buchi.
+- **`La mia squadra`**: Mina (31/8/2028) e Sugawara (31/8/2030) elencati; Pellegrini e Vásquez spariti; Zé Pedro assente come nel prestito vero. **Allenamento**: i tre nuovi elencati, con lo stile del modello ("Frontale extra").
+- **Budget**: ¥ 10.745.162.500, giusto.
+- **Salvato nello slot 17 (`ML00000010`), uscito, ricaricato**: blocco = scritto salvo `+0x113` di Pellegrini e il puntatore.
+- **Avanzamento**: `Avanti` (chiusura del mercato) → 09/09, tutti al loro posto. Mina messo titolare scrivendo la lista della formazione (scambio con Ndicka) → `Schema di gioco` lo mostra (80) → `Salta l'incontro`: Sturm Graz 0-1 Roma, **Mina nella scheda partita (90 minuti), presenze 991 → 992**. Nessun blocco.
+- **Differenze rispetto all'affare fatto dal gioco** (`dealmap.py cmpdeal`, `stage5\cmp_W*.txt`): schede dei giocatori **uguali** per acquisto, prestito e scambio (cessione: coppie dello storico e `+0x117` 0x12 → 0x52 non riprodotti); record dei club uguali; diversi i corpi delle righe nuove (abilità, crescita, allenamento, periodi nei club), gli 8 byte opachi della riga dei contratti (scritti a zero, nessun effetto visto); non scritti storia degli acquisti, conti, liste `0x181EC58`/`0x1836AF4`, eventi di mercato, messaggi, il ruolo che il gioco ha riscelto, notizie fuori dal blocco. Contano (dedotto): **formazione e foglio squadra sì** (senza, formazioni sbagliate); i corpi delle righe probabilmente per allenamento e crescita (non misurato); liste e conti solo per le schermate di storia.
+
+### Mani dell'IA sul club B (parte 3)
+
+- Per giocatore: **sì, fuori dal blocco** (`Rifiuta tutte`, sopra), solo per i giocatori del club utente. Lista trasferimenti e prestiti stanno nella scheda (`+0x11A`).
+- Per club: **nessun flag trovato**; il record del club utente differisce dagli altri solo per `+0x28C`, `+0x290`, `+0x41D` (fase 3).
+- Conseguenza (dedotta): nella master il club B è un club IA e non ha la tabella di `La mia squadra`, quindi nessun flag del gioco impedisce all'IA di trattare i suoi giocatori.
+
+### Imprevisti
+
+- Una sequenza di tasti alla cieca (lista prestiti su tre giocatori) ha preso voci sbagliate perché il menu del giocatore ha lunghezze diverse (con o senza `Effetto: Ruolo squadra`); controllato col dump: nessuno svincolato. Da lì solo passi controllati con la schermata.
+- `dealwrite.py form-remove --sheet` nella prima versione sovrascriveva la variabile della base del blocco: due scritture sono andate all'indirizzo assoluto `0x189FF9A`, riservato e non impegnato, quindi fallite (verificato con VirtualQueryEx). Corretto.
+
+### Stato finale
+
+Slot 1, 2, 4, 5: giorno zero (sha256 uguali a `save_giorno0\`). Slot 3, 6-14: non toccati. Nuovi: slot 15 `ML0000000E` Roma 31/08 ore 20:00 dopo acquisto (Mina) e cessione (Pellegrini) fatti dal gioco; slot 16 `ML0000000F` Roma 09/09 dopo acquisto, cessione e prestito con opzione (Zé Pedro), mercato chiuso; slot 17 `ML00000010` Roma 31/08 ore 12:00 con i quattro affari scritti da fuori e la riparazione di formazione e foglio squadra. Slot 18 `ML00000011` Roma (carriera del giorno zero dello slot 1) al 19/08 dopo il prestito di Arena al Cagliari. Copie in `save_prove5\`, elenco in `save_fine_stage5.txt`. Gioco chiuso con `WM_CLOSE` dal menu principale, aiutanti fermati.
+
+### Domande aperte
+
+- Prova di scrittura di un prestito in uscita (la regola è nota dal prestito di Arena).
+- Rientro a fine prestito e opzione di riscatto alla scadenza (il gioco non sembra memorizzare l'opzione).
+- Valori iniziali delle righe di un giocatore nuovo (abilità, crescita, allenamento): copiati da un modello.
+- Ingaggio di uno svincolato.
+- Come trovare il foglio squadra di un club IA senza confronto (qui trovato dal diff).
