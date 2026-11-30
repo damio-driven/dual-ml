@@ -1,0 +1,688 @@
+# DualML sync reference
+
+Consolidated from the exploration of 29/11-01/12/2026 (stages 1-9, stage 10 paused, offline analysis 1). Purpose: code the world sync from this file alone. The design (what to build) is `docs/superpowers/specs/2026-11-30-sincronizzazione-mondi-design.md`; this file gives the formats and the write sets.
+
+## 0. Conventions
+
+- All offsets are relative to the Master League block base unless marked "outside". Block size `0x1880000` [blockmap].
+- Integers little-endian. `u16`/`u32` unsigned, `i32` signed.
+- `M` = master block (club A = user), `S` = slave block (club B = user). `A`, `B` = club tokens. `L` = a league (competition code).
+- Formulas used everywhere:
+  - `P(s) = 0x40 + s × 0x17C` (player record of slot `s`)
+  - `C(t) = 0xADF4CC + (t & 0x3FFF) × 0x690` (club record of token `t`)
+  - `D(n) = 0xE9FF18 + n × 0x254` (detail record of match number `n`)
+  - `T(t) = 0x0C4CA1C + (t & 0x3FFF) × 0x258` (team-sheet entry of token `t`)
+- Date (`date4`): `u16 year, u8 month, u8 day`. "No date" = bytes `FF FF 00 00` (written `0x0000FFFF` as u32 in the sources).
+- Money: stored value × 12,500 = yen on screen (`stage-5 §0`, `dealwrite.py:WAGE_YEN`).
+- Sources: `stage-N §x` = `.superpowers\spike\2026-11-29-esplorazione-sync\stage-N-report.md`; `offline-1 item N` = `offline-1-report.md`; `re-notes §…` = `docs\re-notes.md` section; `tool.py:name` = `tools\tool.py`, function or constant.
+- Confidence (column "Conf"):
+  - `proven` = written and verified on the real game more than once; for a read-only fact: consistent in more than one session and relied on by verified writes.
+  - `seen once` = one run or one dump set.
+  - `inferred` = reading of numbers, not checked on screen or not exercised.
+- `[blockmap]` = already named in `dualml/blockmap.py`; everything else extends it. `dualml/worldstate.py` holds save-file hashes only (no block fields): nothing here touches it.
+
+## 1. Block layout
+
+### 1.1 Overview
+
+| Region | Offset | Size / stride × count | Holds | Conf | Source |
+|---|---|---|---|---|---|
+| Block head | `0x0` | `0x400` checked | head check: records 0 and 1 have `u32 id` twice + printable name | proven | [blockmap] |
+| Player records | `0x40` | `0x17C` × 26,475 (end `0x998314`) | one record per player; same id in same slot for 13 months, no new or removed records | proven | [blockmap]; `stage-6a §2`; `offline-1 item 1` |
+| Phantom slot 26,475 | `0x998314` (club field `0x998410`) | – | written by the game at load when a squad count is too high (stage-3 fault) | seen once | `stage-3 B2` |
+| Club records | `0xADF4CC` | `0x690` × 731 (end `0xC0B1FC`) | one per club; index = `token & 0x3FFF` | proven | [blockmap]; `stage-2 §2` |
+| Competition membership / order lists | `0x0C1301C` | slots of `0x314`; tokens until `0xFFFFFFFF` | members of each league / group / cup; user league: user first | proven | `stage-6a §2`; `seaseason.py:LIST_BASE`; `ofext.py:comp_lists` |
+| Team sheets | `0x0C4CA1C` | `0x258` × 732 (index 0-730 clubs, 731 = user formation) | AI line-ups, manager, squad-index list | proven | `stage-8 §1`; `dlwrite.py` doc |
+| (diff category "team sheets") | `0x0C36000`-`0x0CB7000` | – | label used by diff tools; `0x0C36000`-`0x0C4CA1C` content unknown | inferred | `stage-2 §1`; `lpsync.py:region` |
+| User formation area | `0x0CB7000`-`0x0CB8000` | `0x1000` | user formation and tactics (overlay range) | proven | `stage-3 A2` |
+| Matchday array | `0x0D65F74` | `0x208` per matchday | fixtures of every competition | proven | `stage-1 §3`; `calmap.py` |
+| End of day-zero array / draw pool | `0x0DBC2A8`-`0x0E63DF4` | `0x208` slots, 1,321 empty at day zero | slots for later draws | proven (pool use seen in 6a) | `stage-1 §3`; `seacal.py:SLOT_HI` |
+| Unknown | `0x0E63DF4`-`0x0E9FF18` | – | – | – | `caldump.py:AREAS` |
+| Detail records | `0xE9FF18` | `0x254` per match number | date, clubs, score, played flag, player entries | proven | `stage-1 §3`; `stage-2 §2`; `calmap.py:detail` |
+| Date / user club | `0x1642A2C`-`0x1642A40` | 20 bytes | date fields, user token | proven | [blockmap]; `stage-4 §1` |
+| Tail (user/session) | `0x1642A30`-`0x1880000` | – | everything user-side; overlay range | proven | `stage-3 A2`; `stage-7 §1` |
+| Live pointer | `0x1877070` | 8 | heap pointer, rewritten at every load | proven | [blockmap] `LIVE_POINTER_OFF`; `re-notes §Il campo a 0x1877070` |
+
+### 1.2 Player records (`P(s)`)
+
+Field table in §2.1. Locating a player by id: scan slots, `u32 P(s)+0 == id` (`trworld.py:id_index`). Validity of a record: `u32 +0 == u32 +4 != 0` [blockmap].
+
+### 1.3 Club records (`C(t)`)
+
+| Sub-range | Offset | Size | Holds | Conf | Source |
+|---|---|---|---|---|---|
+| Token | `+0x000` | u32 | token; valid if `token & 0x3FFF == index` | proven | [blockmap] |
+| Name | `+0x004` | ≤ 46 bytes, NUL-ended | club name | proven | [blockmap] |
+| Squad list | `+0x14C` | 40 × 8: `u32 slot, u32 id` | squad; free entry `(0xFFFF, 0)`; leaver removed and list closed up, newcomer appended at index = count | proven | `stage-3 B1`; `stage-5 §2.2`; `dealwrite.py:club_remove/club_add` |
+| User markers | `+0x28C`-`+0x293` | 8 | user club: `+0x28C` u32 = `0x2DB` (731), `+0x290` = −11; AI club: `+0x28C` = club index, `+0x290` = manager id (= `T(t)+4`) | proven (overlay) / inferred (meaning) | `stage-3 A2`; `stage-8 §1` |
+| (unknown) | `+0x294` | u16 | Roma 6, Cagliari 29 | seen once | `stage-5 §2.2` |
+| (unknown) | `+0x296` | u32 | `0xFFFFFFFF` | seen once | `stage-5 §2.2` |
+| Shirt numbers | `+0x29A` | 40 × u16 | parallel to the squad list; leaver's number removed (closed up), 0 appended | proven | `stage-5 §2.2`; `dealwrite.py:SHIRT` |
+| (unknown) | `+0x2EA` | 2 | – | – | `dealmap.py:CLUB_FIELDS` |
+| League table slot | `+0x2EC` | `0x14` | stat slot (§2.2) for the league | proven | `stage-2 §2` |
+| National cup slot | `+0x300` | `0x14` | stat slot for the national cup | seen once (written: never) | `stage-2 §2` |
+| Continental slot | `+0x314` | `0x14` | stat slot, e.g. `0x1402`, `0x403`; reset to `0x59` (Supercoppa) on 02/07 | seen once | `stage-2 §2`; `stage-6a §2` |
+| (unknown) | `+0x328`-`+0x33D` | – | differ between worlds after sync | seen once | `stage-2 §3` |
+| User marker | `+0x41C`-`+0x41F` | 4 | `+0x41D` = `0x00` user club, `0xFF` other 730 clubs | proven (overlay) | `stage-3 A2` |
+| Squad count | `+0x426` | u8 | number of valid squad-list entries; the load reads only this many | proven | `stage-3 B2`; `stage-5 §2.2` |
+| "Squad parts" (copy unit) | `+0x14C`-`+0x28B`, `+0x294`-`+0x2EB`, `+0x426` | – | what every club-B copy moves (never the markers, never the stat slots) | proven | `lpsync.py:CLUB_SQUAD`; `tmclubb.py:CLUB_RANGES` |
+
+Stat slot lookup: the slot whose `u16 +0` equals the competition code among `+0x2EC`, `+0x300`, `+0x314`; `0xFFFF` = none (`resmap.py:slot_of`).
+
+### 1.4 Competition membership / order lists
+
+| Item | Value | Conf | Source |
+|---|---|---|---|
+| Base, slot size | `0x0C1301C`, `0x314` (196 tokens max), ends `0x0C36000` | proven | `seaseason.py`; `ofext.py` |
+| Slot content | u32 tokens until `0xFFFFFFFF` | proven | `stage-6a §2` |
+| Known slots (season 1) | Premier League `0x0C1550C` (slot 12), Serie A `0x0C15820` (slot 13), Serie BKT `0x0C1D968` (slot 55), promotion play-off lists `0x0C1DC7C`… | proven (Serie A, BKT, PL) | `stage-7 §1`; `stage-6a §2`; slot numbers computed |
+| How to locate a league's list | members = every club in `L`'s matchday records; scan `0x0C13000`-`0x0C36000` in 4-byte steps for `n` consecutive u32 whose set equals the members; require exactly 1 hit | proven | `lpsync.py:order_off` |
+| Use by the game | menu table order before the first match of the user league (day zero: random, user first) | proven | `stage-1 §2`; `stage-7 §1` |
+| Non-user league table at 0 pts on screen | alphabetical, not list order | seen once | `stage-7 §1` |
+| Not changed by matchdays | 0 bytes over a matchday | seen once | `stage-2 §1` |
+| Rewritten 02/07 | promotions/relegations; user league random with user first; AI leagues ordered by final table (Eredivisie 1→18; PL 17th→1st then promoted; Serie B relegated first) | seen once | `stage-6a §2` |
+
+Hard-coded `0x0C15820` (20 tokens) in `ssntransplant.py:ORDER` and `ssnext.py:write` works only for Serie A season 1.
+
+### 1.5 Matchday array
+
+| Item | Value | Conf | Source |
+|---|---|---|---|
+| Base | `0x0D65F74`, `0x208` per matchday, all competitions back to back | proven | `stage-1 §3` |
+| Matchday `+0x000` | u32 competition code (header code; CL qualifiers `0x0402`…`0x2002`) | proven | `stage-1 §3` |
+| Matchday `+0x004` | 16 match records × `0x20` | proven | `calmap.py` |
+| Matchday `+0x204` | u32 trailer: low byte = matches in this matchday; top byte >> 2 = round index (league matchday 0-37; cups 46, 47, 48, 51…) | proven | `stage-1 §3` |
+| Free slot | header `0` or `0xFFFF` | proven | `seacal.py:slots` |
+| Empty record | home and away `0xFFFFFFFF` | proven | `calmap.py:matchdays` |
+| Locate a competition | walk slots from `0x0D65F74`, group by header code (`calmap.py:by_comp`); a league's matchdays are consecutive | proven | `calmap.py` |
+| Serie A day zero | `0x0D6ACA4`-`0x0D6F9D4` (38 matchdays) | proven | `stage-1 §4` |
+| Serie BKT day zero | from `0x0D95314` | seen once | `stage-7 §1` |
+| Season change (02/07) | array rebuilt in another competition order (PL, Championship, Serie A, Serie B, LaLiga, LaLiga 2, Ligue 1, Ligue 2, Eredivisie, …): offsets of every league move | seen once | `stage-6a §2` |
+| Finished European comps | slots freed (`0xFFFF`) at the season change; new league phases take other pool slots on 27/08 | seen once | `stage-6a §2` |
+
+`calmap.py:matchdays` stops at the first free slot; after the 02/07 rebuild a scan to `0x0E63DF4` skipping free slots (as `seacal.py:slots`) is needed to see every competition (inferred).
+
+Match record (`0x20`) in §2.3.
+
+### 1.6 Detail records (`D(n)`)
+
+| Item | Value | Conf | Source |
+|---|---|---|---|
+| Index | match number `n`; valid if `u32 D(n)+0 == n` | proven | `lpsync.py:detail_valid` |
+| Numbers season 1 | PL #0-379, Serie A #380-759, Serie BKT #3684-4063, cups/supercups/qualifiers #5428-5759, CL league phase #5760-5903, EL league phase #5904-6047; friendly #10277 seen | proven (league, cups) / seen once (others) | `stage-1 §3`; `stage-6a §1`; `stage-6a §2` |
+| Numbers season 2 | Serie A #932-1311, Championship #380-931; cups keep 5428-5759 | seen once | `stage-6a §2` |
+| Number in a league | Serie A: `380 + 10 × matchday + position` (same in both worlds of a same-league pair) | proven | `stage-9 §1` |
+| Scan bound used by tools | `n < (0x1600000 − 0xE9FF18) // 0x254` = 12,975 | – | `tmtime.py:NMATCH` |
+| Layout | §2.3 | | |
+| Results live here | the matchday array never holds the score | proven | `stage-1 §3` |
+| Cup winner placement | the game fills the next-round record's empty side (array home/away + detail `+0x14`/`+0x18`) on the first written date after the round; it does NOT do it for a match that was already played when the round day comes (written from outside) | seen once | `stage-9 §2`; `slsync.py:cmd_cupfix` |
+| Cup links | array record `+0x10`-`+0x1F`: (u16 comp, u16 slot/round) links to other rounds | inferred | `stage-1 §3`; `stage-6a §1` |
+
+### 1.7 Team sheets (`T(t)`)
+
+| Field | Offset | Holds | Conf | Source |
+|---|---|---|---|---|
+| Index | `+0x000` u32 | = `t & 0x3FFF` (check before writing) | proven | `stage-8 §1`; `dlwrite.py:sheet_list` |
+| Manager id | `+0x004` u32 | = AI club `C(t)+0x290` | proven | `stage-8 §1` |
+| Manager name | `+0x008` | – | seen once | `stage-8 §1` |
+| Formation presets | after the name | not decoded | – | `stage-8 §1` |
+| Sheet header | `+0x20C` | not decoded | – | `stage-8 §1` |
+| Squad-index list | `+0x220` | 40 × u8 index into the club's squad list; first 11 = XI, then bench/reserves; indices ≥ count = placeholders; `0xFF` = empty | proven | `stage-5 §2.3`; `stage-8 §1` |
+| Role bytes | `+0x248`-`+0x24D`, `+0x251` | squad indices (captain, set-piece takers: inferred) | inferred | `stage-5 §2.3`; `dealwrite.py:formation_remove` |
+
+- Entry 731 = user formation: entry start `0x0CB7B64` (computed), list `0x0CB7D84`, roles `0x0CB7DAC`-`0x0CB7DB1` and `0x0CB7DB5` (proven, `stage-8 §1`).
+- The user club's own entry holds the same list as entry 731 (proven, `stage-8 §1`).
+- The AI `Database → Informazioni squadra → Rosa squadra` screen and the AI line-up read the entry list (proven, `stage-5 §3`).
+- Known entries: Cagliari (22) header `0x0C4FFB8`, list `0x0C4FFCC` (`stage-5 §2.2`).
+
+### 1.8 User formation (`0x0CB7000`-`0x0CB8000`)
+
+| Item | Value | Conf | Source |
+|---|---|---|---|
+| Squad-index list | `0x0CB7D84`, 40 × u8 (rules of §1.7) | proven | `stage-5 §2.3` |
+| Role bytes | `0x0CB7DAC`-`0x0CB7DB1`, `0x0CB7DB5` | inferred | `stage-5 §2.3` |
+| Tactics edits seen | `0x0CB7BA7`-`0x0CB7D90` (75 bytes) when leaving `Schema di gioco` | seen once | `re-notes §Ripristino alla stessa data` |
+| Not used by the master for an AI club B | the master AI uses `T(B)` | inferred | `stage-4 §3` |
+
+### 1.9 Tail from `0x1642A30` (user/session data)
+
+Row offsets below are row 0 of AS Roma's career; the sources assume the layout is fixed for every career (`stage-5 §2.4`, inferred). Per-player tables are keyed by `(u32 slot, u32 id)` at row `+0`.
+
+#### 1.9.1 Date and user club
+
+| Field | Offset | Size | Conf | Source |
+|---|---|---|---|---|
+| Day of year, 0-based | `0x1642A2C` | u16 | proven | `stage-4 §1` |
+| Year | `0x1642A2E` | u16 | proven | `stage-4 §1` |
+| Days in the year (365) | `0x1642A30` | u32 | proven | `stage-4 §1` |
+| Current date | `0x1642A34` | date4 | proven | [blockmap] |
+| (unknown) | `0x1642A38` | 4 | – | – |
+| User club token (`0xFFFFFFFF` = main-menu template) | `0x1642A3C` | u32 | proven | [blockmap] |
+| Date copy unit used by transplants | `0x1642A2C`-`0x1642A37` (12 bytes) | – | proven | `tmtransplant.py:DATE` |
+
+`0x1642A2C`-`0x1642A2F` lie before the tail overlay start `0x1642A30`: every transplant takes them from the master even without a date copy (computed from the ranges).
+
+#### 1.9.2 Per-day calendar of the user club
+
+| Item | Value | Conf | Source |
+|---|---|---|---|
+| Base | `0x1642A40`, 365 entries × `0x10`, index = day of year 0-based | proven | `stage-4 §1`; `tmtransplant.py:DAYCAL_N` |
+| Entry | `u16 match number, u16 competition, u32 round (= detail +0x06), u32 2, u32 user token` | proven | `stage-4 §1` |
+| Empty entry | `u32 0xFFFFFFFF, u32 0x37, u32 3, u32 0xFFFFFFFF` | proven | `tmtransplant.py:EMPTY` |
+| Placeholder | number `0xFFFF`: cup round not drawn yet (kept by rebuilds) | proven | `tmtransplant.py:rebuild_daycal` |
+| Read by | menu strip "Prossima" / last result | proven | `stage-3 A3`; `stage-4 §2` |
+| Must be rebuilt | after any transplant (holds match numbers of the old world) | proven | `stage-4 §2` |
+| Rebuild rule | §4.5 | | |
+| Not a stop source | placeholders give unsafe predictions | proven | `offline-1 item 5` |
+
+Older names for this table: "events/objectives series" (`re-notes §Club utente`), "user match list" (`stage-3 A3`): superseded by `stage-4 §1`.
+
+#### 1.9.3 Per-player user tables
+
+| Table (row 0) | Stride × rows | Content | Rule on leave | Conf | Source |
+|---|---|---|---|---|---|
+| `0x1674E38` | `0x18` × 40 | short row (u32 `0x1E`/`0x22`…); original squad stored in reverse | fill | proven (written) | `stage-5 §2.4`; `dealwrite.py:TABLES` |
+| `0x1675168` | `0x2C` × 69 | training settings (inferred) | fill | proven (written) | same |
+| `0x16BF720` | `0x170` × 72 | ability/training values; rows 33-64 = 32 youth players | fill | proven (written) | same |
+| `0x16E8E58` | `0xC0` × 72 | growth curve; youth rows too | fill | proven (written) | same |
+| `0x16EE864` | `0x34` × 40 | u32 at row `+4` (`0x16EE868`): training points, +36…+144 in 19 days, multiples of 9 (inferred) | fill | proven (written) | `stage-4 §2`; `stage-5 §2.4` |
+| `0x1719B94` | `0x15FC` × 40 | career spells `(date, club, kind)`; empty row uses `0xFFFF`/`0xFFFFFFFF` markers | fill (copy of the table's empty last row) | proven (written) | `stage-5 §2.4`; `dealwrite.py:tables_remove` |
+| `0x17B5AB4` | `0x10` × 40 | status byte at `+0xC` (codes below) | status (row kept) | proven | `stage-5 §2.4` |
+| `0x181C1C0` | `0x18` × 40 | contracts row: `slot, id, 8 opaque bytes, date4 joined, 4 × 0`; NOT the contract end | fill | proven | `stage-5 §2.4`; `dealwrite.py:CONTRACTS` |
+| `0x1872FB0` | `0x6C` × 40 | squad-list copy, rebuilt at day change | compact | proven | `stage-5 §2.4` |
+| `0x187458C` | `0x6C` × 40 | squad-list copy | compact | proven | same |
+| `0x1875B68` | `0x6C` × 40 | squad-list copy | compact | proven | same |
+
+Status codes (`0x17B5AB4 +0xC`): `C0` original, `C1` bought, `C2` loaned in (also left at the end of the list for a loaned-out player), `C3` left (sold / exchanged), `C4` released, `C7` empty row (proven, `stage-5 §2.4`; `stage-8 §2.1`).
+
+Rules: "fill" = first free row (key `(0xFFFF,0)` or `(0,0)`) on entry, reset in place on leave; "compact" = appended on entry, closed up in squad order on leave (`dealwrite.py:TABLES`). A newcomer in an exchange takes the leaver's freed row because the leaver is removed first (proven, `stage-5 §2.4`; `stage-8 §2.5`).
+
+#### 1.9.4 Other tail tables
+
+| Table | Offset | Layout | Conf | Source |
+|---|---|---|---|---|
+| Transfer budget | `0x16ECC04` | i32 × 12,500 yen | proven | `stage-5 §2.4`; `stage-8 §2.1` |
+| Wage budget | `0x16ECC20` | u32 × 12,500 yen | seen once | `stage-6b §1` |
+| Wage budget on screen | computed from wages (no field changed by a deal) | inferred | `stage-5 §2.4` |
+| Club ledger | around `0x16EF2E4`, rows `0x34`: key, signed amount ÷ 12,500, kind (1 buy, 2 loan, 5 sale, 8 exchange; release = − settlement) | seen once | `stage-5 §2.4` |
+| Transfer-list area | `0x1819000`-`0x181C000`; transfer-list table from `0x18195C8`, `0x38`-byte entries; transfer events from `0x1819900`, `0x38` bytes, kinds `0x6E`, `0x41`, `0x1C`, `0x36`, `0x1F` release, `0x6F` loan out (`0x1819980`) | seen once | `re-notes §Ripristino alla stessa data`; `stage-5 §2`, `§2.4` |
+| Contracts area | `0x181C000`-`0x181E000` (row table above) | proven | `ssncheck.py:CONTRACTS` |
+| Lists `(slot, id, n)` | `0x181EC58`, `0x1836AF4`, rows `0xC` | seen once | `stage-5 §2.4` |
+| Messages | `0x181ED00`-`0x1821000`; reply records `0x50` bytes around `0x181EF60` (date `+0x00`, type `+0x04`, club `+0x14`, slot/id `+0x20`/`+0x24`, two amounts ÷ 100 `+0x38`/`+0x3C`, code `+0x48`, msg type `+0x4C`); counter-offer messages around `0x181F1xx` | seen once | `re-notes §Trattative`; `stage-5 §2.4` |
+| Agenda | `0x182157C`, 12 month blocks × 16 entries × `0x20`, August first (Aug `0x182157C`, Sep `0x182177C`, …), end `0x1822D7C` | proven | `stage-4 §1`; `stage-6a §1`; `seacal.py:AGENDA` |
+| Signing history | `0x1837754`, rows `0x14`: slot, id, date4, fee ÷ 12,500, kind (1 buy, 3 loan); newest first | seen once | `stage-5 §2.4` |
+| Manager area | `0x17B59F4`: two dates (01/08/2026, 30/06/2027) + user token; manager contract at `0x17B59FC` | seen once | `stage-6b §2`; `re-notes §Club utente` |
+| Status table | `0x17B5AB4` (above) | proven | `stage-5 §2.4` |
+| Live pointer | `0x1877070`, u64 heap pointer (object whose first qword = module + `0x2A85960`) | proven | `re-notes §Il campo a 0x1877070` |
+
+Agenda entry (`0x20`):
+
+| Offset | Field | Conf | Source |
+|---|---|---|---|
+| `+0x00` | u32 kind (`1`, `4`, `7` matches; `0x0E` non-match stop; `0` + year `0xFFFF` = empty) | seen in 3 runs; kind meanings not settled | `stage-4 §1`; `seacal.py:agenda` |
+| `+0x04` | date4 | proven | same |
+| `+0x08` | u32 match number | proven | `slsync.py:fix_agenda` |
+| `+0x0C` | u32 competition | proven | same |
+| `+0x10` | u32 round | seen once | `seacal.py:agenda` |
+| `+0x14` | u32 2 or 3 | seen once | `stage-4 §1` |
+| `+0x18` | u32 opponent token | proven | `slsync.py:fix_agenda` |
+| `+0x1C` | u32 extra (for kind `0x0E`: which stop) | proven | `stage-6a §1` |
+
+Kind `0x0E` extras: `0x16` national-team call-ups (21/08, 22/09, 30/10, 16/03, 26/05, 23/06), `0x1C` league-phase draw day 27/08, `0x05`/`0x08` deadline days 31/08 / 31/01, `0x06` window opens 01/01, `0x1B` unknown 02/12, `0x1E`/`0x1D` awards / club ranking 29/12, 30/12, `0x03` new season 01/07 (seen once, `stage-6a §1`). A month's entries are written during that month (August at creation); not reset at the season change (proven, `offline-1 item 5`; `stage-6a §1`). Away league matches were missing in one run (`stage-4 §1`).
+
+#### 1.9.5 Time state (stage 4, `tmtransplant.py:TIMESTATE`)
+
+| Range | Meaning (inferred) | Summer values (slave 30/06, 03/07; master 30/06, 03/07, 05/07) | Source |
+|---|---|---|---|
+| `0x1674DA4`-`0x1674DA6` | date copy (year, month) | 2027-06, 2027-07; 2027-06, 2028-07 (mid-advance dump), 2027-07 | `stage-4 §2`; `stage-6b §5` |
+| `0x178948A`-`0x178948B` | date copy (month, day) = previous day | 30/06, 02/07; 30/06, 02/07, 04/07 | same |
+| `0x17894A8` | window flag | 0 | same |
+| `0x17894C2`-`0x17894C3` | date range | 0 | same |
+| `0x1789518` | window flag | 1 | same |
+| `0x1795D50` | window flag | 1 | same |
+| `0x1795DCC` | hours left to window close (0x0A seen on deadline day) | 0 | same |
+| `0x182447D`-`0x182447E` | date range; differs between worlds at the same date (`080a`/`090b` slave vs `0b0a`/`0c0b` master) | – | `stage-6b §5` |
+| `0x1872AB7`-`0x1872ABF` | season-end period record (01/05-23/05/2027), cleared `ff…` at the season change | – | `stage-6b §5` |
+
+Need for a copy: required on a jump out of deadline day (hang without: seen once, `stage-4 §2`); not needed in July (`stage-6b §5`, seen once), October and August with window open (`stage-9 §3`, §4, two cases). Equal in both worlds at the same date on 03/10 (`stage-9 §3`). Derived from one comparison (31/08 → 19/09).
+
+Other tail bytes that changed at 01/07 (dates / time state, inferred): `0x1789487`, `0x17894C8`, `0x1872AB7`, `0x1787B6C` (`stage-6a §2`). Season-counter candidates, none confirmed: `0x16C6D1C`…, `0x1837xxx`, `0x1872ABA`, `0x1874096` (`stage-6b §3`).
+
+## 2. Record formats
+
+### 2.1 Player record (`0x17C`)
+
+Change class (`offline-1 item 1`): `a` never changes; `b` world/time-driven (matches, dates); `c` deals and contracts; `d` user world only (differs between worlds only for user-club players). "Cross" = share differing between master and slave at the same date for B / A / AI that played / AI idle.
+
+| Offset | Size | Meaning | Class | Cross B/A/AIp/AIi | Conf | Source |
+|---|---|---|---|---|---|---|
+| `+0x00` | u32 | player id | a | 0 | proven | [blockmap] |
+| `+0x04` | u32 | player id again | a | 0 | proven | [blockmap] |
+| `+0x08` | ≤ 40 | name, NUL-ended UTF-8 | a | 0 | proven | [blockmap] |
+| `+0x30`-`+0xBF` | – | once read as abilities; never changes in 13 months | a | 0 | proven | `offline-1 item 1` |
+| `+0xC0`-`+0xFB` | 15 × (u16, u16) | club history; empty pair `ff ff 00 00`; user-club buy appends bytes `03 00 c0 02` (pair `0003:02C0` for Roma); `+0xE8`-`+0xFB` never changed | c + yearly | 0 / 0.4 % / ≤0.5 % / 0 | proven (written) | `stage-5 §2.1`; `dealwrite.py:history_append` |
+| `+0xFC` | u32 | club token; `0xFFFFFFFF` = free agent | c | 0 | proven | [blockmap]; `stage-3 B1` |
+| `+0x100`-`+0x103` | 4 | national-team state (changes on call-up dates) | b dated | 0 | inferred | `offline-1 item 1`; `dealmap.py` ("nation") |
+| `+0x104`-`+0x107` | 4 | rewritten by the first load of a new career | b rare | 0 | seen once | `stage-1 §2` |
+| `+0x108` | date4 | contract end; differs at day zero for 12,050 of 26,475 players (±1-3 years) | c | 0 | proven | [blockmap]; `stage-1 §2` |
+| `+0x10C` | u16 | bits 0-5 flags (`\|= 0x30` on transfer/loan, `\|= 0x04` on 01/07 release); bits 6+ appearances (+64 per match, 209,693 of 209,729 events); national-team appearances at call-up windows | b + c | 17.5 / 50.6 / 42.4 / 0.8 % | proven | `stage-2 §4`; `offline-1 item 1` |
+| `+0x10E` | u8 | form: +4/+8 played, −4 not; +4/+12 on the 1st of each month | b | 57.9 / 76.2 / 47.2 / 0.9 % | proven (measured) | `offline-1 item 1` |
+| `+0x10F` | u8 | bit 0 "selected" marker (set by playing or month start, cleared when the club plays without him); bit 2 set 31/12 and 30/06, cleared 182 days later (01/07 release marker); bit 5 set 02/07 for 40 | b | 2.8 / 1.9 / 0.4 / 0 | inferred (meaning) | `offline-1 item 2` |
+| `+0x110` | u32 | bit `0x08000000` = "has club", rewritten at load | a | 0 | seen once | `stage-3 B2` |
+| `+0x113` | u8 | bits 6-7 toggle; rewritten at every load for ~100-200 players | volatile | 0.4-1.5 % | proven | `offline-1 item 1` |
+| `+0x114`-`+0x115` | 2 | – | a | 0 | – | `offline-1 item 1` |
+| `+0x116` | u8 | condition: 100 max; user club −16…−34 per match, +5/+6 per written day; AI only around call-ups | d (daily) | 19.0 / 37.4 / 0.1 / 0.0 % | inferred (meaning), measured (dynamics) | `offline-1 item 1` |
+| `+0x117` | u8 | daily random walk ±1…±4; day zero `0x12`/`0x52` for 4,277 players; game sale `0x12 → 0x52`; tool writes `\|= 0x40` (sale) / `\|= 0x41` (loan out) | b | 54.8 / 52.5 / 52.7 / 2.5 % | measured; meaning unknown | `offline-1 item 1`; `stage-5 §2.1`; `dlwrite.py:do_sell` |
+| `+0x118` | u8 | user only, 12 changes in 13 months | d | 0 | seen once | `offline-1 item 1` |
+| `+0x119` | u8 | +1/+2 (sometimes +12) 2-3 days after call-up windows; growth (stage 4) | b dated | 0 | inferred | `offline-1 item 1`; `stage-4 §2` |
+| `+0x11A` | u8 | `1` = on loan; `\|= 0x02` transfer list; `\|= 0x04` loan list (`6` = both); cleared by loan return; contracts screen hides a player with `1` | c + AI | 3.2 / 2.3 / 0.6 / 0.2 % | proven | `stage-5 §2.1`; `stage-8 §3`, `§4` |
+| `+0x11B`-`+0x11F` | 5 | – | a | 0 | – | `offline-1 item 1` |
+| `+0x120` | u8 | values 0-22, rare changes | b | 0.3-0.5 % | seen once | `offline-1 item 1` |
+| `+0x121`-`+0x124` | 4 | AI: one yearly event; user club: daily changes | d | 24.6 / 33.6 / 0 / 0 % | inferred | `offline-1 item 1` |
+| `+0x125` | u8 | +1 per match (user players); +3 in the AI yearly event | b | 11.9 / 35.8 / 7.9 / 8.6 % | inferred | `offline-1 item 1` |
+| `+0x126`-`+0x12B` | 6 | – | a | 0 | – | `offline-1 item 1` |
+| `+0x12C` | u32 | annual wage ÷ 12,500 yen | c | 0 | proven | `stage-5 §2.1` |
+| `+0x130` | u32 | previous club; owner club during a loan; `0xFFFFFFFF` = none | c | 0 | proven | `stage-3 B1`; `stage-5 §2.1` |
+| `+0x134` | u32 | never changes (not even at the season change) | a | 0 | proven (measured) | `offline-1 item 1` |
+| `+0x138` | date4 | date joined (permanent move, free signing); unchanged by a loan | c | 0 | proven | [blockmap] `joined`; `stage-5 §2.1` |
+| `+0x13C` | date4 | loan end; `FF FF 00 00` = no loan | c | 0 | proven | `stage-3 B1`; `stage-5 §2.1` |
+| `+0x140`-`+0x14E` | 15 | – | a | 0 | – | `offline-1 item 1` |
+| `+0x14F`-`+0x167` | 25 | packed 7-bit values (current abilities, inferred); ~weekly + yearly; user players 2.3-3.8× more often | b, d | 1-3.6 / 3-7 / 0.1 / 0.1 % | inferred | `offline-1 item 1` |
+| `+0x168` | u8 | +1 for 26,474 players at 31/12 → 01/01; drops to 16 for 1,043 players at 02/07 (regenerated, inferred) | b yearly | 0 | seen once | `offline-1 item 1`; `stage-6a §1` |
+| `+0x169`-`+0x16D`, `+0x16F`-`+0x17B` | – | never; `+0x17A` differs between careers created on different days (7,083 players) | a | 0 | seen once | `offline-1 item 1`; `stage-7 §3` |
+| `+0x16E` | u8 | 4 changes | rare | 0 | – | `offline-1 item 1` |
+
+Not in the player record: shirt number (`C(t)+0x29A`), role and formation (`0x0CB7D84`, `T(t)+0x220`) (`offline-1 item 1`).
+
+### 2.2 Club stat slot (`0x14`, at `C(t)+0x2EC` / `+0x300` / `+0x314`)
+
+| Offset | Field | Source |
+|---|---|---|
+| `+0x00` | u16 competition (`0xFFFF` = none) | `stage-2 §2` |
+| `+0x02` | u8 points | `resmap.py:read_slot` |
+| `+0x03` | u8 played | same |
+| `+0x04` | u8 won | same |
+| `+0x05` | u8 drawn | same |
+| `+0x06` | u8 lost | same |
+| `+0x07` | u8 away wins | same |
+| `+0x08` | u32 goals for | same |
+| `+0x0C` | u32 goals against | same |
+| `+0x10` | u32 away goals for | same |
+
+- Updated by the game incrementally per match; played detail records are not re-read (proven, `stage-2 §2`).
+- Equal to the table computed from detail records in every unwritten dump (proven).
+- Computed rule (`resmap.py:computed_table`): win 3, draw 1; `away wins` and `away goals for` count only the away side.
+- Reset on 02/07 keeping only the competition code (seen once, `stage-6a §2`).
+
+### 2.3 Match records
+
+Matchday-array record (`0x20`):
+
+| Offset | Field | Conf | Source |
+|---|---|---|---|
+| `+0x00` | u32 home token (`0xFFFFFFFF` = not decided) | proven | `calmap.py:record` |
+| `+0x04` | u32 away token | proven | same |
+| `+0x08` | u16 match number | proven | same |
+| `+0x0A` | u16 `0xFFFF` | proven | same |
+| `+0x0C` | u16 competition (CL qualifier records: `0x02`) | proven | `stage-1 §3` |
+| `+0x0E` | u16 `(position << 6) \| round` | proven | same |
+| `+0x10` | 4 × u32: leagues `0x07F7FFFF` (unchanged after the match); cups: links (u16 comp, u16 slot/round) | proven (league) / inferred (cup) | same |
+
+Detail record (`0x254`):
+
+| Offset | Field | Conf | Source |
+|---|---|---|---|
+| `+0x00` | u32 match number | proven | `calmap.py:detail` |
+| `+0x04` | u16 competition | proven | same |
+| `+0x06` | u8 round index | proven | same |
+| `+0x07` | u8 flags: `0x20` unplayed, `0x60` played (`0x40` = played); `0x50` seen once on a CL qualifier return leg decided "3-4" on the strip (penalties, inferred) | proven (`0x40`) / seen once (`0x50`) | `stage-1 §3`; `stage-7 §2` |
+| `+0x08` | date4 (same for a whole league matchday; equal in both worlds) | proven | `stage-1 §3` |
+| `+0x0C` | u32 0/1, random per creation, meaning unknown | proven (random) | `stage-1 §3` |
+| `+0x10` | u32 kick-off hour, random per creation | proven | `stage-1 §3` |
+| `+0x14` | u32 home token | proven | same |
+| `+0x18` | u32 away token | proven | same |
+| `+0x1C` | u8 home goals | proven | same |
+| `+0x1D`-`+0x1E` | – (inside the copied result part) | – | `stage-1 §3` |
+| `+0x1F` | u8 away goals | proven | same |
+| `+0x20`-`+0x23` | – | – | `stage-2 §2` (entries start at `+0x24`, not `+0x20`) |
+| `+0x24` | home entries: 17 × `0x10` | proven | `stage-2 §4` |
+| `+0x134` | away entries: 17 × `0x10` | proven | same |
+| `+0x244`-`+0x253` | – | – | – |
+| Result part (copy unit) | flag bit `0x40` of `+0x07` + bytes `+0x1C`-`+0x253` | proven | `lpsync.py:b_match_copy`; `reswrite.py:do_copy --events` |
+
+Player entry (`0x10`):
+
+| Offset | Field | Conf | Source |
+|---|---|---|---|
+| `+0x00` | u16 player slot (`0xFFFF` = empty entry) | proven | `resmap.py:entries` |
+| `+0x02` | u16 0 | proven | same |
+| `+0x04` | u32 player id | proven | same |
+| `+0x08` | u8 goals | proven (sums = rankings) | `stage-2 §4` |
+| `+0x09` | u8 assists | proven | same |
+| `+0x0A`-`+0x0B` | always 0 (in 3,118 matches) | proven | `stage-8 §5` |
+| `+0x0C` | u32 bits: minutes 0-6 (always 90), rating × 10 bits 7-13, line-up slot 14-20; top bits 3 | medium/seen | `stage-2 §4`; `stage-8 §5` |
+
+Simulated matches: exactly 11 entries per side; no bench, no substitutes, no cards (measured on 16,926 sides, `offline-1 item 2`).
+
+### 2.4 Outside-block standings row and ranking row
+
+Standings row (`0x14`, `resmap.py:unpack_row`): `+0x00` u32 token; `+0x04` u32 rank; `+0x08` u8 points; `+0x09` 24 bits: won 0-5, lost 6-11, drawn 12-17, away wins 18-23; `+0x0C` 24 bits: goals for 0-11, against 12-23; `+0x0F` u8 played; `+0x10` u32 away goals for (proven, `stage-2 §2`).
+
+Ranking row (`0x14`, scorers and assists): `u32 player slot, u32 id, u32 club token, u32 rank, u32 count`; 40 rows max (proven, `stage-8 §5`; `dlrank.py`).
+
+### 2.5 Club token
+
+| Item | Rule | Conf | Source |
+|---|---|---|---|
+| Index | `token & 0x3FFF` (club record and team-sheet index) | proven | [blockmap]; `stage-8 §1` |
+| Team id | `token >> 14` | proven | [blockmap] |
+| Examples | AS Roma `0x001F4023` (id 125, index 35); Cagliari `0x00500016` (22); Benevento `0x0422013B` (315); Brentford `0x04150003` (3); Frosinone `0x04228019` (25); Al Ahli SFC `0x015141CB` | proven | `stage-1 §1`; `stage-7 §3`; `re-notes §ID utili` |
+| None | `0xFFFFFFFF` | proven | – |
+| Index 731 | "no club" marker in `+0x28C` of the user club; team-sheet entry 731 = user formation | proven | `stage-3 A2`; `stage-8 §1` |
+
+### 2.6 Competition codes seen
+
+| Code | Competition | Conf | Source |
+|---|---|---|---|
+| `0x11` | Premier League (#0-379 s1) | proven | `stage-1 §3` |
+| `0x12` | Serie A (#380-759 s1, #932-1311 s2) | proven | `stage-1 §3`; `stage-6a §2` |
+| `0x13`, `0x14`, `0x15`, `0x16` | LaLiga, Ligue 1, Eredivisie, Liga Portugal | proven | `seacal.py:NAMES` |
+| `0x32`, `0x4F`, `0x50`, `0x51` | Bundesliga, EFL Championship, LaLiga 2, Ligue 2 | proven | same |
+| `0x52` | Serie BKT (#3684-4063 s1) | proven | `stage-1 §3` |
+| `0x73`-`0x76`, `0x86`, `0x93` | Belgium, Russia, Greece, Turkey, Scotland, Denmark leagues (`0x85`, `0x8D` also seen in tables) | seen | `seacal.py:NAMES`; `offline-1 item 4` |
+| `0x17`-`0x1C`, `0x35`, `0x7A`-`0x7D`, `0x89`, `0x8E` | national cups (`0x18` Coppa Italia, `0x17` English League Cup) | proven | `stage-1 §3`; `stage-7 §3` |
+| `0x56`-`0x82` | national supercups (`0x59` Supercoppa) | seen | `stage-1 §3`; `stage-6a §2` |
+| `0x07` | UEFA Super Cup | seen | `stage-1 §3` |
+| `0x0402`…`0x2002` header / `0x02` record | CL qualifier ties (tie = code >> 10) | seen | `stage-1 §3`; `seacal.py:cname` |
+| `0x403`, `0x405`, `0x404` | CL / EL league phase; Conference (inferred) | seen | `stage-6a §1` |
+| `0x04`, `0x06` | CL / EL knockout | seen | `stage-6a §1` |
+| `0x01` | Club World Cup | seen | `stage-6a §1` |
+| `0x69`, `0x6B` | pre-season cup groups | seen | `stage-1 §3` |
+| `0x6A` | winter South-American cup | seen | `stage-6a §1` |
+| `0x67` | friendly (#10277) | seen once | `stage-6a §2` |
+| `0x1D`, `0x1E`, `0xA6`, `0xA7` | calendar-year leagues (Brazil, Argentina, MLS) | seen | `stage-6a §1` |
+| `0x42C`…`0x1829`, `0x2E` | national-team tournaments (groups, KO) | seen | `stage-6a §1` |
+
+Outside-region directory ids are not competition codes (`0x11 → 0x09`, `0x12 → 0x0A`, `0x32 → 0x27`, `0x52 → 0x45`, `0x73 → 0x6F`, `0x86 → 0x89`; `offline-1 item 3`).
+
+## 3. Outside-block region (displayed tables, scorers, assists)
+
+| Item | Value | Conf | Source |
+|---|---|---|---|
+| Find | private writable region of exactly `0x3B0000` bytes with u32 `0x003AFFE0` at `+0x08` (tools: the one region of that size) | proven (size) / seen once (`+0x08` check) | `offline-1 item 3`; `dlrank.py:region_base` |
+| Base | changes between sessions and between loads (`0x7ff4e5240000` → `0x7ff4e4de0000` in one session); re-find after every load | proven | `stage-7 §2` |
+| Saved in the save file | rows persist across save + reload | proven | `stage-2 §2` |
+| Read by | menu table, `Database → Info Competizione → Classifica`, rank in `Programma`, `Classifica gol/assist` | proven | `stage-2 §2`; `re-notes §Cosa resta fuori dal blocco` |
+| Header `+0x00` | u32 0, u32 0, u32 `0x003AFFE0`, u32 0 | seen once | `offline-1 item 3` |
+| Directory `+0x10` | entries `0xB4`: u32 id, u32 id, u32 season year, u32 block indices until `0xFFFFFFFF`; 45 entries at 31/08/2026 | seen once | `offline-1 item 3` |
+| Table block `k` | `+0x4660 + k × 0x187C` | proven (34 addresses, 5 sessions) | `offline-1 item 3` |
+| Block `+0x000` | u16 competition code, u16 season year; then u32 code, u32 1, u32 1, u32 `0xFFFF` | seen once | same |
+| Block `+0x014` | 40 club slots × 16 bytes: token, `ffffffff`, 0, `0x2B`; user club first in its league | seen once | same |
+| Block `+0x318` | current table, one row per club | proven | same |
+| Block `+0x6DC` | previous table (arrows), preceded by its row count; exists from matchday 2 | seen | `offline-1 item 3`; `stage-2 §2` |
+| Block `+0xAD8` | scorers, 40 rows | proven | `stage-8 §5`; `stage-9 §2` |
+| Block `+0xE04` | assists, 40 rows | proven | same |
+| Blocks at 31/08/2026 | 0 PL, 1 Serie A, 2 LaLiga, 3 Ligue 1, 4 Eredivisie, 5 Portugal, 6 Bundesliga, 7 Championship, 8 LaLiga 2, 9 Ligue 2, 10 Serie BKT, 11 Belgium, 12 Russia, 13 Greece, 14 Turkey, 15-18 Scotland, 19-23 Denmark, 24-47 allocated empty, 60-61 pre-season groups | seen once | same |
+| Known offsets | Serie A table `+0x61F4`, previous `+0x65B8`, scorers `+0x69B4`, assists `+0x6CE0`; PL table `+0x4978`; Serie BKT `+0x13E50`, scorers `+0x14610`, assists `+0x1493C`; season-2 Serie A in a slave after its own change `+0xC8778` (block 128) | proven | `stage-2 §2`; `stage-7 §2`, `§4`; `stage-8 §5`; `stage-9 §2` |
+| Rule to find a league's block | season year Y = year if month ≥ 7 else year − 1; the block whose header = (competition code, Y); if two, the higher k | inferred (never seen on a season-2 master block) | `offline-1 item 3` |
+| Non-user league run | exists (master holds Serie BKT, slave holds Serie A); Serie BKT run absent in the master at 01/08, present from md1 | seen / inferred | `stage-7 §2` |
+| Tie order | not the tools' order: national rules (England, France, Netherlands, Portugal, Belgium, Scotland, Denmark: points, GD, GF, equal clubs share the rank; Spain, Greece, Turkey, Italy at season end: points, recursive head-to-head mini-league, GD, GF; Italy in season: rank by points only, internal order unexplained) | inferred | `offline-1 item 4` |
+| Rows written by tools | computed from detail records, sorted points, GD, GF, then a hint order; rank = 1 + clubs with more points | proven | `resmap.py:ext_rows_for` |
+| Rebuild by the game | at each matchday from the club stat slots (current table) and from all detail entries (rankings) | proven | `stage-2 §2`; `stage-8 §5` |
+
+Season change (master): never snapshot. Known (slave):
+- T1 (slave did its own season change, then transplant): the displayed Serie A is a new block 128 (year 2027) with the slave's own members; after the transplant the game only re-ranks it with all values 0; writing computed rows at block `+0x318` fixed it and the game kept it (seen once, `stage-7 §4`).
+- T2/T3 (slave skipped the change): the displayed table stays the 2026 block (`+0x61F4`) with old members; writing computed rows with the new members fixed it (seen once, `stage-6b §3`).
+- Unknown: whether the master gets a new year-2027 block at its own change; whether rewriting the club list at block `+0x014` lets the game fill a run by itself (`offline-1 item 3`).
+
+## 4. Write sets
+
+General rules for every write (proven, all stages):
+1. Whole block saved before the write; only differing ranges written; read back.
+2. The live pointer `0x1877070`-`0x1877077` is never written.
+3. The menu does not re-read the block: save + reload after a write to see a coherent menu (`stage-4 §2`).
+4. Verify after reload: block = written block except §6 bytes.
+5. Loop order (proven: `stage-7 §2`, `stage-9 §2`): the slave plays B's match(es) and stops; B's matches go into the master before the master reaches their date; the master catches up to the slave's date; B's player records and squad parts go into the master only at the same date; then the transplant.
+
+Notation in recipes: "M" = taken from the master dump, "S" = kept from the live slave, "C" = computed.
+
+### 4.a Birth of the slave, different leagues (`lpsync.py:cmd_birth_slave`)
+
+Preconditions: both careers at the same date (day zero); different user clubs; each file loaded once and saved before its dump (first-load change, §6).
+
+1. Start from M (whole block).
+2. S: tail `0x1642A30`-`0x1880000`; user formation `0x0CB7000`-`0x0CB8000`; pointer `0x1877070`-`0x1877077`.
+3. S: user markers of both user clubs: `C(A)`, `C(B)` `+0x28C`-`+0x293` and `+0x41C`-`+0x41F`.
+4. S: B's league `L` = the competition where B has ≥ 30 records in S's array: matchday array `[first matchday off, last matchday off + 0x208)` and detail records `[D(min n), D(max n + 1))`.
+5. S: `L`'s membership list (located per §1.4), `4 × members` bytes.
+6. S: B's whole player records for every slot whose `+0xFC` is B in M or in S (requires same id in that slot); B's squad parts (`C(B)+0x14C`-`+0x28B`, `+0x294`-`+0x2EB`, `+0x426`).
+7. C: rebuild the per-day calendar for B (§4.e rule).
+
+Verified (pair B and Brentford, proven): 18,659 ranges / 82,985 bytes (B), 26,034 / 91,985 (Brentford); read-back equal; reload = written except pointer; born-world diff 18,513 / 19,471 bytes, user overlay only (no player record, calendar, detail record, order list or team sheet differs); slave strip shows the master's cup draw; master `Database` shows B's squad (`stage-7 §1`, `§3`). Day calendar changed 1 entry each time (cup R1 draw).
+
+### 4.b Birth of the master side (`lpsync.py:cmd_birth_master`)
+
+Live = master, same date. From the reloaded slave dump:
+1. S: `L` matchday array + detail records (same range rule; the matchday offsets must be equal in both worlds).
+2. S: `L`'s membership list (must be at the same offset in both worlds).
+3. S: B's player records (slots of 4.a step 6) + B's squad parts.
+
+Verified (proven): 793 ranges / 7,599 bytes (5,364 differing: 2,864 detail headers, 2,394 array, 63 order list, 43 player bytes); reload = written except pointer (`stage-7 §1`; Brentford 791 / 7,016).
+
+The cup draws of both worlds come from the master (via 4.a step 1); B's per-day calendar follows them (`design §5.2`; `stage-7 §1`).
+
+### 4.c Same-league birth (`slsync.py:cmd_birth_slave`, `cmd_birth_master`)
+
+`reorder(blk, L, T)` (`slsync.py:reorder`), for every matchday of `L` where `T`'s record index `k ≠ 0`:
+- array: swap bytes `+0x00`-`+0x07` (home, away) of record 0 and record `k`; match number, `0xFFFF`, competition and `(position << 6 | round)` stay;
+- detail: swap bytes `+0x07`-`+0x253` between `D(n0)` and `D(nk)`; `+0x00`-`+0x06` (number, competition, round) stay.
+- Self-inverse per world: `reorder(M, L, B)` = slave order; `reorder(S, L, A)` = master order. B's match is identified by (matchday, home, away); its number differs between worlds except on A-B clash days.
+
+Slave (live), same date:
+1. C: `reorder(M, L, B)`.
+2. S: tail, formation, pointer, user markers of A and B (as 4.a).
+3. S: `L`'s membership list (B first).
+4. S: B's player records + squad parts (4.a step 6).
+5. C: per-day calendar for B (§4.e rule).
+6. C: agenda fix (`slsync.py:fix_agenda`): for each of the 192 entries with kind ∉ {0, `0xFFFFFFFF`}, comp ≠ `0xFFFF`: if `D(num)` involves B on the entry date, keep; else take B's single match on that date (same comp, else any comp) and write its number at `+0x08`, opponent at `+0x18`; leave it if 0 or ≥ 2 matches.
+
+Master (live): B's player records + squad parts only (`L` is the master's own).
+
+Verified (seen once for the birth; loop of 4.d proven): 19,018 ranges / 83,821 bytes; reload = written except pointer; after reorder array 0 / detail 0 bytes differ; rest 19,585 bytes user overlay; `Programma` OCR 41/41 (master), 39/39 (slave) against the other world's block; day calendar 1 entry changed, agenda 0 (`stage-9 §1`).
+
+Other numbering (W, `--whole`): swap the two `0x20` array records whole, detail records untouched; needs the per-day calendar (37 entries) and agenda renumbered; one matchday played correctly (seen once, `stage-9 §1`).
+
+### 4.d Loop transplant master → slave, same date (`lpsync.py:cmd_loop_slave`, `slsync.py:cmd_loop_slave`, `dlwrite.py:cmd_slave`)
+
+Precondition: B's matches and B's player records + squad parts already written into the master at this date (4.f), so M holds B's records = S's.
+
+1. M: whole block (same league: `reorder(M, L, B)` first).
+2. S: tail, formation, pointer, user markers of A and B.
+3. S (same league only): `L`'s membership list.
+4. M: date `0x1642A2C`-`0x1642A37`.
+5. Optional M: `TIMESTATE` ranges (§1.9.5).
+6. S where needed (`b_match_copy`): for each B match played in S whose record in M has the same clubs and is unplayed or has another result body: flags `+0x07` = M's with bit `0x40` from S; `+0x1C`-`+0x253` from S.
+7. C: if step 6 touched B's league: recompute every club's stat slot for that competition from detail records (`reswrite.py:apply_table`).
+8. C: per-day calendar for B (§4.e rule); same league: agenda fix (4.c step 6).
+9. Outside region (S): for both users' leagues write the current table rows (proven: computed rows, `reswrite.py ext COMP`); scorers and assists rows copied from M's region (`dlrank.py write`, proven `stage-8 §5`, `stage-9 §2`). Offline proposal: copy each whole block `+0x000`-`+0x187B` from M byte for byte (inferred, not run).
+
+Verified (proven): pair B 4 rounds, Brentford 1, same-league 5 transplants, stage-8 rounds; worlds diff after reload = user overlay (~20,000-21,700 bytes) + load bytes (§6); B's matches never replayed; tables equal on screen; scorer list right after `dlrank write` and after the next matchday (`stage-7 §2`; `stage-9 §2`; `stage-8 §3`, `§5`). Mismatches left: tie order, arrows (previous run not written), strip venue of cup matches.
+
+### 4.e Loop transplant with date jump
+
+Same as 4.d with M's date > S's date (backward jump refused by all tools). Additions:
+- `--keep-b` (`slsync.py:cmd_loop_slave`): after step 6, B's player records (slots where B is the club in M or S) and B's squad parts from S. Use when M's copies of B lack the slave's latest matches (M not yet at the slave's date when players were last copied). Seen once (3-day jump, `stage-9 §4`). Not used in the clash jump (M's B records already held the slave's records + the clash).
+- `--timestate`: required when S is on deadline day (§1.9.5).
+- Per-day calendar rebuild (`tmtransplant.py:rebuild_daycal`, used by lpsync / slsync / dlwrite):
+  1. `Y` = u16 at `0x1642A2E` of the new block.
+  2. For every detail record (valid numbers up to the scan bound) with B as home or away, played or not, dated in year `Y` or `Y + 1`: index = (date − 1 January of the date's year) in days; entry = `u16 num, u16 comp, u32 round (detail +0x06), u32 2, u32 B`. Later dates overwrite earlier ones at the same index (sort by date, number).
+  3. For indices 0-364 with no built entry: keep the current entry if it is non-empty with number `0xFFFF`; else write the empty entry.
+- Season-change variant of the rebuild (`ssntransplant.py:rebuild_daycal`): index = day of year in the non-leap year 2027 (29/02 → 28/02); per index the earliest match dated today or later, else the latest past match of the current season (01/07/Y … today); placeholders kept as above.
+
+Verified:
+- 19 days out of deadline day, no B match inside, `--timestate`: loads, advances, strip right (seen once, `stage-4 §2`). Without `--timestate`: hang after the first match (seen once).
+- 3 days with `--keep-b` (seen once, `stage-9 §4`); 12 days after the clash (seen once, `stage-9 §3`).
+- Losses: user-side tail of the jumped days (~1,800 bytes for 3 days, ~3,000 for 12, ~2,600 for 19 in `0x16BF000`-`0x16C4FFF`); training points `0x16EE868`; condition recovery of B's kept records; a pending renewal cancelled (seen once).
+
+Proposed field merge for B's records in a jump (base = S's record; from M only dated events inside the jump as deltas; loan returns and expiries by the game's rule) — `offline-1 item 1`, inferred, not run. Simpler rule there: no jumps across 31/12-01/01, 30/06-02/07, 31/08-01/09.
+
+A B match inside the jump (M's AI already played it): repair `tmunplay.py` (flag + `+0x1C`.. from the pre-jump slave, slots recomputed, date + `TIMESTATE` back) worked once, but player data counts twice (`stage-4 §2` case Y). Avoid.
+
+### 4.f Return of club B into the master (`lpsync.py:cmd_clubb`, `slsync.py:cmd_clubb`, `cmd_cupfix`)
+
+Live = master.
+1. Same league: C = `reorder(S, L, A)` (S's `L` back in master order); abort if any (matchday, position) pairing then differs from M.
+2. Matches (any date, any competition): for each B match played in S, at the same number in M with the same clubs, unless M already has it played with an identical body: flags `+0x07` = M's with bit `0x40` from S; `+0x1C`-`+0x253` from S. Report M's own AI result if it had one.
+3. C: if B's league was touched, recompute all stat slots of that competition from detail records (`reswrite.py:apply_table`). Cup slots `+0x300` are not recomputed by the tools.
+4. Only at the same date (`--no-players` otherwise): B's whole player records (slots where B is the club in M or S) + B's squad parts.
+5. Outside region (M): computed current rows for B's league (`reswrite.py ext COMP`).
+6. Cup match, after M passed the round day (`cupfix`): for each B cup match played in S, for each later-round record of that competition in S holding one of its two clubs: if M's record is at the same array position and number and both M's array side (`+0x00` home / `+0x04` away) and M's detail side (`+0x14` / `+0x18`) are `0xFFFFFFFF`, write that club token to both.
+
+Verified: steps 2-5 proven (stage 7: 4 rounds + Brentford; stage 9: 6 rounds; stage 8): written 1-23 days before M's date; M never replayed the match (flag `0x60`); M stored table = computed 20/20 and outside rows = computed 20/20; B's squad on the AI screen; AI played B's written squad (`stage-4 §3`). Step 6 seen once (8 bytes; record then equal to S's except the home club, `stage-9 §2`).
+Date rule (seen, undone once): B's records copied from a later-dated slave bring S's world events (loan return, AI renewal) into M (`stage-8 §4`).
+B's team sheet `T(B)` is never written by `clubb`.
+
+### 4.g Season-change transplant (`ssntransplant.py`)
+
+Recommended path (T1, `stage-6b` "Recommended procedure"): slave plays to 30/06, presses `Stagione successiva` itself, then at the master's first stop after its own change receives:
+1. M: whole block.
+2. S: tail, formation, pointer, user markers of A and B.
+3. C: B's new league from M, user-first for B: array home/away (8 bytes) of record 0 and B's record swapped; detail `+0x0C`-`+0x1B` swapped (`ssntransplant.py:user_first`; valid only while the league has no played match).
+4. C: membership list `0x0C15820` (20 tokens) = M's with A and B swapped (Serie A only).
+5. M: date; optional `TIMESTATE`.
+6. C: per-day calendar (season-change variant, §4.e).
+7. Outside region: write computed rows to the displayed run (T1: the new block of the season; T2/T3: the old `+0x61F4` block) with the new members (`ssnext.py write`).
+
+Verified: T1, T2, T2 without `--timestate`, T3 all load and advance through matchdays 1-2 with no hang (proven as a family; each variant seen once). Faults: outside rows (repaired once in T1, once in T2); B's squad = M's AI version, 7 newcomers without user-table rows (T1); T2: no season screens, no objective, wage budget missing until July; T3: end-of-season income lost (`stage-6b §2`-`§4`). Only a same-league pair (Roma/Cagliari) was tested.
+
+Order of the season (design §5.5, from `stage-6a §2`, `stage-6b`): B's results and squad in M before 30/06 (an unsynced slave was sacked on 28/06, seen once); M presses `Stagione successiva`; all new draws happen at the first advance after 01/07 (02/07); no 02/07 menu stop (first stop 03/07 slave, 05/07 master).
+
+### 4.h Undo of an AI move on club B (`dlwrite.py:cmd_undo`)
+
+Live = master. Inputs: S at the same date; M_before = master dump before the AI move.
+1. For each entry of M's B squad not in S's B squad (AI arrival): restore from M_before the record ranges `+0xC0`-`+0xFB`, `+0xFC`-`+0xFF`, `+0x108`-`+0x10B`, `+0x11A`, `+0x12C`-`+0x13F`; if the old club ≠ none, append him to the old club (squad list at index = count, lowest free shirt number from 1, count + 1).
+2. For each entry of S's B squad not in M's B squad (AI departure): remove him from his current club (list closed up, shirt array closed up with 0 appended, count − 1).
+3. S: whole records of every player in S's B squad; B's squad parts.
+4. C: remap the team-sheet list of every touched club, old → new squad list (§4.i remap rule).
+
+Verified once (Perchel, `stage-8 §3`): 39 ranges / 193 bytes; reload = written except 198 `+0x113` bytes and pointer; player back at Jagiellonia, B 33 players, transfer-list flags back to 0. Departure branch never run. Flags and renewals on B's players are undone by 4.f step 4 alone.
+
+### 4.i Deals between the two clubs (`stage-8 §6`; `dlwrite.py`, `dealwrite.py`)
+
+Order: write into the master first (A user, B AI), then the slave receives the loop transplant (4.d) plus its own user side (`dlwrite.py:cmd_slave`), at the same date. Deal date = master date.
+
+Building blocks:
+- `club_remove(t, s, id)`: drop the entry from `C(t)+0x14C` (close up, append `(0xFFFF,0)`); drop the parallel u16 from `C(t)+0x29A` (append 0); `C(t)+0x426` −1.
+- `club_add(t, s, id)`: entry at index `count` (must be free); shirt = lowest number 1-99 not used by entries `0..count−1` (game: lowest free, inferred); count +1.
+- Remap a squad-index list from old to new squad list (`dlwrite.py:remap`): for each leaver index `k`, highest first: if `k` is in the XI and entry 11 ≠ `0xFF`, the XI place gets entry 11 and the bench shifts; else remove `k` and append `0xFF`; then every index > `k` −1; role bytes (list `+0x28`-`+0x2D`, `+0x31`): `= k` → list[0] (guess), `> k` → −1. Newcomers: if the index is absent, put it in the first `0xFF`. Applied to `T(A)`, `T(B)` and, for the user club, entry 731 (`0x0CB7D84`).
+- User tables, newcomer (`dealwrite.py:tables_add`): first free row in each of the 11 tables; body copied from a template player's row; contracts row = `slot, id, 8 × 0, current date, 4 × 0`; status row: key + status `C1` (buy) / `C2` (loan in).
+- User tables, permanent leaver (`tables_remove`): fill rows reset; compact tables closed up; status `C3`.
+- User tables, loan out (`dlwrite.py:tables_loan_out`): fill rows KEPT; compact tables closed up; status row moved after the last used row (non-`C7`), status `C2`.
+- Budget: `i32 0x16ECC04 += yen // 12,500`.
+
+| Deal | Master (A user, B AI) | Slave (B user), after 4.d |
+|---|---|---|
+| Permanent A → B | P: `+0xFC` B, `+0x130` A, `+0x138` date, `+0x108` end, `+0x12C` wage, `+0x10C \|= 0x30`, `+0x117 \|= 0x40`, history pair `03 00 c0 02` cleared to `ff ff 00 00`; `club_remove(A)`, `club_add(B)`; remap `0x0CB7D84`, `T(A)`, `T(B)`; A's tables: permanent leaver; budget += fee | newcomer rows (template), status `C1`; remap `0x0CB7D84`; budget −= fee |
+| Permanent B → A | P: `+0xFC` A, `+0x130` B, `+0x138`, `+0x108`, `+0x12C`, `+0x10C \|= 0x30`, history pair appended in the first `0xFFFF` slot of `+0xC0`-`+0xFB`; `club_remove(B)`, `club_add(A)`; remap; A's tables: newcomer `C1`; budget −= fee | permanent leaver (`C3`); remap; budget += fee |
+| Exchange + cash | sale of A's player then buy of B's (newcomer takes the freed rows); budget −= cash paid by A | same mirrored; budget += cash |
+| Loan A → B | P: `+0xFC` B, `+0x130` A, `+0x13C` end, `+0x11A = 1`, `+0x10C \|= 0x30`, `+0x117 \|= 0x41`; contract, wage, joined unchanged; lists, shirts, counts; remap; A's tables: loan out; budget += loan fee; option price/wage kept by DualML only | newcomer with loan end: rows, status `C2`; remap; budget −= fee |
+| Loan B → A | as a buy, plus `+0x13C` end, `+0x11A = 1`, owner B at `+0x130`; joined, contract, wage unchanged; A's rows status `C2`; budget −= fee | leaver with owner B: loan-out rule; remap; budget += fee |
+| Option exercised (before loan end) | P: `+0x13C` = `FF FF 00 00`, `+0x11A = 0`, `+0x138` date, `+0x108` end, `+0x12C` wage; `+0x130` stays the previous club; owner A: rows reset, status `C3`, budget += price | B borrower: status `C2 → C1`, budget −= price; record comes with 4.d |
+| Loan end | nothing: the game returns the player in both worlds (`+0xFC` ↔ `+0x130` swapped, `+0x13C` cleared, `+0x11A` 1 → 0). Slave side: rows removed, status kept `C2` at the end; master side: rows kept, `0x6C` copies re-added, status `C2` | nothing |
+| AI move on B (master) | 4.f step 4 at the same date; arrival/departure: 4.h | – |
+| After every transplant | – | outside rows for both leagues; scorer/assist rows if the screen must be right before the next matchday |
+
+How `dlwrite.py:cmd_slave` derives B's user side: compare B's squad list in S (old) with M (new): leaver with loan end set and owner B → loan-out rule; other leaver → permanent leaver; newcomer → `C2` if loan end set and owner ≠ B, else `C1`; existing player whose loan end was cleared → `C2 → C1`; remap `0x0CB7D84`; budget += `--budget`.
+
+Verified (`stage-8 §2.4`, `§2.5`, `§4`): all five deal types written at 01/08 in both worlds; reload = written except `+0x113` of the 6 moved players and pointer; worlds diff after deals 18,730 bytes overlay + 6 bytes of `T(B)` (slave's XI choice); every dealt player played 90 minutes for the new club (proven: master and slave). Option exercise and 31/12 loan end: seen once (two players, 6-month loans). `+0x11A = 0` on exercise: without it the contracts screen hides the player (seen once, fixed by hand).
+Not written and not missed on any screen: signing history, ledger, `0x181EC58`/`0x1836AF4`, transfer events, messages, outside news, outside contract nodes (built from the record when missing, `stage-5 §2.5`).
+
+## 5. Reading rules
+
+| Question | Rule | Conf | Source |
+|---|---|---|---|
+| Current date | date4 at `0x1642A34`; day of year u16 `0x1642A2C`, year u16 `0x1642A2E` | proven | [blockmap]; `stage-4 §1` |
+| User club | u32 `0x1642A3C`; `0xFFFFFFFF` = main-menu template | proven | [blockmap] |
+| Loaded block | consistent head + date + user token present in the club table | proven | [blockmap] `is_consistent` |
+| Next unplayed match of club `t` | over every valid detail record (`n` up to the scan bound, not only < 5,760): `t` at `+0x14` or `+0x18`, bit `0x40` of `+0x07` clear; minimum by (date, number) | proven (5/5 stops, `stage-4 §1`; used by every loop) | `tmtime.py:user_matches` |
+| B's match in the other world (same league) | identify by (matchday, home, away), not by number | proven | `stage-9 §1` |
+| League of a club | competition where the club has ≥ 30 records in the matchday array | proven | `lpsync.py:user_league` |
+| Next stop of "Avanti" (predictor) | earliest date > today among: (m) user club's unplayed matches in all detail records; (a) agenda entries kind `0x0E` with year ≠ `0xFFFF`; (f) 30/06, 01/07, 27/08, 31/08, 31/12 of the current calendar year and 01/01 of the next. Do not use the per-day calendar | measured | `ofstop.py:predict`; `offline-1 item 5` |
+| Predictor score | stage 6a master 87 transitions: 74 exact, 13 safe, 0 unsafe; stage 6b slave 44: 43 exact, 1 safe, 0 unsafe. With the per-day calendar: 3 unsafe | measured | `offline-1 item 5` |
+| Stop facts | stops = user matches of every competition + agenda `0x0E` events + deadline-day hour mode; no one-day step; `Salta l'incontro` plays and advances to the next stop; messages needing an answer block the start, not the run; summer/January stops depend on transfer progress and differ between worlds (always earlier than predicted) | proven | `stage-4 §1`; `offline-1 item 5` |
+| Date writing | in season: only days where something happens; 01/07-31/08: every day | proven | `stage-4 §1`; `stage-6a §1` |
+| Transfer window | no flag established. By date: summer 01/07-31/08 (open at day zero 01/08), winter 01/01 (agenda extra `0x06`) - 31/01 (extra `0x08`); deadline day has hour mode (`0x1795DCC` hours left) | inferred | `stage-6a §1`, `§2`; `stage-4 §2` |
+| Season year | year if month ≥ 7 else year − 1 | inferred | `offline-1 item 3`; `ssntransplant.py:season_window` |
+| Loan | `+0x13C` ≠ `FF FF 00 00`; owner at `+0x130`; `+0x11A == 1` | proven | `stage-5 §2.1`; `stage-8 §4` |
+| Release formality (01/07) | club → none on 01/07 with `+0x10F` bit 2 since 31/12, back at the same club (`+0xFC` = old `+0x130`) on 02/07: not a transfer (207 of 295) | measured | `offline-1 item 6` |
+| Real free agent | club none from 02/07 on, or expiry at 31/08 → 01/09 (contract end = 31/08 of that year) | measured | `offline-1 item 6` |
+| Day zero of a new career | no rule established in the sources. Facts: every career was created at date 01/08/2026; saving changes 0 bytes; the first load of a fresh file changes 165,107 bytes, later loads only the pointer | seen | `stage-1 §1`, `§2`; `stage-7 §0` |
+
+## 6. Expected differences after a write + save + reload
+
+| Bytes | When | Size seen | Conf | Source |
+|---|---|---|---|---|
+| Live pointer `0x1877070`-`0x1877077` | every load (low 3-4 bytes change; high 4 bytes 0 below 4 GB) | 3-4 bytes | proven | `re-notes §Il campo a 0x1877070`; all stages |
+| Player `+0x113` (bits 6-7) | every load: some players (192 in stage 2; 198/109 in stage 7; 175/96/0 in stage 9); players whose club changed (2 in stage 3, 1 in stage 5, 6 in stage 8) | ~0-200 bytes | proven | `stage-2 §2`; `stage-7 §2`; `stage-9 §2`; `stage-8 §2.4` |
+| One team-sheet list (slave load) | rewritten by the game at the slave's load: `0x0C7D404` 17 bytes, `0x0C7AC2D` 21 bytes (stage 7), entry 325 28 bytes, entry 316 29 bytes (stage 8), `0x0C527A5` 20 bytes (entry 39, stage 9) | 17-29 bytes | proven (happens), meaning inferred | `stage-7 §2`; `stage-8 §4`; `stage-9 §2` |
+| First load of a freshly created career | all players `+0x104`, `+0x110`-`+0x113`, club records, zone `0x0AD…`-`0x0C3…` | 165,107 bytes | seen (size in stage 1; same block from two first loads of one file: seen once) | `stage-1 §2`; `stage-7 §0` |
+| `0x181F6EC` (or `0x181F69C`) | opening `Messaggi` with unread messages (1 → 0) | 1 byte | seen | `re-notes §Rumore` |
+| Second transfer-list entry `0x1819600`… | closing `Politica trasferimenti` of a listed player | `0x38` | seen once | `re-notes §Ripristino alla stessa data` |
+| Saving | 0 bytes | 0 | proven | `stage-1 §1` |
+| Still menu, 30 s | 0 bytes | 0 | proven | `re-notes §Rumore` |
+
+Anything else after reload is unexpected. After a transplant the expected master/slave diff is the user overlay only (tail, formation, user markers; same league: also `L`'s order list and the in-matchday order removed by `reorder`).
+
+## 7. Open, unverified, contradictions
+
+Contradictions between sources (resolution or the latest tool's choice):
+1. Shirt numbers: `+0x294` (`stage-3`, `stage-4`, `trtransfer.py`) vs `+0x29A` (`stage-5 §2.2`, `dealwrite.py`, `dlwrite.py`). Latest: `+0x29A`. Copies of `+0x294`-`+0x2EB` are right either way.
+2. Newcomer shirt number "60, 61, 62" (`re-notes §Trasferimenti`, wrong array) vs lowest free (`stage-5`, inferred).
+3. Same-league reorder bytes: detail `+0x07`-`+0x253` (`slsync.py:reorder`) vs `+0x0C`-`+0x1B` (`calwrite.py --user-first`, `ssntransplant.py:user_first`). Latest: `slsync.py`. Equal only while the league is unplayed and dates are per matchday.
+4. Per-day calendar rebuild: `tmtransplant.py` (real day of year, years Y/Y+1) vs `ssntransplant.py` (non-leap 2027 index, season window, earliest future). Table length 365 (`tmtransplant.py`, "entry 365 is other data") vs 366 (`ofcommon.py`, `lpsync.py:TAIL_AREAS`).
+5. AI `Rosa squadra` screen source: club-record line-up (`stage-4 §3`, inferred) vs team-sheet list (`stage-5 §3`, proven). Why stage 4 was right without the team sheet: open.
+6. `+0x120`-`+0x127` duplicated in the contracts table (`re-notes §Scheda giocatore`) vs 0 of 30 equal (`stage-4 §2`).
+7. `+0x134`: "club and date of arrival" (old note) vs "club at season start" (`stage-3 B1`) vs never changes (`offline-1 item 1`).
+8. `+0x117`: bit flags in deals (`0x12 → 0x52`, `|= 0x40/0x41`) vs daily random walk (`offline-1`). Meaning unknown.
+9. `+0x10F` bit 0: card candidate (`stage-8 §5`) vs selection marker (`offline-1 item 2`, later).
+10. Contracts screen end date: outside node (`stage-5 §2.5`) vs the record after T1 (`stage-6b §2`) and stage 8. Rule open.
+11. `TIMESTATE` "equal in both worlds at the same date" (`stage-9 §3`, 03/10) vs `0x182447D` differs at the same date (`stage-6b §5`, summer).
+12. Club `+0x254`-`+0x260` "recent signings" (`stage-3 A4`) lies inside the squad list (entries 33-34): probably plain squad entries (inferred).
+13. Detail entries start `+0x24` (`stage-2`) vs `+0x20` (`stage-1`). Latest: `+0x24`.
+14. Stage 7 gives Serie BKT details from `0x10B7FF4`; the formula gives `D(3684)` = `0x10B7FE8` (stage-1 notes agree with the formula).
+15. Retirements: none seen (`stage-6a §2`) vs `+0x168` reset to 16 for 1,043 players on 02/07 read as regenerated players (`offline-1 item 1`).
+16. Team-sheet entries rewritten at load: stage 7 reads them as club B's line-up, but the addresses compute to entries 331 and 314 (B = 315): whose lists they are is open.
+
+Open or unverified:
+17. Day-zero test for a new career: no rule in the sources.
+18. Transfer-window open/closed flag: not identified (date rule only).
+19. `TIMESTATE` from one comparison (31/08 → 19/09); January window and season end not measured.
+20. Formation overlay `0x0CB7000`-`0x0CB8000` also covers team-sheet entries 727-730 (computed from `T(t)`): those clubs' sheets stay the slave's; never discussed.
+21. Outside region at the master's season change: never snapshot; block selection rule for season 2 inferred; club list `+0x014` rewrite untested; position of the previous-table row count; whether one write per season suffices (seen for md2 only).
+22. Tie order: national rules inferred; Italy in season weak; Germany/Russia weak; scorer ties not analysed.
+23. Cards, suspensions, injuries: not found; simulated matches produce none (inferred); a really played match never dumped.
+24. Played (not skipped) matches, extra time, penalties: never returned to the master; flag `0x50` seen once.
+25. Cup winner placement: other fields (cup slot `+0x300`, links) not checked; pair-B master of stage 7 probably has an empty side (unchecked).
+26. Competitions with a table other than the league (European league phase): B's rows and outside run never written in the master.
+27. Season-change transplant: only a same-league pair; `0x0C15820` hard-coded; different-league and reordered-calendar new season untested (design §8.1).
+28. Season counter, board objective (T2/T3), wage-budget date in a T2 slave: not found.
+29. Loan end 30/06 → 01/07 between the two clubs: never reached; whether the leftover `C2` status matters.
+30. Buy option: not stored by the game; how the user exercises it in-game unknown (no question at 30/06).
+31. AI sale or loan of a B player in the master: never happened; undo of a departure never run.
+32. B's deal with an AI club, slave → master (counterpart club fix): never run.
+33. Pending negotiations across a switch: one renewal cancelled by a jump; other cases untested.
+34. Growth that travels with a player (design §8.17): candidates `+0x14F`-`+0x167`, tables `0x16BF720`, `0x16E8E58`; newcomer rows copied from a template (initial values unknown).
+35. All-time career statistics: location unknown.
+36. B's friendlies lost in a summer transplant (record #10277 seen once); keeping them untested.
+37. Calendar-year leagues and nations with other season dates as a user league: untested.
+38. History pair `03 00 c0 02`: meaning and per-club value unknown (seen for Roma only).
+39. Agenda kinds (1, 4, 7) and missing away league matches; kind-1 entry with wrong home/away after same-league birth (no effect seen).
+40. Slave-only stops (23/08) and stop differences between worlds in summer.
+41. Strip venue wrong for B's cup match ("Stadio Olimpico", "Allianz Stadium").
+42. Match simulation deterministic for an identical state: inferred from 3 runs.
+43. `+0x17A` day-zero difference between careers created on different days.
+44. 01/07 releases: what selects the 295 players (hidden one-year contract, inferred).
+45. Matchday-array scan after 02/07: free slots inside the array (tools stop at the first one).
+46. "Menu ready" signal across the season (design §8.11): verified only 23/09-03/10.
+47. Numbering (W) for same-league births: one matchday only.
+48. Region `0x0C36000`-`0x0C4CA1C` and `0x0E63DF4`-`0x0E9FF18`: content unknown.
