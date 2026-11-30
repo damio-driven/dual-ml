@@ -14,11 +14,16 @@ class LoopResult:
     """Output of `loop_slave`: the block to write and what the loop did."""
     block: bytearray
     days_jumped: int                  # master date - slave date, in days (0 = same date)
-    kept_b_matches: tuple[int, ...]   # B's matches whose result part came from the slave
+    # B's matches whose result part came from the slave: the master had them
+    # unplayed, or played with another result part
+    kept_b_matches: tuple[int, ...]
     daycal_changed: int               # per-day calendar entries changed by the rebuild
     agenda_changed: int               # agenda entries changed by the fix (same league only)
     recomputed: tuple[int, ...]       # competitions whose stat slots were recomputed
     skipped_b_matches: tuple[int, ...]  # B's matches played in the slave with no usable master record
+    # B's matches the master's AI played (opponent not A) that the slave has not
+    # played: a non-empty tuple means the master went past a match of club B
+    ai_played_b_matches: tuple[int, ...]
 
 
 def _check_dates(master: bytes, slave: bytes) -> None:
@@ -136,10 +141,11 @@ def birth_master(master: bytes, slave: bytes, a: int, b: int) -> bytearray:
 
 
 def _days_jumped(master: bytes, slave: bytes) -> int:
-    """Days from the slave's date forward to the master's; a backward jump raises."""
+    """Days from the slave's date forward to the master's; a backward jump raises.
+
+    Both dates are valid: `overlay.check_pair` refuses a block without one.
+    """
     dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
-    if dm is None or ds is None:
-        raise SyncError("a block has no valid date (master %s, slave %s)" % (dm, ds))
     if dm < ds:
         raise SyncError("the master's date %s is earlier than the slave's %s: backward jump refused"
                         % (dm, ds))
@@ -150,6 +156,27 @@ def _pairings(block: bytes, comp: int) -> list[tuple]:
     """Every (matchday offset, position, number, home, away) of `comp`."""
     return [(md.off, f.position, f.number, f.home, f.away)
             for md in matches.league_matchdays(block, comp) for f in md.fixtures]
+
+
+def _ai_played_b_matches(out: bytes, slave: bytes, a: int, b: int) -> list[int]:
+    """Sec 4.e "a B match inside the jump (M's AI already played it)": reported only.
+
+    Matches of B played in `out` (the master's world; same league: already in the
+    B-first order, so numbers match the slave's as in step 6) against an opponent
+    other than A, whose record of the same number in the slave is not played with
+    the same clubs (unplayed, absent or other clubs). The clash with A, played by
+    the master's user, is the legitimate case and is not listed. In (date, number)
+    order.
+    """
+    found = []
+    for d in matches.club_details(out, b):
+        if not d.played or a in (d.home, d.away):
+            continue
+        s = matches.detail(slave, d.number)
+        if s is not None and s.played and (s.home, s.away) == (d.home, d.away):
+            continue
+        found.append(d.number)
+    return found
 
 
 def _keep_b_results(out: bytearray, slave: bytes, b: int) -> tuple[list[int], set[int], list[int]]:
@@ -197,7 +224,11 @@ def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool
        result part) keep the slave's result part (`_keep_b_results`). Those with
        no usable record in the master (number missing, or other clubs there) are
        left out of the block and listed in `skipped_b_matches` (e.g. B's
-       friendlies that only the slave holds).
+       friendlies that only the slave holds). Before step 6, B's matches that
+       the master's AI played and the slave did not are listed in
+       `ai_played_b_matches` (sec 4.e "avoid" case; the clash with A is not
+       listed); the caller must treat a non-empty tuple as "the master went past
+       a match of club B". Bytes are not changed for them.
     7. When step 6 touched B's league `L`: every club's stat slot of `L`
        recomputed from the detail records. No other competition is recomputed.
     `keep_b_players` (sec 4.e `--keep-b`): then B's player records and squad
@@ -219,6 +250,7 @@ def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool
     else:
         out = overlay.start_from_master(master, slave, a, b)
     overlay.copy_date(out, master)
+    ai_played = _ai_played_b_matches(bytes(out), slave, a, b)
     kept, comps, skipped = _keep_b_results(out, slave, b)
     recomputed: tuple[int, ...] = ()
     if league in comps:
@@ -228,4 +260,5 @@ def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool
         overlay.keep_club_players(out, slave, master, b)
     daycal = overlay.rebuild_daycal(out, b)
     agenda = overlay.fix_agenda(out, b) if same else 0
-    return LoopResult(out, days, tuple(kept), daycal, agenda, recomputed, tuple(skipped))
+    return LoopResult(out, days, tuple(kept), daycal, agenda, recomputed, tuple(skipped),
+                      tuple(ai_played))

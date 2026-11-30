@@ -12,6 +12,8 @@ D = datetime.date
 A, B, C, E = diff.A, diff.B, diff.C, diff.E
 LA, LB = diff.LA, diff.LB
 B_MATCH = 3684                       # B - E, first matchday of LB
+CUP = 0x18                           # a national cup: not B's league
+CUP_MATCHES = (5473, 5474, 5475)
 
 
 def set_stat_comp(block, token, comp):
@@ -85,7 +87,7 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(bytes(res.block[layout.POINTER[0]:layout.POINTER[1]]),
                          s0[layout.POINTER[0]:layout.POINTER[1]])
         self.assertEqual((res.days_jumped, res.kept_b_matches, res.recomputed, res.agenda_changed,
-                          res.skipped_b_matches), (0, (), (), 0, ()))
+                          res.skipped_b_matches, res.ai_played_b_matches), (0, (), (), 0, (), ()))
         self.assertEqual(res.daycal_changed, changed)
         self.assertGreater(changed, 0)
         self.assertEqual((bytes(master), bytes(slave)), (m0, s0))
@@ -99,7 +101,7 @@ class LoopTest(unittest.TestCase):
         res = transplant.loop_slave(m0, s0, A, B)
         out = bytes(res.block)
         off = layout.detail_off(B_MATCH)
-        lo, hi = off + 0x1C, off + layout.DETAIL_STRIDE
+        lo, hi = off + layout.DETAIL_RESULT_REL[0], off + layout.DETAIL_RESULT_REL[1]
         self.assertEqual(out[lo:hi], s0[lo:hi])
         self.assertEqual(out[off + layout.DETAIL_FLAGS], m0[off + layout.DETAIL_FLAGS] | layout.FLAG_PLAYED)
         self.assertEqual(out[off:off + layout.DETAIL_FLAGS], m0[off:off + layout.DETAIL_FLAGS])
@@ -115,8 +117,8 @@ class LoopTest(unittest.TestCase):
         play(master, B_MATCH, 0, 0, entry=0x44)               # the master's AI result
         res = transplant.loop_slave(bytes(master), bytes(slave), A, B)
         off = layout.detail_off(B_MATCH)
-        self.assertEqual(bytes(res.block[off + 0x1C:off + layout.DETAIL_STRIDE]),
-                         bytes(slave[off + 0x1C:off + layout.DETAIL_STRIDE]))
+        lo, hi = layout.DETAIL_RESULT_REL
+        self.assertEqual(bytes(res.block[off + lo:off + hi]), bytes(slave[off + lo:off + hi]))
         self.assertEqual(res.kept_b_matches, (B_MATCH,))
 
     def test_loop_does_not_copy_a_match_the_master_already_holds(self):
@@ -125,6 +127,62 @@ class LoopTest(unittest.TestCase):
         play(master, B_MATCH, 2, 1, entry=0x33)
         res = transplant.loop_slave(bytes(master), bytes(slave), A, B)
         self.assertEqual((res.kept_b_matches, res.recomputed), ((), ()))
+
+    def test_loop_keeps_cup_result_part_only_and_recomputes_nothing(self):
+        master, slave = loop_pair()
+        cup_md = diff.md_off(2 * diff.ROUNDS)
+        pairs = [(CUP_MATCHES[0], B, E), (CUP_MATCHES[1], E, B), (CUP_MATCHES[2], B, E)]
+        # (master flags, slave flags, expected): M's flags with S's bit 0x40 only
+        flags = ((0x10, 0x50, 0x50), (0x00, 0x40, 0x40), (0x10, 0x60, 0x50))
+        cup_stat = struct.pack(layout.STAT_HEAD_FORMAT + "III", CUP, 9, 4, 3, 0, 1, 1, 8, 2, 3)
+        for block, hour, extra in ((master, 17, 1), (slave, 20, 0)):
+            syncfake.put_matchday(block, cup_md, CUP, 0, pairs)
+            for i, (number, home, away) in enumerate(pairs):
+                syncfake.put_detail(block, number, CUP, 0, D(2026, 9, 1 + i), home, away)
+                off = layout.detail_off(number)
+                struct.pack_into("<II", block, off + 0x0C, extra, hour)   # +0x0C, kick-off hour
+            for token in (B, E):
+                slot = layout.club_off(token) + layout.STAT_SLOTS_REL[1]
+                block[slot:slot + layout.STAT_SLOT_SIZE] = cup_stat
+        for (number, _, _), (mf, sf, _) in zip(pairs, flags):
+            off = layout.detail_off(number)
+            master[off + layout.DETAIL_FLAGS] = mf
+            play(slave, number, 2, 1, entry=0x40 + number % 16)
+            slave[off + layout.DETAIL_FLAGS] = sf
+        m0, s0 = bytes(master), bytes(slave)
+        res = transplant.loop_slave(m0, s0, A, B)
+        out = bytes(res.block)
+        lo, hi = layout.DETAIL_RESULT_REL
+        for (number, _, _), (_, _, want) in zip(pairs, flags):
+            off = layout.detail_off(number)
+            self.assertEqual(out[off + layout.DETAIL_FLAGS], want, number)
+            self.assertEqual(out[off:off + layout.DETAIL_FLAGS], m0[off:off + layout.DETAIL_FLAGS])
+            self.assertEqual(out[off + layout.DETAIL_FLAGS + 1:off + lo],
+                             m0[off + layout.DETAIL_FLAGS + 1:off + lo])
+            self.assertEqual(out[off + lo:off + hi], s0[off + lo:off + hi])
+        self.assertEqual(res.kept_b_matches, CUP_MATCHES)
+        self.assertEqual(res.recomputed, ())
+        for token in (B, E):
+            slot = layout.club_off(token) + layout.STAT_SLOTS_REL[1]
+            self.assertEqual(out[slot:slot + layout.STAT_SLOT_SIZE], cup_stat)
+
+    def test_loop_reports_b_match_played_by_master_ai(self):
+        master, slave = loop_pair()
+        syncfake.set_date(master, D(2026, 8, 26))
+        syncfake.set_date(slave, D(2026, 8, 23))
+        play(master, B_MATCH, 1, 1, entry=0x55)               # the master's AI played B - E
+        clash = CUP_MATCHES[0]
+        for block in (master, slave):                         # A - B, played by the master's user
+            syncfake.put_detail(block, clash, CUP, 0, D(2026, 8, 24), A, B)
+        play(master, clash, 0, 2)
+        m0 = bytes(master)
+        res = transplant.loop_slave(m0, bytes(slave), A, B)
+        self.assertEqual(res.ai_played_b_matches, (B_MATCH,))
+        self.assertEqual(res.kept_b_matches, ())
+        for number in (B_MATCH, clash):                       # bytes are the master's
+            off = layout.detail_off(number)
+            self.assertEqual(bytes(res.block[off:off + layout.DETAIL_STRIDE]),
+                             m0[off:off + layout.DETAIL_STRIDE])
 
     def test_loop_reports_b_match_missing_in_master(self):
         master, slave = loop_pair()
@@ -191,13 +249,19 @@ class SameLeagueLoopTest(unittest.TestCase):
         res = transplant.loop_slave(bytes(master), bytes(slave), same.A, same.B)
         out = bytes(res.block)
         off = layout.detail_off(same.FIRST)
-        self.assertEqual(out[off + 0x1C:off + layout.DETAIL_STRIDE],
-                         bytes(slave[off + 0x1C:off + layout.DETAIL_STRIDE]))
+        lo, hi = layout.DETAIL_RESULT_REL
+        self.assertEqual(out[off + lo:off + hi], bytes(slave[off + lo:off + hi]))
         self.assertEqual(struct.unpack_from("<II", out, off + layout.DETAIL_HOME), (same.C2, same.B))
         self.assertEqual(res.kept_b_matches, (same.FIRST,))
         self.assertEqual(res.recomputed, (same.LG,))
         self.assertEqual(clubs.read_stat(out, same.B, same.LG).lost, 1)
         self.assertEqual(bytes(out[same.LIST:same.LIST + 16]), bytes(slave[same.LIST:same.LIST + 16]))
+
+    def test_loop_same_league_reports_ai_played_through_reorder(self):
+        master, slave = same_league_loop_pair()
+        play(master, same.FIRST + 1, 0, 0)                    # C2 - B, second in the master's order
+        res = transplant.loop_slave(bytes(master), bytes(slave), same.A, same.B)
+        self.assertEqual(res.ai_played_b_matches, (same.FIRST,))
 
     def test_loop_same_league_rejects_another_calendar(self):
         master, slave = same_league_loop_pair()
@@ -238,6 +302,7 @@ class GoldenLoopMixin:
         ranges = syncfake.diff_ranges(self.out, self.written)
         self.assertEqual(ranges, [], "\n" + diff.describe(ranges, self.a, self.b))
         self.assertEqual(self.res.skipped_b_matches, ())
+        self.assertEqual(self.res.ai_played_b_matches, ())
 
 
 @golden.needs("loop_same_date_diff_r3")
