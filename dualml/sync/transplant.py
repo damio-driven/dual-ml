@@ -111,9 +111,14 @@ def birth_master(master: bytes, slave: bytes, a: int, b: int) -> bytearray:
     matchday array and detail records, `L`'s membership list (each at the same
     offsets in both blocks), B's player records and squad parts.
     Same league (sec 4.c): B's player records and squad parts only (`L` is the
-    master's own). The pointer stays the master's.
+    master's own); the slave must already hold the master's calendar in B-first
+    order (born by `birth_slave` first): its `L` put back A-first must give the
+    master's pairings (`bmatches.slave_world`), else SyncError. The pointer stays
+    the master's.
     """
     league, same = _prepare(master, slave, a, b)
+    if same:
+        bmatches.slave_world(master, slave, a, b)
     copy = [] if same else _league_copy(master, slave, league)
     out = bytearray(master)
     for lo, hi in copy:

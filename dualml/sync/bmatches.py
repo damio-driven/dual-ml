@@ -87,6 +87,24 @@ def master_world(master: bytes, slave: bytes, a: int, b: int) -> tuple[bytes, in
     return world, league, same
 
 
+def slave_world(master: bytes, slave: bytes, a: int, b: int) -> tuple[bytes, int, bool]:
+    """(the slave's world with numbers as in the master, B's league `L`, same league).
+
+    Different leagues: the slave's block. Same league (sec 4.f step 1): the
+    slave's `L` put back in the master's order (`order.reorder(slave, L, A)`),
+    whose (matchday, position) pairings must then equal the master's, else
+    SyncError. The pair is already checked.
+    """
+    league, same = league_case(master, slave, a, b)
+    if not same:
+        return slave, league, same
+    world = bytes(order.reorder(slave, league, a))
+    if league_pairings(world, league) != league_pairings(master, league):
+        raise SyncError("calendar of competition 0x%X: the slave's in A-first order differs "
+                        "from the master's" % league)
+    return world, league, same
+
+
 def keep_b_results(out: bytearray, slave: bytes, b: int) -> BResults:
     """Sec 4.d step 6 = sec 4.f step 2 (`lpsync.py:b_match_copy`): B's played results from the slave.
 

@@ -8,7 +8,7 @@ import struct
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import SyncError, bmatches, clubs, layout as L, matches, order, overlay
+from dualml.sync import SyncError, bmatches, clubs, layout as L, matches, overlay
 
 
 # Defined next to the shared result copy; kept here under its old name.
@@ -96,7 +96,7 @@ def return_b(master: bytes, slave: bytes, a: int, b: int) -> ReturnResult:
     that case call `place_cup_winners` (step 6 alone, no date refusal) before
     `loop_slave`.
     1. Same league: the slave's `L` put back in the master's order
-       (`order.reorder(slave, L, A)`); any (matchday, position) pairing then
+       (`bmatches.slave_world`); any (matchday, position) pairing then
        differing from the master's raises SyncError.
     2. Every match of B played in the slave (any date, any competition), at the
        same number in the master with the same clubs, gets the slave's result
@@ -120,13 +120,7 @@ def return_b(master: bytes, slave: bytes, a: int, b: int) -> ReturnResult:
     if dm > ds:
         raise SyncError("the master's date %s is later than the slave's %s: its AI may have played "
                         "club B's matches in between; transplant the slave forward first" % (dm, ds))
-    league, same = bmatches.league_case(master, slave, a, b)
-    source = slave
-    if same:
-        source = bytes(order.reorder(slave, league, a))
-        if bmatches.league_pairings(source, league) != bmatches.league_pairings(master, league):
-            raise SyncError("calendar of competition 0x%X: the slave's in A-first order differs "
-                            "from the master's" % league)
+    source, league, _ = bmatches.slave_world(master, slave, a, b)
     out = bytearray(master)
     done = bmatches.keep_b_results(out, source, b)
     recomputed: tuple[int, ...] = ()

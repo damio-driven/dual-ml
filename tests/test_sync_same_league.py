@@ -190,6 +190,15 @@ class SameLeagueBirthTest(unittest.TestCase):
         expected[p:p + layout.PLAYER_STRIDE] = slave[p:p + layout.PLAYER_STRIDE]
         self.assertEqual(out, expected)
 
+    def test_birth_master_rejects_a_slave_with_another_calendar(self):
+        master, slave = same_league_pair()
+        slave = bytearray(slave)                              # the slave was not born yet
+        put_round(slave, 0, [(C1, B), (A, C2)], FIRST)
+        m0, s0 = master, bytes(slave)
+        with self.assertRaisesRegex(SyncError, "calendar"):
+            transplant.birth_master(m0, s0, A, B)
+        self.assertEqual(bytes(slave), s0)
+
     def test_birth_slave_rejects_moved_list(self):
         master, slave = same_league_pair()
         slave = bytearray(slave)
