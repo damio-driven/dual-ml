@@ -24,6 +24,11 @@ def player_id(block: bytes, slot: int) -> int:
     return struct.unpack_from("<I", block, L.player_off(slot) + L.PLAYER_ID)[0]
 
 
+def player_club(block: bytes, slot: int) -> int:
+    """Club token in the club field of the player record in `slot` (sec 1.1)."""
+    return struct.unpack_from("<I", block, L.player_off(slot) + L.PLAYER_CLUB_FIELD)[0]
+
+
 def _check_club(club: int) -> None:
     if (club & L.CLUB_INDEX_MASK) >= L.CLUB_COUNT:
         raise SyncError("club token 0x%X is outside the club records" % club)
@@ -65,7 +70,7 @@ def club_player_slots(block_a: bytes, block_b: bytes, club: int) -> list[int]:
     slots = set()
     for block in (block_a, block_b):
         for slot in range(L.PLAYER_COUNT):
-            if struct.unpack_from("<I", block, L.player_off(slot) + L.PLAYER_CLUB_FIELD)[0] == club:
+            if player_club(block, slot) == club:
                 slots.add(slot)
     return sorted(slots)
 

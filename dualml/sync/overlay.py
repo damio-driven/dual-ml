@@ -70,12 +70,20 @@ def copy_date(out: bytearray, master: bytes) -> None:
     out[lo:hi] = master[lo:hi]
 
 
-def keep_club_players(out: bytearray, source: bytes, other: bytes, club: int) -> list[int]:
+def keep_club_players(out: bytearray, source: bytes, other: bytes, club: int,
+                      allow_moves: bool = False) -> list[int]:
     """Sec 4.a step 6: `club`'s whole player records and squad parts from `source`.
 
     The slots are those whose club field is `club` in `source` or in `other`. Each
-    slot must hold the same player id in `out` and `source`. `out` is left as it
-    was when any check fails, including the squad check after the copy.
+    slot must hold the same player id in `out` and `source`. Unless `allow_moves`,
+    each slot must also hold the same club field in `out` (before the copy) and in
+    `source`: a player that one world has at `club` and the other at another club
+    (a transfer made in one world only) would end in two squads or in none, and the
+    repair of the other club is not proven (sec 4.h, sec 7 item 32), so the copy
+    raises naming the slot, the player and the two clubs. `allow_moves=True` copies
+    such slots anyway (the caller has repaired the other club, or accepts it).
+    `out` is left as it was when any check fails, including the squad check after
+    the copy.
     """
     check_size(out, "output block")
     clubs.squad(source, club)            # source size, club token and squad count
@@ -85,6 +93,12 @@ def keep_club_players(out: bytearray, source: bytes, other: bytes, club: int) ->
         if have != want:
             raise SyncError("slot %d holds player %d in the output block and %d in the source"
                             % (slot, have, want))
+        if allow_moves:
+            continue
+        theirs, ours = clubs.player_club(source, slot), clubs.player_club(out, slot)
+        if theirs != ours:
+            raise SyncError("slot %d (player %d) is at club 0x%X in the source and 0x%X in the "
+                            "output block: a move between clubs is not copied" % (slot, want, theirs, ours))
     base = L.club_off(club)
     ranges = [(L.player_off(s), L.player_off(s) + L.PLAYER_STRIDE) for s in slots]
     ranges += [(base + lo, base + hi) for lo, hi in L.SQUAD_PARTS_REL]

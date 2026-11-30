@@ -210,7 +210,7 @@ class KeepClubPlayersTest(unittest.TestCase):
         syncfake.put_squad(out, B, [(6, 78)])
         source[layout.club_off(B) + layout.SQUAD_PARTS_REL[1][0]] = 0x44   # second squad part
         src0 = bytes(source)
-        slots = overlay.keep_club_players(out, src0, bytes(other), B)
+        slots = overlay.keep_club_players(out, src0, bytes(other), B, allow_moves=True)
         self.assertEqual(slots, [5, 6])
         for slot in (5, 6):
             off = layout.player_off(slot)
@@ -220,6 +220,21 @@ class KeepClubPlayersTest(unittest.TestCase):
         for lo, hi in layout.SQUAD_PARTS_REL:
             self.assertEqual(bytes(out[base + lo:base + hi]), src0[base + lo:base + hi])
         self.assertEqual(bytes(source), src0)
+
+    def test_keep_club_players_refuses_a_player_whose_club_differs(self):
+        for source_club, out_club in ((B, C), (C, B)):
+            with self.subTest(source=source_club, out=out_club):
+                out, source = pair()
+                syncfake.put_player(source, 4, 76, B)          # same club in both: fine
+                syncfake.put_player(out, 4, 76, B)
+                syncfake.put_player(source, 5, 77, source_club)
+                syncfake.put_player(out, 5, 77, out_club)
+                syncfake.put_squad(source, B, [(4, 76)])
+                before = bytes(out)
+                pattern = "slot 5 .*player 77.*0x%X.*0x%X" % (source_club, out_club)
+                with self.assertRaisesRegex(SyncError, pattern):
+                    overlay.keep_club_players(out, bytes(source), bytes(out), B)
+                self.assertEqual(bytes(out), before)
 
     def test_keep_club_players_leaves_markers_and_stat_slots(self):
         out, source = pair()

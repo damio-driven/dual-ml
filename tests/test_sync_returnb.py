@@ -153,6 +153,57 @@ class ReturnTest(unittest.TestCase):
             returnb.return_b(bytes(slave), bytes(master), A, B)
 
 
+def bought_from_c():
+    """(master, slave): the slave's user bought player 88 (slot 8) from club C."""
+    master, slave = loop.loop_pair()
+    with_player(master, slave)
+    syncfake.put_player(slave, 8, 88, B)
+    syncfake.put_squad(slave, B, [(5, 77), (8, 88)])
+    syncfake.put_player(master, 8, 88, C)
+    syncfake.put_squad(master, C, [(8, 88)])
+    return master, slave
+
+
+def moved_to_c():
+    """(master, slave): the master's AI moved B's player 77 (slot 5) to club C."""
+    master, slave = loop.loop_pair()
+    with_player(master, slave)
+    syncfake.put_player(master, 5, 77, C)
+    syncfake.put_squad(master, B, [])
+    syncfake.put_squad(master, C, [(5, 77)])
+    return master, slave
+
+
+class CrossClubTest(unittest.TestCase):
+    """A player whose club differs between the worlds stops the club-B copy (F2)."""
+
+    def test_return_refuses_a_player_bought_from_another_club(self):
+        master, slave = bought_from_c()
+        with self.assertRaisesRegex(SyncError, "slot 8 .*player 88.*0x%X.*0x%X" % (B, C)):
+            returnb.return_b(bytes(master), bytes(slave), A, B)
+
+    def test_return_refuses_a_player_the_masters_ai_moved(self):
+        master, slave = moved_to_c()
+        with self.assertRaisesRegex(SyncError, "slot 5 .*player 77.*0x%X.*0x%X" % (B, C)):
+            returnb.return_b(bytes(master), bytes(slave), A, B)
+
+    def test_loop_keep_b_players_refuses_a_moved_player(self):
+        from dualml.sync import transplant
+        for build in (bought_from_c, moved_to_c):
+            with self.subTest(build.__name__):
+                master, slave = build()
+                with self.assertRaisesRegex(SyncError, "club"):
+                    transplant.loop_slave(bytes(master), bytes(slave), A, B, keep_b_players=True)
+
+    def test_births_refuse_a_moved_player(self):
+        from dualml.sync import transplant
+        master, slave = moved_to_c()
+        for recipe in (transplant.birth_slave, transplant.birth_master):
+            with self.subTest(recipe.__name__):
+                with self.assertRaisesRegex(SyncError, "slot 5 .*player 77"):
+                    recipe(bytes(master), bytes(slave), A, B)
+
+
 def cup_pair(date=D(2026, 9, 10)):
     """(master, slave) at `date` with three cup rounds of CUP.
 
