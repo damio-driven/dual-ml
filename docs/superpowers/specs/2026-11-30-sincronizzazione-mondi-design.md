@@ -116,6 +116,8 @@ La finestra di DualML dice sempre in quale mondo si gioca e perché ("Benevento 
 
 **Limite accettato:** tra un passaggio e l'altro la slave gioca la partita del club B contro un avversario che può essere rimasto indietro di qualche giorno rispetto alla master (un trasferimento, un infortunio). In estate le fermate sono quotidiane e il ritardo è minimo.
 
+*Prova del 30/11–01/12/2026:* la regola della coppa vale anche per una partita giocata davvero (con panchina, sostituti e minuti veri) e per partite di coppa decise ai supplementari o ai rigori: la master non le rigioca e lascia vuoto il posto nel turno successivo; DualML ce lo scrive e il gioco lo tiene. Chi passa il turno si ricava dai gol (tempi regolamentari più supplementari), poi dai rigori.
+
 ### 5.4 Protezioni del giro
 
 - **Master oltre una partita del club B.** DualML blocca l'avviso "avanza" nella master quando la prossima fermata prevista supera la prossima partita del club B. Se succede lo stesso (fermata prevista male, utente che ignora l'avviso), DualML lo rileva alla lettura successiva, lo dice in chiaro e propone il ripristino dell'ultima copia della coppia. Non tenta di disfare la partita.
@@ -153,6 +155,8 @@ Nella finestra di DualML. Provato nella fase 8 dell'esplorazione: cessione nei d
 - Obbligo di riscatto e divisione dell'ingaggio: il gioco non li ha. Fuori dalla prima versione (deciso dall'utente); funzione futura (§11).
 - **Stesso giocatore di un terzo club preso da entrambi i club** (deciso dall'utente): vince il club A; l'acquisto del club B viene annullato con rimborso e scritto nel registro. In più DualML ricorda gli acquisti fatti in un mondo e avvisa quando l'utente gioca nell'altro ("Il giocatore X è già stato preso dal club A"); non può bloccare il menu del gioco.
 
+*Prova del 30/11–01/12/2026:* un acquisto del club B da un club IA, fatto nel menu della slave, è stato portato nella master. Oltre a giocatori e rosa del club B, va tolto il giocatore dalla rosa del club IA (numero di maglia, conteggio, schieramento); senza, il giocatore resta in due rose. Il gioco sposta il giocatore solo al cambio di giorno dopo l'accettazione.
+
 ### 5.7 Classifiche e statistiche fuori dal blocco
 
 Deciso dall'utente: nella slave devono essere giuste **tutte** le competizioni subito dopo ogni passaggio, non solo quelle dei due club.
@@ -161,6 +165,8 @@ Deciso dall'utente: nella slave devono essere giuste **tutte** le competizioni s
 - A ogni passaggio verso la slave DualML copia tutti i blocchi dalla master, byte per byte, senza riordinare. Così l'ordine tra squadre a pari punti (che il gioco calcola con la regola di ogni paese) e le classifiche marcatori sono quelli della master.
 - Per farlo DualML fotografa quella zona della master a ogni passaggio, insieme al blocco.
 - Statistiche "all time" (gol, assist, presenze di carriera): l'utente le vuole sincronizzate. Va prima verificato se il gioco le tiene e dove (§8.19). Se non le tiene: funzione futura (§11).
+
+*Prova del 30/11–01/12/2026:* la copia di un blocco intero (fase campionato dell'Europa League) da un altro mondo compare subito e resta dopo salvataggio e ricaricamento. Il gioco però ricostruisce quella classifica a ogni giornata europea dai dati dei club, non dal blocco: le partite del club B scritte da fuori nella master non vi entrano. Nella master vanno corretti anche i dati europei dei club (§8.13, §8.22).
 
 ### 5.8 Allenamento nei giorni saltati
 
@@ -187,6 +193,8 @@ Deciso dall'utente: la coppia resta legata ai due club scelti alla nascita.
 ### 5.11 Trattative del gioco aperte al momento del passaggio
 
 Deciso dall'utente: DualML avvisa e lascia decidere. Prima del passaggio, se trova trattative aperte nei menu del gioco (offerta a un club IA, rinnovo, offerta ricevuta): "N trattative aperte possono andare perse. Passo lo stesso?" Se la prova §8.14 mostra che nel passaggio senza salto non si perde niente, l'avviso compare solo nei salti di data.
+
+*Prova del 30/11–01/12/2026:* un'offerta a un club IA, un rinnovo e un'offerta ricevuta sono rimasti in attesa nel passaggio senza salto e anche con un salto di 11 giorni; poi il gioco ha risposto normalmente. Non provati: una trattativa che scade nei giorni saltati, una richiesta di prestito, un precontratto.
 
 ### 5.12 Difetti noti che restano
 
@@ -232,17 +240,24 @@ Le scritture passano tutte da `dualml/blockwrite.py`, come oggi.
 2. **Scontro diretto:** provato nella fase 9 (salto di 12 giorni, risultato della master visibile nella slave, presenze contate una volta). Persi dal club B circa 3 KB di dati utente dei giorni saltati.
 3. **Salto di data in un giro reale:** avvenuto nella fase 9 (3 giorni; la slave può anche avere fermate che la master non ha). Il giro è proseguito per altri 5 turni.
 4. **Cartellini, squalifiche, infortuni** del club B: non trovati. Se stanno nei record giocatore passano già con il ritorno del club B; se stanno altrove, nella master il club B potrebbe schierare uno squalificato (solo nello scontro diretto conta davvero).
+    - *Prova sul gioco del 30/11–01/12/2026 (in parte chiuso):* in una partita giocata davvero un cartellino giallo è finito nel record del giocatore, non nel tabellino della partita. Quindi, per un giocatore del club B, viaggia già con i suoi dati. Squalifiche e infortuni non visti. Dettagli: `docs\sync-reference.md` §2.1 e §7 punto 23.
 5. **Trovare la copia giusta della classifica** fuori dal blocco in modo generale, dopo il cambio stagione.
 6. **Mosse IA sul club B nella master:** viste nella fase 8 (un acquisto, 19 rinnovi, giocatori messi in lista). L'annullamento di un acquisto è provato una volta: va sistemata anche la rosa del club di provenienza. Una cessione o un prestito fatti dalla IA non sono mai avvenuti: annullamento non provato.
+    - *Prova sul gioco del 30/11–01/12/2026 (ancora aperto):* per la prima volta la IA della master ha ceduto un giocatore del club B a un club IA. Il gioco scrive la cessione a metà: prima il giocatore, poi le rose al cambio di giorno. Copiare i giocatori del club B proprio in quel momento richiede attenzione: nella prova una master ripresa da una fotografia di quel momento ha poi messo il giocatore due volte nella rosa del club IA. Serve una prova apposita (§8.23). Dettagli: `docs\sync-reference.md` §7 punti 31 e 51.
 7. **Nazioni con stagione su date diverse** (Brasile, Argentina, MLS: sorteggio il 01/01): non provate come lega di un club utente.
 8. **Fine prestito al 30/06** tra i due club: provata solo la fine al 31/12.
 9. **Più stagioni di fila:** provata una stagione e l'inizio della seconda.
 10. **Campi dei giocatori del club B in un salto di data:** quali cambiano col tempo e quali per decisione dell'utente (§5.3).
 11. **Segnale "menu pronto" in tutta la stagione:** verificato solo tra il 23/09 e il 03/10. Va verificato al giorno zero, in precampionato, a mercato aperto, nell'ultimo giorno di mercato, a fine stagione. Se non regge, la scrittura è bloccata proprio alla nascita e in estate: va corretto prima delle parti 6, 7 e 9.
+    - *Prova sul gioco del 30/11–01/12/2026 (chiuso per queste date):* il segnale regge al giorno zero, in precampionato, a mercato aperto, a ogni ora dell'ultimo giorno di mercato, in autunno, a gennaio, a fine stagione, il 30/06, al cambio stagione, il 01/07 e a luglio, nella master e nella slave. Non compare mai su altre schermate. Dettagli: `docs\sync-reference.md` §5.
 12. **Partita giocata davvero** (non saltata): tutte le prove hanno usato `Salta l'incontro`. Va provato il ritorno nella master di una partita giocata, con sostituzioni, e di una partita di coppa decisa ai supplementari o ai rigori (chi passa il turno nella master).
+    - *Prova sul gioco del 30/11–01/12/2026 (in parte chiuso):* una partita giocata davvero nella slave, con una sostituzione, torna nella master come una saltata: porta panchina, sostituti e minuti veri, e la master non la rigioca. Anche le partite di coppa decise ai supplementari o ai rigori tornano bene: chi passa il turno si ricava dai gol, poi dai rigori, e DualML lo scrive nel turno successivo. Restano aperti: una partita del club utente decisa ai rigori (§8.24); le schermate della master dopo il ritorno, non guardate. Dettagli: `docs\sync-reference.md` §2.3, §4.f, §5.
 13. **Competizioni con classifica diverse dalla lega** (fase campionato europea): le righe di classifica del club B per quella competizione e la relativa copia fuori dal blocco non sono mai state scritte nella master. Senza, i sorteggi della master del 10/12 e 12/12 userebbero una classifica sbagliata.
+    - *Prova sul gioco del 30/11–01/12/2026 (in parte chiuso):* il gioco ricostruisce la classifica europea a ogni giornata europea dai dati dei club, non dalla copia fuori dal blocco. Le partite del club B scritte da fuori nella master non vi entrano, né per il club B né per i suoi avversari. Per i club che hanno lo spazio per quella competizione basterebbe ricalcolarlo (da provare); per i club senza, come il club B nella prova, non si sa dove il gioco tenga i dati (§8.22). La copia del blocco intero nella slave funziona. I sorteggi del 10/12 e 12/12 non sono stati raggiunti. Dettagli: `docs\sync-reference.md` §3, §4.f e §7 punto 26.
 14. **Trattative dell'utente in corso al momento del passaggio** (offerta a un club IA, rinnovo, precontratto): un rinnovo in corso è stato annullato da un salto di data; gli altri casi non sono provati.
+    - *Prova sul gioco del 30/11–01/12/2026 (chiuso per tre casi):* un'offerta a un club IA, un rinnovo e un'offerta ricevuta restano in attesa dopo un passaggio senza salto e dopo un salto di 11 giorni; poi il gioco risponde normalmente. Il rinnovo annullato di prima era un salto dall'ultimo giorno di mercato con un blocco del gioco. Non provati: una trattativa che scade nei giorni saltati, una richiesta di prestito, un precontratto. Dettagli: `docs\sync-reference.md` §5 e §7 punto 33.
 15. **Affari del club B con club IA, dalla slave alla master:** nella master vanno sistemati anche rosa, numeri e schieramento del club IA. È lo specchio dell'annullamento provato nella fase 8; questo verso non è mai stato fatto girare.
+    - *Prova sul gioco del 30/11–01/12/2026 (chiuso per un acquisto):* un acquisto del club B da un club IA, fatto nella slave, è stato portato nella master togliendo il giocatore dalla rosa del club IA. Rosa, numeri e conteggio del club IA sono poi uguali a quelli della slave; lo schieramento lo sceglie la IA. Fatto una volta. Non provata: una cessione del club B a un club IA. Dettagli: `docs\sync-reference.md` §4.f e §7 punto 32.
 16. **Passaggio nell'ultimo giorno di mercato** alla stessa data ma a ore diverse.
 17. **Crescita che viaggia col giocatore:** trovare dove il gioco tiene la crescita di un giocatore di un club utente; un giocatore cresciuto nel club A e ceduto al club B deve mostrare gli stessi valori a schermo nei due mondi. Caso inverso: cosa resta della crescita quando un giocatore di un club utente va a un club IA.
     - *Analisi sui dump del 30/11/2026 (non ancora vista a schermo):* la crescita sta soprattutto nel record del giocatore (`+0x14C`–`+0x167`, 25 abilità da 7 bit), che viaggia già con lui in ogni affare e trapianto. Non viaggiano le righe utente (`0x16BF720`, `0x16E8E58`, `0x16EE864`): con la ricetta della fase 8 il giocatore ceduto mostra il valore complessivo e lo storico di un altro giocatore fino al 1° del mese. Correzione proposta e controlli a schermo: `docs\sync-reference.md` §8 e `offline-2-report.md` §6–§7. Ceduto a un club IA: tiene le abilità del momento, perde le righe utente.
@@ -250,6 +265,11 @@ Le scritture passano tutte da `dualml/blockwrite.py`, come oggi.
 19. **Statistiche di carriera ("all time"):** il gioco le tiene? Dove?
 20. **Zona delle classifiche al cambio stagione della master:** mai fotografata. Servono fotografie della master al 30/06, 01/07, prima fermata successiva e dopo la prima giornata nuova; di una slave dopo il proprio cambio stagione e dopo il trapianto.
 21. **Cartellini, squalifiche, infortuni:** in 13 mesi di partite tutte simulate o saltate nessun campo si comporta come tale. Serve una partita giocata davvero con un cartellino a schermo, fotografata prima e dopo, e la schermata "Assenti dalla competizione".
+    - *Prova sul gioco del 30/11–01/12/2026 (in parte chiuso):* una partita giocata davvero con un cartellino a schermo è stata fotografata prima e dopo: il cartellino sta nel record del giocatore (vedi §8.4). Restano da vedere squalifiche, infortuni e la schermata "Assenti dalla competizione". Dettagli: `docs\sync-reference.md` §2.1 e §7 punto 23.
+22. **Statistiche europee dei club senza spazio per la competizione:** nella fase campionato dell'Europa League 12 club su 36, tra cui il club B della prova, non hanno lo spazio dove il gioco tiene punti e partite di quella competizione. Il gioco ricostruisce comunque la loro riga in classifica: i dati stanno altrove, non ancora trovati. Servono per contare nella master le partite europee del club B scritte da fuori (§8.13).
+23. **La IA della master vende un giocatore del club B:** visto una volta (§8.6). Serve una prova apposita: cosa scrivere nei due mondi, e quando copiare i giocatori del club B senza prendere una cessione scritta a metà.
+24. **Partita di coppa del club utente decisa ai rigori:** mai riportata nella master. I rigori sono stati visti solo in partite di altri club scritte da fuori (§8.12).
+25. **La simulazione delle partite non si ripete:** lo stesso salvataggio, fatto avanzare più volte, ha dato risultati diversi. Un ripristino seguito da un nuovo avanzamento non ridà le stesse partite. Da dove venga la differenza non è noto. Dettagli: `docs\sync-reference.md` §7 punto 53.
 
 ## 9. Decisioni dell'utente (01/12/2026)
 
