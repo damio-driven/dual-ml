@@ -183,3 +183,8 @@ AGENDA_EMPTY_YEAR = 0xFFFF
 # current calendar year, and of the next calendar year
 STOP_DAYS_THIS_YEAR = ((6, 30), (7, 1), (8, 27), (8, 31), (12, 31))
 STOP_DAYS_NEXT_YEAR = ((1, 1),)
+
+# --- Task 11: verify ---
+# Sec 6 expected differences after a write + save + reload
+PLAYER_FLAGS_REL = 0x113          # byte with bits 6-7 rewritten at every load (proven)
+SHEET_LIST_REL = 0x220            # squad-index list of a team sheet, to the entry end (proven)
