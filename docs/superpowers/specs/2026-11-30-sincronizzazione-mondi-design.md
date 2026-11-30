@@ -1,6 +1,6 @@
 # Sincronizzazione dei due mondi — progetto
 
-Data: 2026-11-30 · Stato: **bozza, da approvare** · Sostituisce in `docs/design.md` i paragrafi 5.3, 5.4, 5.5, 5.6 e l'ordine di lavoro del §6 (fasi 3–6).
+Data: 2026-11-30, aggiornato 2026-12-01 · Stato: **bozza: scelte dell'utente raccolte, prove sul gioco ancora aperte (§8)** · Sostituisce in `docs/design.md` i paragrafi 5.3, 5.4, 5.5, 5.6 e l'ordine di lavoro del §6 (fasi 3–6).
 
 Le prove citate sono nei rapporti dell'esplorazione (`.superpowers\spike\2026-11-29-esplorazione-sync\stage-1-report.md` … `stage-8-report.md`) e in `docs/re-notes.md`, sezioni "Esplorazione sincronizzazione — …". Offset e formati stanno lì: questo documento dice cosa costruire e perché, non ripete i numeri.
 
@@ -61,7 +61,7 @@ Sintesi; i dettagli sono nei rapporti.
 
 **A. Sincronizzazione fatto per fatto** (il progetto originale). DualML confronta i due mondi e copia i singoli fatti: un risultato, un trasferimento. Tiene tutto ciò che ogni mondo simula da sé. Scartato: i fatti da riconoscere sono troppi e molti non sono stati trovati (cartellini, infortuni, forma, classifiche marcatori); ogni fatto mancato è una divergenza che resta per sempre.
 
-**B. La master è il mondo; la slave lo riceve.** A ogni passaggio verso la slave, DualML copia nel blocco della slave il mondo della master e conserva solo la parte utente del club B. A ogni passaggio verso la master, DualML scrive nella master le partite, la rosa e i contratti del club B. Ciò che la slave simula per gli altri club viene buttato. **Scelto** (scelta di chi scrive, da confermare dall'utente: vedi §9). Motivo: è l'unico provato su tutti i casi, e una divergenza non può accumularsi perché a ogni giro il mondo viene riscritto per intero.
+**B. La master è il mondo; la slave lo riceve.** A ogni passaggio verso la slave, DualML copia nel blocco della slave il mondo della master e conserva solo la parte utente del club B. A ogni passaggio verso la master, DualML scrive nella master le partite, la rosa e i contratti del club B. Ciò che la slave simula per gli altri club viene buttato. **Scelto dall'utente il 01/12/2026.** Motivo: è l'unico provato su tutti i casi, e una divergenza non può accumularsi perché a ogni giro il mondo viene riscritto per intero.
 
 **C. Disfare partite già simulate.** Se un mondo ha già simulato una partita dell'altro club, cancellarla e riscriverla. Provato una volta: funziona ma le presenze si contano due volte. Scartato come metodo normale. Al suo posto, in caso di errore, si ripristina l'ultima copia (§6.6).
 
@@ -107,10 +107,10 @@ Regola dei turni:
 A ogni passaggio (quello automatico che già esiste) DualML aggiunge:
 
 - **Verso la master:** scrive subito nella master le partite giocate dal club B, le righe di classifica toccate e la copia della classifica fuori dal blocco. Per una partita di coppa scrive anche il passaggio del turno: la master non inserisce da sé il vincitore nel turno successivo (visto nella fase 9). Giocatori e rosa del club B si scrivono nella master solo quando la master ha raggiunto la data della slave (regola di data, §5.6): cioè come ultimo atto nella master, prima di tornare alla slave. DualML li prende dall'ultima fotografia del blocco della slave.
-- **Salto di data e giocatori del club B** (scelta di chi scrive): se la master si ferma oltre la data della slave non esiste una data comune. Allora per i giocatori del club B valgono dalla slave i campi decisi dall'utente (appartenenza alla rosa, contratto, ingaggio, numero di maglia, formazione) e dalla master i campi che cambiano col tempo (forma, condizione, presenze, rientri da prestito, scadenze). L'elenco esatto dei campi va fissato con una prova (§8.10).
+- **Salto di data e giocatori del club B** (scelta di chi scrive; campi classificati in `offline-1-report.md`: dalla slave il record intero, dalla master solo gli eventi a data fissa caduti nel salto): se la master si ferma oltre la data della slave non esiste una data comune. Allora per i giocatori del club B valgono dalla slave i campi decisi dall'utente (appartenenza alla rosa, contratto, ingaggio, numero di maglia, formazione) e dalla master i campi che cambiano col tempo (forma, condizione, presenze, rientri da prestito, scadenze). L'elenco esatto dei campi va fissato con una prova (§8.10).
 - **Verso la slave:** scrive nella slave il mondo della master, conservando la parte utente; ricostruisce il calendario giornaliero del club B; riscrive le copie delle classifiche fuori dal blocco per le leghe dei due club. Poi salva e ricarica, e verifica che il blocco ricaricato sia quello scritto.
 
-La data della slave va solo in avanti. Se la master si ferma più avanti della slave, la slave riceve il mondo con **salto di data**. Nei giorni saltati il club B non si allena: vedi la domanda 2 in §9.
+La data della slave va solo in avanti. Se la master si ferma più avanti della slave, la slave riceve il mondo con **salto di data**. Nei giorni saltati il club B non si allena: DualML riaccredita l'allenamento con una stima (§5.8).
 
 La finestra di DualML dice sempre in quale mondo si gioca e perché ("Benevento gioca il 19/09: prima la slave"). Il pulsante del passaggio resta l'unico comando.
 
@@ -138,7 +138,10 @@ Promozioni e retrocessioni possono cambiare il caso (da leghe diverse a stessa l
 Nella finestra di DualML. Provato nella fase 8 dell'esplorazione: cessione nei due versi, scambio con conguaglio, prestito nei due versi, diritto di riscatto esercitato da fuori, fine di un prestito di 6 mesi. I giocatori scambiati hanno giocato nei due mondi. L'elenco minimo delle scritture per formula e per mondo è in `stage-8-report.md`.
 
 - Dal mondo attivo si prepara un'offerta per un giocatore dell'altro club. Formule: cessione definitiva (costo, ingaggio, anni), scambio (un giocatore per parte più conguaglio), prestito di 6 mesi o 1 anno, con o senza diritto di riscatto.
-- L'offerta resta in attesa finché non diventa attivo il mondo dell'altro club; lì l'utente accetta, rifiuta o rilancia (regola già decisa in `docs/design.md` §5.5).
+- **Risposta:** impostazione "Risposta immediata agli affari tra i due club", accesa o spenta (deciso dall'utente; sostituisce l'attesa obbligata di `docs/design.md` §5.5). Accesa: l'utente risponde subito dalla finestra di DualML, per conto dell'altro club. Spenta: l'offerta resta in attesa finché non diventa attivo il mondo dell'altro club; lì l'utente accetta, rifiuta o rilancia.
+- **Data e mercato** (deciso dall'utente): l'affare vale alla data della master nel momento in cui viene accettato; quella è la data d'ingresso e l'inizio del prestito. Si può accettare solo a mercato aperto in quel momento. Un'offerta in attesa alla chiusura decade; DualML avvisa il giorno prima.
+- DualML scrive solo nel mondo caricato: l'affare chiuso compare subito in quello, e nell'altro al passaggio successivo.
+- **Il giocatore porta con sé ciò che ha maturato** (requisito dell'utente: "non è solo uno scambio di nome"). Crescita, allenamento, forma, condizione, statistiche: tutto ciò che il mondo di partenza tiene per quel giocatore, nel record e nelle tabelle utente, va portato nel mondo d'arrivo. Dove sta la crescita non è ancora noto (i primi 192 byte del record non cambiano mai in 13 mesi): prova §8.17.
 - A trattativa chiusa DualML scrive l'affare nella master (entrambi i club) e nella parte utente della slave (tabelle per giocatore, stato, formazione, numero di maglia), e muove i due budget.
 - Valgono le finestre di mercato del gioco.
 - **Diritto di riscatto:** il prezzo lo tiene DualML nei propri dati. Prima della fine del prestito DualML chiede, nel mondo del club che ha il giocatore, se esercitarlo; se sì trasforma il prestito in cessione nei due mondi. Nel gioco il diritto di riscatto dell'utente non ha prodotto alcuna domanda: non ci si appoggia a quello.
@@ -147,15 +150,48 @@ Nella finestra di DualML. Provato nella fase 8 dell'esplorazione: cessione nei d
 - **Regola di data:** i giocatori del club B si copiano nella master solo quando i due mondi sono alla stessa data. Copiati prima, portano nella master fatti futuri (visto: un rientro da prestito).
 - Storico trasferimenti, registro dei movimenti e notizie del gioco non vengono scritti: l'affare compare in rosa, contratti e budget, non nelle notizie.
 - Un affare concluso dall'utente nel menu del gioco con l'altro suo club (per il quale risponde la IA) resta valido e viene copiato nell'altro mondo (decisione già presa).
-- Obbligo di riscatto e divisione dell'ingaggio: il gioco non li ha. Vedi la domanda 3 in §9.
+- Obbligo di riscatto e divisione dell'ingaggio: il gioco non li ha. Fuori dalla prima versione (deciso dall'utente); funzione futura (§11).
+- **Stesso giocatore di un terzo club preso da entrambi i club** (deciso dall'utente): vince il club A; l'acquisto del club B viene annullato con rimborso e scritto nel registro. In più DualML ricorda gli acquisti fatti in un mondo e avvisa quando l'utente gioca nell'altro ("Il giocatore X è già stato preso dal club A"); non può bloccare il menu del gioco.
 
-### 5.7 Difetti noti che restano
+### 5.7 Classifiche e statistiche fuori dal blocco
 
-Accettati, salvo che una prova mostri una correzione semplice:
+Deciso dall'utente: nella slave devono essere giuste **tutte** le competizioni subito dopo ogni passaggio, non solo quelle dei due club.
 
-- Classifica marcatori e assist nella slave: vive fuori dal blocco; copiare quella della master regge (fase 8). Si riscrive insieme alle classifiche; se per una lega non si trova, resta sbagliata fino al ricalcolo successivo.
-- Ordine tra squadre a pari punti, differenza reti e gol: può differire tra i due mondi.
+- La zona fuori dal blocco ha un blocco fisso per competizione (codice e anno in testa; dentro: classifica, classifica precedente, marcatori, assist). Struttura in `offline-1-report.md`.
+- A ogni passaggio verso la slave DualML copia tutti i blocchi dalla master, byte per byte, senza riordinare. Così l'ordine tra squadre a pari punti (che il gioco calcola con la regola di ogni paese) e le classifiche marcatori sono quelli della master.
+- Per farlo DualML fotografa quella zona della master a ogni passaggio, insieme al blocco.
+- Statistiche "all time" (gol, assist, presenze di carriera): l'utente le vuole sincronizzate. Va prima verificato se il gioco le tiene e dove (§8.19). Se non le tiene: funzione futura (§11).
+
+### 5.8 Allenamento nei giorni saltati
+
+Deciso dall'utente: DualML riaccredita, con una stima che tenga conto dell'età.
+
+- Per ogni giocatore del club B: punti al giorno presi negli ultimi 30 giorni vissuti davvero nella slave. L'età è già dentro quel ritmo (un giovane cresce più in fretta).
+- Nei giorni saltati: ritmo × giorni.
+- Giocatore con meno di 7 giorni di storia: media dei compagni della stessa fascia d'età.
+- Mai più del massimo che quel giocatore ha preso in un giorno vero.
+- Ogni riaccredito va nel registro ("Club B: riaccreditati 12 giorni di allenamento").
+
+### 5.9 Amichevoli del club B
+
+Deciso dall'utente: vanno conservate, "o almeno proviamoci". Il gioco tiene l'amichevole del club utente nello stesso record partita in entrambi i mondi, quindi dopo il trapianto la slave ha quella del club A e perde la propria con la relativa fermata. DualML tiene da parte le amichevoli del club B e le rimette nella slave dopo ogni trapianto estivo; non le manda alla master. Prova §8.18. Se la prova fallisce, si torna dall'utente.
+
+### 5.10 Allenatore che perde o lascia un club
+
+Deciso dall'utente: la coppia resta legata ai due club scelti alla nascita.
+
+- Offerta di lavoro (altro club o nazionale): DualML avvisa prima della risposta: "Se accetti, la coppia finisce."
+- Esonero o cambio di club rilevato: DualML propone il ripristino dell'ultima copia della coppia. Se l'utente rifiuta, la coppia finisce; i due salvataggi restano carriere normali separate.
+- Cambio di club con la coppia che continua: funzione futura (§11).
+
+### 5.11 Trattative del gioco aperte al momento del passaggio
+
+Deciso dall'utente: DualML avvisa e lascia decidere. Prima del passaggio, se trova trattative aperte nei menu del gioco (offerta a un club IA, rinnovo, offerta ricevuta): "N trattative aperte possono andare perse. Passo lo stesso?" Se la prova §8.14 mostra che nel passaggio senza salto non si perde niente, l'avviso compare solo nei salti di data.
+
+### 5.12 Difetti noti che restano
+
 - Frecce di movimento in classifica, notizie di mercato, premi: propri di ciascun mondo.
+- Gli affari scritti da DualML non compaiono nelle notizie del gioco.
 - Offerte di lavoro all'allenatore, convocazioni, cambi di allenatore IA: valgono quelli della master per il mondo, quelli della slave per l'allenatore del club B.
 
 ## 6. Parti da costruire
@@ -165,7 +201,7 @@ Ogni parte ha una responsabilità sola e si prova con blocchi salvati su file, s
 1. **Mappa e lettura del mondo.** Estende la mappa del blocco con nomi per: record giocatore, record club, calendario per giornate, record partita, liste d'ordine delle leghe, coda utente e sue tabelle, calendario giornaliero, agenda. Legge: data, prossima partita di un club, prossima fermata prevista, rosa di un club, classifica di una lega.
 2. **Trapianto.** Funzione pura: (blocco master, blocco slave, regole) → elenco di scritture per la slave. Varianti: nascita, giro, giro con salto di data, dopo il cambio stagione.
 3. **Ritorno del club B.** Funzione pura: (blocco slave, blocco master) → elenco di scritture per la master: partite, classifiche, giocatori, rosa, annullamento delle mosse IA sul club B.
-4. **Dati fuori dal blocco.** Trova e riscrive le copie delle classifiche. È la sola scrittura fuori dal blocco; ha le stesse protezioni (copia prima, verifica dopo).
+4. **Dati fuori dal blocco.** Fotografa la zona delle classifiche della master e la riscrive nella slave per tutte le competizioni (§5.7). È la sola scrittura fuori dal blocco; ha le stesse protezioni (copia prima, verifica dopo).
 5. **Turni.** Decide quale mondo gioca e se un avanzamento è sicuro; rileva il superamento.
 6. **Nascita della coppia.** Registrazione, controlli, le due scritture, verifica.
 7. **Cambio stagione.** La sequenza di §5.5.
@@ -208,18 +244,27 @@ Le scritture passano tutte da `dualml/blockwrite.py`, come oggi.
 14. **Trattative dell'utente in corso al momento del passaggio** (offerta a un club IA, rinnovo, precontratto): un rinnovo in corso è stato annullato da un salto di data; gli altri casi non sono provati.
 15. **Affari del club B con club IA, dalla slave alla master:** nella master vanno sistemati anche rosa, numeri e schieramento del club IA. È lo specchio dell'annullamento provato nella fase 8; questo verso non è mai stato fatto girare.
 16. **Passaggio nell'ultimo giorno di mercato** alla stessa data ma a ore diverse.
+17. **Crescita che viaggia col giocatore:** trovare dove il gioco tiene la crescita di un giocatore di un club utente; un giocatore cresciuto nel club A e ceduto al club B deve mostrare gli stessi valori a schermo nei due mondi. Caso inverso: cosa resta della crescita quando un giocatore di un club utente va a un club IA.
+18. **Amichevoli del club B** rimesse nella slave dopo un trapianto estivo (§5.9).
+19. **Statistiche di carriera ("all time"):** il gioco le tiene? Dove?
+20. **Zona delle classifiche al cambio stagione della master:** mai fotografata. Servono fotografie della master al 30/06, 01/07, prima fermata successiva e dopo la prima giornata nuova; di una slave dopo il proprio cambio stagione e dopo il trapianto.
+21. **Cartellini, squalifiche, infortuni:** in 13 mesi di partite tutte simulate o saltate nessun campo si comporta come tale. Serve una partita giocata davvero con un cartellino a schermo, fotografata prima e dopo, e la schermata "Assenti dalla competizione".
 
-## 9. Domande aperte per l'utente
+## 9. Decisioni dell'utente (01/12/2026)
 
-1. **Approccio B confermato?** In mancanza di risposta il documento lo assume.
-2. **Allenamento del club B nei giorni saltati:** DualML lo riaccredita con una stima (media dei giorni giocati davvero), oppure lo lascia perso e lo segnala? Proposta di chi scrive: riaccreditarlo, perché altrimenti il club B è penalizzato da un limite tecnico.
-3. **Obbligo di riscatto e divisione dell'ingaggio tra i due club:** gestiti da DualML (che a scadenza muove soldi e contratti da sé), oppure bastano le formule del gioco? Proposta di chi scrive: prima versione con le sole formule del gioco più il diritto di riscatto tenuto da DualML; il resto dopo.
-4. **Allenatore che perde o lascia un club in un mondo** (esonero vero, offerta di lavoro accettata, nazionale). Proposta: la coppia è legata ai due club. DualML avvisa prima che l'utente accetti un'offerta; dopo un esonero o un cambio di club propone il ripristino dell'ultima copia, e se l'utente rifiuta la coppia finisce.
-5. **Finestra di mercato per gli affari tra i due club.** Proposta: l'affare vale alla data della master nel momento in cui viene accettato; si può accettare solo se il mercato è aperto in quel momento. Un'offerta rimasta in attesa oltre la chiusura decade.
-6. **Lo stesso giocatore di un terzo club preso da entrambi i tuoi club** prima che i mondi si parlino. Proposta: vince il club A (la master è il mondo); l'acquisto del club B viene annullato con rimborso e scritto nel registro.
-7. **Quali classifiche devono essere giuste nella slave subito dopo ogni passaggio.** Proposta: quelle delle competizioni in cui giocano i tuoi due club (classifica, marcatori, assist). Le altre leghe mostrano dati vecchi fino alla loro giornata successiva, poi si correggono da sole.
-8. **Amichevoli del club B.** Dopo il trapianto la slave perde le proprie amichevoli estive (resta quella del club A). Proposta: accettarlo.
-9. **Trattative in corso al momento del passaggio.** Proposta: DualML avvisa che un rinnovo o un'offerta ancora aperti possono andare persi, e lascia decidere se passare o chiudere prima la trattativa. Vale se la prova §8.14 conferma che si perdono.
+| N. | Tema | Decisione |
+|---|---|---|
+| 1 | Approccio | B: la master è il mondo, la slave lo riceve (§4) |
+| 2 | Allenamento nei giorni saltati | Riaccreditato con una stima che tiene conto dell'età (§5.8) |
+| 3 | Obbligo di riscatto, ingaggio diviso | Non ora; funzione futura (§11) |
+| 4 | Esonero o cambio di club | Coppia legata ai due club; cambio di club funzione futura (§5.10) |
+| 5 | Stesso giocatore preso da entrambi | Vince il club A, più avviso preventivo (§5.6) |
+| 6 | Finestra di mercato tra i due club | Conta la data dell'accettazione; risposta immediata attivabile dalle impostazioni (§5.6) |
+| 7 | Trattative aperte al passaggio | Avviso, decide l'utente (§5.11) |
+| 8 | Classifiche nella slave | Tutte le competizioni; a tendere anche le statistiche all time (§5.7) |
+| 9 | Amichevoli del club B | Conservarle, se la prova riesce (§5.9) |
+
+Richiamo dell'utente sui giocatori: la crescita è il fulcro della doppia squadra; in uno scambio tra i due club i valori maturati devono viaggiare col giocatore (§5.6, §8.17).
 
 ## 10. Lasciato a chi costruisce
 
@@ -228,3 +273,10 @@ Le scritture passano tutte da `dualml/blockwrite.py`, come oggi.
 - Testi della finestra (in italiano, nello stile di quelli esistenti).
 - Come stimare la prossima fermata della master, purché l'errore vada sempre dalla parte prudente (fermarsi prima, mai dopo).
 - Gli strumenti dell'esplorazione (`tools\cal*`, `res*`, `tr*`, `tm*`, `deal*`, `sea*`, `ssn*`, `lp*`, `dl*`) sono riferimento, non codice di prodotto.
+
+## 11. Funzioni future (fuori dalla prima versione)
+
+- Obbligo di riscatto tra i due club: alla scadenza DualML trasforma il prestito in cessione e sposta i soldi.
+- Divisione dell'ingaggio nei prestiti tra i due club: DualML sposta ogni mese la quota tra i due budget.
+- Cambio di club a carriera in corso con la coppia che continua.
+- Archivio "all time" di gol, assist e presenze tenuto da DualML, se il gioco non lo tiene.
