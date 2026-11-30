@@ -233,13 +233,13 @@
   },
   {
    "id": "return_cup_with_cupfix",
-   "recipe": "Cup winner of the club B cup match put into the master's next round (master 24/10/2026), pair C round R6.",
+   "recipe": "Master 24/10/2026, pair C round R6: clubb with players (the cup match #5480 is already in the master from an earlier clubb at 15/10), then cupfix. after_clubb = block between the two writes.",
    "source": "stage-9 section 2 round R6",
-   "tool": "slsync.py cupfix",
+   "tool": "slsync.py clubb + slsync.py cupfix",
    "target": "master",
    "master": null,
    "slave": "s9_S_r6",
-   "live_before": "s9_M_r6cup_pre",
+   "live_before": "s9_M_r6b_pre",
    "written": "s9_M_r6cup_written",
    "reloaded": null,
    "a": 2048035,
@@ -247,9 +247,11 @@
    "same_league": true,
    "sha256": {
     "s9_S_r6": "e533ece18367337c51b786b6110e88fd69b1bcf5e77e370f828a38dba0d0066f",
-    "s9_M_r6cup_pre": "75d357c2e0fa2a90dc31260e951328c55dc6a021723f37e0c7a10e310990c6a2",
-    "s9_M_r6cup_written": "607bc244cb96e22956541e122c795f7c4c525ec8d87214525dc885f14ba8fc24"
-   }
+    "s9_M_r6b_pre": "f9bc1c202228652f419d87ef2edf0a1215161b38343deacfacab296b6fadb5ad",
+    "s9_M_r6cup_written": "607bc244cb96e22956541e122c795f7c4c525ec8d87214525dc885f14ba8fc24",
+    "s9_M_r6b_written": "75d357c2e0fa2a90dc31260e951328c55dc6a021723f37e0c7a10e310990c6a2"
+   },
+   "after_clubb": "s9_M_r6b_written"
   },
   {
    "id": "stops_6a",

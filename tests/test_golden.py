@@ -50,7 +50,7 @@ class DumpCaseTest(unittest.TestCase):
 
     def test_files_load_with_the_recorded_hash_and_are_consistent(self):
         for c in self.cases():
-            self.assertEqual(len(c["sha256"]), len({c[r] for r in ROLES if c[r]}))
+            self.assertEqual(len(c["sha256"]), len({c[r] for r in ROLES + ("after_clubb",) if c.get(r)}))
             for name, digest in c["sha256"].items():
                 blk = golden.load(name)
                 self.assertEqual(len(blk), bm.SIZE, name)
@@ -69,8 +69,8 @@ class DumpCaseTest(unittest.TestCase):
                 self.assertIsNotNone(c["slave"])
                 self.assertIsNone(c["master"])
                 own, other_role, other = "a", "slave", "b"
-            for role in ("live_before", "written", "reloaded"):
-                if c[role]:
+            for role in ("live_before", "written", "reloaded", "after_clubb"):
+                if c.get(role):
                     self.assertEqual(bm.user_club_token(golden.load(c[role])), c[own], role)
             self.assertEqual(bm.user_club_token(golden.load(c[other_role])), c[other])
 
@@ -79,6 +79,17 @@ class DumpCaseTest(unittest.TestCase):
             before, written = golden.load(c["live_before"]), golden.load(c["written"])
             self.assertNotEqual(before, written)
             self.assertGreaterEqual(bm.current_date(written), bm.current_date(before))
+
+    def test_cup_case_chain_clubb_then_cupfix(self):
+        if not golden.available("return_cup_with_cupfix"):
+            self.skipTest("not available")
+        c = golden.case("return_cup_with_cupfix")
+        pre, mid, post = (golden.load(c[k]) for k in ("live_before", "after_clubb", "written"))
+        self.assertEqual(bm.current_date(pre), bm.current_date(post))
+        self.assertTrue(len({pre, mid, post}) == 3)
+        diff = lambda x, y: sum(1 for i, j in zip(x, y) if i != j)
+        self.assertEqual(diff(mid, post), 8)  # cupfix writes 8 bytes
+        self.assertGreater(diff(pre, mid), 8)  # clubb writes the players
 
     def test_the_jump_cases_really_jump(self):
         for cid, days in (("loop_jump_keep_b", 3), ("loop_jump_clash", 12)):
