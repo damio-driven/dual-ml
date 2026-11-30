@@ -1,6 +1,7 @@
 """Structure of the sync package: module borders and layout names."""
 import ast
 import pathlib
+import re
 import unittest
 
 from dualml import blockmap
@@ -46,6 +47,30 @@ class ModuleBorderTest(unittest.TestCase):
                          [("dualml.sync.transplant", "_pairings")])
         self.assertEqual(private_uses("from dualml import blockmap\nblockmap._date_at(b, 0)\n"),
                          [("blockmap", "_date_at")])
+
+
+class LayoutTest(unittest.TestCase):
+    def test_values_repeated_from_blockmap_are_equal(self):
+        self.assertEqual(L.POINTER, (blockmap.LIVE_POINTER_OFF,
+                                     blockmap.LIVE_POINTER_OFF + blockmap.LIVE_POINTER_LEN))
+        self.assertEqual(L.DATE_OFF, blockmap._DATE_OFF)
+        self.assertEqual(L.USER_CLUB_OFF, blockmap._USER_CLUB_OFF)
+        self.assertEqual((L.PLAYERS_OFF, L.PLAYER_STRIDE, L.PLAYER_CLUB_FIELD),
+                         (blockmap._PLAYERS_OFF, blockmap._PLAYER_STRIDE, blockmap._PLAYER_CLUB_OFF))
+        self.assertEqual((L.CLUBS_OFF, L.CLUB_STRIDE, L.CLUB_NAME_FIELD),
+                         (blockmap._CLUBS_OFF, blockmap._CLUB_STRIDE, blockmap._CLUB_NAME_OFF))
+
+    def test_every_layout_name_is_used(self):
+        texts = [p.read_text(encoding="utf-8") for p in SYNC.glob("*.py")]
+        texts += [p.read_text(encoding="utf-8")
+                  for p in pathlib.Path(__file__).resolve().parent.glob("*.py")
+                  if p.name != pathlib.Path(__file__).name]
+        names = [n for n in vars(L) if n.isupper()]
+        self.assertGreater(len(names), 50)
+        for name in names:
+            with self.subTest(name):
+                uses = sum(len(re.findall(r"\b%s\b" % name, t)) for t in texts)
+                self.assertGreaterEqual(uses, 2)    # its definition and one use
 
 
 if __name__ == "__main__":

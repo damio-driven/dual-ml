@@ -10,6 +10,9 @@ PLAYER_STRIDE = 0x17C
 PLAYER_COUNT = 26475
 PLAYER_ID = 0x00                  # u32 player id (proven)
 PLAYER_CLUB_FIELD = 0xFC          # u32 club token (proven)
+# u8 volatile at load, excused as a whole byte after a reload (sec 6): bits 6-7 per the
+# reference (proven), bits 3-5 seen changing instead after a date jump (175 players)
+PLAYER_FLAGS_REL = 0x113
 
 # Club records, sec 1.3 (proven)
 CLUBS_OFF = 0xADF4CC
@@ -76,10 +79,8 @@ TRAILER_ROUND_BYTE_SHIFT = 24     # top byte of the trailer
 TRAILER_ROUND_SHIFT = 2           # round index = top byte >> 2
 RECORD_HOME = 0x00                # u32, 0xFFFFFFFF = not decided
 RECORD_AWAY = 0x04                # u32
-RECORD_NUMBER = 0x08              # u16 match number
-RECORD_NUMBER_PAD = 0x0A          # u16 0xFFFF
-RECORD_COMP = 0x0C                # u16
-RECORD_POSITION_ROUND = 0x0E      # u16 (position << 6) | round
+RECORD_NUMBER = 0x08              # u16 match number; then u16 0xFFFF, u16 competition,
+                                  # u16 (position << 6) | round (never read here)
 # Pairing of a match record (home, away) that a same-league reorder swaps; the
 # number, 0xFFFF, competition and (position << 6 | round) stay (sec 4.c, proven)
 RECORD_PAIRING_REL = (0x00, 0x08)
@@ -94,6 +95,7 @@ ORDER_TOKEN = 4                   # u32 token per list entry
 # Team sheets, sec 1.7 (proven)
 SHEET_OFF = 0x0C4CA1C
 SHEET_STRIDE = 0x258
+SHEET_LIST_REL = 0x220            # squad-index list of a team sheet, to the entry end (proven)
 
 # Copy ranges, sec 1.8 / 1.9 (proven)
 TAIL = (0x1642A30, 0x1880000)
@@ -122,14 +124,24 @@ DAYCAL_PLACEHOLDER = 0xFFFF       # number of a cup round not drawn yet; kept by
 AGENDA_OFF = 0x182157C
 AGENDA_ENTRY = 0x20
 AGENDA_COUNT = 12 * 16
-AGENDA_KIND = 0x00                # u32; read only as a filter (seen in 3 runs)
+# u32 kind: 1, 4, 7 matches, 0x0E non-match stop, 0 with year 0xFFFF empty. Seen in 3
+# runs, kind meanings not settled (sec 7 item 39): read only as a filter, never written
+AGENDA_KIND = 0x00
+AGENDA_KIND_STOP = 0x0E           # non-match stop (seen in 3 runs)
 AGENDA_DATE = 0x04                # date4 (proven)
+AGENDA_EMPTY_YEAR = 0xFFFF        # year of an empty entry (seen in 3 runs)
 AGENDA_NUMBER = 0x08              # u32 match number (proven)
 AGENDA_COMP = 0x0C                # u32 competition (proven)
 AGENDA_OPPONENT = 0x18            # u32 opponent token (proven)
+AGENDA_EXTRA = 0x1C               # u32: for kind 0x0E, which stop (proven)
 AGENDA_NO_MATCH_KINDS = (0, 0xFFFFFFFF)   # entries the agenda fix skips (sec 4.c step 6)
 AGENDA_NO_COMP = 0xFFFF           # competition of a non-match entry, skipped (sec 4.c step 6)
 AGENDA_COMP_MASK = 0xFFFF         # the u32 competition compared with a detail's u16 one
+
+# Fixed stop dates of the next-stop predictor, sec 5 (measured): (month, day) of the
+# current calendar year, and of the next calendar year
+STOP_DAYS_THIS_YEAR = ((6, 30), (7, 1), (8, 27), (8, 31), (12, 31))
+STOP_DAYS_NEXT_YEAR = ((1, 1),)
 
 CLUB_INDEX_MASK = 0x3FFF
 
@@ -155,8 +167,7 @@ def sheet_off(token: int) -> int:
     return SHEET_OFF + (token & CLUB_INDEX_MASK) * SHEET_STRIDE
 
 
-# --- Task 10: outside region ---
-# Sec 3. Base changes at every load; the region is found by size, then checked by magic.
+# Outside region, sec 3 (not part of the block). Base changes at every load; the region is found by size, then checked by magic.
 REGION_SIZE = 0x3B0000            # exactly this size (proven); region of displayed tables
 REGION_MAGIC_OFF = 0x08           # u32 (seen once)
 REGION_MAGIC = 0x003AFFE0         # REGION_SIZE - 0x20 (seen once)
@@ -174,25 +185,3 @@ SEASON_FIRST_MONTH = 7            # season year = year if month >= 7 else year -
 
 def table_block_off(index: int) -> int:
     return TABLE_BLOCK_OFF + index * TABLE_BLOCK_STRIDE
-
-# --- Task 9: turns ---
-# (AGENDA_OFF/ENTRY/COUNT/KIND/DATE/NUMBER/COMP/OPPONENT are defined in the agenda section above)
-
-# Agenda, sec 1.9.4 (proven): 12 month blocks x 16 entries, August first
-AGENDA_MONTHS = 12
-AGENDA_MONTH_ENTRIES = 16
-AGENDA_END = 0x1822D7C
-AGENDA_ROUND = 0x10               # u32 round (seen once)
-AGENDA_EXTRA = 0x1C               # u32: for kind 0x0E, which stop (proven)
-AGENDA_KIND_STOP = 0x0E
-AGENDA_EMPTY_YEAR = 0xFFFF
-
-# Fixed stop dates of the next-stop predictor, sec 5 (measured): (month, day) of the
-# current calendar year, and of the next calendar year
-STOP_DAYS_THIS_YEAR = ((6, 30), (7, 1), (8, 27), (8, 31), (12, 31))
-STOP_DAYS_NEXT_YEAR = ((1, 1),)
-
-# --- Task 11: verify ---
-# Sec 6 expected differences after a write + save + reload
-PLAYER_FLAGS_REL = 0x113          # byte with bits 6-7 rewritten at every load (proven)
-SHEET_LIST_REL = 0x220            # squad-index list of a team sheet, to the entry end (proven)
