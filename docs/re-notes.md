@@ -1968,3 +1968,110 @@ Non fatto: Roma e Cagliari hanno giocato lo stesso turno ("Turno 2") **nello ste
 - La fermata del 23/08 solo nella slave (caso o qualcosa della slave).
 - Coppa nelle date diverse dello stesso turno; trattative aperte attraverso un salto.
 - La numerazione (W) provata per una sola giornata.
+
+## Esplorazione sincronizzazione — analisi a tavolino dei dump (01/12/2026)
+
+Analisi senza il gioco (30/11 pomeriggio, ramo `esplorazione-sync`, base `01e2adc`): nessun avvio, nessun tasto, nessuno strumento attaccato a un processo. Letti solo i dump già su disco e l'istantanea delle regioni della fase 5. Strumenti nuovi, tutti in sola lettura e solo su file:
+- `tools\ofcommon.py`: funzioni comuni (dump, indice del registratore, schede, schede partita, voci giocatore);
+- `tools\ofplayer.py`: `scan` (ogni coppia di dump consecutivi: byte cambiati della scheda giocatore per contesto), `report`, `deltas`, `timeline`, `cross` (due mondi alla stessa data, per gruppi di giocatori), `values`;
+- `tools\ofcards.py`: `field`, `episodes`, `who` (un byte della scheda lungo la stagione, contro le partite del club);
+- `tools\ofext.py`: `extract` (regione esterna da `stage5\rs_open.pkz`), `runs`;
+- `tools\oftie.py`: ipotesi sull'ordine a pari punti contro tutte le classifiche ordinate dal gioco;
+- `tools\ofstop.py`: `stops` (fermate vere dal registro del programma di avanzamento e dagli intervalli di `dates.txt`), `predict` (previsione della prossima fermata con il punteggio);
+- `tools\ofrelease.py`: svincoli del 01/07 e rinnovi del 02/07.
+
+Rapporto: `.superpowers\spike\2026-11-29-esplorazione-sync\offline-1-report.md` (fuori da git). Offset relativi alla base del blocco salvo dove detto. "Misurato" = contato nei dump; "dedotto" = lettura dei numeri, non vista a schermo.
+
+### Campi della scheda giocatore: tempo, partite, affari, utente
+
+Materiale: i 349 dump della fase 6a (master AS Roma dal 01/08/2026 all'08/09/2027, 348 coppie consecutive) e otto coppie master/slave alla stessa data delle fasi 7 e 9 (nate dallo stesso mondo), più le due coppie controllo/salto della fase 9. Ogni byte cambiato è contato in un contesto: affare (nella stessa coppia cambiano club, proprietario, fine prestito, contratto o ingaggio), partita giocata (il giocatore ha una voce in una partita diventata giocata), club in campo senza di lui, club utente, nessuno di questi.
+
+| Zona | Classe (misurata) | Come cambia | Diversa tra i mondi (B / A / IA in campo / IA ferma) |
+|---|---|---|---|
+| `+0x00`-`+0xBF` (id, nome, il blocco che si credeva delle abilità) | mai | 0 cambi in 13 mesi, cambio di stagione compreso | 0 |
+| `+0xC0`-`+0xFB` storico dei club | affari + passi annuali | trasferimenti, 01/01, 01/07, 02/07, 27/08; `+0xE8`-`+0xFB` mai | ≤ 0,5 % |
+| `+0xFC`, `+0x108`, `+0x12C`, `+0x130`, `+0x138`, `+0x13C` | affari | solo con trasferimenti, prestiti, rinnovi, rientri (01/01, 01/07), scadenze (01/09) | 0 |
+| `+0x100`-`+0x103` | date fisse | ≈1.000 giocatori alle convocazioni (16/03, 21/08): nazionale (dedotto) | 0 |
+| `+0x10C`-`+0x10D` | partita + date fisse | presenze nei bit 6 e oltre (+64 per 209.693 presenze su 209.729); presenze in nazionale (≈3.280 giocatori a ogni finestra: 21/08, 22/09, 30/10, 16/03, 26/05, 23/06); bit bassi = segni | 17,5 % / 50,6 % / 42,4 % / 0,8 % |
+| `+0x10E` | partita + mensile | +4/+8 a chi gioca, −4 a chi resta fuori; +4/+12 per ≈17.500 giocatori il primo del mese | 57,9 % / 76,2 % / 47,2 % / 0,9 % |
+| `+0x10F` | partita + mensile + date | bit 0, bit 2, bit 5: sotto | 2,8 % / 1,9 % / 0,4 % / 0 |
+| `+0x113` | bit che cambiano da soli | bit 6-7 di pochi giocatori quasi in ogni coppia e a ogni caricamento | 0,4-1,5 % ovunque |
+| `+0x116` condizione | giornaliero, mondo dell'utente | IA: solo attorno alle convocazioni; club utente: −16…−34 a partita, +5/+6 al giorno fino a 100 | **19 % / 37 % / 0,1 % / 0** |
+| `+0x117` | giornaliero a caso | ±1…±4 in 177 coppie su 343, 314.444 cambi | 55 % / 53 % / 53 % / 2,5 % |
+| `+0x118` | solo utente | 12 cambi in 13 mesi, nessuno a giocatori IA fermi | 0 (1,7 % controllo/salto) |
+| `+0x119` | date fisse | +1/+2 (a volte +12) per ≈3.200 giocatori due-tre giorni dopo le finestre delle nazionali | 0 |
+| `+0x11A` | affari + decisioni IA | liste trasferimenti (+2) e prestiti (+4) dell'IA; 1 = in prestito | 3 % / 2 % / 0,6 % / 0,2 % |
+| `+0x120` | quasi fisso | valori 0-22, pochi cambi | 0,3-0,5 % |
+| `+0x121`-`+0x124` | IA: un evento all'anno; utente: giornaliero | IA: −1/+1/−1/−1 con `+0x125` +3, ≈130 giocatori al giorno, uguale nei due mondi; utente: per esempio Svilar `+0x123` −1 ogni giorno dal 01 al 12/01 | **25 % / 34 % / 0 / 0** |
+| `+0x125` | partita + evento | +1 a partita per l'utente, +3 nell'evento IA | 12 % / 36 % / 8 % / 9 % |
+| `+0x14F`-`+0x167` valori a 7 bit (abilità attuali, dedotto) | circa settimanale + annuale | ≈100 giocatori in 117 coppie, 17.746 il 02/07, 6.829 il 01/01; per il club utente 2,3-3,8 volte più spesso (allenamento, dedotto) | **1-3,6 % / 3-7 % / 0,1 % / 0,1 %** |
+| `+0x168` | annuale | +1 per 26.474 giocatori su 26.475 il 01/01; il 02/07 1.043 giocatori tornano a 16 (Leno 36 → 16, stesso id e nome: rigenerati, dedotto) | 0 |
+| `+0x110`-`+0x112`, `+0x114`-`+0x115`, `+0x11B`-`+0x11F`, `+0x126`-`+0x12B`, `+0x134`-`+0x137`, `+0x140`-`+0x14E`, `+0x169`-`+0x17B` | mai (salvo 6 cambi in tutto) | | 0 |
+
+- **Decise dall'utente o vissute solo nel mondo dell'utente**: `+0x116`, `+0x118`, `+0x121`-`+0x124`, `+0x14F`-`+0x167` (diversi solo per i giocatori dei club utente). Numero di maglia, ruolo e formazione **non stanno nella scheda** (record del club `+0x29A`, formazione `0x0CB7D84`, fogli squadra).
+- **Controllo contro salto** (fase 9): le schede del club B differiscono proprio in questi campi e in quelli delle partite.
+
+**Regola proposta per le schede del club B in un trapianto con salto di data** (slave a Ds, master a Dm): base la scheda della **slave**; dalla slave proprietà e contratto (`+0xC0`-`+0xFB`, `+0xFC`, `+0x108`, `+0x11A`, `+0x12C`, `+0x130`, `+0x138`, `+0x13C`), campi delle partite (`+0x10C`-`+0x10F`, `+0x117`, `+0x125`: le partite del club B si giocano solo nella slave) e campi del mondo dell'utente (`+0x116`, `+0x118`, `+0x120`-`+0x124`, `+0x14F`-`+0x167`); `+0x113` indifferente. Dalla master solo gli eventi a data fissa caduti tra Ds e Dm, come differenza rispetto all'ultima sincronizzazione: finestra delle nazionali (`+0x100`-`+0x103`, conteggio di `+0x10C`, `+0x116`, `+0x119`), primo del mese (`+0x10E`, bit 0 di `+0x10F`), 31/12 e 30/06 (bit 2 di `+0x10F`), 01/01 (`+0x168`), 02/07 (`+0x14F`-`+0x168`). Rientri dai prestiti e scadenze nel salto: regola del gioco applicata alla scheda della slave. Prima versione più semplice: niente salti attraverso 31/12-01/01, 30/06-02/07 e 31/08-01/09; condizione `+0x116` avanzata di +5 per giorno saltato (dedotto).
+
+### Cartellini, squalifiche, infortuni
+
+- Ogni scheda partita ha esattamente 11 voci per parte (16.926 parti contate): niente panchina, cambi, cartellini. Chi gioca una partita gioca la successiva della stessa competizione nel 47,0 % dei casi (171.666 casi).
+- **`+0x10F` bit 0 non è un cartellino** (misurato): messo da una presenza (7.395 volte) o il primo del mese (≈1.000 giocatori), tolto solo quando il club gioca senza di lui (4.535); con il bit messo in partita il giocatore gioca la successiva della stessa competizione nel 17 % dei casi; ce l'hanno 15.923 giocatori all'01/09/2027 e **tutti i titolari della Roma utente** per mesi mentre giocano. Dedotto: segno di "in squadra" usato dalla rotazione dell'IA.
+- `+0x10F` bit 2: messo il 31/12 (1.066) e il 30/06 (794), tolto 182 giorni dopo: segno di fine contratto (sotto). Bit 5: messo il 02/07 per 40 giocatori, significato non noto.
+- **Nessun campo con il comportamento di un contatore di gialli, di una squalifica di 1-3 partite o di un infortunio in giorni** per i giocatori IA. Condizione bassa solo attorno alle convocazioni (IA) o dopo le partite (club utente). Dedotto: le partite simulate non producono cartellini, squalifiche né infortuni. Coda dell'utente non cercata.
+- Da vedere a schermo: `save_prove6\20270101_ML00000012` (Roma 01/01/2027), `Stato giocatore` per Dybala (`+0x116` = 49, bit 0 spento); una partita vera con un cartellino, dump prima e dopo.
+
+### Classifica fuori dal blocco: come trovare la serie giusta
+
+Unica istantanea completa della regione esterna: `stage5\rs_open.pkz` (master Roma, 31/08/2026), con il blocco `dumps5\P_open`. La regione da `0x3B0000` (riconoscibile: u32 `0x003AFFE0` a `+0x08`) è **un indice seguito da blocchi fissi** (misurato):
+- da `+0x10` voci da `0xB4`: u32 id, u32 id, u32 **anno della stagione**, u32 **numeri di blocco** fino a `0xFFFFFFFF` (45 voci; l'id non è il codice di competizione: Premier League `0x09`, Serie A `0x0A`, Serie BKT `0x45`);
+- blocco k a **`+0x4660 + k × 0x187C`**: `+0x000` u16 **codice di competizione** (`0x11`, `0x12`, `0x52`…) e u16 **anno**; `+0x014` 40 club da 16 byte (club utente per primo nella sua lega); **`+0x318` classifica corrente**; `+0x6DC` classifica precedente (frecce); **`+0xAD8` marcatori**, **`+0xE04` assist** (40 righe ciascuno);
+- blocco 0 Premier League, 1 Serie A, 2 LaLiga … 10 Serie BKT, 15-18 Scozia, 19-23 Danimarca, 60-61 i gironi del torneo estivo. Tutti gli offset noti cadono qui (Serie A `+0x61F4`/`+0x65B8`/`+0x69B4`/`+0x6CE0`, Premier League `+0x4978`, Serie BKT `+0x13E50`/`+0x14610`/`+0x1493C`), e così i 34 indirizzi salvati nelle fasi 2-9 (cinque sessioni, base diversa ogni volta). La serie della stagione 2027-28 della fase 7 (`+0xC8778`) è il blocco 128.
+
+**Regola** (dedotta; la parte del cambio di stagione non è vista): anno della stagione Y = anno della data se il mese è da luglio in poi, altrimenti anno − 1; il blocco giusto è quello con intestazione (codice di competizione, Y), il più alto se sono due. Vale anche per una lega che non è dell'utente e non richiede di confrontare i club. Spiega la fase 7: il cambio di stagione della slave ha creato un blocco nuovo (anno 2027) con i club della sua Serie A. Proposta da provare: riscrivere anche l'elenco dei club a `+0x014`, oltre alle righe.
+
+Dump che servono: la sola regione da `0x3B0000` (3,8 MB) con il blocco, nella master al 30/06, 01/07, 02/07 e dopo la prima giornata 2027-28; in una slave dopo il suo cambio di stagione e dopo il trapianto (caso T1) e in una che lo ha saltato (caso T2); nei due mondi di una coppia alla stessa data.
+
+### Ordine a pari punti
+
+Fonti (misurato): 22 classifiche dell'istantanea della fase 5, 34 serie salvate prima delle scritture (fasi 2-9; alcune scritte prima da `reswrite.py`), 14 classifiche finali 2026-27 lette dall'ordine delle liste riscritte il 02/07 (`dumps6\0278` contro i risultati di `dumps6\0275`). Per ogni gruppo a pari punti: ipotesi non contraddetta / gruppi.
+
+| Lega | `diff. reti, gol fatti` | scontri diretti (mini-classifica ripetuta sui sottogruppi), poi diff. reti, gol |
+|---|---|---|
+| Inghilterra (Premier, Championship), Francia, Olanda, Portogallo, Belgio, Scozia, Danimarca | **tutti** (per esempio Premier 7/7 + 4/4, posizione a pari merito 7/7) | spesso contraddetta (Premier 4/7, Eredivisie finale 0/2) |
+| Spagna (LaLiga 5/5 + 1/1; LaLiga 2 finale 6/6 con la differenza reti degli scontri), Grecia (5/5, 3/3), Turchia (4/4, 3/3), Serie BKT finale (2/2) | LaLiga 3/5, LaLiga 2 3/6, Grecia finale 2/3, Turchia finale 1/3, Serie BKT finale 0/2 | **tutti** |
+| Germania, Russia | 4/5 + 2/2 | 5/5 + 2/2 (debole) |
+| Serie A e Serie BKT durante la stagione | 55/108, 10/35 | 50/108, 13/35 |
+
+- Esempio (LaLiga, 31/08/2026): a 4 punti l'unico scontro tra i club è Siviglia-Espanyol 2-2, quindi quei due vengono prima degli altri sei, poi diff. reti; Deportivo e Betis, uguali in tutto, hanno la **stessa posizione** (6) nelle righe del gioco.
+- Italia durante la stagione: posizione per soli punti (tutti i club a pari punti con lo stesso numero, 81 gruppi su 108 in Serie A) e ordine interno che non segue nessuna delle regole provate in circa metà dei gruppi (campione in parte scritto dagli strumenti: dato debole).
+- Dedotto: il gioco usa la regola di ogni nazione. Per il prodotto: **non ordinare**, ma copiare nella slave il blocco della master byte per byte (righe, posizioni, classifica precedente, marcatori, assist); calcolare solo nella master tra l'arrivo di un risultato del club B e la giornata successiva, con la regola della nazione (Italia: posizioni per soli punti, come fa già `reswrite.py`).
+
+### Prossima fermata di "avanti"
+
+Fermate vere: registro del programma di avanzamento (`stage6\drive_log.txt`: 88 fermate) e intervalli di almeno 3 s in `dumps6\dates.txt`: **le due liste coincidono**. Previsione dal blocco fermo a una fermata = la data più vicina dopo oggi tra: partite non giocate del club utente in tutte le schede partita (anche oltre la n. 5759); voci di tipo `0x0E` dell'agenda; date fisse 30/06, 01/07, 27/08, 31/08, 31/12, 01/01. "Sicura" = la fermata vera viene prima della prevista; "non sicura" = viene dopo (la master andrebbe oltre).
+
+| Corsa | Passaggi | Esatte | Sicure | Non sicure |
+|---|---|---|---|---|
+| fase 6a, master, 01/08/2026 → 08/09/2027 | 87 | 74 | 13 | **0** |
+| fase 6b, slave da sola, 31/08/2026 → 23/05/2027 | 44 | 43 | 1 | **0** |
+
+- Sicure (fase 6a): 04/08, 16/08, 18/08/2026; 13/06, 23/06, 26/06, 28/06/2027 (le voci di giugno dell'agenda non sono ancora scritte all'inizio di giugno: quella del 23/06 c'è al 26/06, non al 13/06); 05/07, 19/07, 26/07, 04/08, 21/08, 30/08/2027 (fermate del mercato estivo, diverse tra i mondi). Fase 6b: 22/09/2026.
+- **Il calendario per giorni `0x1642A40` non va usato** come fonte: i suoi segnaposto di coppa (partita `0xFFFF`, turni di Coppa Italia senza la Roma) danno 3 previsioni non sicure (al 10/09/2026 prevista 12/09, vera 16/09; al 21/03 prevista 28/03, vera 11/04; al 09/05 prevista 16/05, vera 23/05).
+- L'agenda è scritta mese per mese durante il mese (agosto già alla creazione) e nella seconda stagione il blocco di agosto resta quello del 2026: aggiunge fermate, non ne toglie.
+
+### Svincoli del 01/07 e rinnovi del 02/07
+
+- **I 295 svincolati del 01/07 sono esattamente i giocatori con un club che hanno il bit 2 di `+0x10F` dal 31/12** (295 su 295; gli altri 771 segnati il 31/12 erano già svincolati). Tutti con data di arrivo `+0x138` = 01/07/2026, nessuno in prestito, scadenza in `+0x108` dal 2027 al 2031 (31/08). Altri 9.058 giocatori con la stessa data di arrivo non sono segnati né svincolati: cosa li sceglie non sta nella scheda (dedotto: un contratto di un anno nascosto). Nessuno della Roma utente. In tutte le 17 leghe.
+- Lo svincolo scrive: `+0xFC` = `0xFFFFFFFF`, `+0x130` = vecchio club, `+0x108` = `0x0000FFFF`, `+0x10C |= 0x04`, `+0x10E` +4, bit 2 di `+0x10F` tolto, voce corrente dello storico chiusa (`+0xCC`-`+0xD3`), `+0x119` = 0 (103), `+0x11A` = 0 (46).
+- Il 02/07: **207 rifirmati dallo stesso club** (nuovo contratto 2028-2030, **ingaggio sempre più basso**, per esempio 6.081 → 1.181; arrivo 01/07/2027; `+0x10C` riscritto), 88 no (82 ancora svincolati il 02/08, 6 in altri club).
+- Il 30/06/2027 il bit 2 è stato messo a 794 giocatori con contratto in scadenza il **31/01** (dedotto: lo stesso meccanismo sei mesi prima, per i contratti di gennaio).
+- Per il prodotto: club che diventa nessuno il 01/07 con il bit 2 dal 31/12 e di nuovo lo stesso club il 02/07 = **formalità** (70 %), da non trattare come trasferimento; svincolato vero = senza club dal 02/07 in poi, o per scadenza al 31/08 → 01/09.
+
+### Domande aperte
+
+- Regione esterna al cambio di stagione della master e della slave (dump elencati sopra); effetto di riscrivere l'elenco dei club a `+0x014` del blocco.
+- Dove stanno cartellini e infortuni del club utente, se esistono (partita vera con un cartellino a schermo, dump prima e dopo; coda dell'utente).
+- Regola a pari punti in Germania, Russia e in Italia durante la stagione; classifiche marcatori a pari gol (non analizzate).
+- Significato di `+0x100`-`+0x103`, `+0x119`, `+0x121`-`+0x124`, `+0x14F`-`+0x167`, `+0x168` (rigenerati?) e del bit 5 di `+0x10F`.
+- Cosa sceglie i 295 svincolati tra i 9.353 giocatori arrivati il 01/07/2026.
