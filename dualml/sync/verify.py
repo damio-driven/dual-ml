@@ -4,14 +4,9 @@ Reference sec 6 (expected differences after a write + save + reload, and the
 expected master/slave diff after a transplant).
 """
 from dualml import blockmap
-from dualml.sync import SyncError, layout as L, order
+from dualml.sync import SyncError, check_size, layout as L, order
 
 Range = tuple[int, int]
-
-
-def _check_size(block: bytes, what: str) -> None:
-    if len(block) != blockmap.SIZE:
-        raise SyncError("%s has %d bytes, expected %d" % (what, len(block), blockmap.SIZE))
 
 
 def _diff(x: bytes, y: bytes, chunk: int = 4096) -> list[Range]:
@@ -96,8 +91,8 @@ def unexpected_after_reload(written: bytes, reloaded: bytes) -> list[Range]:
     which also covers the role bytes).
     When the lists of more than one entry differ, none of them is expected.
     """
-    _check_size(written, "written block")
-    _check_size(reloaded, "reloaded block")
+    check_size(written, "written block")
+    check_size(reloaded, "reloaded block")
     rest = _subtract(_diff(written, reloaded), [L.POINTER])
     rest = _subtract(rest, _flag_bytes(rest))
     lists = _sheet_lists(rest)
@@ -115,8 +110,8 @@ def outside_overlay(master: bytes, slave: bytes, a: int, b: int,
     master's calendar order (`order.reorder(slave, comp, a)`) and that league's
     membership list may differ as well.
     """
-    _check_size(master, "master block")
-    _check_size(slave, "slave block")
+    check_size(master, "master block")
+    check_size(slave, "slave block")
     if a == b:
         raise SyncError("clubs A and B are the same club 0x%X" % a)
     for what, block in (("master", master), ("slave", slave)):

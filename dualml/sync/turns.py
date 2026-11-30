@@ -4,7 +4,7 @@ import struct
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import SyncError, layout as L, matches
+from dualml.sync import SyncError, check_size, layout as L, matches
 
 
 @dataclass(frozen=True)
@@ -17,8 +17,7 @@ class Turn:
 
 def _state(block: bytes) -> tuple[datetime.date, int]:
     """(current date, user club token) of a loaded block; SyncError otherwise."""
-    if len(block) < blockmap.SIZE:
-        raise SyncError("block is too short: %d bytes" % len(block))
+    check_size(block)
     today = blockmap.current_date(block)
     if today is None:
         raise SyncError("block has no valid current date")

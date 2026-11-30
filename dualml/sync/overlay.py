@@ -2,24 +2,21 @@
 
 Each step works on whole blocks: the user overlay of a birth or loop transplant,
 the copy of one club's players, the date copy, the per-day calendar rebuild and
-the agenda fix. Functions taking `out` mutate only `out`, and only after every
-check passed.
+the agenda fix. Functions taking `out` mutate only `out`. When one of them
+raises, `out` is as it was: checks run before any write, and
+`keep_club_players`, whose squad check can only run on the copied bytes, puts
+the old bytes back before raising.
 """
 import datetime
 import struct
 
 from dualml import blockmap
-from dualml.sync import SyncError, clubs, layout as L, matches
-
-
-def _check_size(block: bytes, what: str) -> None:
-    if len(block) != blockmap.SIZE:
-        raise SyncError("%s has %d bytes, expected %d" % (what, len(block), blockmap.SIZE))
+from dualml.sync import SyncError, check_size, clubs, layout as L, matches
 
 
 def _check_user_club(block: bytes, club: int) -> None:
     """Raise unless `block` is a whole block whose user club is `club`."""
-    _check_size(block, "block")
+    check_size(block, "block")
     user = blockmap.user_club_token(block)
     if user != club:
         raise SyncError("club 0x%X is not the block's user club (0x%X)" % (club, user))
@@ -32,14 +29,10 @@ def _user_marker_ranges(club: int) -> list[tuple[int, int]]:
     return [(base + lo, base + hi) for lo, hi in L.USER_MARKERS_REL]
 
 
-def _player_id(block: bytes, slot: int) -> int:
-    return struct.unpack_from("<I", block, L.player_off(slot))[0]
-
-
 def check_pair(master: bytes, slave: bytes, a: int, b: int) -> None:
     """Raise SyncError unless `master` (user A) and `slave` (user B) form a pair."""
     for what, block in (("master block", master), ("slave block", slave)):
-        _check_size(block, what)
+        check_size(block, what)
         if not blockmap.is_consistent(block):
             raise SyncError("%s is not a loaded career (main-menu template or damaged)" % what)
     if a == b:
@@ -71,8 +64,8 @@ def start_from_master(master: bytes, slave: bytes, a: int, b: int) -> bytearray:
 
 def copy_date(out: bytearray, master: bytes) -> None:
     """The date unit (sec 1.9.1) from the master."""
-    _check_size(out, "output block")
-    _check_size(master, "master block")
+    check_size(out, "output block")
+    check_size(master, "master block")
     lo, hi = L.DATE_UNIT
     out[lo:hi] = master[lo:hi]
 
@@ -84,11 +77,11 @@ def keep_club_players(out: bytearray, source: bytes, other: bytes, club: int) ->
     slot must hold the same player id in `out` and `source`. `out` is left as it
     was when any check fails, including the squad check after the copy.
     """
-    _check_size(out, "output block")
+    check_size(out, "output block")
     clubs.squad(source, club)            # source size, club token and squad count
     slots = clubs.club_player_slots(source, other, club)
     for slot in slots:
-        have, want = _player_id(out, slot), _player_id(source, slot)
+        have, want = clubs.player_id(out, slot), clubs.player_id(source, slot)
         if have != want:
             raise SyncError("slot %d holds player %d in the output block and %d in the source"
                             % (slot, have, want))

@@ -39,10 +39,6 @@ def _score(d: matches.Detail) -> tuple[int, int]:
     return d.home_goals, d.away_goals
 
 
-def _record_off(matchday_off: int, position: int) -> int:
-    return matchday_off + L.MATCHDAY_RECORDS + position * L.MATCHDAY_RECORD_STRIDE
-
-
 def _place_cup_winners(out: bytearray, master: bytes, slave: bytes, b: int, league: int,
                        skipped: set[int]) -> int:
     """Sec 4.f step 6 (`slsync.py:cmd_cupfix`); returns the sides written.
@@ -70,7 +66,7 @@ def _place_cup_winners(out: bytearray, master: bytes, slave: bytes, b: int, leag
             if struct.unpack_from("<I", master, md.off + L.MATCHDAY_COMP)[0] != md.comp:
                 continue
             for f in md.fixtures:
-                rec = _record_off(md.off, f.position)
+                rec = L.record_off(md.off, f.position)
                 if struct.unpack_from("<H", master, rec + L.RECORD_NUMBER)[0] != f.number:
                     continue
                 target = matches.detail(master, f.number)

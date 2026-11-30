@@ -2,7 +2,7 @@ import datetime
 import unittest
 import zlib
 
-from dualml import blockmap
+from dualml import blockmap, sync
 from dualml.sync import SyncError, layout, turns
 from tests import golden, syncfake
 
@@ -76,6 +76,23 @@ class NextStopTest(unittest.TestCase):
             turns.next_stop(bytes(undated))
         with self.assertRaises(SyncError):
             turns.next_stop(bytes(block[:1000]))
+
+    def test_next_stop_refuses_a_too_long_block(self):
+        block = block_at(D(2026, 9, 10), A)
+        with self.assertRaisesRegex(SyncError, "bytes, expected"):
+            turns.next_stop(bytes(block) + b"\0")
+
+
+class CheckSizeTest(unittest.TestCase):
+    def test_check_size_is_exact(self):
+        block = bytes(blockmap.SIZE)
+        sync.check_size(block)
+        for bad in (block[:-1], block + b"\0"):
+            with self.assertRaisesRegex(SyncError, "^slave block has %d bytes, expected %d$"
+                                        % (len(bad), blockmap.SIZE)):
+                sync.check_size(bad, "slave block")
+        with self.assertRaisesRegex(SyncError, "^block has"):
+            sync.check_size(block[:-1])
 
     def test_next_stop_does_not_mutate(self):
         block = block_at(D(2026, 9, 10), A)

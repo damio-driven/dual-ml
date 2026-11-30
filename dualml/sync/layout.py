@@ -8,6 +8,7 @@ reference gives: proven, seen once, inferred.
 PLAYERS_OFF = 0x40
 PLAYER_STRIDE = 0x17C
 PLAYER_COUNT = 26475
+PLAYER_ID = 0x00                  # u32 player id (proven)
 PLAYER_CLUB_FIELD = 0xFC          # u32 club token (proven)
 
 # Club records, sec 1.3 (proven)
@@ -33,6 +34,8 @@ STAT_HEAD_FORMAT = "<HBBBBBB"     # comp, points, played, won, drawn, lost, away
 STAT_GOALS_REL = 0x08             # 3 x u32: goals for, against, away goals for (proven)
 STAT_GOALS_FORMAT = "<III"
 STAT_POINTS_REL = 0x02            # first byte after the comp code; rewritten with the rest
+STAT_COUNTS_FORMAT = "<BBBBBB"    # at STAT_POINTS_REL: points, played, won, drawn, lost, away wins
+STAT_COUNT_MAX = 0xFF             # largest value of a u8 count
 POINTS_WIN = 3                    # computed rule, sec 2.2 (proven)
 POINTS_DRAW = 1
 
@@ -137,6 +140,11 @@ def player_off(slot: int) -> int:
 
 def club_off(token: int) -> int:
     return CLUBS_OFF + (token & CLUB_INDEX_MASK) * CLUB_STRIDE
+
+
+def record_off(matchday_off: int, position: int) -> int:
+    """Offset of the match record at `position` of the matchday at `matchday_off`."""
+    return matchday_off + MATCHDAY_RECORDS + position * MATCHDAY_RECORD_STRIDE
 
 
 def detail_off(number: int) -> int:

@@ -2,8 +2,7 @@
 import struct
 from dataclasses import dataclass
 
-from dualml import blockmap
-from dualml.sync import SyncError, layout as L, matches
+from dualml.sync import SyncError, check_size, layout as L, matches
 
 
 @dataclass(frozen=True)
@@ -20,9 +19,9 @@ class Stat:
     away_goals_for: int
 
 
-def _check_size(block: bytes) -> None:
-    if len(block) != blockmap.SIZE:
-        raise SyncError("block has %d bytes, expected %d" % (len(block), blockmap.SIZE))
+def player_id(block: bytes, slot: int) -> int:
+    """Id of the player record in `slot` (sec 1.1)."""
+    return struct.unpack_from("<I", block, L.player_off(slot) + L.PLAYER_ID)[0]
 
 
 def _check_club(club: int) -> None:
@@ -39,7 +38,7 @@ def _count(block: bytes, club: int) -> int:
 
 def squad(block: bytes, club: int) -> list[tuple[int, int]]:
     """(slot, id) of the first `count` squad entries of `club`."""
-    _check_size(block)
+    check_size(block)
     _check_club(club)
     base = L.club_off(club) + L.SQUAD_LIST_REL
     return [struct.unpack_from("<II", block, base + i * L.SQUAD_ENTRY)
@@ -53,7 +52,7 @@ def check_squad(block: bytes, club: int) -> None:
             raise SyncError("club 0x%X squad has a free entry within its count" % club)
         if slot >= L.PLAYER_COUNT:
             raise SyncError("club 0x%X squad slot %d is past the last player slot" % (club, slot))
-        found = struct.unpack_from("<I", block, L.player_off(slot))[0]
+        found = player_id(block, slot)
         if found != pid:
             raise SyncError("club 0x%X squad slot %d holds id %d, expected %d"
                             % (club, slot, found, pid))
@@ -61,8 +60,8 @@ def check_squad(block: bytes, club: int) -> None:
 
 def club_player_slots(block_a: bytes, block_b: bytes, club: int) -> list[int]:
     """Sorted slots whose club field is `club` in either block."""
-    _check_size(block_a)
-    _check_size(block_b)
+    check_size(block_a)
+    check_size(block_b)
     slots = set()
     for block in (block_a, block_b):
         for slot in range(L.PLAYER_COUNT):
@@ -73,7 +72,7 @@ def club_player_slots(block_a: bytes, block_b: bytes, club: int) -> list[int]:
 
 def stat_slot_off(block: bytes, club: int, comp: int) -> int | None:
     """Absolute offset of the stat slot of `club` holding `comp`, or None."""
-    _check_size(block)
+    check_size(block)
     _check_club(club)
     if comp == L.STAT_NONE:
         return None
@@ -95,7 +94,7 @@ def read_stat(block: bytes, club: int, comp: int) -> Stat | None:
 
 def computed_table(block: bytes, comp: int) -> dict[int, Stat]:
     """Table of `comp` from its played detail records; every club of its fixtures is a member."""
-    _check_size(block)
+    check_size(block)
     rows: dict[int, list[int]] = {}   # points, played, won, drawn, lost, away wins, gf, ga, agf
     for md in matches.league_matchdays(block, comp):
         for fx in md.fixtures:
@@ -139,11 +138,11 @@ def apply_table(block: bytearray, comp: int) -> None:
         off = stat_slot_off(block, club, comp)
         if off is None:
             raise SyncError("club 0x%X has no stat slot for competition 0x%X" % (club, comp))
-        if max(s.points, s.played, s.won, s.drawn, s.lost, s.away_wins) > 0xFF:
+        if max(s.points, s.played, s.won, s.drawn, s.lost, s.away_wins) > L.STAT_COUNT_MAX:
             raise SyncError("club 0x%X stat does not fit a byte" % club)
         writes.append((off, s))
     for off, s in writes:
-        struct.pack_into("<BBBBBB", block, off + L.STAT_POINTS_REL,
+        struct.pack_into(L.STAT_COUNTS_FORMAT, block, off + L.STAT_POINTS_REL,
                          s.points, s.played, s.won, s.drawn, s.lost, s.away_wins)
         struct.pack_into(L.STAT_GOALS_FORMAT, block, off + L.STAT_GOALS_REL,
                          s.goals_for, s.goals_against, s.away_goals_for)

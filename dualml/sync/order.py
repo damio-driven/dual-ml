@@ -5,14 +5,7 @@ Reference sec 1.4 (order lists), sec 1.5 (matchday array), sec 4.a step 4, sec 4
 """
 import struct
 
-from dualml import blockmap
-from dualml.sync import SyncError, layout as L, matches
-
-
-def _check_size(block: bytes) -> None:
-    if len(block) != blockmap.SIZE:
-        raise SyncError("block has %d bytes, expected %d" % (len(block), blockmap.SIZE))
-
+from dualml.sync import SyncError, check_size, layout as L, matches
 
 def members(block: bytes, comp: int) -> set[int]:
     """Clubs in the league's matchday records (sides not decided are left out)."""
@@ -31,7 +24,7 @@ def list_off(block: bytes, comp: int) -> int:
     at 4-byte steps, whose set equals the league's members. Exactly one hit is
     required.
     """
-    _check_size(block)
+    check_size(block)
     want = members(block, comp)
     n = len(want)
     if n == 0:
@@ -86,7 +79,7 @@ def reorder(block: bytes, comp: int, club: int) -> bytearray:
     block whose order puts club X first, `reorder(reorder(block, comp, T), comp, X)`
     gives the block back. A `club` in no matchday of `comp` raises SyncError.
     """
-    _check_size(block)
+    check_size(block)
     mds = matches.league_matchdays(block, comp)
     if not mds:
         raise SyncError("competition 0x%X has no matchday in the array" % comp)
@@ -106,8 +99,7 @@ def reorder(block: bytes, comp: int, club: int) -> bytearray:
         for f in (first, other):
             if matches.detail(block, f.number) is None:
                 raise SyncError("match %d of competition 0x%X has no detail record" % (f.number, comp))
-        r0 = md.off + L.MATCHDAY_RECORDS
-        rk = r0 + other.position * L.MATCHDAY_RECORD_STRIDE
+        r0, rk = L.record_off(md.off, 0), L.record_off(md.off, other.position)
         out[r0 + plo:r0 + phi], out[rk + plo:rk + phi] = block[rk + plo:rk + phi], block[r0 + plo:r0 + phi]
         d0, dk = L.detail_off(first.number), L.detail_off(other.number)
         out[d0 + blo:d0 + bhi], out[dk + blo:dk + bhi] = block[dk + blo:dk + bhi], block[d0 + blo:d0 + bhi]

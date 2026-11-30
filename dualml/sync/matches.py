@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import SyncError, layout as L
+from dualml.sync import SyncError, check_size, layout as L
 
 
 @dataclass(frozen=True)
@@ -41,15 +41,10 @@ class Detail:
     off: int
 
 
-def _check_size(block: bytes) -> None:
-    if len(block) != blockmap.SIZE:
-        raise SyncError("block has %d bytes, expected %d" % (len(block), blockmap.SIZE))
-
-
 def _read_matchday(block: bytes, off: int, comp: int) -> Matchday:
     fixtures = []
     for pos in range(L.MATCHDAY_RECORD_COUNT):
-        rec = off + L.MATCHDAY_RECORDS + pos * L.MATCHDAY_RECORD_STRIDE
+        rec = L.record_off(off, pos)
         home, away = struct.unpack_from("<II", block, rec + L.RECORD_HOME)
         if home == L.NO_TOKEN and away == L.NO_TOKEN:
             continue
@@ -61,7 +56,7 @@ def _read_matchday(block: bytes, off: int, comp: int) -> Matchday:
 
 def matchdays(block: bytes) -> list[Matchday]:
     """Every used matchday slot up to MATCHDAY_END; free slots are skipped, not a stop."""
-    _check_size(block)
+    check_size(block)
     found = []
     for off in range(L.MATCHDAY_OFF, L.MATCHDAY_END - L.MATCHDAY_STRIDE + 1, L.MATCHDAY_STRIDE):
         comp = struct.unpack_from("<I", block, off + L.MATCHDAY_COMP)[0]
@@ -77,7 +72,7 @@ def league_matchdays(block: bytes, comp: int) -> list[Matchday]:
 
 def detail(block: bytes, number: int) -> Detail | None:
     """Detail record of match `number`, or None when the slot holds another number."""
-    _check_size(block)
+    check_size(block)
     return _detail_at(block, number)
 
 
@@ -104,7 +99,7 @@ def _detail_at(block: bytes, number: int) -> Detail | None:
 
 
 def details(block: bytes) -> Iterator[Detail]:
-    _check_size(block)   # eager: raises at the call, not at the first next()
+    check_size(block)   # eager: raises at the call, not at the first next()
     return _scan_details(block)
 
 
