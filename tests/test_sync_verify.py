@@ -130,6 +130,84 @@ class OutsideOverlayTest(unittest.TestCase):
             verify.outside_overlay(self.master, self.master[:-1], A, B)
 
 
+def subtract_reference(ranges, allowed):
+    """Byte-by-byte reference of `ranges` minus `allowed`."""
+    covered = {i for lo, hi in allowed for i in range(lo, hi)}
+    out = []
+    for lo, hi in ranges:
+        for i in range(lo, hi):
+            if i in covered:
+                continue
+            if out and out[-1][1] == i:
+                out[-1] = (out[-1][0], i + 1)
+            else:
+                out.append((i, i + 1))
+    return out
+
+
+class AlsoAllowedTest(unittest.TestCase):
+    def setUp(self):
+        block = syncfake.blank_block()
+        for token, name in ((A, "A"), (B, "B"), (THIRD, "Third")):
+            syncfake.put_club(block, token, name)
+        self.master = bytes(block)
+
+    def test_subtract_matches_the_byte_reference(self):
+        import random
+        rnd = random.Random(7)
+        for _ in range(200):
+            ranges, pos = [], 0
+            for _ in range(rnd.randrange(0, 8)):
+                pos += rnd.randrange(1, 6)
+                end = pos + rnd.randrange(1, 6)
+                ranges.append((pos, end))
+                pos = end
+            allowed = []
+            for _ in range(rnd.randrange(0, 6)):
+                lo = rnd.randrange(0, 60)
+                allowed.append((lo, lo + rnd.randrange(0, 8)))
+            self.assertEqual(verify._subtract(ranges, allowed), subtract_reference(ranges, allowed),
+                             (ranges, allowed))
+
+    def test_subtract_is_one_walk(self):
+        import time
+        n = 40000
+        ranges = [(10 * i, 10 * i + 5) for i in range(n)]
+        allowed = [(10 * i + 1, 10 * i + 2) for i in range(n)]
+        t = time.perf_counter()
+        got = verify._subtract(ranges, list(reversed(allowed)))
+        self.assertLess(time.perf_counter() - t, 5.0)
+        self.assertEqual(got[:4], [(0, 1), (2, 5), (10, 11), (12, 15)])
+        self.assertEqual(len(got), 2 * n)
+
+    def test_outside_overlay_also_allowed(self):
+        off = L.player_off(4) + 0x10
+        other = L.player_off(7) + 0x20
+        slave = changed(self.master, [(off, 1), (other, 1)])
+        self.assertEqual(verify.outside_overlay(self.master, slave, A, B,
+                                                also_allowed=[(off, off + 1)]), [(other, other + 1)])
+        self.assertEqual(verify.outside_overlay(self.master, slave, A, B), [(off, off + 1), (other, other + 1)])
+
+    def test_unexpected_after_reload_also_allowed(self):
+        off = L.player_off(4) + 0x10
+        reloaded = changed(self.master, [(off, 1), (L.POINTER[0], 1)])
+        self.assertEqual(verify.unexpected_after_reload(self.master, reloaded), [(off, off + 1)])
+        self.assertEqual(verify.unexpected_after_reload(self.master, reloaded, also_allowed=[(off - 3, off + 3)]),
+                         [])
+
+    def test_club_player_ranges(self):
+        block_a, block_b = bytearray(self.master), bytearray(self.master)
+        syncfake.put_player(block_a, 5, 77, B)
+        syncfake.put_player(block_b, 9, 99, B)
+        syncfake.put_player(block_b, 6, 78, THIRD)
+        got = verify.club_player_ranges(bytes(block_a), bytes(block_b), B)
+        base = L.club_off(B)
+        self.assertEqual(got, [(L.player_off(5), L.player_off(6)), (L.player_off(9), L.player_off(10))]
+                         + [(base + lo, base + hi) for lo, hi in L.SQUAD_PARTS_REL])
+        with self.assertRaises(SyncError):
+            verify.club_player_ranges(bytes(block_a), bytes(block_b)[:-1], B)
+
+
 class GoldenVerifyTest(unittest.TestCase):
     def test_reloads_show_only_expected_differences(self):
         for c in golden.cases():
@@ -170,6 +248,16 @@ class GoldenVerifyTest(unittest.TestCase):
     @golden.needs("loop_same_date_same")
     def test_loop_same_league_is_overlay_only(self):
         self.check_overlay("loop_same_date_same")
+
+    @golden.needs("loop_jump_keep_b")
+    def test_loop_jump_keep_b_is_overlay_plus_b_players(self):
+        c = golden.case("loop_jump_keep_b")
+        master, written = golden.load(c["master"]), golden.load(c["written"])
+        comp = matches.league_of(master, c["a"]) if c["same_league"] else None
+        plain = verify.outside_overlay(master, written, c["a"], c["b"], comp)
+        self.assertEqual((len(plain), sum(hi - lo for lo, hi in plain)), (103, 160))   # B's records only
+        allowed = verify.club_player_ranges(master, written, c["b"])
+        self.assertEqual(verify.outside_overlay(master, written, c["a"], c["b"], comp, also_allowed=allowed), [])
 
 
 if __name__ == "__main__":
