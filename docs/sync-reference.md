@@ -686,3 +686,22 @@ Open or unverified:
 46. "Menu ready" signal across the season (design §8.11): verified only 23/09-03/10.
 47. Numbering (W) for same-league births: one matchday only.
 48. Region `0x0C36000`-`0x0C4CA1C` and `0x0E63DF4`-`0x0E9FF18`: content unknown.
+
+## 8. Addendum: player development (offline analysis 2, 30/11/2026)
+
+Source: `offline-2-report.md` in the spike folder, tool `tools\ogrow.py`. Measured on the dump series `dumps6` (349 dumps, one career through the season change) and `dumps8` (stage-8 deals). **Nothing here was checked on screen**: probe 7 of Session B confirms or corrects it. Until then these values may be read, never written from.
+
+| Item | Location | Content | Status |
+|---|---|---|---|
+| Current abilities | player record `P(s)+0x14C` bits 24-30, then `+0x150`-`+0x167` (6 x u32, four 7-bit fields each): 25 values | user-club players change daily (about 0.045 changes per player per day); AI players change almost only in two bulk steps on 01/01 and 02/07; user players are left out of the 01/01 step | measured (74 players x 348 dump pairs; all 26,475 records on 9 dumps); that the screen shows these numbers is inferred (one mismatch: overall 80, highest stored value 71) |
+| Career-start values | `+0x148` age at career start, `+0x149` overall at career start | static | measured |
+| User development row | `0x16BF720 + row x 0x170`, key (slot, id) at row `+0`; 29 x u16 counters at `+0x30`-`+0x69`; cached overall u8 at `+0x164` (recomputed on the 1st of each month); settings `+0x08`-`+0x15` | per-player daily rates; what the counters drive is unknown | dynamics measured; meaning unknown |
+| Overall history | `0x16E8E58 + row x 0xC0`, same rows; `+0x08` age, then one u8 per half-season, appended on 01/01 and 02/07 | probably the growth graph | dynamics measured; graph inferred |
+| Training points | table `0x16EE864`, stride `0x34`, u16 at row `+0x08`; reset on 01/07 | `0x16EE868` is row 0's player id, not the value (sec 1.9.3 was off by 4) | measured; meaning inferred |
+| Club statistics | `0x1675168 + row x 0x2C` | per-player club statistics (season, previous, total), not training settings | measured |
+| Row bound | `0x16BF720`, `0x16E8E58` | more than 72 rows: 74 used, 82 inferred | measured (74) / inferred (82) |
+
+Facts for the deal recipes (sec 4.g/4.h):
+- A user-club player who goes to an AI club keeps his abilities as they are at the move (8 players); his user rows are wiped except the status row; the AI half-year step then applies to him. Whether that step is a delta or a re-draw is open.
+- The stage-8 deal recipe gives a moved player the template player's user rows: he shows the template's cached overall until the next 1st of the month, and the template's history. Proposed fix (not run): copy his own rows `0x16BF720 +0x08`-`+0x16F`, `0x16E8E58 +0x08`-`+0xBF`, `0x16EE864 +0x08`-`+0x33` from the world he leaves, taken before the deal; `0x1675168` zeros and `0x1674E38 +0x08 = 0x1E` as the game does for a newcomer.
+- Supersedes the `offline-1` merge rule "add the master's 02/07 yearly step to club B's abilities": club-B players are user players in the slave and the game leaves user players out of the 01/01 step (2 worlds). B's records come from the slave.
