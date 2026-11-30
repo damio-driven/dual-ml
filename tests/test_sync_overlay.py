@@ -1,0 +1,428 @@
+import datetime
+import struct
+import unittest
+
+from dualml import blockmap
+from dualml.sync import SyncError, layout, overlay
+from tests import golden, syncfake
+
+D = datetime.date
+A, B = 0x001F4023, 0x00500016          # club indexes 35 and 22
+C = 0x00100005                         # a third club, index 5
+DAYCAL_RANGE = (layout.DAYCAL_OFF, layout.DAYCAL_OFF + layout.DAYCAL_COUNT * layout.DAYCAL_ENTRY)
+
+
+def pair():
+    """(master, slave): same clubs A, B and C; user A in the master, B in the slave."""
+    blocks = []
+    for user in (A, B):
+        block = syncfake.blank_block()
+        for token, name in ((A, "A"), (B, "B"), (C, "C")):
+            syncfake.put_club(block, token, name)
+        syncfake.set_user(block, user)
+        blocks.append(block)
+    return blocks[0], blocks[1]
+
+
+def fill(block, lo, hi, value):
+    block[lo:hi] = bytes([value]) * (hi - lo)
+
+
+def marker_ranges(token):
+    return [(layout.club_off(token) + lo, layout.club_off(token) + hi)
+            for lo, hi in layout.USER_MARKERS_REL]
+
+
+def daycal_entry(block, index):
+    off = layout.DAYCAL_OFF + index * layout.DAYCAL_ENTRY
+    return bytes(block[off:off + layout.DAYCAL_ENTRY])
+
+
+def set_daycal_entry(block, index, raw):
+    off = layout.DAYCAL_OFF + index * layout.DAYCAL_ENTRY
+    block[off:off + layout.DAYCAL_ENTRY] = raw
+
+
+def empty_daycal(block):
+    for k in range(layout.DAYCAL_COUNT):
+        set_daycal_entry(block, k, layout.DAYCAL_EMPTY)
+
+
+def day_index(date):
+    return (date - D(date.year, 1, 1)).days
+
+
+def set_year(block, year):
+    struct.pack_into("<H", block, layout.YEAR_OFF, year)
+
+
+def match_entry(number, comp, round, club):
+    return struct.pack(layout.DAYCAL_ENTRY_FORMAT, number, comp, round, layout.DAYCAL_MATCH_KIND, club)
+
+
+def put_agenda(block, index, kind, date, number, comp, opponent):
+    off = layout.AGENDA_OFF + index * layout.AGENDA_ENTRY
+    block[off:off + layout.AGENDA_ENTRY] = bytes(layout.AGENDA_ENTRY)
+    struct.pack_into("<I", block, off + layout.AGENDA_KIND, kind)
+    struct.pack_into("<HBB", block, off + layout.AGENDA_DATE, date.year, date.month, date.day)
+    struct.pack_into("<I", block, off + layout.AGENDA_NUMBER, number)
+    struct.pack_into("<I", block, off + layout.AGENDA_COMP, comp)
+    struct.pack_into("<I", block, off + layout.AGENDA_OPPONENT, opponent)
+
+
+def agenda(block, index):
+    off = layout.AGENDA_OFF + index * layout.AGENDA_ENTRY
+    return (struct.unpack_from("<I", block, off + layout.AGENDA_NUMBER)[0],
+            struct.unpack_from("<I", block, off + layout.AGENDA_OPPONENT)[0])
+
+
+class CheckPairTest(unittest.TestCase):
+    def test_check_pair_accepts_a_good_pair(self):
+        master, slave = pair()
+        overlay.check_pair(bytes(master), bytes(slave), A, B)
+
+    def test_check_pair_rejects_template_block(self):
+        master, slave = pair()
+        struct.pack_into("<I", slave, layout.USER_CLUB_OFF, 0xFFFFFFFF)
+        self.assertTrue(blockmap.is_unloaded(bytes(slave)))
+        with self.assertRaises(SyncError):
+            overlay.check_pair(bytes(master), bytes(slave), A, B)
+        with self.assertRaises(SyncError):
+            overlay.check_pair(bytes(slave), bytes(master), A, B)
+
+    def test_check_pair_rejects_swapped_roles(self):
+        master, slave = pair()
+        with self.assertRaises(SyncError):
+            overlay.check_pair(bytes(master), bytes(slave), B, A)
+        with self.assertRaises(SyncError):
+            overlay.check_pair(bytes(slave), bytes(master), A, B)
+
+    def test_check_pair_rejects_same_club(self):
+        master, slave = pair()
+        syncfake.set_user(slave, A)
+        with self.assertRaises(SyncError):
+            overlay.check_pair(bytes(master), bytes(slave), A, A)
+
+    def test_check_pair_rejects_short_block(self):
+        master, slave = pair()
+        with self.assertRaises(SyncError):
+            overlay.check_pair(bytes(master[:-1]), bytes(slave), A, B)
+        with self.assertRaises(SyncError):
+            overlay.check_pair(bytes(master), bytes(slave) + b"\0", A, B)
+        with self.assertRaises(SyncError):
+            overlay.start_from_master(bytes(master), bytes(slave[:-1]), A, B)
+
+    def test_check_pair_rejects_club_missing_in_one_block(self):
+        slave, master = pair()            # master user B (index 22), slave user A (index 35)
+        overlay.check_pair(bytes(master), bytes(slave), B, A)
+        struct.pack_into("<I", master, layout.CLUBS_OFF + 30 * layout.CLUB_STRIDE, 0)
+        self.assertTrue(blockmap.is_consistent(bytes(master)))   # clubs() now ends at index 29
+        with self.assertRaises(SyncError):
+            overlay.check_pair(bytes(master), bytes(slave), B, A)
+
+
+class StartFromMasterTest(unittest.TestCase):
+    def test_start_from_master_keeps_tail_formation_pointer_markers(self):
+        master, slave = pair()
+        overlay_ranges = [layout.TAIL, layout.FORMATION] + marker_ranges(A) + marker_ranges(B)
+        player = (layout.player_off(5), layout.player_off(6))
+        head4 = (layout.DATE_UNIT[0], layout.TAIL[0])
+        self.assertEqual(head4, (0x1642A2C, 0x1642A30))
+        for lo, hi in overlay_ranges + [player, head4]:
+            fill(master, lo, hi, 0x11)
+        for lo, hi in overlay_ranges + [player, head4]:
+            fill(slave, lo, hi, 0x22)
+        # the date and the user token lie inside the tail: keep both blocks loadable
+        for block, user in ((master, A), (slave, B)):
+            syncfake.set_date(block, D(2026, 8, 1))
+            struct.pack_into("<I", block, layout.USER_CLUB_OFF, user)
+        out = overlay.start_from_master(bytes(master), bytes(slave), A, B)
+        self.assertIsInstance(out, bytearray)
+        expected = bytearray(master)
+        for lo, hi in overlay_ranges:
+            expected[lo:hi] = slave[lo:hi]
+        self.assertEqual(out, expected)
+        for lo, hi in [layout.FORMATION] + marker_ranges(A) + marker_ranges(B):
+            self.assertEqual(bytes(out[lo:hi]), b"\x22" * (hi - lo))
+        self.assertEqual(bytes(out[layout.DAYCAL_OFF:layout.TAIL[1]]),
+                         b"\x22" * (layout.TAIL[1] - layout.DAYCAL_OFF))
+        self.assertEqual(bytes(out[player[0]:player[1]]), b"\x11" * (player[1] - player[0]))
+        self.assertEqual(bytes(out[head4[0]:head4[1]]), b"\x11" * 4)
+        self.assertEqual(blockmap.user_club_token(out), B)
+
+    def test_pointer_is_the_slaves(self):
+        master, slave = pair()
+        master[layout.POINTER[0]:layout.POINTER[1]] = bytes.fromhex("1111111111110000")
+        slave[layout.POINTER[0]:layout.POINTER[1]] = bytes.fromhex("2222222222220000")
+        out = overlay.start_from_master(bytes(master), bytes(slave), A, B)
+        self.assertEqual(bytes(out[layout.POINTER[0]:layout.POINTER[1]]),
+                         bytes(slave[layout.POINTER[0]:layout.POINTER[1]]))
+
+    def test_start_from_master_does_not_mutate_inputs(self):
+        master, slave = pair()
+        fill(slave, *layout.FORMATION, 0x22)
+        m0, s0 = bytes(master), bytes(slave)
+        overlay.start_from_master(master, slave, A, B)
+        self.assertEqual((bytes(master), bytes(slave)), (m0, s0))
+
+    def test_start_from_master_rejects_bad_pair(self):
+        master, slave = pair()
+        with self.assertRaises(SyncError):
+            overlay.start_from_master(bytes(master), bytes(slave), B, A)
+
+
+class CopyDateTest(unittest.TestCase):
+    def test_copy_date_takes_the_date_unit_from_the_master(self):
+        master, slave = pair()
+        fill(master, *layout.DATE_UNIT, 0x11)
+        syncfake.set_date(master, D(2026, 9, 22))
+        out = bytearray(slave)
+        overlay.copy_date(out, bytes(master))
+        lo, hi = layout.DATE_UNIT
+        self.assertEqual(bytes(out[lo:hi]), bytes(master[lo:hi]))
+        self.assertEqual(blockmap.current_date(out), D(2026, 9, 22))
+        out[lo:hi] = slave[lo:hi]
+        self.assertEqual(out, slave)
+
+    def test_copy_date_rejects_short_block(self):
+        master, slave = pair()
+        out = bytearray(slave)
+        with self.assertRaises(SyncError):
+            overlay.copy_date(out, bytes(master[:-1]))
+        self.assertEqual(out, slave)
+
+
+class KeepClubPlayersTest(unittest.TestCase):
+    def test_keep_club_players_copies_players_of_either_world(self):
+        out, source = pair()
+        other = bytearray(out)
+        # slot 5: at B in the source only; slot 6: at B in the other block only
+        syncfake.put_player(source, 5, 77, B)
+        syncfake.put_player(other, 5, 77, C)
+        syncfake.put_player(out, 5, 77, C)
+        syncfake.put_player(source, 6, 78, C)
+        syncfake.put_player(other, 6, 78, B)
+        syncfake.put_player(out, 6, 78, B)
+        last = layout.PLAYER_STRIDE - 1
+        source[layout.player_off(5) + last] = 0x5A     # a byte only the source holds
+        source[layout.player_off(6) + last] = 0x6A
+        syncfake.put_squad(source, B, [(5, 77)])
+        syncfake.put_squad(out, B, [(6, 78)])
+        source[layout.club_off(B) + layout.SQUAD_PARTS_REL[1][0]] = 0x44   # second squad part
+        src0 = bytes(source)
+        slots = overlay.keep_club_players(out, src0, bytes(other), B)
+        self.assertEqual(slots, [5, 6])
+        for slot in (5, 6):
+            off = layout.player_off(slot)
+            self.assertEqual(bytes(out[off:off + layout.PLAYER_STRIDE]),
+                             src0[off:off + layout.PLAYER_STRIDE])
+        base = layout.club_off(B)
+        for lo, hi in layout.SQUAD_PARTS_REL:
+            self.assertEqual(bytes(out[base + lo:base + hi]), src0[base + lo:base + hi])
+        self.assertEqual(bytes(source), src0)
+
+    def test_keep_club_players_leaves_markers_and_stat_slots(self):
+        out, source = pair()
+        base = layout.club_off(B)
+        fill(source, base + layout.SQUAD_LIST_REL, base + layout.SQUAD_COUNT_REL + 1, 0x33)
+        syncfake.put_squad(source, B, [])
+        out0 = bytes(out)
+        overlay.keep_club_players(out, bytes(source), bytes(source), B)
+        for lo, hi in marker_ranges(B) + [(base + r, base + r + layout.STAT_SLOT_SIZE)
+                                          for r in layout.STAT_SLOTS_REL]:
+            self.assertEqual(bytes(out[lo:hi]), out0[lo:hi])
+
+    def test_keep_club_players_rejects_id_mismatch(self):
+        out, source = pair()
+        syncfake.put_player(source, 5, 77, B)
+        syncfake.put_player(out, 5, 99, B)
+        syncfake.put_squad(source, B, [(5, 77)])
+        before = bytes(out)
+        with self.assertRaises(SyncError):
+            overlay.keep_club_players(out, bytes(source), bytes(source), B)
+        self.assertEqual(bytes(out), before)
+
+    def test_keep_club_players_rejects_bad_squad_and_writes_nothing(self):
+        out, source = pair()
+        syncfake.put_player(source, 5, 77, B)
+        syncfake.put_player(out, 5, 77, B)
+        syncfake.put_squad(source, B, [(5, 77), (6, 78)])   # slot 6 holds no player 78
+        before = bytes(out)
+        with self.assertRaises(SyncError):
+            overlay.keep_club_players(out, bytes(source), bytes(source), B)
+        self.assertEqual(bytes(out), before)
+
+    def test_keep_club_players_rejects_count_above_40(self):
+        out, source = pair()
+        syncfake.put_squad(source, B, [])
+        source[layout.club_off(B) + layout.SQUAD_COUNT_REL] = 41
+        before = bytes(out)
+        with self.assertRaises(SyncError):
+            overlay.keep_club_players(out, bytes(source), bytes(source), B)
+        self.assertEqual(bytes(out), before)
+
+    def test_keep_club_players_rejects_short_block(self):
+        out, source = pair()
+        with self.assertRaises(SyncError):
+            overlay.keep_club_players(out, bytes(source[:-1]), bytes(source), B)
+        with self.assertRaises(SyncError):
+            overlay.keep_club_players(bytearray(out[:-1]), bytes(source), bytes(source), B)
+
+
+class RebuildDaycalTest(unittest.TestCase):
+    def block(self):
+        _, slave = pair()
+        empty_daycal(slave)
+        set_year(slave, 2026)
+        return slave
+
+    def test_rebuild_daycal_empty_entry_bytes(self):
+        block = self.block()
+        syncfake.put_detail(block, 380, 0x12, 3, D(2026, 9, 20), B, C)
+        syncfake.put_detail(block, 381, 0x12, 4, D(2027, 2, 1), C, B, played=True)
+        syncfake.put_detail(block, 382, 0x12, 5, D(2028, 3, 1), B, C)      # year Y + 2: ignored
+        syncfake.put_detail(block, 383, 0x12, 6, D(2025, 3, 1), B, C)      # year Y - 1: ignored
+        syncfake.put_detail(block, 384, 0x12, 7, D(2026, 10, 1), A, C)     # not B
+        set_daycal_entry(block, 10, match_entry(999, 0x12, 1, B))          # stale match entry
+        changed = overlay.rebuild_daycal(block, B)
+        self.assertEqual(changed, 3)
+        self.assertEqual(daycal_entry(block, day_index(D(2026, 9, 20))),
+                         bytes.fromhex("7c01" "1200" "03000000" "02000000") + struct.pack("<I", B))
+        self.assertEqual(daycal_entry(block, day_index(D(2027, 2, 1))), match_entry(381, 0x12, 4, B))
+        self.assertEqual(daycal_entry(block, 10), layout.DAYCAL_EMPTY)
+        built = {day_index(D(2026, 9, 20)), day_index(D(2027, 2, 1))}
+        for k in range(layout.DAYCAL_COUNT):
+            if k not in built:
+                self.assertEqual(daycal_entry(block, k), layout.DAYCAL_EMPTY, k)
+
+    def test_rebuild_daycal_keeps_undrawn_placeholders(self):
+        block = self.block()
+        placeholder = struct.pack(layout.DAYCAL_ENTRY_FORMAT, 0xFFFF, 0x59, 46, 2, B)
+        set_daycal_entry(block, 100, placeholder)
+        set_daycal_entry(block, 200, placeholder)
+        syncfake.put_detail(block, 5428, 0x59, 46, D(2026, 1, 1) + datetime.timedelta(days=200), B, C)
+        changed = overlay.rebuild_daycal(block, B)
+        self.assertEqual(changed, 1)
+        self.assertEqual(daycal_entry(block, 100), placeholder)
+        self.assertEqual(daycal_entry(block, 200), match_entry(5428, 0x59, 46, B))
+
+    def test_rebuild_daycal_later_date_wins_same_index(self):
+        block = self.block()
+        syncfake.put_detail(block, 400, 0x12, 1, D(2027, 9, 1), B, C)
+        syncfake.put_detail(block, 390, 0x12, 2, D(2026, 9, 1), C, B)
+        syncfake.put_detail(block, 5430, 0x59, 3, D(2026, 10, 4), B, C)
+        syncfake.put_detail(block, 5429, 0x59, 4, D(2026, 10, 4), C, B)
+        overlay.rebuild_daycal(block, B)
+        self.assertEqual(daycal_entry(block, day_index(D(2026, 9, 1))), match_entry(400, 0x12, 1, B))
+        # same date: the higher number is later in (date, number) order
+        self.assertEqual(daycal_entry(block, day_index(D(2026, 10, 4))), match_entry(5430, 0x59, 3, B))
+
+    def test_rebuild_daycal_returns_zero_when_nothing_changes(self):
+        block = self.block()
+        syncfake.put_detail(block, 380, 0x12, 3, D(2026, 9, 20), B, C)
+        overlay.rebuild_daycal(block, B)
+        before = bytes(block)
+        self.assertEqual(overlay.rebuild_daycal(block, B), 0)
+        self.assertEqual(bytes(block), before)
+
+    def test_rebuild_daycal_rejects_other_club_and_template(self):
+        block = self.block()
+        before = bytes(block)
+        with self.assertRaises(SyncError):
+            overlay.rebuild_daycal(block, A)
+        struct.pack_into("<I", block, layout.USER_CLUB_OFF, 0xFFFFFFFF)
+        with self.assertRaises(SyncError):
+            overlay.rebuild_daycal(block, 0xFFFFFFFF)
+        with self.assertRaises(SyncError):
+            overlay.rebuild_daycal(bytearray(before[:-1]), B)
+
+
+class FixAgendaTest(unittest.TestCase):
+    def block(self):
+        _, slave = pair()
+        syncfake.put_detail(slave, 380, 0x12, 0, D(2026, 8, 23), B, C)        # B's match, right
+        syncfake.put_detail(slave, 391, 0x12, 1, D(2026, 8, 30), A, C)        # not B's
+        syncfake.put_detail(slave, 392, 0x12, 1, D(2026, 8, 30), C, B)        # B's of that day
+        syncfake.put_detail(slave, 5428, 0x59, 0, D(2026, 9, 6), B, A)        # two B matches
+        syncfake.put_detail(slave, 5429, 0x5A, 0, D(2026, 9, 6), C, B)
+        syncfake.put_detail(slave, 5500, 0x5B, 0, D(2026, 9, 13), B, A)       # other comp only
+        return slave
+
+    def test_fix_agenda_rewrites_entries_naming_another_match(self):
+        block = self.block()
+        put_agenda(block, 0, 1, D(2026, 8, 23), 380, 0x12, C)
+        put_agenda(block, 1, 1, D(2026, 8, 30), 391, 0x12, A)
+        put_agenda(block, 2, 1, D(2026, 9, 6), 5428, 0x77, 0)    # B's match by number: kept
+        put_agenda(block, 3, 1, D(2026, 9, 6), 1, 0x12, 0)       # 2 matches of B that day: left
+        put_agenda(block, 4, 1, D(2026, 9, 13), 7, 0x12, 0)      # other comp: any comp taken
+        put_agenda(block, 5, 0, D(2026, 8, 30), 391, 0x12, A)    # kind 0: skipped
+        put_agenda(block, 6, 0xFFFFFFFF, D(2026, 8, 30), 391, 0x12, A)
+        put_agenda(block, 7, 0x0E, D(2026, 8, 30), 391, 0xFFFF, A)  # non-match entry
+        put_agenda(block, 8, 1, D(2026, 10, 1), 2, 0x12, A)       # no B match that day: left
+        put_agenda(block, 9, 1, D(2026, 8, 30), layout.DETAIL_SCAN_COUNT, 0x12, A)  # past the scan
+        before = bytes(block)
+        changed = overlay.fix_agenda(block, B)
+        self.assertEqual(changed, 2)
+        self.assertEqual(agenda(block, 1), (392, C))
+        self.assertEqual(agenda(block, 4), (5500, A))
+        for i in (0, 2, 3, 5, 6, 7, 8, 9):
+            off = layout.AGENDA_OFF + i * layout.AGENDA_ENTRY
+            self.assertEqual(bytes(block[off:off + layout.AGENDA_ENTRY]),
+                             before[off:off + layout.AGENDA_ENTRY], i)
+        lo = layout.AGENDA_OFF
+        hi = lo + layout.AGENDA_COUNT * layout.AGENDA_ENTRY
+        self.assertEqual(bytes(block[:lo]), before[:lo])
+        self.assertEqual(bytes(block[hi:]), before[hi:])
+
+    def test_fix_agenda_prefers_same_competition(self):
+        block = self.block()
+        put_agenda(block, 0, 1, D(2026, 9, 6), 1, 0x5A, 0)
+        self.assertEqual(overlay.fix_agenda(block, B), 1)
+        self.assertEqual(agenda(block, 0), (5429, C))
+
+    def test_fix_agenda_rejects_other_club(self):
+        block = self.block()
+        with self.assertRaises(SyncError):
+            overlay.fix_agenda(block, A)
+
+
+@golden.needs("birth_slave_diff")
+class GoldenDaycalTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        c = golden.case("birth_slave_diff")
+        cls.b = c["b"]
+        cls.written = golden.load(c["written"])
+        cls.before = golden.load(c["live_before"])
+
+    def test_rebuild_daycal_on_written_changes_nothing(self):
+        out = bytearray(self.written)
+        self.assertEqual(overlay.rebuild_daycal(out, self.b), 0)
+        self.assertEqual(out, self.written)
+
+    def test_rebuild_daycal_from_live_before_changes_one_entry(self):
+        lo, hi = DAYCAL_RANGE
+        out = bytearray(self.written)
+        out[lo:hi] = self.before[lo:hi]
+        self.assertNotEqual(bytes(out[lo:hi]), self.written[lo:hi])
+        self.assertEqual(overlay.rebuild_daycal(out, self.b), 1)
+        self.assertEqual(bytes(out[lo:hi]), self.written[lo:hi])
+        self.assertEqual(out, self.written)
+
+
+@golden.needs("birth_slave_same")
+class GoldenAgendaBirthTest(unittest.TestCase):
+    def test_fix_agenda_on_written_changes_nothing(self):
+        c = golden.case("birth_slave_same")
+        out = bytearray(golden.load(c["written"]))
+        self.assertEqual(overlay.fix_agenda(out, c["b"]), 0)
+        self.assertEqual(out, golden.load(c["written"]))
+
+
+@golden.needs("loop_jump_clash")
+class GoldenAgendaClashTest(unittest.TestCase):
+    def test_fix_agenda_on_written_changes_nothing(self):
+        c = golden.case("loop_jump_clash")
+        out = bytearray(golden.load(c["written"]))
+        self.assertEqual(overlay.fix_agenda(out, c["b"]), 0)
+        self.assertEqual(out, golden.load(c["written"]))

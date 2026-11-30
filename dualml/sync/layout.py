@@ -86,6 +86,8 @@ DATE_UNIT = (0x1642A2C, 0x1642A38)
 
 # Date and user club, sec 1.9.1 (proven)
 DATE_OFF = 0x1642A34              # date4
+DATE4_SIZE = 4                    # date4 = u16 year, u8 month, u8 day (sec 0)
+YEAR_OFF = 0x1642A2E              # u16 year, the year `Y` of the day-calendar rebuild (sec 4.e)
 USER_CLUB_OFF = 0x1642A3C         # u32; 0xFFFFFFFF = main-menu template
 
 # Per-day calendar of the user club, sec 1.9.2 (proven)
@@ -93,6 +95,24 @@ DAYCAL_OFF = 0x1642A40
 DAYCAL_ENTRY = 0x10
 DAYCAL_COUNT = 365
 DAYCAL_EMPTY = bytes.fromhex("FFFFFFFF" "37000000" "03000000" "FFFFFFFF")
+# Match entry: u16 number, u16 competition, u32 round, u32 2, u32 user token (proven)
+DAYCAL_ENTRY_FORMAT = "<HHIII"
+DAYCAL_MATCH_KIND = 2             # the constant u32 2 of a match entry (proven, meaning unknown)
+DAYCAL_NUMBER_FORMAT = "<H"
+DAYCAL_PLACEHOLDER = 0xFFFF       # number of a cup round not drawn yet; kept by rebuilds (proven)
+
+# Agenda, sec 1.9.4: 12 months x 16 entries of 0x20, August first (proven)
+AGENDA_OFF = 0x182157C
+AGENDA_ENTRY = 0x20
+AGENDA_COUNT = 12 * 16
+AGENDA_KIND = 0x00                # u32; read only as a filter (seen in 3 runs)
+AGENDA_DATE = 0x04                # date4 (proven)
+AGENDA_NUMBER = 0x08              # u32 match number (proven)
+AGENDA_COMP = 0x0C                # u32 competition (proven)
+AGENDA_OPPONENT = 0x18            # u32 opponent token (proven)
+AGENDA_NO_MATCH_KINDS = (0, 0xFFFFFFFF)   # entries the agenda fix skips (sec 4.c step 6)
+AGENDA_NO_COMP = 0xFFFF           # competition of a non-match entry, skipped (sec 4.c step 6)
+AGENDA_COMP_MASK = 0xFFFF         # the u32 competition compared with a detail's u16 one
 
 CLUB_INDEX_MASK = 0x3FFF
 
