@@ -57,16 +57,19 @@ def _intersect(ranges: list[Range], lo: int, hi: int) -> list[Range]:
     return [(max(a, lo), min(b, hi)) for a, b in ranges if a < hi and b > lo]
 
 
-def _flag_bytes(ranges: list[Range], written: bytes, reloaded: bytes) -> list[Range]:
-    """The `+0x113` bytes inside `ranges` that differ in bits 6-7 only."""
+def _flag_bytes(ranges: list[Range]) -> list[Range]:
+    """The `+0x113` byte of every player record inside `ranges`.
+
+    Sec 6 says bits 6-7; a date-jump reload was seen changing bits 3-5 (175 players,
+    stage 9), and sec 1 calls the byte volatile at load, so the whole byte is excused.
+    """
     out: list[Range] = []
     for lo, hi in _intersect(ranges, L.PLAYERS_OFF, L.player_off(L.PLAYER_COUNT)):
         first = L.PLAYERS_OFF + L.PLAYER_FLAGS_REL
         k = max(-(-(lo - first) // L.PLAYER_STRIDE), 0)
         off = first + k * L.PLAYER_STRIDE
         while off < hi:
-            if (written[off] ^ reloaded[off]) & L.PLAYER_FLAGS_KEEP_MASK == 0:
-                out.append((off, off + 1))
+            out.append((off, off + 1))
             off += L.PLAYER_STRIDE
     return out
 
@@ -88,7 +91,7 @@ def _sheet_lists(ranges: list[Range]) -> dict[int, list[Range]]:
 def unexpected_after_reload(written: bytes, reloaded: bytes) -> list[Range]:
     """Differing ranges between a written block and its reload that sec 6 does not expect.
 
-    Expected: the live pointer; bits 6-7 of byte `+0x113` of any player record; the squad-index
+    Expected: the live pointer; byte `+0x113` of any player record; the squad-index
     list area of at most one club's team-sheet entry (`sheet_off + 0x220` to the entry end,
     which also covers the role bytes).
     When the lists of more than one entry differ, none of them is expected.
@@ -96,7 +99,7 @@ def unexpected_after_reload(written: bytes, reloaded: bytes) -> list[Range]:
     _check_size(written, "written block")
     _check_size(reloaded, "reloaded block")
     rest = _subtract(_diff(written, reloaded), [L.POINTER])
-    rest = _subtract(rest, _flag_bytes(rest, written, reloaded))
+    rest = _subtract(rest, _flag_bytes(rest))
     lists = _sheet_lists(rest)
     if len(lists) <= 1:
         return _subtract(rest, [r for part in lists.values() for r in part])

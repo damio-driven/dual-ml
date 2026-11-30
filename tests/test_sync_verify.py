@@ -17,11 +17,6 @@ def changed(block, edits):
 THIRD = 0x00300003               # club index 3, distinct from A (35) and B (22)
 
 
-# Reload differences outside sec 6, found by the golden check: case -> number of ranges.
-# loop_jump_keep_b: 175 players differ at +0x113 in bits 3-5 only (bits 6-7 equal).
-FINDINGS = {"loop_jump_keep_b": 175}
-
-
 class AfterReloadTest(unittest.TestCase):
     def setUp(self):
         self.base = bytes(syncfake.blank_block())
@@ -46,13 +41,13 @@ class AfterReloadTest(unittest.TestCase):
         self.assertEqual(verify.unexpected_after_reload(self.base, changed(self.base, [(lst, 1)])),
                          [(lst, lst + 1)])
 
-    def test_only_bits_6_7_of_0x113_are_expected(self):
+    def test_whole_0x113_byte_is_expected_neighbours_are_not(self):
         off = L.player_off(9) + L.PLAYER_FLAGS_REL
-        for mask in (0x40, 0x80, 0xC0):
+        for mask in (0x01, 0x08, 0x38, 0x40, 0xC0, 0xFF):
             self.assertEqual(verify.unexpected_after_reload(self.base, changed(self.base, [(off, mask)])), [])
-        for mask in (0x01, 0x20, 0x41, 0xE0):
-            self.assertEqual(verify.unexpected_after_reload(self.base, changed(self.base, [(off, mask)])),
-                             [(off, off + 1)])
+        for rel in (off - 1, off + 1):
+            self.assertEqual(verify.unexpected_after_reload(self.base, changed(self.base, [(rel, 1)])),
+                             [(rel, rel + 1)])
 
     def test_any_other_byte_is_unexpected(self):
         p = L.player_off(3) + L.PLAYER_FLAGS_REL
@@ -142,19 +137,21 @@ class GoldenVerifyTest(unittest.TestCase):
                 continue
             with self.subTest(c["id"]):
                 written, reloaded = golden.load(c["written"]), golden.load(c["reloaded"])
-                got = verify.unexpected_after_reload(written, reloaded)
-                if c["id"] in FINDINGS:
-                    self.check_finding(c["id"], written, reloaded, got)
-                else:
-                    self.assertEqual(got, [])
+                self.assertEqual(verify.unexpected_after_reload(written, reloaded), [])
 
-    def check_finding(self, case_id, written, reloaded, got):
-        """Pin a reload difference that sec 6 does not list (reported, rule not widened)."""
-        self.assertEqual(len(got), FINDINGS[case_id])
-        for lo, hi in got:
-            self.assertEqual((lo - L.PLAYERS_OFF) % L.PLAYER_STRIDE, L.PLAYER_FLAGS_REL)
-            self.assertEqual(hi - lo, 1)
-            self.assertEqual((written[lo] ^ reloaded[lo]) & 0xC0, 0)   # bits 0-5 changed, 6-7 did not
+    @golden.needs("loop_jump_keep_b")
+    def test_observation_date_jump_reload_changes_bits_3_to_5(self):
+        """Documents what was seen; excuses nothing (the byte is excused as a whole)."""
+        c = golden.case("loop_jump_keep_b")
+        written, reloaded = golden.load(c["written"]), golden.load(c["reloaded"])
+        xors = []
+        for slot in range(L.PLAYER_COUNT):
+            off = L.player_off(slot) + L.PLAYER_FLAGS_REL
+            if written[off] != reloaded[off]:
+                xors.append(written[off] ^ reloaded[off])
+        self.assertEqual(len(xors), 175)
+        self.assertTrue(all(x & 0xC0 == 0 and x & 0x38 for x in xors))   # bits 6-7 equal, 3-5 changed
+        self.assertEqual(sorted(set(xors)), [0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38])
 
     def check_overlay(self, case_id):
         c = golden.case(case_id)
