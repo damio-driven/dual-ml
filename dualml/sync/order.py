@@ -84,12 +84,14 @@ def reorder(block: bytes, comp: int, club: int) -> bytearray:
     So the match number goes with the position. A matchday without `club`, or
     with `club` already first (the clash of the two users), is left alone. For a
     block whose order puts club X first, `reorder(reorder(block, comp, T), comp, X)`
-    gives the block back.
+    gives the block back. A `club` in no matchday of `comp` raises SyncError.
     """
     _check_size(block)
     mds = matches.league_matchdays(block, comp)
     if not mds:
         raise SyncError("competition 0x%X has no matchday in the array" % comp)
+    if not any(club in (f.home, f.away) for md in mds for f in md.fixtures):
+        raise SyncError("club 0x%X is in no matchday of competition 0x%X" % (club, comp))
     out = bytearray(block)
     plo, phi = L.RECORD_PAIRING_REL
     blo, bhi = L.DETAIL_BODY_REL

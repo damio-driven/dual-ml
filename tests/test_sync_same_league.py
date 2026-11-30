@@ -119,6 +119,10 @@ class ReorderTest(unittest.TestCase):
         with self.assertRaises(SyncError):
             order.reorder(three_rounds(), 0x99, B)
 
+    def test_reorder_rejects_club_outside_the_league(self):
+        with self.assertRaisesRegex(SyncError, "no matchday"):
+            order.reorder(three_rounds(), LG, 0x00700007)
+
     def test_reorder_rejects_missing_detail(self):
         block = bytearray(three_rounds())
         struct.pack_into("<I", block, layout.detail_off(FIRST + 2), 0)

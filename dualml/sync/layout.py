@@ -55,6 +55,9 @@ FLAGS_PLAYED = 0x60
 # Body of a detail record that a same-league reorder moves between two numbers:
 # from the flags to the end; the head (number, competition, round) stays (sec 4.c, proven)
 DETAIL_BODY_REL = (0x07, 0x254)
+# Result part of a detail record (copy unit, sec 2.3, proven): the played bit
+# FLAG_PLAYED of the flags plus these bytes (score and player entries to the end)
+DETAIL_RESULT_REL = (0x1C, 0x254)
 
 # Matchday array, sec 1.5 / 2.3 (proven)
 MATCHDAY_OFF = 0x0D65F74

@@ -3,8 +3,21 @@
 Inputs are never mutated. A recipe that cannot run safely raises SyncError and
 returns nothing. The live pointer of the receiving block is never changed.
 """
+from dataclasses import dataclass
+
 from dualml import blockmap
-from dualml.sync import SyncError, layout as L, matches, order, overlay
+from dualml.sync import SyncError, clubs, layout as L, matches, order, overlay
+
+
+@dataclass(frozen=True)
+class LoopResult:
+    """Output of `loop_slave`: the block to write and what the loop did."""
+    block: bytearray
+    days_jumped: int                  # master date - slave date, in days (0 = same date)
+    kept_b_matches: tuple[int, ...]   # B's matches whose result part came from the slave
+    daycal_changed: int               # per-day calendar entries changed by the rebuild
+    agenda_changed: int               # agenda entries changed by the fix (same league only)
+    recomputed: tuple[int, ...]       # competitions whose stat slots were recomputed
 
 
 def _check_dates(master: bytes, slave: bytes) -> None:
@@ -51,14 +64,19 @@ def _league_copy(master: bytes, slave: bytes, comp: int) -> list[tuple[int, int]
     return [*ranges, _list_range(master, slave, comp)]
 
 
-def _prepare(master: bytes, slave: bytes, a: int, b: int) -> tuple[int, bool]:
-    """(B's league `L`, True when A plays `L` too) after the pair and date checks."""
-    overlay.check_pair(master, slave, a, b)
-    _check_dates(master, slave)
+def _league_case(master: bytes, slave: bytes, a: int, b: int) -> tuple[int, bool]:
+    """(B's league `L`, True when A plays `L` too); the pair is already checked."""
     la, lb = _leagues(master, slave, a, b)
     if la == lb:
         _check_same_league(master, slave, a, b, lb)
     return lb, la == lb
+
+
+def _prepare(master: bytes, slave: bytes, a: int, b: int) -> tuple[int, bool]:
+    """(B's league `L`, True when A plays `L` too) after the pair and date checks."""
+    overlay.check_pair(master, slave, a, b)
+    _check_dates(master, slave)
+    return _league_case(master, slave, a, b)
 
 
 def birth_slave(master: bytes, slave: bytes, a: int, b: int) -> bytearray:
@@ -114,3 +132,93 @@ def birth_master(master: bytes, slave: bytes, a: int, b: int) -> bytearray:
         out[lo:hi] = slave[lo:hi]
     overlay.keep_club_players(out, slave, master, b)
     return out
+
+
+def _days_jumped(master: bytes, slave: bytes) -> int:
+    """Days from the slave's date forward to the master's; a backward jump raises."""
+    dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
+    if dm is None or ds is None:
+        raise SyncError("a block has no valid date (master %s, slave %s)" % (dm, ds))
+    if dm < ds:
+        raise SyncError("the master's date %s is earlier than the slave's %s: backward jump refused"
+                        % (dm, ds))
+    return (dm - ds).days
+
+
+def _pairings(block: bytes, comp: int) -> list[tuple]:
+    """Every (matchday offset, position, number, home, away) of `comp`."""
+    return [(md.off, f.position, f.number, f.home, f.away)
+            for md in matches.league_matchdays(block, comp) for f in md.fixtures]
+
+
+def _keep_b_results(out: bytearray, slave: bytes, b: int) -> tuple[list[int], set[int]]:
+    """Sec 4.d step 6 (`lpsync.py:b_match_copy`): B's played results from the slave.
+
+    For each match of B played in the slave, in (date, number) order: the record of
+    the same number in `out` must hold the same clubs, else it is left alone (the
+    tool's rule). When `out` has it unplayed, or played with another result part,
+    the flags become `out`'s with the slave's played bit and the result bytes come
+    from the slave. Returns (numbers copied, their competitions).
+    """
+    lo, hi = L.DETAIL_RESULT_REL
+    kept, comps = [], set()
+    for x in matches.club_details(slave, b):
+        if not x.played:
+            continue
+        y = matches.detail(out, x.number)
+        if y is None or (y.home, y.away) != (x.home, x.away):
+            continue
+        off = y.off
+        if y.played and out[off + lo:off + hi] == slave[off + lo:off + hi]:
+            continue
+        flags = off + L.DETAIL_FLAGS
+        out[flags] = (out[flags] & ~L.FLAG_PLAYED) | (slave[flags] & L.FLAG_PLAYED)
+        out[off + lo:off + hi] = slave[off + lo:off + hi]
+        kept.append(x.number)
+        comps.add(x.comp)
+    return kept, comps
+
+
+def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool = False) -> LoopResult:
+    """Sec 4.d / 4.e: the slave's block after a loop transplant from the master.
+
+    The master's date must be the slave's (sec 4.d) or later (sec 4.e date jump);
+    an earlier master date raises SyncError (backward jump refused).
+    1. The master's block; same league: `L` reordered B-first (`order.reorder`),
+       whose pairings must then equal the slave's (`slsync.py:cmd_loop_slave`).
+    2. The slave's user overlay: tail, formation, pointer, user markers of A and B.
+    3. Same league only: `L`'s membership list from the slave.
+    4. The date unit from the master.
+    6. B's matches played in the slave that `out` lacks (unplayed or another
+       result part) keep the slave's result part (`_keep_b_results`).
+    7. When step 6 touched B's league `L`: every club's stat slot of `L`
+       recomputed from the detail records. No other competition is recomputed.
+    `keep_b_players` (sec 4.e `--keep-b`): then B's player records and squad
+       parts from the slave.
+    8. B's per-day calendar rebuilt; same league: the agenda fix for B.
+    Step 5 (`TIMESTATE`) and step 9 (outside region) are not done here.
+    """
+    overlay.check_pair(master, slave, a, b)
+    days = _days_jumped(master, slave)
+    league, same = _league_case(master, slave, a, b)
+    if same:
+        lo, hi = _list_range(master, slave, league)
+        world = order.reorder(master, league, b)
+        if _pairings(bytes(world), league) != _pairings(slave, league):
+            raise SyncError("calendar of competition 0x%X: the master's in B-first order differs "
+                            "from the slave's" % league)
+        out = overlay.start_from_master(world, slave, a, b)
+        out[lo:hi] = slave[lo:hi]
+    else:
+        out = overlay.start_from_master(master, slave, a, b)
+    overlay.copy_date(out, master)
+    kept, comps = _keep_b_results(out, slave, b)
+    recomputed: tuple[int, ...] = ()
+    if league in comps:
+        clubs.apply_table(out, league)
+        recomputed = (league,)
+    if keep_b_players:
+        overlay.keep_club_players(out, slave, master, b)
+    daycal = overlay.rebuild_daycal(out, b)
+    agenda = overlay.fix_agenda(out, b) if same else 0
+    return LoopResult(out, days, tuple(kept), daycal, agenda, recomputed)
