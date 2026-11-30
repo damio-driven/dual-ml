@@ -84,8 +84,8 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(syncfake.diff_ranges(bytes(res.block), bytes(expected)), [])
         self.assertEqual(bytes(res.block[layout.POINTER[0]:layout.POINTER[1]]),
                          s0[layout.POINTER[0]:layout.POINTER[1]])
-        self.assertEqual((res.days_jumped, res.kept_b_matches, res.recomputed, res.agenda_changed),
-                         (0, (), (), 0))
+        self.assertEqual((res.days_jumped, res.kept_b_matches, res.recomputed, res.agenda_changed,
+                          res.skipped_b_matches), (0, (), (), 0, ()))
         self.assertEqual(res.daycal_changed, changed)
         self.assertGreater(changed, 0)
         self.assertEqual((bytes(master), bytes(slave)), (m0, s0))
@@ -125,6 +125,21 @@ class LoopTest(unittest.TestCase):
         play(master, B_MATCH, 2, 1, entry=0x33)
         res = transplant.loop_slave(bytes(master), bytes(slave), A, B)
         self.assertEqual((res.kept_b_matches, res.recomputed), ((), ()))
+
+    def test_loop_reports_b_match_missing_in_master(self):
+        master, slave = loop_pair()
+        friendly, other = 10277, 10278
+        syncfake.put_detail(slave, friendly, 0x67, 0, D(2026, 8, 5), B, E, played=True, goals=(3, 0))
+        syncfake.put_detail(slave, other, 0x67, 0, D(2026, 8, 6), E, B, played=True, goals=(1, 1))
+        syncfake.put_detail(master, other, 0x67, 0, D(2026, 8, 6), E, C)   # other clubs there
+        m0 = bytes(master)
+        res = transplant.loop_slave(m0, bytes(slave), A, B)
+        self.assertEqual(res.skipped_b_matches, (friendly, other))
+        self.assertEqual((res.kept_b_matches, res.recomputed), ((), ()))
+        for number in (friendly, other):                      # block bytes stay the master's
+            off = layout.detail_off(number)
+            self.assertEqual(bytes(res.block[off:off + layout.DETAIL_STRIDE]),
+                             m0[off:off + layout.DETAIL_STRIDE])
 
     def test_loop_keep_b_players_only_when_asked(self):
         master, slave = loop_pair()
@@ -222,6 +237,7 @@ class GoldenLoopMixin:
     def check_written(self):
         ranges = syncfake.diff_ranges(self.out, self.written)
         self.assertEqual(ranges, [], "\n" + diff.describe(ranges, self.a, self.b))
+        self.assertEqual(self.res.skipped_b_matches, ())
 
 
 @golden.needs("loop_same_date_diff_r3")

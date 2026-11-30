@@ -18,6 +18,7 @@ class LoopResult:
     daycal_changed: int               # per-day calendar entries changed by the rebuild
     agenda_changed: int               # agenda entries changed by the fix (same league only)
     recomputed: tuple[int, ...]       # competitions whose stat slots were recomputed
+    skipped_b_matches: tuple[int, ...]  # B's matches played in the slave with no usable master record
 
 
 def _check_dates(master: bytes, slave: bytes) -> None:
@@ -151,22 +152,25 @@ def _pairings(block: bytes, comp: int) -> list[tuple]:
             for md in matches.league_matchdays(block, comp) for f in md.fixtures]
 
 
-def _keep_b_results(out: bytearray, slave: bytes, b: int) -> tuple[list[int], set[int]]:
+def _keep_b_results(out: bytearray, slave: bytes, b: int) -> tuple[list[int], set[int], list[int]]:
     """Sec 4.d step 6 (`lpsync.py:b_match_copy`): B's played results from the slave.
 
     For each match of B played in the slave, in (date, number) order: the record of
     the same number in `out` must hold the same clubs, else it is left alone (the
-    tool's rule). When `out` has it unplayed, or played with another result part,
-    the flags become `out`'s with the slave's played bit and the result bytes come
-    from the slave. Returns (numbers copied, their competitions).
+    tool's rule) and its number is reported as skipped (number missing in `out`, or
+    other clubs there; same league: no record with the same (matchday, home, away)
+    after the reorder). When `out` has it unplayed, or played with another result
+    part, the flags become `out`'s with the slave's played bit and the result bytes
+    come from the slave. Returns (numbers copied, their competitions, numbers skipped).
     """
     lo, hi = L.DETAIL_RESULT_REL
-    kept, comps = [], set()
+    kept, comps, skipped = [], set(), []
     for x in matches.club_details(slave, b):
         if not x.played:
             continue
         y = matches.detail(out, x.number)
         if y is None or (y.home, y.away) != (x.home, x.away):
+            skipped.append(x.number)
             continue
         off = y.off
         if y.played and out[off + lo:off + hi] == slave[off + lo:off + hi]:
@@ -176,7 +180,7 @@ def _keep_b_results(out: bytearray, slave: bytes, b: int) -> tuple[list[int], se
         out[off + lo:off + hi] = slave[off + lo:off + hi]
         kept.append(x.number)
         comps.add(x.comp)
-    return kept, comps
+    return kept, comps, skipped
 
 
 def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool = False) -> LoopResult:
@@ -190,7 +194,10 @@ def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool
     3. Same league only: `L`'s membership list from the slave.
     4. The date unit from the master.
     6. B's matches played in the slave that `out` lacks (unplayed or another
-       result part) keep the slave's result part (`_keep_b_results`).
+       result part) keep the slave's result part (`_keep_b_results`). Those with
+       no usable record in the master (number missing, or other clubs there) are
+       left out of the block and listed in `skipped_b_matches` (e.g. B's
+       friendlies that only the slave holds).
     7. When step 6 touched B's league `L`: every club's stat slot of `L`
        recomputed from the detail records. No other competition is recomputed.
     `keep_b_players` (sec 4.e `--keep-b`): then B's player records and squad
@@ -212,7 +219,7 @@ def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool
     else:
         out = overlay.start_from_master(master, slave, a, b)
     overlay.copy_date(out, master)
-    kept, comps = _keep_b_results(out, slave, b)
+    kept, comps, skipped = _keep_b_results(out, slave, b)
     recomputed: tuple[int, ...] = ()
     if league in comps:
         clubs.apply_table(out, league)
@@ -221,4 +228,4 @@ def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool
         overlay.keep_club_players(out, slave, master, b)
     daycal = overlay.rebuild_daycal(out, b)
     agenda = overlay.fix_agenda(out, b) if same else 0
-    return LoopResult(out, days, tuple(kept), daycal, agenda, recomputed)
+    return LoopResult(out, days, tuple(kept), daycal, agenda, recomputed, tuple(skipped))
