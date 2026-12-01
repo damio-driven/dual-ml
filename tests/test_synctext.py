@@ -1,0 +1,344 @@
+"""Italian texts of the sync: pure string tests."""
+import datetime
+import unittest
+
+from dualml import synctext as T
+from dualml.sync import birthcheck, gate, giro
+
+D = datetime.date
+A_TOK, B_TOK, C_TOK = 0x0421814B, 0x0422013B, 0x04230001
+N = T.Names("Milan", "Benevento", {A_TOK: "Milan", B_TOK: "Benevento", C_TOK: "Torino"})
+
+# every code of Task 4's table, with the data shape the gate gives
+GATE = {
+    "sync_error": (gate.STOP, ("boom",)),
+    "moved_player": (gate.STOP, (8, 88, A_TOK, C_TOK)),
+    "clash_in_slave": (gate.STOP, (5,)),
+    "match_returned": (gate.NOTE, (7, D(2026, 9, 19), A_TOK, B_TOK, 1, 0)),
+    "master_played_b": (gate.STOP, (3, 4)),
+    "table_recomputed": (gate.NOTE, (0x52,)),
+    "players_returned": (gate.NOTE, ()),
+    "cup_placed": (gate.NOTE, (1,)),
+    "friendly_stays": (gate.NOTE, (9,)),
+    "match_not_returned": (gate.STOP, (3, 4)),
+    "cup_not_placed": (gate.STOP, (6,)),
+    "jump_across": (gate.STOP, (D(2026, 12, 31),)),
+    "jump": (gate.ASK, (3, D(2026, 8, 23), D(2026, 8, 26))),
+    "jump_losses": (gate.NOTE, (3,)),
+    "result_not_returned": (gate.STOP, (3,)),
+    "friendly_lost": (gate.ASK, (9, D(2026, 9, 1))),
+    "draw_replaced": (gate.NOTE, (3,)),
+    "fixture_lost": (gate.STOP, (3, 4)),
+    "cup_placement_lost": (gate.STOP, (6,)),
+    "b_kept": (gate.NOTE, ()),
+    "b_not_returned": (gate.STOP, ()),
+    "ai_touched_b": (gate.NOTE, (2,)),
+    "outside_overlay": (gate.STOP, (4,)),
+}
+SILENT = {"friendly_stays", "table_recomputed"}
+
+
+def move(reason, world="master", may=True, b_match=D(2026, 9, 19), stop=D(2026, 9, 12),
+         blocked="", data=()):
+    return giro.Move(world, reason, may, b_match, stop, blocked, data)
+
+
+class TextTest(unittest.TestCase):
+    def test_every_gate_code_has_a_text(self):
+        for code, (kind, data) in GATE.items():
+            text = T.finding(gate.Finding(code, kind, data), N)
+            if code in SILENT:
+                self.assertEqual(text, "", code)
+            else:
+                self.assertTrue(text, code)
+                self.assertNotIn("Dettaglio tecnico: " + code, text, code)
+
+    def test_unknown_gate_code_gives_the_sync_error_text(self):
+        text = T.finding(gate.Finding("no_such_code", gate.STOP), N)
+        self.assertEqual(text, "Sincronizzazione non possibile: nessuna scrittura. "
+                               "Dettaglio tecnico: no_such_code")
+
+    def test_unknown_blocked_and_reason_and_write_and_refusal_do_not_raise(self):
+        want = "Sincronizzazione non possibile: nessuna scrittura. Dettaglio tecnico: %s"
+        self.assertEqual(T.blocked("zzz", N), want % "zzz")
+        self.assertEqual(T.write_refusal("zzz"), want % "zzz")
+        self.assertEqual(T.refusal(birthcheck.Refusal("zzz"), N), want % "zzz")
+        self.assertEqual(T.reason(move("zzz"), N), want % "zzz")
+        self.assertEqual(T.reason(move("", blocked="zzz"), N), want % "zzz")
+
+    def test_every_move_reason_and_block_has_a_text(self):
+        reasons = [
+            move("b_match_first", "slave"), move("master_catches_up"),
+            move("master_catches_up", may=False, data=(D(2026, 9, 23),)),
+            move("clash"), move("align_before_clash", "slave", False),
+            move("return_before_clash", may=False), move("boundary", "slave", data=(D(2026, 8, 31),)),
+            move("cup_day", "slave"), move("b_fixture_unknown"),
+        ]
+        for m in reasons:
+            self.assertTrue(T.reason(m, N), m)
+            self.assertNotIn("Dettaglio tecnico", T.reason(m, N), m)
+        for code in ("master_played_b", "clash_in_slave", "season_end", "b_fixture_conflict"):
+            m = move("", may=False, blocked=code, data=(5,))
+            self.assertEqual(T.reason(m, N), T.blocked(code, N), code)
+        for code, data in (("no_snapshot", (B_TOK, 2)), ("reload_differs", (3,)),
+                           ("write_failed", (2,)), ("unreadable", ("x",)),
+                           ("not_settled", (A_TOK,)), ("birth_differs", (3,))):
+            text = T.blocked(code, N, data, 7)
+            self.assertTrue(text)
+            self.assertNotIn("Dettaglio tecnico: " + code, text)
+
+    def test_reason_b_match_first_is_the_design_sentence(self):
+        m = move("b_match_first", "slave", b_match=D(2026, 9, 19))
+        self.assertEqual(T.reason(m, N), "Benevento gioca il 19/09/2026: prima la slave.")
+
+    def test_reason_texts_are_the_table(self):
+        self.assertEqual(T.reason(move("master_catches_up", b_match=None), N),
+                         "Tocca alla master: avanza con Milan.")
+        self.assertEqual(T.reason(move("master_catches_up"), N),
+                         "Tocca alla master: avanza con Milan. Benevento gioca il 19/09/2026.")
+        self.assertEqual(
+            T.reason(move("master_catches_up", may=False, data=(D(2026, 9, 23),)), N),
+            "Non avanzare con Milan: Benevento gioca il 23/09/2026 e quella partita non è "
+            "ancora nella master.")
+        self.assertEqual(
+            T.reason(move("clash", stop=D(2026, 9, 19)), N),
+            "Scontro diretto il 19/09/2026: si gioca nella master. Avanza con Milan fino a "
+            "quel giorno.")
+        self.assertEqual(T.reason(move("clash", stop=D(2026, 9, 26)), N),
+                         "Scontro diretto oggi: giocalo nella master.")
+        self.assertEqual(
+            T.reason(move("align_before_clash", "slave", False), N),
+            "Scontro diretto il 19/09/2026: prima porto Benevento a quella data. Nella slave "
+            "non giocare: torna subito alla master.")
+        self.assertEqual(T.reason(move("return_before_clash", may=False), N),
+                         "Scontro diretto oggi: prima porto nella master la rosa di Benevento.")
+        self.assertEqual(
+            T.reason(move("boundary", "slave", data=(D(2026, 8, 31),)), N),
+            "Il 31/08/2026 la slave deve passarlo da sola: avanza con Benevento fino al "
+            "giorno dopo.")
+        self.assertEqual(
+            T.reason(move("cup_day", "slave"), N),
+            "Benevento ha appena giocato in coppa: avanza ancora di una fermata nella slave "
+            "prima di passare.")
+        self.assertEqual(
+            T.reason(move("b_fixture_unknown"), N),
+            "La prossima partita di Benevento non è ancora nel calendario della master: "
+            "avanza con Milan.")
+
+    def test_blocked_texts_are_the_table(self):
+        restore = "Non salvare: chiudi il gioco e ripristina l'ultima copia di sicurezza."
+        self.assertEqual(
+            T.blocked("master_played_b", N),
+            "ATTENZIONE: la master ha superato una partita di Benevento senza il suo "
+            "risultato e il gioco l'ha simulata. " + restore)
+        self.assertEqual(
+            T.blocked("clash_in_slave", N),
+            "ATTENZIONE: lo scontro diretto è stato giocato nella slave, ma va giocato nella "
+            "master. " + restore)
+        self.assertEqual(T.blocked("season_end", N),
+                         "Fine stagione: il cambio di stagione non è ancora gestito. Non "
+                         "avanzare oltre.")
+        self.assertEqual(
+            T.blocked("b_fixture_conflict", N, (5,)),
+            "Il calendario di Benevento è diverso nei due mondi e la master non può avanzare "
+            "senza superare una sua partita. Nessuna scrittura: serve un controllo.")
+        self.assertEqual(
+            T.blocked("no_snapshot", N, (B_TOK, 2)),
+            "Non ho la fotografia aggiornata di Benevento: carica lo slot 2 e salvalo nello "
+            "stesso slot.")
+        self.assertEqual(
+            T.blocked("reload_differs", N, (3,), 12),
+            "ATTENZIONE: dopo il ricaricamento il mondo non è quello scritto (3 differenze "
+            "impreviste). Non giocare: chiudi il gioco e ripristina la copia n. 12.")
+        self.assertEqual(
+            T.blocked("write_failed", N, (2,)),
+            "Scrittura NON riuscita. Niente è stato salvato: esci dal gioco senza salvare e "
+            "ricarica lo slot 2.")
+        self.assertEqual(
+            T.blocked("unreadable", N, ("bad date",)),
+            "I due mondi non si possono confrontare: nessun consiglio. Dettaglio tecnico: "
+            "bad date")
+        self.assertEqual(
+            T.blocked("not_settled", N, (A_TOK,)),
+            "Il salvataggio di Milan cambia ancora a ogni caricamento: nascita annullata, "
+            "nessuna scrittura.")
+        self.assertEqual(
+            T.blocked("birth_differs", N, (4,), 9),
+            "ATTENZIONE: dopo la nascita i due mondi differiscono in 4 punti imprevisti. Non "
+            "giocare: chiudi il gioco e ripristina la copia n. 9.")
+
+    def test_missing_data_does_not_raise(self):
+        for code in ("no_snapshot", "reload_differs", "write_failed", "unreadable",
+                     "not_settled", "birth_differs", "b_fixture_conflict"):
+            self.assertTrue(T.blocked(code, N))
+        for code in GATE:
+            self.assertTrue(T.finding(gate.Finding(code, gate.NOTE), N) is not None)
+        self.assertTrue(T.reason(move("boundary", b_match=None), N))
+
+    def test_finding_texts_are_the_table(self):
+        def f(code):
+            kind, data = GATE[code]
+            return T.finding(gate.Finding(code, kind, data), N)
+        self.assertEqual(
+            f("moved_player"),
+            "Il giocatore n. 88 risulta in due club diversi nei due mondi (Milan nella "
+            "master, Torino nella slave). Gli affari di Benevento con altri club e le "
+            "cessioni della IA non sono ancora gestiti: nessuna scrittura.")
+        self.assertEqual(
+            f("match_not_returned"),
+            "Una partita di Benevento (n. 3, 4) non ha un posto nell'altro mondo: nessuna "
+            "scrittura.")
+        self.assertEqual(f("result_not_returned"), T.finding(
+            gate.Finding("fixture_lost", gate.STOP, (3,)), N))
+        self.assertEqual(
+            f("cup_not_placed"),
+            "Il passaggio del turno dopo la partita n. 6 non si può scrivere nella master "
+            "(competizione non ancora gestita o dati diversi): nessuna scrittura.")
+        self.assertEqual(
+            f("jump_across"),
+            "Il salto di data attraverserebbe il 31/12/2026: quel giorno la slave deve "
+            "passarlo da sola. Nessuna scrittura.")
+        self.assertEqual(
+            f("b_not_returned"),
+            "La rosa di Benevento non è ancora nella master a questa data: prima il ritorno "
+            "nella master.")
+        self.assertEqual(
+            f("outside_overlay"),
+            "Dopo il trapianto i due mondi differirebbero in 4 punti imprevisti: nessuna "
+            "scrittura.")
+        self.assertEqual(
+            f("sync_error"),
+            "Sincronizzazione non possibile: nessuna scrittura. Dettaglio tecnico: boom")
+        self.assertEqual(
+            f("jump"),
+            "Benevento salterà 3 giorni (dal 23/08/2026 al 26/08/2026): in quei giorni non "
+            "si allena, e una trattativa aperta nella slave che scade in quei giorni può "
+            "andare persa.")
+        self.assertEqual(
+            f("friendly_lost"),
+            "L'amichevole di Benevento del 01/09/2026 non può essere conservata da questa "
+            "versione: nella slave andrà persa.")
+        self.assertEqual(f("players_returned"),
+                         "Rosa e contratti di Benevento aggiornati nella master.")
+        self.assertEqual(f("cup_placed"),
+                         "Scritto nella master il passaggio del turno di coppa.")
+        self.assertEqual(
+            f("jump_losses"),
+            "Salto di 3 giorni: Benevento non ha vissuto quei giorni (allenamento e recupero "
+            "non accreditati).")
+        self.assertEqual(f("ai_touched_b"), "Per i giocatori di Benevento vale la versione "
+                                            "della slave.")
+        self.assertEqual(f("b_kept"), f("ai_touched_b"))
+        self.assertEqual(f("draw_replaced"),
+                         "Il sorteggio di coppa della master sostituisce quello della slave.")
+        self.assertEqual(f("master_played_b"), T.blocked("master_played_b", N))
+        self.assertEqual(f("clash_in_slave"), T.blocked("clash_in_slave", N))
+
+    def test_question_joins_asks_and_ends_with_passo_lo_stesso(self):
+        asks = [gate.Finding("jump", gate.ASK, (3, D(2026, 8, 23), D(2026, 8, 26))),
+                gate.Finding("friendly_lost", gate.ASK, (9, D(2026, 9, 1)))]
+        self.assertEqual(
+            T.question(asks, N),
+            "Benevento salterà 3 giorni (dal 23/08/2026 al 26/08/2026): in quei giorni non "
+            "si allena, e una trattativa aperta nella slave che scade in quei giorni può "
+            "andare persa. L'amichevole di Benevento del 01/09/2026 non può essere "
+            "conservata da questa versione: nella slave andrà persa. Passo lo stesso?")
+
+    def test_match_returned_adds_extra_time_goals(self):
+        # the finding carries regular + extra time already: printed as they are
+        f = gate.Finding("match_returned", gate.NOTE, (7, D(2026, 7, 29), C_TOK, B_TOK, 1, 3))
+        self.assertEqual(
+            T.finding(f, N),
+            "Portata nella master la partita di Benevento del 29/07/2026: Torino 1-3 "
+            "Benevento.")
+
+    def test_unknown_club_token_gives_a_name_not_a_crash(self):
+        self.assertEqual(N.club(0xDEAD), "club sconosciuto")
+        self.assertEqual(N.club(None), "club sconosciuto")
+        f = gate.Finding("match_returned", gate.NOTE, (7, D(2026, 7, 29), 0xDEAD, B_TOK, 0, 0))
+        self.assertIn("club sconosciuto 0-0 Benevento", T.finding(f, N))
+
+    def test_write_refusals_are_the_table(self):
+        self.assertEqual(T.write_refusal("menu"),
+                         "Il menu della Master League non è pronto: non scrivo nulla.")
+        self.assertEqual(T.write_refusal("changed"),
+                         "Il gioco è cambiato mentre preparavo la scrittura: non scrivo nulla.")
+        self.assertEqual(T.write_refusal("no_world"),
+                         "Nessuna Master League caricata, oppure più di una: non scrivo nulla.")
+        self.assertEqual(T.write_refusal("safety", "disco pieno"),
+                         "Copia di sicurezza non riuscita (disco pieno): non scrivo nulla.")
+        self.assertEqual(T.write_refusal("bad_block"),
+                         "Blocco da scrivere non valido: non scrivo nulla.")
+        self.assertEqual(T.write_refusal("write_failed", "", 3), T.blocked("write_failed", N, (3,)))
+
+    def test_birth_refusals_are_the_table(self):
+        R = birthcheck.Refusal
+        self.assertEqual(
+            T.refusal(R("dates_differ", (D(2026, 7, 1), D(2026, 7, 2))), N),
+            "I due mondi non sono alla stessa data (01/07/2026 e 02/07/2026): la coppia nasce "
+            "solo al giorno zero.")
+        self.assertEqual(
+            T.refusal(R("not_day_zero", (A_TOK,)), N),
+            "La coppia può nascere solo al giorno zero: Milan ha già partite giocate o è già "
+            "avanzato. Crea due Master League nuove e salvale senza avanzare.")
+        self.assertEqual(
+            T.refusal(R("different_setup"), N),
+            "I due salvataggi non sono stati creati con le stesse impostazioni (club o "
+            "giocatori diversi).")
+        self.assertEqual(
+            T.refusal(R("no_league", (B_TOK,)), N),
+            "Il campionato di Benevento non è ancora gestito (campionati in due fasi o su "
+            "anno solare).")
+        self.assertEqual(T.refusal(R("members_differ", (A_TOK,)), N),
+                         "Il campionato di Milan ha squadre diverse nei due mondi.")
+        self.assertEqual(
+            T.refusal(R("structure", ("x",)), N),
+            "Struttura del salvataggio non riconosciuta: la coppia non può nascere. "
+            "Dettaglio tecnico: x")
+
+    def test_fixed_messages(self):
+        self.assertEqual(
+            T.transplant_done(N, D(2026, 9, 12)),
+            "Benevento ha ricevuto il mondo della master al 12/09/2026. Le classifiche a "
+            "schermo si aggiornano alla prossima giornata.")
+        self.assertEqual(T.safety_done(4, 5),
+                         "Prima della scrittura: dump n. 4 e copia di sicurezza n. 5.")
+        self.assertEqual(T.safety_done(4), "Prima della scrittura: dump n. 4.")
+        self.assertEqual((T.WRITING, T.RELOADING, T.VERIFYING),
+                         ("Scrivo nel gioco…", "Salvo e ricarico per controllare…",
+                          "Controllo il mondo ricaricato…"))
+        self.assertEqual(T.VERIFIED, "Sincronizzazione completata e controllata.")
+        self.assertEqual(T.WRITE_LOST, "La scrittura di prima non era stata salvata: la rifaccio.")
+        self.assertEqual(T.SYNC_NEEDED,
+                         "Sincronizzazione necessaria prima di giocare: premi «Esegui passaggio».")
+        self.assertEqual(T.BIRTH_BUTTON, "Fai nascere la coppia")
+        self.assertEqual(T.birth_hint(1),
+                         "Per far nascere la coppia carica la master (slot 1) e premi «Fai "
+                         "nascere la coppia».")
+        self.assertEqual(T.birth_done(N),
+                         "Coppia nata: i due mondi sono uguali, tranne la parte di Benevento.")
+
+    def test_no_text_contains_a_token_or_offset(self):
+        texts = [T.finding(gate.Finding(c, k, d), N) for c, (k, d) in GATE.items()]
+        texts += [T.blocked(c, N, (B_TOK, 2), 3) for c in (
+            "master_played_b", "clash_in_slave", "season_end", "b_fixture_conflict",
+            "no_snapshot", "not_settled")]
+        texts += [T.blocked(c, N, (4,), 3) for c in ("reload_differs", "write_failed", "birth_differs")]
+        texts += [T.write_refusal(c, "x", 1) for c in (
+            "menu", "changed", "no_world", "bad_block", "write_failed")]
+        texts += [T.reason(move(r, data=(D(2026, 8, 31),)), N) for r in (
+            "b_match_first", "master_catches_up", "clash", "align_before_clash",
+            "return_before_clash", "boundary", "cup_day", "b_fixture_unknown")]
+        texts += [T.refusal(birthcheck.Refusal(c, (A_TOK,)), N) for c in (
+            "not_day_zero", "different_setup", "no_league", "members_differ")]
+        texts.append(T.question([gate.Finding("jump", gate.ASK, (1, D(2026, 1, 1), D(2026, 1, 2)))], N))
+        for t in texts:
+            self.assertNotIn("0x", t)
+            self.assertNotIn(str(A_TOK), t)
+            self.assertNotIn(str(B_TOK), t)
+        # a technical detail may carry anything
+        self.assertIn("0x52", T.finding(gate.Finding("sync_error", gate.STOP, ("0x52 bad",)), N))
+
+
+if __name__ == "__main__":
+    unittest.main()
