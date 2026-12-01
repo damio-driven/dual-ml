@@ -338,6 +338,12 @@ class TextTest(unittest.TestCase):
         self.assertEqual(T.BIRTH_PENDING % ("slave", 2),
                          "C'è una scrittura nella slave ancora da controllare: carica lo slot 2 "
                          "e premi «Fai nascere la coppia».")
+        self.assertEqual(T.BIRTH_PENDING_HERE % "master",
+                         "C'è una scrittura nella master ancora da controllare: premi «Fai nascere "
+                         "la coppia» per controllarla e continuare la nascita.")
+        self.assertEqual(T.BIRTH_FINISH % 1,
+                         "La slave è già nata: carica la master (slot 1) e premi «Fai nascere la "
+                         "coppia» per finire la nascita.")
 
     def test_no_text_contains_a_token_or_offset(self):
         texts = [T.finding(gate.Finding(c, k, d), N) for c, (k, d) in GATE.items()]

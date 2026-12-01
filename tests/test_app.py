@@ -3923,6 +3923,72 @@ class BirthChainTest(unittest.TestCase):
         a._stop_auto()
         self.assert_ended(a)
 
+    # -- ruling P17: no plain switch while the birth left something open ---------------
+    def old_app(self, p):
+        """By the dates the slave is behind: the old LOAD advice towards it, the
+        old run startable; the controller's pair is `p` (not born)."""
+        self.calls = []
+        self.sync = BirthSync(self.calls, appsync.Preflight(()))
+        self.sync.pair = p
+        self.sw = ChainSwitcher(self.calls, RUN)
+        self.lock = os.path.join(self.tmp.name, "auto.lock")
+        return self.auto_app(ready("master", D0),
+                             known((SHA_M, "master", D0), (SHA_S, "slave", D(2026, 8, 1))),
+                             FakeTracker({"master": SHA_M, "slave": SHA_S}), switcher=self.sw,
+                             sync=self.sync, lock_path=self.lock)
+
+    def assert_held(self, a, text):
+        self.assertEqual((a._advice.kind, a._advice.role), (advisor.LOAD, "slave"))  # the dates
+        self.assertEqual(a.advice_var.get(), text)
+        self.assertIn("Consiglio: " + text, self.lines(a))
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        a._start_auto()
+        self.assertEqual(self.calls, [])
+        self.assertIn(app.AUTO_REFUSED, self.lines(a))
+        self.assertEqual((self.sender.focused, self.sender.pressed, self.jobs), (0, [], []))
+        self.assertFalse(os.path.exists(self.lock))
+        self.assertFalse(a._auto_running())
+        self.assertEqual(self.st(a.birth_btn), "normal")          # the way to go on
+
+    def test_pending_birth_write_holds_the_plain_switch(self):
+        pend = pair.Pending("slave", "birth_slave", "f" * 64, 1, 12, None)
+        a = self.old_app(pair.Pair(pending=pend))
+        self.assert_held(a, synctext.BIRTH_PENDING % ("slave", a.cfg.slave.slot))
+        pend = pair.Pending("master", "birth_master", "f" * 64, 2, 12, None)
+        a = self.old_app(pair.Pair(a=1, b=2, birth_stage="slave_done", pending=pend))
+        self.assert_held(a, synctext.BIRTH_PENDING_HERE % "master")
+        self.assertIn("«Fai nascere la coppia»", synctext.BIRTH_PENDING_HERE)
+
+    def test_blocked_pair_not_born_holds_the_plain_switch(self):
+        a = self.old_app(pair.Pair(blocked="write_failed",
+                                   blocked_detail=appsync.encode_detail((2,))))
+        self.assert_held(a, synctext.blocked("write_failed", synctext.Names("AS Roma", "Frosinone"),
+                                             (2,)))
+        a = self.old_app(pair.Pair(a=1, b=2, birth_stage="slave_done", blocked="birth_differs",
+                                   blocked_detail=appsync.encode_detail((3,), 12)))
+        self.assert_held(a, synctext.blocked("birth_differs", synctext.Names("AS Roma", "Frosinone"),
+                                             (3,), 12))
+
+    def test_slave_born_holds_the_plain_switch(self):
+        a = self.old_app(pair.Pair(a=1, b=2, birth_stage="slave_done"))
+        self.assert_held(a, synctext.BIRTH_FINISH % a.cfg.master.slot)
+        # the state changes between the enable and the click: still no run
+        a = self.old_app(pair.Pair())
+        self.assertEqual(self.st(a.auto_btn), "normal")
+        a.sync.pair = pair.Pair(a=1, b=2, birth_stage="slave_done")
+        a._start_auto()
+        self.assertEqual(self.calls, [])
+        self.assertFalse(os.path.exists(self.lock))
+
+    def test_pair_never_touched_by_a_birth_keeps_the_old_run(self):
+        a = self.old_app(pair.Pair())
+        self.assertEqual(a.advice_var.get(), a._advice.text)
+        self.assertEqual(self.st(a.auto_btn), "normal")
+        a._start_auto()
+        self.assertEqual(self.calls, ["start"])
+        self.assertEqual(self.sw.starts, [("start", "master", advisor.LOAD, False, True, True)])
+        self.assertIsNone(a._chain)
+
     def test_birth_resume_runs_the_pending_check_first(self):
         S = syncchain.Stage
         pre = appsync.Preflight((S(syncchain.VERIFY, "master"), S(syncchain.BORN, "master")))

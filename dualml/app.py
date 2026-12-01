@@ -601,10 +601,12 @@ class App(tk.Tk):
             self._advice_kind = advice.kind
             if advice.kind in NOTIFY_KINDS:
                 self.notify(advice.kind)
-        if advice.text != self._advice_text_logged:
-            self._advice_text_logged = advice.text
-            self.log("Consiglio: %s" % advice.text)
-        shown = advice.text
+        # a birth left open: the line says how to go on (the advice stays the dates')
+        text = (self._birth_hold() if not self._auto_running() else "") or advice.text
+        if text != self._advice_text_logged:
+            self._advice_text_logged = text
+            self.log("Consiglio: %s" % text)
+        shown = text
         if ((advice.kind == advisor.WAIT_COPY or advisor.WAIT_COPY_PHRASE in advice.text)
                 and getattr(self.watcher, "last_error", None)):
             shown += COPY_FAILED_TEXT
@@ -852,7 +854,36 @@ class App(tk.Tk):
                 and self.tracker is not None and not self._restoring
                 and not self._auto_running() and st is not None and adv is not None
                 and (self.switcher.can_start(st, adv) or self._can_start_sync(st, adv))
+                and not self._birth_hold()
                 and (not need_quiet or self._menu_gate()[0]))
+
+    def _birth_hold(self) -> str:
+        """Why the plain switch by dates must not run now, "" when it may.
+
+        A pair not born whose birth left something open: a birth write not
+        checked yet, a stop of the pair, or the slave born and the master not.
+        The game's memory (or a save file) may then hold a written block, and a
+        plain run sends save keys (always, with «Salva sempre prima di uscire»):
+        it would save that block unverified, or leave the birth half done
+        (Global Constraints: "no save key is ever sent after it"; Review Focus
+        5). The birth button is the way to go on. With no controller, a born
+        pair or a pair no birth touched: ""."""
+        p = getattr(self.sync, "pair", None) if self.sync is not None else None
+        if not isinstance(p, pair.Pair) or p.born:
+            return ""
+        names = synctext.Names(self.cfg.master.club_name or "slot %d" % self.cfg.master.slot,
+                               self.cfg.slave.club_name or "slot %d" % self.cfg.slave.slot)
+        if p.blocked:
+            data, version = appsync.decode_detail(p.blocked_detail)
+            return synctext.blocked(p.blocked, names, data, version)
+        if p.pending is not None:
+            st = self._status
+            if (st is not None and st.state == monitor.LOADED and st.role == p.pending.role):
+                return synctext.BIRTH_PENDING_HERE % p.pending.role
+            return synctext.BIRTH_PENDING % (p.pending.role, self._world_of(p.pending.role).slot)
+        if p.birth_stage == "slave_done":
+            return synctext.BIRTH_FINISH % self.cfg.master.slot
+        return ""
 
     def _born(self) -> bool:
         """A sync controller with a born pair: a click runs the chain of stages."""

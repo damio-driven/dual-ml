@@ -50,6 +50,12 @@ BIRTH_ALREADY = "La coppia è già nata."
 # a write of the birth whose check after the reload has not run yet (% role, slot)
 BIRTH_PENDING = ("C'è una scrittura nella %s ancora da controllare: carica lo slot %d e premi "
                  "«Fai nascere la coppia».")
+# the same with its world loaded (% role)
+BIRTH_PENDING_HERE = ("C'è una scrittura nella %s ancora da controllare: premi «Fai nascere la "
+                      "coppia» per controllarla e continuare la nascita.")
+# the slave born, the master not yet, nothing pending (% master slot)
+BIRTH_FINISH = ("La slave è già nata: carica la master (slot %d) e premi «Fai nascere la coppia» "
+                "per finire la nascita.")
 QUESTION_TAIL = " Passo lo stesso?"
 # a write whose check after the reload has not run yet: the view of the other world
 # (and a click there) stops, the write gate refuses a second write (% role, slot)
