@@ -26,6 +26,26 @@ class InstanceTests(unittest.TestCase):
         self.addCleanup(instance.release, h2)
         self.assertIsNotNone(h2)
 
+    def test_exists_probes_without_taking(self):
+        name = _name()
+        self.assertFalse(instance.exists(name))
+        self.assertFalse(instance.exists(name))           # the probe created nothing
+        h = instance.acquire(name)
+        self.addCleanup(instance.release, h)
+        self.assertIsNotNone(h)
+        self.assertTrue(instance.exists(name))
+        self.assertTrue(instance.exists(name))
+        self.assertIsNone(instance.acquire(name))         # still owned by the first
+
+    def test_exists_false_after_release(self):
+        name = _name()
+        h = instance.acquire(name)
+        instance.release(h)
+        self.assertFalse(instance.exists(name))
+        h2 = instance.acquire(name)                       # the probe did not take it
+        self.addCleanup(instance.release, h2)
+        self.assertIsNotNone(h2)
+
     def test_release_none_is_noop(self):
         instance.release(None)
 

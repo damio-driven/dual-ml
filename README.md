@@ -439,6 +439,8 @@ Dalla riga di comando la nascita si fa a mano, un mondo alla volta:
 salvato; `python -m dualml.syncstep nascita` con la slave caricata, poi salva,
 ricarica e `python -m dualml.syncstep verifica`; poi lo stesso con la master
 caricata. La `verifica` della master controlla anche la coppia nata.
+Prima chiudi la finestra di DualML: con la finestra aperta i comandi della riga
+di comando, tranne `stato`, si rifiutano.
 
 ## Coppia sincronizzata
 

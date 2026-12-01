@@ -30,8 +30,11 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
 `cfg` (config.Config), `game` (the `game` of `syncwrite.write_block`), `snaps`
 (snapshots.SnapshotStore), `predumps` (predump.PreDumpStore), `backups`
 (backups.BackupStore), `pair_path` (coppia.json), `written` (pair.WrittenStore)
-and `poll` (monitor.Monitor.poll: `MonitorGame` sees the block of the last poll,
-so the monitor is polled before the step is built and again before the write).
+`poll` (monitor.Monitor.poll: `MonitorGame` sees the block of the last poll,
+so the monitor is polled before the step is built and again before the write)
+and `window_open` (instance.exists: DualML's window holds its single-instance
+mutex). The window keeps the pair in memory and writes coppia.json too: while
+it is open every command but `stato` refuses (one writer at a time).
 """
 import dataclasses
 import hashlib
@@ -41,8 +44,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import (appsync, backups, blockmap, config, monitor, pair, predump, restoredump, snapshots,
-               synctext)
+from . import (appsync, backups, blockmap, config, instance, monitor, pair, predump, restoredump,
+               snapshots, synctext)
 from . import syncwrite
 from .sync import (SyncError, birthcheck, bmatches, clubs, gate, giro, layout as L, steps, transplant,
                    verify)
@@ -98,6 +101,9 @@ PROVA_KEPT = "partite n. %s: resta il risultato della slave (prova di accettazio
 # after WRITE_LOST: the command line never writes again by itself (% the command)
 RUN_AGAIN = "Per rifare la scrittura: python -m dualml.syncstep %s"
 START_FAILED = "Impossibile avviare: %s"
+# ruling F2: one writer of coppia.json at a time
+WINDOW_OPEN = ("La finestra di DualML è aperta: chiudila prima di usare questo comando "
+               "(solo «stato» funziona con la finestra aperta).")
 
 YES_FLAG = "--si"
 PROVA_FLAG = "--prova-passi-6-7"
@@ -137,6 +143,7 @@ class Env:
     pair_path: str
     written: object
     poll: Callable[[], monitor.Status]
+    window_open: Callable[[], bool]
 
 
 # -- small helpers -------------------------------------------------------------------
@@ -747,7 +754,18 @@ def run(argv, *, env: Env, out, ask, clock) -> int:
     if command != "stato" and _young(clock):
         out(restoredump.AUTO_RUNNING)
         return 1
+    if command != "stato" and _window_open(env):
+        out(WINDOW_OPEN)
+        return 1
     return _RUN[command](env, flags, out, ask, clock)
+
+
+def _window_open(env: Env) -> bool:
+    """DualML's window is open; a probe that fails counts as open (fail closed)."""
+    try:
+        return bool(env.window_open())
+    except Exception:
+        return True
 
 
 def main(argv=None) -> int:
@@ -765,7 +783,8 @@ def main(argv=None) -> int:
                   snaps=snapshots.SnapshotStore(os.path.join(APP_DIR, "snapshots")),
                   predumps=predump.PreDumpStore(os.path.join(APP_DIR, "predump")),
                   backups=store, pair_path=PAIR_PATH,
-                  written=pair.WrittenStore(os.path.join(APP_DIR, "sync")), poll=mon.poll)
+                  written=pair.WrittenStore(os.path.join(APP_DIR, "sync")), poll=mon.poll,
+                  window_open=instance.exists)
         return run(argv, env=env, out=print, ask=input, clock=time.time)
     finally:
         mon.close()

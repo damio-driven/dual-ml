@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from dualml import blockmap, config, menustate, monitor, pair, predump, restoredump, snapshots
-from dualml import appsync, syncstep, synctext
+from dualml import appsync, instance, syncstep, synctext
 from dualml.sync import SyncError, birthcheck, gate, giro, layout, overlay, steps, transplant, verify
 from tests import syncfake
 from tests import test_sync_birth as birth_t
@@ -117,6 +117,12 @@ class SyncStepCase(unittest.TestCase):
         self.snaps = snapshots.SnapshotStore(os.path.join(self.root, "snapshots"))
         self.written = pair.WrittenStore(os.path.join(self.root, "sync"))
         self.log, self.out, self.prompts, self.answers = [], [], [], []
+        self.window = False                      # DualML's window (its instance mutex) not open
+        self.probes = 0
+
+    def window_open(self):
+        self.probes += 1
+        return self.window
 
     # -- set-up helpers ----------------------------------------------------------
 
@@ -148,7 +154,7 @@ class SyncStepCase(unittest.TestCase):
         self.poll = FakePoll(self.log, statuses or [loaded(role)])
         self.e = syncstep.Env(cfg=self.cfg, game=self.game, snaps=self.snaps, predumps=self.predumps,
                               backups=self.backups, pair_path=self.pair_path, written=self.written,
-                              poll=self.poll)
+                              poll=self.poll, window_open=self.window_open)
         return self.e
 
     def ask(self, prompt):
@@ -196,6 +202,52 @@ class UsageTest(SyncStepCase):
     def test_nascita_is_available(self):
         self.assertFalse(hasattr(syncstep, "NASCITA_UNAVAILABLE"))
         self.assertIn("nascita [--si]", syncstep.USAGE)
+
+
+class WindowOpenTest(SyncStepCase):
+    """Ruling F2: one writer of coppia.json at a time: with DualML's window open
+    only `stato` runs."""
+
+    def test_commands_that_write_refuse_while_the_window_is_open(self):
+        master, slave = slave_go()
+        self.set_pair(b_digest=overlay.club_digest(slave, B))
+        self.env(slave, "slave", master)
+        self.window = True
+        before = self.pair_now()
+        for argv in (["esegui", "--si"], ["verifica"], ["nascita", "--si"], ["fotografa"]):
+            with self.subTest(argv=argv):
+                self.log.clear()
+                self.out.clear()
+                self.assertEqual(self.run_cmd(argv), 1)
+                self.assertEqual(self.out, [syncstep.WINDOW_OPEN])
+                self.assertEqual(self.log, [])                    # nothing read from the game
+                self.assertEqual(self.pair_now(), before)
+        self.assert_no_write()
+        self.assertIn("chiudi", syncstep.WINDOW_OPEN.lower())
+        # stato stays allowed
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["stato"]), 0)
+        self.assertNotIn(syncstep.WINDOW_OPEN, self.out)
+        self.assertEqual(self.probes, 4)                  # stato does not even look
+
+    def test_a_probe_that_fails_refuses(self):
+        master, slave = slave_go()
+        self.set_pair(b_digest=overlay.club_digest(slave, B))
+        self.env(slave, "slave", master)
+        self.e.window_open = mock.Mock(side_effect=OSError("mutex"))
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(self.out, [syncstep.WINDOW_OPEN])
+        self.assert_no_write()
+
+    def test_main_probes_the_window_mutex(self):
+        seen = {}
+
+        def run(argv, *, env, out, ask, clock):
+            seen["env"] = env
+            return 0
+        with mock.patch.object(syncstep.config, "load", return_value=self.cfg),                 mock.patch.object(syncstep.monitor, "Monitor"),                 mock.patch.object(syncstep.backups, "BackupStore"),                 mock.patch.object(syncstep.snapshots, "SnapshotStore"),                 mock.patch.object(syncstep.predump, "PreDumpStore"),                 mock.patch.object(syncstep, "run", side_effect=run):
+            self.assertEqual(syncstep.main(["stato"]), 0)
+        self.assertIs(seen["env"].window_open, instance.exists)
 
 
 class BlockedDetailTest(unittest.TestCase):
