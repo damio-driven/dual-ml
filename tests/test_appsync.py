@@ -324,11 +324,25 @@ class ControllerTest(unittest.TestCase):
             self.assertEqual(view, advisor.SyncView(world="slave", text=synctext.SYNC_NEEDED,
                                                     step_needed=True))
             self.assertEqual((self.mon.reads, self.snaps.infos), (0, []))
-            # another world loaded: the pending does not decide, the photographs do
-            self.assertEqual(c.view(loaded("master"), CURRENT).blocked, self.no_snapshot("slave"))
+            # another world loaded, or none: the pending stops the view (Review Focus 2)
+            elsewhere = synctext.PENDING_ELSEWHERE % ("slave", cfg().slave.slot)
+            self.assertEqual(c.view(loaded("master"), CURRENT), advisor.SyncView(blocked=elsewhere))
+            self.assertEqual(c.view(NO_GAME, CURRENT), advisor.SyncView(blocked=elsewhere))
         move.assert_not_called()
         a = advisor.advise(cfg(), worldstate.State(), CURRENT, loaded("slave"), True, sync=view)
         self.assertEqual(a, advisor.Advice(advisor.SYNC, synctext.SYNC_NEEDED, "slave"))
+
+    def test_pending_of_the_world_not_loaded_stops_the_view(self):
+        # the save handler may already hold the unverified block as the master's photograph
+        self.born(pending=pair.Pending("master", "return_b", "f" * 64, 4, 12, "d"))
+        block = bytes(syncfake.blank_block())
+        with mock.patch.object(giro, "next_move") as move:
+            c = self.make(FakeMonitor(block), FakeSnaps(master=(block, SHA_M)))
+            view = c.view(loaded("slave"), CURRENT)
+        move.assert_not_called()
+        self.assertEqual(view.blocked, synctext.PENDING_ELSEWHERE % ("master", cfg().master.slot))
+        a = advisor.advise(cfg(), worldstate.State(), CURRENT, loaded("slave"), True, sync=view)
+        self.assertEqual(a.kind, advisor.BLOCKED)
 
     # -- changes of the pair ---------------------------------------------------
     def test_forget_and_restored_are_saved_at_once(self):
@@ -523,7 +537,7 @@ class PreflightTest(ControllerTest):
             # the other world loaded: no write anywhere before the check
             c = self.ctl("slave", pending=pend)
             self.assertEqual(c.preflight(loaded("slave"), CURRENT),
-                             appsync.Preflight((), stop=appsync.PENDING_ELSEWHERE % ("master", cfg().master.slot)))
+                             appsync.Preflight((), stop=synctext.PENDING_ELSEWHERE % ("master", cfg().master.slot)))
         move.assert_not_called()
 
 
@@ -593,7 +607,8 @@ class WriteSideTest(ControllerTest):
                                     "loaded", "menu", "write_ranges", "read_block"])
         # never a second write over the unverified one
         self.log.clear()
-        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "failed")
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT),
+                         ("failed", [synctext.PENDING_NOT_CHECKED % "slave"]))
         self.assertEqual(self.log, [])
 
     def test_do_write_lines_carry_the_notes(self):
@@ -692,6 +707,13 @@ class WriteSideTest(ControllerTest):
         self.assertEqual(result, "failed")
         self.assertIn("esci dal gioco senza salvare", lines[0])
         self.assertEqual(pair.load(self.pair_path).blocked, "write_failed")
+        # the pair file cannot be written either: one more line says so
+        c = self.slave_ready()
+        self.game.write_ok = False
+        with mock.patch.object(pair, "save", side_effect=OSError("sola lettura")):
+            got = c.do_write(self.status(), frozenset(), CURRENT)
+        self.assertEqual(got, ("failed", [synctext.write_refusal("write_failed", slot=slot),
+                                          synctext.PAIR_SAVE_FAILED % "sola lettura"]))
 
     def test_do_write_nothing_stores_the_digest(self):
         master, slave = sstep.slave_go()
@@ -763,19 +785,41 @@ class WriteSideTest(ControllerTest):
     def test_do_verify_not_reloaded_or_unreadable_keeps_the_pending(self):
         c = self.pending_ready(self.written_block)              # not saved and reloaded
         result, lines = c.do_verify(self.status(), CURRENT)
-        self.assertEqual((result, lines), ("failed", [appsync.NOT_RELOADED]))
+        self.assertEqual((result, lines), ("failed", [synctext.NOT_RELOADED]))
         with mock.patch.object(steps, "pending_state", side_effect=SyncError("block not whole")):
             result, lines = c.do_verify(self.status(), CURRENT)
         self.assertEqual(result, "failed")
         self.assertIn("block not whole", lines[0])
-        self.written.clear()                                    # the written block is gone
-        self.assertEqual(c.do_verify(self.status(), CURRENT)[0], "failed")
         self.mon.status = loaded("master")                      # another world found by the poll
         self.assertEqual(c.do_verify(loaded("slave"), CURRENT),
                          ("failed", [synctext.write_refusal("no_world")]))
         p = pair.load(self.pair_path)
         self.assertEqual((p.pending, p.blocked), (self.pending, ""))
         self.assertIsNone(self.snaps.load("slave"))
+
+    def test_do_verify_without_the_written_block_blocks_with_the_copy(self):
+        c = self.pending_ready(stp.noisy(self.written_block, self.noise))
+        self.written.clear()                                    # the written block is gone
+        text = synctext.blocked("reload_differs", names(), (0,), 12)
+        self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [text]))
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.blocked, p.blocked_detail, p.pending),
+                         ("reload_differs", appsync.encode_detail((0,), 12), self.pending))
+        self.assertIn("ripristina la copia n. 12", text)
+
+    def test_do_verify_without_the_predump_never_says_lost(self):
+        live = stp.noisy(self.written_block, self.noise)
+        c = self.pending_ready(live)
+        os.remove(os.path.join(self.dir, "predump", "%06d.json" % self.pending.dump))
+        self.assertEqual(c.do_verify(self.status(), CURRENT)[0], "ok")     # still verified
+        c = self.pending_ready(stp.noisy(self.before, self.noise))         # would be "lost"
+        os.remove(os.path.join(self.dir, "predump", "%06d.json" % self.pending.dump))
+        result, lines = c.do_verify(self.status(), CURRENT)
+        self.assertEqual(result, "failed")
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.blocked, p.pending), ("reload_differs", self.pending))
+        self.assertEqual(lines, [synctext.blocked("reload_differs", names(),
+                                                  *appsync.decode_detail(p.blocked_detail))])
 
     def test_controller_built_with_a_pending_on_disk_asks_for_the_step(self):
         c = self.slave_ready()

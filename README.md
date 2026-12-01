@@ -387,8 +387,8 @@ Quando un mondo non ha niente da ricevere non si scrive niente, e il
 salvataggio con ricaricamento e il controllo di quel mondo si saltano. Prima di ogni scrittura il programma salva
 il blocco del mondo (cartella `predump`) e fa una copia di sicurezza dei due
 salvataggi ("prima della sincronizzazione" nell'elenco delle copie): il
-Registro dice i loro numeri. Ogni passo aspetta che il menu della Master League
-sia pronto da 3 secondi; se dopo 60 secondi non lo è, si ferma senza scrivere.
+Registro dice i loro numeri. Ogni passo aspetta una lettura del gioco fatta dopo il
+passo precedente e che il menu della Master League sia pronto da 3 secondi; se dopo 60 secondi non lo è, si ferma senza scrivere.
 Se tutto va bene il Registro ha solo le righe dei passi e alla fine si sente un
 suono.
 
@@ -421,7 +421,9 @@ Se DualML o il gioco si chiudono tra una scrittura e il suo controllo, la
 scrittura non viene mai data per buona: alla riapertura, con quel mondo
 caricato, il consiglio dice "Sincronizzazione necessaria prima di giocare" e
 "Esegui passaggio" lo salva e lo ricarica (se serve) e poi lo controlla. Con
-l'altro mondo caricato un clic chiede di caricare prima lo slot da controllare.
+l'altro mondo caricato, o con nessuno, il consiglio è un fermo che chiede di
+caricare lo slot del mondo da controllare: nessun turno si basa su una scrittura
+non controllata.
 
 ## Ripristino di un dump
 

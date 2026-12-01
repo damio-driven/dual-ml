@@ -17,12 +17,6 @@ from dualml import advisor, blockmap, config, monitor, pair, syncchain, synctext
 from dualml.sync import gate, giro, layout as L, steps, verify
 
 READ_FAILED = "blocco del mondo caricato non leggibile"
-# a click with a write still to check in the world that is not loaded
-PENDING_ELSEWHERE = ("C'è una scrittura nella %s ancora da controllare: carica lo slot %d e premi "
-                     "«Esegui passaggio».")
-# the check after the reload found the written block itself: no save and reload happened
-NOT_RELOADED = ("Il mondo scritto non risulta salvato e ricaricato: nessun controllo. "
-                "Premi di nuovo «Esegui passaggio».")
 OK, NOTHING, FAILED = "ok", "nothing", "failed"
 # the match detail records, as far as `matches` scans them: a match played changes them
 _MATCHES = (L.DETAIL_OFF, L.DETAIL_OFF + L.DETAIL_SCAN_COUNT * L.DETAIL_STRIDE)
@@ -166,8 +160,12 @@ class SyncController:
                                                              version))
         loaded = (status.role if status is not None and status.state == monitor.LOADED
                   and status.role in config.ROLES else None)
-        if p.pending is not None and p.pending.role == loaded:
-            return advisor.SyncView(world=loaded, text=synctext.SYNC_NEEDED, step_needed=True)
+        if p.pending is not None:
+            if p.pending.role == loaded:
+                return advisor.SyncView(world=loaded, text=synctext.SYNC_NEEDED, step_needed=True)
+            # Review Focus 2: the other world may already hold the unchecked block as its
+            # photograph (a save made since): no turn is built on it before the check
+            return advisor.SyncView(blocked=self._pending_elsewhere(p.pending))
         try:
             live = self._read_live() if loaded is not None else None
             key = (getattr(status, "role", None), getattr(status, "date", None),
@@ -248,6 +246,9 @@ class SyncController:
         w = self._world(role)
         return synctext.blocked("no_snapshot", self._names(), (w.club_name or w.club_token, w.slot))
 
+    def _pending_elsewhere(self, pend: pair.Pending) -> str:
+        return synctext.PENDING_ELSEWHERE % (pend.role, self._world(pend.role).slot)
+
     def _blocked_text(self) -> str:
         data, version = decode_detail(self.pair.blocked_detail)
         return synctext.blocked(self.pair.blocked, self._names(), data, version)
@@ -326,7 +327,7 @@ class SyncController:
 
     def _pending_plan(self, pend: pair.Pending, loaded: str, live: bytes) -> Preflight:
         if pend.role != loaded:
-            return Preflight((), stop=PENDING_ELSEWHERE % (pend.role, self._world(pend.role).slot))
+            return Preflight((), stop=self._pending_elsewhere(pend))
         written = self.written.load(pend.written_sha256)
         if written is not None and live == written:          # not saved and reloaded yet
             return Preflight((syncchain.Stage(syncchain.RELOAD, loaded),
@@ -354,8 +355,7 @@ class SyncController:
         if p.blocked:
             return FAILED, [self._blocked_text()]
         if p.pending is not None:           # never a second write over an unverified one
-            return FAILED, [self._error("the write into the %s is not checked yet"
-                                        % p.pending.role)]
+            return FAILED, [synctext.PENDING_NOT_CHECKED % p.pending.role]
         slot = self._world(role).slot
         try:
             if not self._polled(role):
@@ -400,9 +400,10 @@ class SyncController:
             return self._written(role, slot, step, got, names)
         if got.code == "nothing":
             return self._nothing(step)
+        lines = [synctext.write_refusal(got.code, got.detail, slot)]
         if got.wrote:                       # write_failed: the game's memory may have changed
-            self._block_write_failed(slot)
-        return FAILED, [synctext.write_refusal(got.code, got.detail, slot)]
+            lines += self._block_write_failed(slot)
+        return FAILED, lines
 
     def _written(self, role: str, slot: int, step: steps.Step, got: syncwrite.Outcome,
                  names: synctext.Names) -> tuple[str, list[str]]:
@@ -413,17 +414,21 @@ class SyncController:
                 role, step.recipe, sha, got.dump, got.version, step.b_digest)))
         except Exception as e:
             # written, but nothing would find it after a restart: never saved
-            self._block_write_failed(slot)
-            return FAILED, [synctext.write_refusal("write_failed", str(e), slot)]
+            return FAILED, ([synctext.write_refusal("write_failed", str(e), slot)]
+                            + self._block_write_failed(slot))
         notes = (synctext.finding(f, names) for f in step.verdict.findings if f.kind == gate.NOTE)
         return OK, [synctext.safety_done(got.dump, got.version)] + [t for t in notes if t]
 
-    def _block_write_failed(self, slot: int) -> None:
+    def _block_write_failed(self, slot: int) -> list[str]:
+        """Block the pair `write_failed`; [] or the line telling the pair file
+        could not be written (the write_failed line still tells the user to
+        leave without saving)."""
         try:
             self._set_pair(dataclasses.replace(self.pair, blocked="write_failed",
                                                blocked_detail=encode_detail((slot,))))
-        except Exception:
-            pass                            # the line still tells the user to leave without saving
+        except Exception as e:
+            return [synctext.PAIR_SAVE_FAILED % (str(e) or type(e).__name__)]
+        return []
 
     def _nothing(self, step: steps.Step) -> tuple[str, list[str]]:
         """No block to write; a master step at the same date still gives club B's digest."""
@@ -455,16 +460,20 @@ class SyncController:
                 return FAILED, [synctext.write_refusal("no_world")]
             live = self._read_live()
             written = self.written.load(pend.written_sha256)
+            if written is None:
+                # nothing to check against, ever again: only a restore helps
+                return FAILED, [self._block_reload_differs(0, pend)]
             found = self.predumps.load(pend.dump)
-            if written is None or found is None:
-                return FAILED, [self._error("written block or dump %d unreadable" % pend.dump)]
-            state = steps.pending_state(written, found[0], live)
+            # without the dump before the write "lost" cannot be told: with the
+            # written block in its place a reload that is not the written one differs
+            before = found[0] if found is not None else written
+            state = steps.pending_state(written, before, live)
         except Exception as e:              # SyncError of a block that is not whole: fail closed
             return FAILED, [self._error(str(e) or type(e).__name__)]
         names = self._names(live)
         try:
             if state == "not_reloaded":
-                return FAILED, [NOT_RELOADED]
+                return FAILED, [synctext.NOT_RELOADED]
             if state == "lost":
                 self._set_pair(dataclasses.replace(p, pending=None))
                 self.written.clear()
@@ -482,9 +491,14 @@ class SyncController:
                 if pend.recipe == steps.LOOP_SLAVE:
                     return OK, [synctext.transplant_done(names, date)]
                 return OK, [synctext.VERIFIED]
-            n = len(verify.unexpected_after_reload(written, live))
-            self._set_pair(dataclasses.replace(p, blocked="reload_differs",
-                                               blocked_detail=encode_detail((n,), pend.version)))
-            return FAILED, [synctext.blocked("reload_differs", names, (n,), pend.version)]
+            return FAILED, [self._block_reload_differs(
+                len(verify.unexpected_after_reload(written, live)), pend)]
         except Exception as e:
             return FAILED, [self._error(str(e) or type(e).__name__)]
+
+    def _block_reload_differs(self, n: int, pend: pair.Pending) -> str:
+        """Block the pair `reload_differs` (`n` unexpected differences, the
+        copy of `pend` to restore); its sentence. May raise OSError."""
+        self._set_pair(dataclasses.replace(self.pair, blocked="reload_differs",
+                                           blocked_detail=encode_detail((n,), pend.version)))
+        return synctext.blocked("reload_differs", self._names(), (n,), pend.version)

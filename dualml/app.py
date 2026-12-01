@@ -82,7 +82,7 @@ NAME_WIDTH = 40   # fixed width of the name column (names up to 40 characters ex
 REASON_TEXT = {"manuale": "manuale", "automatico": "automatica",
                "prima del ripristino": "prima del ripristino",
                syncwrite.BACKUP_REASON: "prima della sincronizzazione"}
-PAIR_SAVE_FAILED = "Impossibile aggiornare lo stato della coppia: %s"
+PAIR_SAVE_FAILED = synctext.PAIR_SAVE_FAILED
 # folder of the program: parent of the package folder, wherever the program is started from
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -217,6 +217,10 @@ class App(tk.Tk):
         self._chain = None
         self._chain_accepted: frozenset[str] = frozenset()   # the asks the user said yes to
         self._stage_since = 0.0     # when the current stage became due (its wait)
+        self._polls = 0             # refreshes done (status and advice read again)
+        # the refresh count when the current stage became due; it starts only
+        # after a newer refresh (None: the click's own reading is fresh)
+        self._stage_poll: int | None = None
         self._auto_job = None      # the one pending auto tick, if any
         self._key_ok = True        # outcome of the key sent on the previous auto tick
         self._restoring = False
@@ -435,6 +439,7 @@ class App(tk.Tk):
                 if str(e) != self._switch_error_shown:
                     self._switch_error_shown = str(e)
                     self.log("Errore nel passaggio tra mondi: %s" % e)
+        self._polls += 1   # status and advice of this refresh are in place
         try:
             self._show_versions()
         except Exception as e:
@@ -1087,11 +1092,15 @@ class App(tk.Tk):
         self._stray_seen = False
         self._stray_watch = True                      # for the whole chain
         self._update_auto_buttons()
-        self._stage_begin()
+        self._stage_begin(fresh=False)
 
-    def _stage_begin(self) -> None:
+    def _stage_begin(self, fresh: bool = True) -> None:
         """The chain's current stage is due: auto.lock again, then the stage
-        runs at once when the game is ready for it, else it waits."""
+        runs when the game is ready for it, else it waits. With `fresh` it
+        waits at least for the next refresh: the stage before it changed the
+        game (a write, a check, a run), so the status and the advice of the
+        last poll describe the game as it was (`fresh` is False only for the
+        first stage, right after the click's own reading)."""
         if self._chain is None:
             return
         if self._chain.current() is None:
@@ -1099,6 +1108,7 @@ class App(tk.Tk):
             return
         self._write_lock()
         self._stage_since = self.clock()
+        self._stage_poll = self._polls if fresh else None
         self._stage_try()
 
     def _stage_try(self) -> None:
@@ -1128,10 +1138,15 @@ class App(tk.Tk):
 
     def _stage_blocker(self, stage: syncchain.Stage) -> tuple[bool, str] | None:
         """None when `stage` may start now, from the last poll; else (whether
-        the chain fails at once, the line it fails with). Every stage needs the
-        world it acts on loaded (a SWITCH: the other one) and the menu read
+        the chain fails at once, the line it fails with). Every stage but the
+        first needs a refresh newer than the stage before it (that stage
+        changed the game: the older status and advice no longer hold; a wait
+        bounded like the others, failing with the "menu" refusal); every stage
+        needs the world it acts on loaded (a SWITCH: the other one) and the menu read
         ready for QUIET_READY seconds after the last run; a SWITCH also needs
         the advice to save or to load the world it goes to."""
+        if self._stage_poll is not None and self._polls <= self._stage_poll:
+            return False, synctext.write_refusal("menu")   # no reading since the last stage
         st, adv = self._status, self._advice
         late = (synctext.write_refusal("menu") if stage.kind == syncchain.WRITE
                 else autoswitch.MSG_MENU)

@@ -47,6 +47,15 @@ BIRTH_HINT = ("Per far nascere la coppia carica la master (slot {slot}) e premi 
               "«Fai nascere la coppia».")
 BIRTH_DONE = "Coppia nata: i due mondi sono uguali, tranne la parte di {b}."
 QUESTION_TAIL = " Passo lo stesso?"
+# a write whose check after the reload has not run yet: the view of the other world
+# (and a click there) stops, the write gate refuses a second write (% role, slot)
+PENDING_ELSEWHERE = ("C'è una scrittura nella %s ancora da controllare: carica lo slot %d e premi "
+                     "«Esegui passaggio».")
+PENDING_NOT_CHECKED = "C'è una scrittura nella %s ancora da controllare: non scrivo nulla."
+# the check after the reload found the written block itself: no save and reload happened
+NOT_RELOADED = ("Il mondo scritto non risulta salvato e ricaricato: nessun controllo. "
+                "Premi di nuovo «Esegui passaggio».")
+PAIR_SAVE_FAILED = "Impossibile aggiornare lo stato della coppia: %s"
 
 _RESTORE = "Non salvare: chiudi il gioco e ripristina l'ultima copia di sicurezza."
 

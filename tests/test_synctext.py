@@ -318,6 +318,18 @@ class TextTest(unittest.TestCase):
         self.assertEqual(T.birth_done(N),
                          "Coppia nata: i due mondi sono uguali, tranne la parte di Benevento.")
 
+    def test_window_sync_messages(self):
+        self.assertEqual(T.PENDING_ELSEWHERE % ("master", 1),
+                         "C'è una scrittura nella master ancora da controllare: carica lo slot 1 "
+                         "e premi «Esegui passaggio».")
+        self.assertEqual(T.PENDING_NOT_CHECKED % "slave",
+                         "C'è una scrittura nella slave ancora da controllare: non scrivo nulla.")
+        self.assertEqual(T.NOT_RELOADED,
+                         "Il mondo scritto non risulta salvato e ricaricato: nessun controllo. "
+                         "Premi di nuovo «Esegui passaggio».")
+        self.assertEqual(T.PAIR_SAVE_FAILED % "disco",
+                         "Impossibile aggiornare lo stato della coppia: disco")
+
     def test_no_text_contains_a_token_or_offset(self):
         texts = [T.finding(gate.Finding(c, k, d), N) for c, (k, d) in GATE.items()]
         texts += [T.blocked(c, N, (B_TOK, 2), 3) for c in (
