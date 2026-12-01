@@ -1,7 +1,7 @@
 import dataclasses, datetime, os, shutil, tempfile, time, tkinter, unittest
 from unittest import mock
-from dualml import (advisor, app, autoswitch, backups, blockmap as bm, config, menustate, monitor,
-                    slots, worldstate)
+from dualml import (advisor, app, appsync, autoswitch, backups, blockmap as bm, config, menustate,
+                    monitor, pair, slots, syncchain, synctext, worldstate)
 
 class StubMonitor:
     fresh = None   # read_menu: None gives the menu of `status`; an exception is raised
@@ -3133,3 +3133,426 @@ class SyncWindowTest(unittest.TestCase):
                      'pair.WrittenStore(os.path.join(app_dir, "sync"))',
                      "game=syncwrite.MonitorGame(mon)", "sync=sync"):
             self.assertIn(part, src)
+
+
+# -- Task 12: a click of a born pair runs the chain of sync stages ---------------------
+
+MENU_READY = menustate.MenuState(True, True, True)
+RUN = [(autoswitch.FOCUS, (), ""), (autoswitch.DONE, (), autoswitch.MSG_DONE)]
+FAIL_TEXT = "Scrittura NON riuscita. Niente è stato salvato: esci dal gioco senza salvare."
+
+
+def ready(role, date=D(2026, 8, 5)):
+    return dataclasses.replace(loaded(role, date), menu=MENU_READY)
+
+
+class ChainSync(FakeSync):
+    """A born pair's controller with a scripted write side: every call is
+    appended to the shared `log`; `do_write` / `do_verify` pop their answers."""
+    def __init__(self, log, pre, writes=(), verifies=(), born=True, views=None):
+        super().__init__()
+        self.pair = pair.Pair(a=1, b=2, born=born)
+        self.log, self.pre = log, pre
+        self.writes, self.verifies = list(writes), list(verifies)
+        # the view of each loaded world: by default the slave is the world to be in
+        self.views = views if views is not None else {
+            "master": advisor.SyncView(world="slave", text="Tocca alla slave."),
+            "slave": advisor.SyncView(world="slave", text="Tocca alla slave.", step_needed=True)}
+        self.seen = []                       # what the window held at each call
+
+    def view(self, status, current):
+        self.calls.append(("view", status, dict(current)))
+        return self.views.get(getattr(status, "role", None)) if self.pair.born else None
+
+    def preflight(self, status, current):
+        self.log.append("preflight")
+        return self.pre
+
+    def do_write(self, status, accepted, current):
+        self.log.append("do_write")
+        self.seen.append(("do_write", status.role, accepted))
+        return self.writes.pop(0)
+
+    def do_verify(self, status, current):
+        self.log.append("do_verify")
+        self.seen.append(("do_verify", status.role, dict(current)))
+        return self.verifies.pop(0)
+
+
+class ChainSwitcher(FakeSwitcher):
+    """FakeSwitcher with the reload run; starts are appended to the shared `log`."""
+    def __init__(self, log, ticks):
+        super().__init__(ticks)
+        self.log, self.starts = log, []
+
+    def can_start(self, status, advice):            # autoswitch.Switcher.can_start's rule
+        return (not self.running() and status.state == monitor.LOADED
+                and status.role in config.ROLES
+                and (advice.kind == advisor.SAVE
+                     or (advice.kind == advisor.LOAD and advice.role in config.ROLES
+                         and advice.role != status.role)))
+
+    def can_start_reload(self, status):
+        return (not self.running() and status.state == monitor.LOADED
+                and status.role in config.ROLES)
+
+    def start(self, now, status, advice, trust_ready=True, force_save=False, require_ready=False):
+        self.log.append("start")
+        self.starts.append(("start", status.role, advice.kind, force_save, trust_ready, require_ready))
+        super().start(now, status, advice, trust_ready, force_save, require_ready)
+
+    def start_reload(self, now, status, require_ready=True):
+        self.log.append("start_reload")
+        self.starts.append(("start_reload", status.role, require_ready))
+        self.phase = autoswitch.FOCUS
+
+
+class SyncChainTest(unittest.TestCase):
+    """Task 12: «Esegui passaggio» with a born pair runs write, reload, verify, switch."""
+    setUp = SwitchPanelTest.setUp
+    make_panel = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+    auto_app = AutoSwitchTest.auto_app
+    write_save = AutoSwitchTest.write_save
+    fake_after = AutoSwitchTest.fake_after
+    fake_cancel = AutoSwitchTest.fake_cancel
+    step = AutoSwitchTest.step
+    lines = AutoSwitchTest.lines
+    st = AutoSwitchTest.st
+
+    def chain_app(self, stages=None, writes=(), verifies=(), runs=3, pre=None, saved=True,
+                  status=None, sync=None, ticks=None, **kw):
+        """The master loaded with a ready menu (saved at its date: the LOAD
+        advice towards the slave), a scripted controller and engine sharing
+        `self.calls`, auto.lock in the temp folder."""
+        self.calls = []
+        if pre is None:
+            pre = appsync.Preflight(stages if stages is not None
+                                    else syncchain.plan("master", "slave", True))
+        self.sync = sync or ChainSync(self.calls, pre, writes, verifies)
+        self.sw = ChainSwitcher(self.calls, ticks if ticks is not None else RUN * runs)
+        self.lock = os.path.join(self.tmp.name, "auto.lock")
+        date = D(2026, 8, 5) if saved else D(2026, 8, 4)
+        return self.auto_app(status or ready("master"), known((SHA_M, "master", date)),
+                             FakeTracker({"master": SHA_M, "slave": SHA_S}), switcher=self.sw,
+                             sync=self.sync, lock_path=self.lock, **kw)
+
+    def to_slave(self, a):
+        """The engine loaded the slave: the periodic refresh sees it."""
+        a.mon.status = ready("slave")
+        a.refresh()
+
+    def chain_lines(self, a):
+        return [l for l in self.lines(a) if not l.startswith("Consiglio:")]
+
+    def assert_ended(self, a, sound=autoswitch.FAILED):
+        self.assertFalse(a._auto_running())
+        self.assertIsNone(a._chain)
+        self.assertEqual(self.jobs, [])
+        self.assertFalse(os.path.exists(self.lock))
+        ends = self.sounds.count(autoswitch.DONE) + self.sounds.count(autoswitch.FAILED)
+        if sound is None:
+            self.assertEqual(ends, 0)                 # the window closed: no sound
+        else:
+            self.assertEqual((ends, self.sounds[-1]), (1, sound))
+
+    # -- at the click ------------------------------------------------------------------
+    def test_stop_at_the_click_sends_no_key_and_writes_no_lock(self):
+        a = self.chain_app(pre=appsync.Preflight((), stop="ATTENZIONE: fermo."))
+        with mock.patch("tkinter.messagebox.showwarning") as box:
+            a._start_auto()
+        box.assert_called_once_with("Passaggio", "ATTENZIONE: fermo.")
+        self.assertEqual(self.calls, ["preflight"])
+        self.assertIn("ATTENZIONE: fermo.", self.lines(a))
+        self.assertEqual((self.sender.focused, self.sender.pressed), (0, []))
+        self.assertFalse(os.path.exists(self.lock))
+        self.assertFalse(a._auto_running())
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(self.st(a.auto_btn), "normal")
+
+    def test_question_no_starts_nothing(self):
+        question = "Frosinone salterà 3 giorni. Passo lo stesso?"
+        pre = appsync.Preflight(syncchain.plan("master", "master", True), question=question,
+                                accepted=frozenset({"jump"}))
+        a = self.chain_app(pre=pre, writes=[("nothing", [])])
+        with mock.patch("tkinter.messagebox.askyesno", return_value=False) as ask:
+            a._start_auto()
+        ask.assert_called_once_with("Passaggio", question)
+        self.assertEqual(self.calls, ["preflight"])
+        self.assertFalse(os.path.exists(self.lock))
+        self.assertFalse(a._auto_running())
+        self.assertEqual((self.sender.focused, self.sender.pressed, self.jobs), (0, [], []))
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True):
+            a._start_auto()
+        self.assertEqual(self.calls, ["preflight", "preflight", "do_write"])
+        self.assertEqual(self.sync.seen, [("do_write", "master", frozenset({"jump"}))])
+
+    def test_not_born_pair_uses_the_old_run(self):
+        sync = ChainSync([], None, born=False)
+        a = self.chain_app(sync=sync, saved=False)
+        self.assertEqual(a._advice.kind, advisor.SAVE)
+        a._start_auto()
+        self.assertEqual(self.calls, ["start"])
+        self.assertEqual(self.sw.starts, [("start", "master", advisor.SAVE, False, True, True)])
+        self.assertIsNone(a._chain)
+        self.assertIn(app.AUTO_STARTED, self.lines(a))
+
+    def test_button_follows_the_sync_and_blocked_advice(self):
+        a = self.chain_app()
+        a.sync.views["master"] = advisor.SyncView(world="master", text="x", step_needed=True)
+        a.refresh()
+        self.assertEqual(a._advice.kind, advisor.SYNC)
+        self.assertEqual(self.st(a.auto_btn), "normal")
+        a.sync.views["master"] = advisor.SyncView(blocked="ATTENZIONE: fermo.")
+        a.refresh()
+        self.assertEqual(a._advice.kind, advisor.BLOCKED)
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        a._start_auto()
+        self.assertEqual(self.calls, [])
+        # SYNC with a pair that is not born never starts a reload
+        a.sync.views["master"] = advisor.SyncView(world="master", text="x", step_needed=True)
+        a.sync.pair = dataclasses.replace(a.sync.pair, born=False)
+        self.assertFalse(a._can_start_sync(a._status, advisor.Advice(advisor.SYNC, "x", "master")))
+
+    # -- the stages --------------------------------------------------------------------
+    def test_full_chain_order(self):
+        a = self.chain_app(writes=[("ok", ["dump 1"]), ("ok", ["dump 2"])],
+                           verifies=[("ok", ["controllata 1"]), ("ok", ["controllata 2"])])
+        a._start_auto()
+        self.assertEqual(self.calls, ["preflight", "do_write", "start_reload"])
+        self.assertTrue(a._auto_running())
+        self.step(a)                              # the reload run is DONE: the check waits
+        self.assertEqual(self.calls[-1], "start_reload")
+        self.assertTrue(a._auto_running())
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        self.assertEqual(self.st(a.stop_btn), "normal")
+        self.assertEqual(self.st(a.restore_btn), "disabled")
+        self.step(a, 3.0)                         # QUIET_READY after the run: check, then switch
+        self.assertEqual(self.calls[-2:], ["do_verify", "start"])
+        self.to_slave(a)
+        self.step(a)                              # the switch is DONE in the slave
+        self.step(a, 3.0)
+        self.step(a)
+        self.step(a, 3.0)
+        self.assertEqual(self.calls, ["preflight", "do_write", "start_reload", "do_verify", "start",
+                                      "do_write", "start_reload", "do_verify"])
+        self.assertEqual([s[:2] for s in self.sw.starts],
+                         [("start_reload", "master"), ("start", "master"), ("start_reload", "slave")])
+        self.assertEqual([s[:2] for s in self.sync.seen],
+                         [("do_write", "master"), ("do_verify", "master"), ("do_write", "slave"),
+                          ("do_verify", "slave")])
+        self.assertEqual(self.sync.seen[1][2], {"master": SHA_M, "slave": SHA_S})
+        self.assert_ended(a, autoswitch.DONE)
+        self.assertEqual(self.sender.focused, 3)
+        # nothing more than the lines of the stages
+        self.assertEqual(self.chain_lines(a), [
+            synctext.WRITING, "dump 1", synctext.RELOADING, autoswitch.MSG_DONE,
+            synctext.VERIFYING, "controllata 1", app.AUTO_STARTED_LOAD, autoswitch.MSG_DONE,
+            synctext.WRITING, "dump 2", synctext.RELOADING, autoswitch.MSG_DONE,
+            synctext.VERIFYING, "controllata 2"])
+        self.assertEqual(self.st(a.restore_btn), "normal")
+
+    def test_nothing_to_write_skips_the_reload(self):
+        a = self.chain_app(stages=syncchain.plan("master", "master", True), writes=[("nothing", [])])
+        a._start_auto()
+        self.assertEqual(self.calls, ["preflight", "do_write"])
+        self.assertEqual(self.sw.starts, [])
+        self.assert_ended(a, autoswitch.DONE)
+        self.assertEqual(self.chain_lines(a), [synctext.WRITING])
+        # a switch follows at once when the step had nothing to write
+        a = self.chain_app(writes=[("nothing", [])])
+        a._start_auto()
+        self.assertEqual(self.calls, ["preflight", "do_write", "start"])
+        self.assertTrue(self.sw.starts[0][3])     # nothing reloaded here: it saves (decision 3)
+
+    # -- Review Focus 5 ----------------------------------------------------------------
+    def test_failed_write_never_starts_a_reload(self):
+        a = self.chain_app(writes=[("failed", [FAIL_TEXT])])
+        a._start_auto()
+        self.assertEqual(self.calls, ["preflight", "do_write"])
+        self.assertNotIn("start_reload", self.calls)
+        self.assertEqual(self.sender.pressed, [])
+        self.assertEqual(self.sender.focused, 0)
+        self.assertEqual(self.chain_lines(a), [synctext.WRITING, FAIL_TEXT])
+        self.assert_ended(a)
+        for _ in range(5):                        # later refreshes start nothing either
+            self.now += 10
+            a.refresh()
+        self.assertEqual(self.calls, ["preflight", "do_write"])
+        self.assertEqual(self.jobs, [])
+
+    def test_failed_check_ends_the_chain(self):
+        a = self.chain_app(writes=[("ok", [])], verifies=[("failed", ["differenze"])])
+        a._start_auto()
+        self.step(a)
+        self.step(a, 3.0)
+        self.assertEqual(self.calls[-1], "do_verify")
+        self.assertNotIn("start", self.calls)
+        self.assertIn("differenze", self.lines(a))
+        self.assert_ended(a)
+
+    def test_engine_failure_ends_the_chain(self):
+        a = self.chain_app(ticks=[(autoswitch.FOCUS, (), ""),
+                                  (autoswitch.FAILED, (), autoswitch.MSG_SAVE_TIMEOUT)],
+                           writes=[("ok", [])])
+        a._start_auto()
+        self.step(a)
+        self.assertEqual(self.calls, ["preflight", "do_write", "start_reload"])
+        self.assertIn(autoswitch.MSG_SAVE_TIMEOUT, self.lines(a))
+        self.assert_ended(a)
+        self.now += 10
+        a.refresh()
+        self.assertEqual(self.calls, ["preflight", "do_write", "start_reload"])
+
+    def test_ferma_ends_the_chain(self):
+        # during the reload run
+        a = self.chain_app(writes=[("ok", [])])
+        a._start_auto()
+        a._stop_auto()
+        self.assertEqual(self.sw.stopped, [app.AUTO_STOPPED])
+        self.assertEqual(self.lines(a).count(app.AUTO_STOPPED), 1)
+        self.assert_ended(a)
+        # between two stages: the check waits after the reload
+        a = self.chain_app(writes=[("ok", [])])
+        a._start_auto()
+        self.step(a)
+        self.assertEqual(len(self.jobs), 1)
+        a._stop_auto()
+        self.assertEqual(self.lines(a).count(app.AUTO_STOPPED), 1)
+        self.assert_ended(a)
+        self.assertNotIn("do_verify", self.calls)
+
+    def test_window_close_and_stray_save_end_the_chain(self):
+        a = self.chain_app(writes=[("ok", [])])
+        a._start_auto()
+        self.step(a)                              # waiting for the check
+        a.flush_on_close()
+        self.assertIn(app.AUTO_CLOSED, self.lines(a))
+        self.assert_ended(a, sound=None)
+        self.assertNotIn("do_verify", self.calls)
+        a = self.chain_app(writes=[("ok", [])])
+        a._start_auto()
+        self.step(a)
+        self.write_save("ML00000002", b"y" * 12)  # slot 3, outside the pair
+        a.refresh()
+        self.assertIn(app.AUTO_STRAY % 3, self.lines(a))
+        self.assert_ended(a)
+        self.assertNotIn("do_verify", self.calls)
+
+    def test_write_waits_for_the_ready_menu_then_times_out(self):
+        stages = syncchain.plan("master", "master", True)
+        # the click passes on an unreadable menu (fallback): the write waits for a ready one
+        a = self.chain_app(stages=stages, status=loaded("master", D(2026, 8, 5)),
+                           writes=[("ok", [])], verifies=[("ok", [])])
+        a._start_auto()
+        self.assertEqual(self.calls, ["preflight"])
+        self.assertTrue(a._auto_running())
+        for _ in range(3):
+            self.step(a, 10.0)
+        self.assertEqual(self.calls, ["preflight"])
+        a.mon.status = ready("master")
+        a.refresh()
+        self.step(a, 1.0)
+        self.assertEqual(self.calls, ["preflight"])
+        self.step(a, 2.0)                         # read ready for QUIET_READY seconds
+        self.assertEqual(self.calls, ["preflight", "do_write", "start_reload"])
+        # never ready: WRITE_READY_TIMEOUT, then the menu refusal and nothing else
+        self.assertEqual(app.WRITE_READY_TIMEOUT, 60.0)
+        a = self.chain_app(stages=stages, status=loaded("master", D(2026, 8, 5)), writes=[("ok", [])])
+        a._start_auto()
+        for _ in range(5):
+            self.step(a, 10.0)
+            a.refresh()
+        self.assertTrue(a._auto_running())
+        self.step(a, 10.0)
+        self.assertEqual(self.calls, ["preflight"])
+        self.assertEqual(self.chain_lines(a)[-1], synctext.write_refusal("menu"))
+        self.assertEqual(self.sender.pressed, [])
+        self.assert_ended(a)
+
+    def test_lock_is_rewritten_per_stage_and_removed_at_the_end(self):
+        a = self.chain_app(writes=[("ok", []), ("ok", [])], verifies=[("ok", []), ("ok", [])])
+        seen = []
+        real = a._write_lock
+        def write_lock():
+            real()
+            seen.append(os.path.exists(self.lock))
+        a._write_lock = write_lock
+        class Spy(list):
+            def append(spy, item):
+                super().append((item, os.path.exists(self.lock)))
+        a.sync.log = self.sw.log = spy = Spy()
+        a._start_auto()
+        self.step(a)
+        self.step(a, 3.0)
+        self.to_slave(a)
+        self.step(a)
+        self.step(a, 3.0)
+        self.step(a)
+        self.step(a, 3.0)
+        self.assertEqual(seen, [True] * 7)        # one write of the lock per stage
+        self.assertEqual([s for s in spy if s[0] != "preflight"],
+                         [(n, True) for n in ("do_write", "start_reload", "do_verify", "start",
+                                              "do_write", "start_reload", "do_verify")])
+        self.assertFalse(os.path.exists(self.lock))
+
+    def test_switch_after_a_reload_does_not_force_a_second_save(self):
+        a = self.chain_app(writes=[("ok", [])], verifies=[("ok", [])])
+        a._start_auto()
+        self.step(a)
+        self.step(a, 3.0)
+        self.assertEqual(self.sw.starts[-1], ("start", "master", advisor.LOAD, False, True, True))
+        self.assertIn(app.AUTO_STARTED_LOAD, self.lines(a))
+        # no reload of the master in this chain: the switch saves first (Plan decision 3)
+        a = self.chain_app(stages=syncchain.plan("master", "slave", False))
+        a._start_auto()
+        self.assertEqual(self.sw.starts, [("start", "master", advisor.LOAD, True, True, True)])
+        self.assertIn(app.AUTO_STARTED_LOAD_SAVE, self.lines(a))
+        # whatever the option says
+        self.assertFalse(a.cfg.always_save)
+
+    def test_switch_waits_for_the_copy_and_stops_on_another_advice(self):
+        a = self.chain_app(writes=[("ok", [])], verifies=[("ok", [])])
+        a._start_auto()
+        self.step(a)                              # reloaded: the new save is not copied yet
+        a.watcher.protected = False
+        a.refresh()
+        self.assertEqual(a._advice.kind, advisor.WAIT_COPY)
+        self.step(a, 3.0)
+        self.assertEqual(self.calls[-1], "do_verify")
+        self.step(a)
+        self.step(a)
+        self.assertNotIn("start", self.calls)
+        self.assertTrue(a._auto_running())
+        a.watcher.protected = True
+        a.refresh()
+        self.step(a)
+        self.assertEqual(self.calls[-1], "start")
+        # the advice no longer leads to the slave: stop, no key
+        a = self.chain_app(writes=[("ok", [])], verifies=[("ok", [])])
+        a._start_auto()
+        self.step(a)
+        a.sync.views["master"] = advisor.SyncView(world="master", text="Gioca la master.")
+        a.refresh()
+        self.step(a, 3.0)
+        self.assertNotIn("start", self.calls)
+        self.assertIn(app.AUTO_ADVICE_CHANGED % "Gioca la master.", self.lines(a))
+        self.assert_ended(a)
+
+    def test_a_stage_in_the_wrong_world_ends_the_chain(self):
+        a = self.chain_app(writes=[("ok", [])])
+        a._start_auto()
+        self.step(a)
+        self.to_slave(a)                          # the reloaded world is not the one written
+        self.step(a, 3.0)
+        self.assertNotIn("do_verify", self.calls)
+        self.assertIn(autoswitch.MSG_STATE_CHANGED, self.lines(a))
+        self.assert_ended(a)
+
+    def test_exception_in_a_stage_ends_the_chain(self):
+        a = self.chain_app(writes=[RuntimeError("guasto")])
+        a.sync.do_write = mock.Mock(side_effect=RuntimeError("guasto"))
+        a._start_auto()
+        self.assertIn(app.AUTO_ERROR % "guasto", self.lines(a))
+        self.assertEqual(self.sw.starts, [])
+        self.assert_ended(a)

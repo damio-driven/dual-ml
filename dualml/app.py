@@ -14,7 +14,7 @@ except ImportError:   # not Windows
     winsound = None
 
 from . import (advisor, appsync, autoswitch, backups, blockmap, config, instance, keys, menustate,
-               monitor, pair, predump, slots, snapshots, syncwrite, worldstate)
+               monitor, pair, predump, slots, snapshots, syncchain, synctext, syncwrite, worldstate)
 
 LOG_MAX = 200
 AUTO_MS = 100   # ms between two ticks of the automatic switch
@@ -67,6 +67,11 @@ AUTO_STRAY = ("Passaggio automatico fermato: il gioco ha scritto nello slot %d, 
               "appartiene alla coppia." + autoswitch.TAIL)
 AUTO_STRAY_NOTE = ("ATTENZIONE: durante il passaggio il gioco ha scritto nello slot %d, che non "
                    "appartiene alla coppia.")
+# a sync chain stops before a switch: the advice no longer leads to the world to load
+AUTO_ADVICE_CHANGED = "Passaggio automatico fermato: %s"
+# seconds a stage of a sync chain waits for the game to be ready for it (a WRITE:
+# _ready_quiet()) before the chain fails; a WRITE fails with the "menu" refusal
+WRITE_READY_TIMEOUT = 60.0
 _SLOT_FILE = re.compile(r"ML\d{8}", re.ASCII)   # a slot file of the game (fullmatch)
 STATE_RETRY_TICKS = 30   # ticks between two attempts to write the state file after a failure
 DASH = "—"
@@ -140,6 +145,10 @@ def _mono_font(root) -> tkfont.Font:
     return tkfont.nametofont("TkFixedFont", root=root)
 
 
+def _other_role(role: str) -> str:
+    return "slave" if role == "master" else "master"
+
+
 def _fmt_date(d: datetime.date | None) -> str:
     return d.strftime("%d/%m/%Y") if d else DASH
 
@@ -203,6 +212,11 @@ class App(tk.Tk):
         self.predumps = predumps   # dump store; None: no dump before a run
         self.lock_path = lock_path   # auto.lock while a run goes on; None: no lock
         self.sync = sync           # appsync.SyncController; None: the advice of the dates only
+        # the stages of a click of a born pair (syncchain.Chain) while they run;
+        # with it the automatic switch counts as running, also between two runs
+        self._chain = None
+        self._chain_accepted: frozenset[str] = frozenset()   # the asks the user said yes to
+        self._stage_since = 0.0     # when the current stage became due (its wait)
         self._auto_job = None      # the one pending auto tick, if any
         self._key_ok = True        # outcome of the key sent on the previous auto tick
         self._restoring = False
@@ -699,7 +713,8 @@ class App(tk.Tk):
 
     # -- automatic switch ------------------------------------------------
     def _auto_running(self) -> bool:
-        return self.switcher is not None and self.switcher.running()
+        """A run of the engine goes on, or a sync chain (also between two runs)."""
+        return self._chain is not None or (self.switcher is not None and self.switcher.running())
 
     def _update_auto_buttons(self) -> None:
         """While a run goes on only «Ferma» works. «Esegui passaggio» only when
@@ -787,8 +802,18 @@ class App(tk.Tk):
         return (self.switcher is not None and self.sender is not None
                 and self.tracker is not None and not self._restoring
                 and not self._auto_running() and st is not None and adv is not None
-                and self.switcher.can_start(st, adv)
+                and (self.switcher.can_start(st, adv) or self._can_start_sync(st, adv))
                 and (not need_quiet or self._menu_gate()[0]))
+
+    def _born(self) -> bool:
+        """A sync controller with a born pair: a click runs the chain of stages."""
+        p = getattr(self.sync, "pair", None) if self.sync is not None else None
+        return getattr(p, "born", False) is True
+
+    def _can_start_sync(self, st, adv) -> bool:
+        """The SYNC advice of a born pair: the step of the loaded world runs on it
+        (write, then save and reload the same world)."""
+        return adv.kind == advisor.SYNC and self._born() and self.switcher.can_start_reload(st)
 
     def _fresh_menu_agrees(self, status, unrecognised: bool) -> bool:
         """One fresh menu reading at the click (the poll may be up to a
@@ -831,6 +856,9 @@ class App(tk.Tk):
             if not self._fresh_menu_agrees(status, unrecognised):
                 self.log(AUTO_REFUSED)
                 self._update_auto_buttons()
+                return
+            if self._born():
+                self._start_chain(status)
                 return
             # a start from a ready reading: the engine holds the keys while the
             # menu does not read ready, an unknown reading included
@@ -981,13 +1009,14 @@ class App(tk.Tk):
     def _halt(self, reason: str, sound: bool = True) -> None:
         """Stop a run from outside the engine: the loop is cancelled first, no
         key after this. The reason is logged here, once: no later tick runs to
-        deliver it again (a new start clears it in the engine)."""
+        deliver it again (a new start clears it in the engine). A sync chain
+        ends with it, also between two of its runs."""
         if not self._auto_running():
             return
         self._cancel_auto_job()
         self.switcher.stop(reason)
         self.log(reason)
-        self._end_auto(sound)
+        self._end_auto(sound, halted=True)
 
     def _cancel_auto_job(self) -> None:
         if self._auto_job is not None:
@@ -997,10 +1026,28 @@ class App(tk.Tk):
             except Exception:
                 pass
 
-    def _end_auto(self, sound: bool = True) -> None:
+    def _end_auto(self, sound: bool = True, halted: bool = False) -> None:
         """The run is over: no pending tick, the stray-save check, the final
-        sound, buttons back after the quiet time."""
+        sound, buttons back after the quiet time. In a sync chain: a run of a
+        RELOAD or SWITCH stage that ended DONE moves the chain to its next
+        stage; anything else (a FAILED run, `halted` by «Ferma», the window
+        closing, a stray save...) ends the chain with no further stage."""
         self._cancel_auto_job()
+        if self._chain is not None:
+            self._run_source = self._run_date = None
+            self._run_saved = False
+            self._last_change = self._run_ended = self.clock()
+            stage = self._chain.current()
+            if stage is not None:
+                ok = (not halted and stage.kind in (syncchain.RELOAD, syncchain.SWITCH)
+                      and not self.switcher.running() and self.switcher.phase == autoswitch.DONE)
+                self._chain.done("ok" if ok else "failed")
+            if self._chain.failed() or self._chain.finished():
+                self._finish_chain(sound)
+            else:
+                self._update_auto_buttons()
+                self._stage_begin()
+            return
         self._remove_lock()
         self._run_source = self._run_date = None
         self._run_saved = False
@@ -1008,6 +1055,189 @@ class App(tk.Tk):
         self._end_stray_watch()
         if sound:
             self.notify(autoswitch.DONE if self.switcher.phase == autoswitch.DONE
+                        else autoswitch.FAILED)
+        self._update_auto_buttons()
+
+    # -- the chain of sync stages (a born pair) ---------------------------------
+    def _start_chain(self, status: monitor.Status) -> None:
+        """«Esegui passaggio» with a born pair, after the checks of the click:
+        the preflight (a stop: told, nothing started, no lock), the question
+        of its asks (no: nothing started), then the first stage. A stage starts
+        only here, right after a synchronous stage (WRITE, VERIFY) that went
+        well, or from `_end_auto` of a run that ended DONE."""
+        pre = self.sync.preflight(status, dict(self.tracker.current))
+        if pre.stop:
+            self.log(pre.stop)
+            self._update_auto_buttons()
+            messagebox.showwarning("Passaggio", pre.stop)
+            return
+        if not pre.stages:
+            self.log(AUTO_REFUSED)
+            self._update_auto_buttons()
+            return
+        if pre.question and not messagebox.askyesno("Passaggio", pre.question):
+            self._update_auto_buttons()
+            return
+        if self._restoring or self._auto_running():   # the dialog let other events in
+            return
+        self._chain = syncchain.Chain(pre.stages)
+        self._chain_accepted = frozenset(pre.accepted)
+        self._key_ok = True
+        self._stray_base = self._foreign_saves()
+        self._stray_seen = False
+        self._stray_watch = True                      # for the whole chain
+        self._update_auto_buttons()
+        self._stage_begin()
+
+    def _stage_begin(self) -> None:
+        """The chain's current stage is due: auto.lock again, then the stage
+        runs at once when the game is ready for it, else it waits."""
+        if self._chain is None:
+            return
+        if self._chain.current() is None:
+            self._finish_chain()
+            return
+        self._write_lock()
+        self._stage_since = self.clock()
+        self._stage_try()
+
+    def _stage_try(self) -> None:
+        """Run the current stage if the game is ready for it; else look again
+        after AUTO_MS, up to WRITE_READY_TIMEOUT. Any error ends the chain."""
+        self._auto_job = None
+        if self._chain is None or self._chain.current() is None:
+            return
+        try:
+            stage = self._chain.current()
+            wait = self._stage_blocker(stage)
+            if wait is not None:
+                fail_now, message = wait
+                if fail_now or self.clock() - self._stage_since >= WRITE_READY_TIMEOUT - 1e-9:
+                    self._chain_failed(message)
+                else:
+                    self._update_auto_buttons()
+                    self._auto_job = self.after(AUTO_MS, self._stage_try)
+                return
+            self._run_stage(stage)
+        except Exception as e:
+            try:
+                self.switcher.stop(AUTO_ERROR % e)    # a run it may have started: no key after this
+            except Exception:
+                pass
+            self._chain_failed(AUTO_ERROR % e)
+
+    def _stage_blocker(self, stage: syncchain.Stage) -> tuple[bool, str] | None:
+        """None when `stage` may start now, from the last poll; else (whether
+        the chain fails at once, the line it fails with). Every stage needs the
+        world it acts on loaded (a SWITCH: the other one) and the menu read
+        ready for QUIET_READY seconds after the last run; a SWITCH also needs
+        the advice to save or to load the world it goes to."""
+        st, adv = self._status, self._advice
+        late = (synctext.write_refusal("menu") if stage.kind == syncchain.WRITE
+                else autoswitch.MSG_MENU)
+        if st is None:
+            return True, AUTO_READ_ERROR
+        if adv is None:
+            if self.tracker.changing():
+                return False, late                    # a slot file is being written
+            return True, AUTO_NO_ADVICE
+        here = stage.kind != syncchain.SWITCH
+        if st.state != monitor.LOADED or (st.role == stage.role) != here:
+            return True, autoswitch.MSG_STATE_CHANGED
+        if not self._ready_quiet():
+            return False, late
+        if stage.kind == syncchain.SWITCH:
+            if adv.kind == advisor.WAIT_COPY:         # the copy of the new save comes
+                return False, AUTO_ADVICE_CHANGED % adv.text
+            target = (_other_role(st.role) if adv.kind == advisor.SAVE
+                      else adv.role if adv.kind == advisor.LOAD else None)
+            if target != stage.role or not self.switcher.can_start(st, adv):
+                return True, AUTO_ADVICE_CHANGED % adv.text
+        elif stage.kind == syncchain.RELOAD and not self.switcher.can_start_reload(st):
+            return True, autoswitch.MSG_STATE_CHANGED
+        return None
+
+    def _run_stage(self, stage: syncchain.Stage) -> None:
+        """WRITE and VERIFY run here and the chain goes on at once; RELOAD and
+        SWITCH start a run of the engine, whose end (`_end_auto`) goes on."""
+        status = self._status
+        kind = stage.kind
+        if kind == syncchain.WRITE:
+            self.log(synctext.WRITING)
+            self._stage_done(*self.sync.do_write(status, self._chain_accepted,
+                                                 dict(self.tracker.current)))
+        elif kind == syncchain.VERIFY:
+            self.log(synctext.VERIFYING)
+            self._stage_done(*self.sync.do_verify(status, dict(self.tracker.current)))
+        elif kind == syncchain.RELOAD:
+            self.log(synctext.RELOADING)
+            if not self.sender.focus_game():
+                self.log(AUTO_FOCUS)   # the engine waits in FOCUS
+            self.switcher.start_reload(self.clock(), status, require_ready=True)
+            self._run_started(status)
+        elif kind == syncchain.SWITCH:
+            if self.predumps is not None and not self._dump_before_start(status):
+                self._chain_failed(None)              # the reason is logged
+                return
+            advice = self._advice
+            # Plan decision 3: a born pair always saves before it leaves, unless
+            # this chain has just saved and reloaded the world it leaves
+            force_save = not self._chain.saved_here(status.role)
+            if not self.sender.focus_game():
+                self.log(AUTO_FOCUS)
+            self.switcher.start(self.clock(), status, advice, trust_ready=True,
+                                force_save=force_save, require_ready=True)
+            if advice.kind == advisor.LOAD:
+                self.log(AUTO_STARTED_LOAD_SAVE if force_save else AUTO_STARTED_LOAD)
+            else:
+                self.log(AUTO_STARTED)
+            self._run_started(status)
+        else:
+            raise ValueError("stage %r is not run by the window" % (kind,))
+
+    def _run_started(self, status: monitor.Status) -> None:
+        self._run_source, self._run_date = status.role, status.date
+        self._run_saved = False
+        self._key_ok = True
+        self._update_auto_buttons()   # drops the "Salvo il dump…" line
+        self._auto_tick()
+
+    def _stage_done(self, result: str, lines) -> None:
+        """A synchronous stage gave `result` ("ok", "nothing", "failed")."""
+        for line in lines:
+            self.log(line)
+        self._chain.done(result)
+        if self._chain.failed():
+            self._finish_chain()
+            return
+        self._stage_begin()
+
+    def _chain_failed(self, message: str | None) -> None:
+        """The chain ends here: no further stage, no key."""
+        if self._chain is None:
+            return
+        self._cancel_auto_job()
+        if message:
+            self.log(message)
+        if self._chain.current() is not None:
+            self._chain.done("failed")
+        self._finish_chain()
+
+    def _finish_chain(self, sound: bool = True) -> None:
+        """The chain is over: auto.lock removed, the stray-save check, one
+        sound (done only when every stage went well)."""
+        chain, self._chain = self._chain, None
+        if chain is None:
+            return
+        self._chain_accepted = frozenset()
+        self._cancel_auto_job()
+        self._remove_lock()
+        self._run_source = self._run_date = None
+        self._run_saved = False
+        self._last_change = self._run_ended = self.clock()
+        self._end_stray_watch()
+        if sound:
+            self.notify(autoswitch.DONE if chain.finished() and not chain.failed()
                         else autoswitch.FAILED)
         self._update_auto_buttons()
 
