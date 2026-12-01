@@ -528,3 +528,83 @@ class AbandonedLineTest(unittest.TestCase):
         self.assertIn("Salva subito AS Roma nello slot 1.", a.text)
         self.assertIn("Non recuperare", a.text)
         self.assertNotIn("poi chiudi il gioco e recupera", a.text)
+
+
+from dualml import synctext   # noqa: E402  (Task 11 tests)
+
+
+class SyncViewTest(unittest.TestCase):
+    """A born pair: the turn and its reason come from the sync view (Task 11)."""
+    REASON = "Tocca alla master: avanza con AS Roma."
+
+    def test_no_view_is_the_old_behaviour(self):
+        s = state(D(2026, 8, 4), D(2026, 8, 1))
+        for st in (loaded("master", D(2026, 8, 4)), loaded("master", D(2026, 8, 6)),
+                   loaded("slave", D(2026, 8, 1)), loaded("slave", D(2026, 8, 5)),
+                   monitor.Status(monitor.NO_GAME), monitor.Status(monitor.NO_ML), None):
+            for protected in (True, False):
+                with self.subTest(st=st, protected=protected):
+                    self.assertEqual(ad.advise(CFG, s, CUR, st, protected, sync=None),
+                                     ad.advise(CFG, s, CUR, st, protected))
+
+    def test_view_replaces_the_date_rule(self):
+        s = state(D(2026, 8, 4), D(2026, 8, 1))              # by dates: the slave
+        st = loaded("master", D(2026, 8, 4))
+        self.assertEqual(ad.advise(CFG, s, CUR, st, True).role, "slave")
+        a = ad.advise(CFG, s, CUR, st, True, sync=ad.SyncView(world="master", text=self.REASON))
+        self.assertEqual(a, ad.Advice(ad.PLAY, self.REASON, "master"))
+
+    def test_blocked_view(self):
+        view = ad.SyncView(world="master", text=self.REASON, blocked="Fermo.")
+        s = state(D(2026, 8, 4), D(2026, 8, 1))
+        for st in (loaded("master", D(2026, 8, 4)), loaded("slave", D(2026, 8, 1)),
+                   monitor.Status(monitor.NO_GAME), monitor.Status(monitor.NO_ML), None):
+            with self.subTest(st=st):
+                self.assertEqual(ad.advise(CFG, s, CUR, st, True, sync=view),
+                                 ad.Advice(ad.BLOCKED, "Fermo."))
+        self.assertEqual((ad.SYNC, ad.BLOCKED), ("sincronizza", "fermo"))
+
+    def test_sync_kind_when_a_step_is_needed(self):
+        s = state(D(2026, 8, 4), D(2026, 8, 1))
+        view = ad.SyncView(world="master", text=self.REASON, step_needed=True)
+        a = ad.advise(CFG, s, CUR, loaded("master", D(2026, 8, 4)), True, sync=view)
+        self.assertEqual(a, ad.Advice(ad.SYNC, synctext.SYNC_NEEDED, "master"))
+        # the step of a world being left does not turn the switch into a sync
+        a = ad.advise(CFG, s, CUR, loaded("slave", D(2026, 8, 1)), True, sync=view)
+        self.assertEqual(a.kind, ad.LOAD)
+
+    def test_load_text_carries_the_reason(self):
+        why = "Frosinone gioca il 22/08/2026: prima la slave."
+        view = ad.SyncView(world="slave", text=why)
+        s = state(D(2026, 8, 4), D(2026, 8, 10))             # by dates: the master
+        saved, moved = loaded("master", D(2026, 8, 4)), loaded("master", D(2026, 8, 6))
+        self.assertEqual(ad.advise(CFG, s, CUR, saved, True, sync=view),
+                         ad.Advice(ad.LOAD, "Passaggio: torna al menu principale e carica lo "
+                                            "slot 2 (Frosinone). " + why, "slave"))
+        self.assertEqual(ad.advise(CFG, s, CUR, saved, False, sync=view),
+                         ad.Advice(ad.WAIT_COPY, "Attendo la copia di sicurezza… " + why, "master"))
+        self.assertEqual(ad.advise(CFG, s, CUR, moved, True, sync=view),
+                         ad.Advice(ad.SAVE, "Passaggio a Frosinone: salva nello slot 1. " + why,
+                                   "master"))
+        for st in (monitor.Status(monitor.NO_GAME), monitor.Status(monitor.NO_ML)):
+            self.assertEqual(ad.advise(CFG, s, CUR, st, True, sync=view),
+                             ad.Advice(ad.LOAD, "Carica lo slot 2 (Frosinone). " + why, "slave"))
+        # unreadable game: still no advice
+        self.assertEqual(ad.advise(CFG, s, CUR, None, True, sync=view).kind, ad.BLIND)
+
+    def test_wrong_slot_still_wins_over_the_view(self):
+        view = ad.SyncView(world="slave", text="x", step_needed=True, blocked="Fermo.")
+        s = ws.remember(state(D(2026, 8, 1), D(2026, 8, 1)), X, "master", D(2026, 8, 4))
+        a = ad.advise(CFG, s, {"master": A, "slave": X}, loaded("master", D(2026, 8, 4)), True,
+                      sync=view)
+        self.assertEqual((a.kind, a.role), (ad.WRONG_SLOT, "slave"))
+        # and the other answers that come before the view
+        s = state(D(2026, 8, 4), D(2026, 8, 1))
+        cfg = config.Config("s", "b", config.World(1, 0x1F4023, "AS Roma"), config.World(2))
+        self.assertEqual(ad.advise(cfg, s, CUR, None, True, sync=view).kind, ad.UNREGISTERED)
+        self.assertEqual(ad.advise(CFG, s, CUR, loaded("sconosciuto", D(2026, 8, 9)), True,
+                                   sync=view).kind, ad.FOREIGN)
+        self.assertEqual(ad.advise(CFG, s, CUR, loaded("master", None), True, sync=view).kind,
+                         ad.WAIT)
+        self.assertEqual(ad.advise(CFG, s, CUR, loaded("master", D(2026, 8, 2)), True,
+                                   sync=view).kind, ad.OLD_SAVE)

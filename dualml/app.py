@@ -13,8 +13,8 @@ try:
 except ImportError:   # not Windows
     winsound = None
 
-from . import (advisor, autoswitch, backups, blockmap, config, instance, keys, menustate, monitor,
-               predump, slots, snapshots, worldstate)
+from . import (advisor, appsync, autoswitch, backups, blockmap, config, instance, keys, menustate,
+               monitor, pair, predump, slots, snapshots, syncwrite, worldstate)
 
 LOG_MAX = 200
 AUTO_MS = 100   # ms between two ticks of the automatic switch
@@ -75,7 +75,9 @@ COPY_FAILED_TEXT = " Copia non riuscita: vedi il Registro."
 READ_ERROR = "errore di lettura"
 NAME_WIDTH = 40   # fixed width of the name column (names up to 40 characters exist)
 REASON_TEXT = {"manuale": "manuale", "automatico": "automatica",
-               "prima del ripristino": "prima del ripristino"}
+               "prima del ripristino": "prima del ripristino",
+               syncwrite.BACKUP_REASON: "prima della sincronizzazione"}
+PAIR_SAVE_FAILED = "Impossibile aggiornare lo stato della coppia: %s"
 # folder of the program: parent of the package folder, wherever the program is started from
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -152,7 +154,8 @@ def auto_hint(found: dict) -> str:
     return "Premi «Esegui passaggio» solo %s. %s" % (where, AUTO_HANDS_OFF)
 
 
-NOTIFY_KINDS = (advisor.SAVE, advisor.LOAD, advisor.WRONG_SLOT, advisor.OLD_SAVE)
+NOTIFY_KINDS = (advisor.SAVE, advisor.LOAD, advisor.WRONG_SLOT, advisor.OLD_SAVE, advisor.SYNC,
+                advisor.BLOCKED)
 
 
 def default_notify(kind: str) -> None:
@@ -160,7 +163,7 @@ def default_notify(kind: str) -> None:
     try:
         if winsound is None:
             return
-        loud = kind in (advisor.WRONG_SLOT, advisor.OLD_SAVE, autoswitch.FAILED)
+        loud = kind in (advisor.WRONG_SLOT, advisor.OLD_SAVE, advisor.BLOCKED, autoswitch.FAILED)
         winsound.MessageBeep(winsound.MB_ICONHAND if loud else winsound.MB_ICONASTERISK)
     except Exception:
         pass
@@ -170,7 +173,7 @@ class App(tk.Tk):
     def __init__(self, mon, watcher, store, cfg, cfg_path, poll_ms: int = 1000, *,
                  tracker=None, state=None, state_path: str | None = None,
                  snaps=None, notify=None, switcher=None, sender=None, clock=time.monotonic,
-                 predumps=None, lock_path=None):
+                 predumps=None, lock_path=None, sync=None):
         super().__init__()
         self.mon, self.watcher, self.store = mon, watcher, store
         self.cfg, self.cfg_path = cfg, cfg_path
@@ -199,6 +202,7 @@ class App(tk.Tk):
         self.switcher, self.sender, self.clock = switcher, sender, clock
         self.predumps = predumps   # dump store; None: no dump before a run
         self.lock_path = lock_path   # auto.lock while a run goes on; None: no lock
+        self.sync = sync           # appsync.SyncController; None: the advice of the dates only
         self._auto_job = None      # the one pending auto tick, if any
         self._key_ok = True        # outcome of the key sent on the previous auto tick
         self._restoring = False
@@ -558,7 +562,9 @@ class App(tk.Tk):
                 self.recover_btn.pack_forget()
             return
         advice = advisor.advise(self.cfg, self.state, self.tracker.current, self._status,
-                                self.watcher.is_current_protected())
+                                self.watcher.is_current_protected(),
+                                sync=self.sync.view(self._status, self.tracker.current)
+                                if self.sync else None)
         advice = self._slot_file_hint(advice)
         self._advice = advice
         if advice.kind != self._advice_kind:
@@ -1118,10 +1124,17 @@ class App(tk.Tk):
             old = self.state
             self.state = worldstate.forget_role(self.state, role)
             self._save_state(old)
+            if self.sync is not None:
+                try:
+                    self.sync.forget()
+                except Exception as e:
+                    self.log(PAIR_SAVE_FAILED % e)
         try:
             self.mon.set_config(new_cfg)
         except Exception as e:
             self.log("Errore nell'aggiornare il monitor: %s" % e)
+        if self.sync is not None:
+            self.sync.set_config(new_cfg)
         self.log("%s registrato come %s" % (st.club.name, role))
         self.refresh()
 
@@ -1222,6 +1235,11 @@ class App(tk.Tk):
                 self.watcher.mark_current_as_handled()   # no extra "automatica" copy
             except Exception as e:
                 self.log("Errore nel segnare i salvataggi come gestiti: %s" % e)
+            if self.sync is not None:
+                try:
+                    self.sync.restored()
+                except Exception as e:
+                    self.log(PAIR_SAVE_FAILED % e)
             self.log(msg)
             messagebox.showinfo(title, msg)
         rescue = getattr(self.store, "last_rescue_dir", None)
@@ -1280,12 +1298,16 @@ def _run() -> None:
     mon = monitor.Monitor(cfg)
     state_path = os.path.join(app_dir, "stato.json")
     tracker = slots.SlotTracker({"master": paths[0], "slave": paths[1]})
+    snaps = snapshots.SnapshotStore(os.path.join(app_dir, "snapshots"))
+    predumps = predump.PreDumpStore(os.path.join(app_dir, "predump"))
+    sync = appsync.SyncController(cfg, pair_path=os.path.join(app_dir, "coppia.json"),
+                                  written=pair.WrittenStore(os.path.join(app_dir, "sync")),
+                                  snaps=snaps, predumps=predumps, backups=store, mon=mon,
+                                  game=syncwrite.MonitorGame(mon))
     win = App(mon, monitor.SaveWatcher(store, paths), store, cfg, cfg_path,
               tracker=tracker, state=worldstate.load(state_path), state_path=state_path,
-              snaps=snapshots.SnapshotStore(os.path.join(app_dir, "snapshots")),
-              switcher=autoswitch.Switcher(cfg), sender=keys.KeySender(),
-              predumps=predump.PreDumpStore(os.path.join(app_dir, "predump")),
-              lock_path=os.path.join(app_dir, "auto.lock"))
+              snaps=snaps, switcher=autoswitch.Switcher(cfg), sender=keys.KeySender(),
+              predumps=predumps, lock_path=os.path.join(app_dir, "auto.lock"), sync=sync)
     if note:
         win.log(note)
 
