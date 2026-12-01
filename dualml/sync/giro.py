@@ -72,11 +72,16 @@ def _latest_played(slave: bytes, b: int) -> matches.Detail | None:
     return latest
 
 
-def _before_master_b_match(master: bytes, b: int, stop: datetime.date) -> bool:
+def _before_master_b_match(master: bytes, b: int, stop: datetime.date, a: int | None = None) -> bool:
     """True when B has no dated unplayed match in the master's block, or `stop` is
-    strictly before the earliest one (note 4, F17: the stop day itself is refused)."""
-    nb = matches.next_unplayed(master, b)
-    return nb is None or nb.date is None or stop < nb.date
+    strictly before the earliest one (note 4, F17: the stop day itself is refused).
+    With `a`, B's matches against A are left out: they are A's own matches, so the
+    stop never passes them (P12: the stop on the clash day is the clash itself)."""
+    for d in matches.club_details(master, b):
+        if d.played or (a is not None and a in (d.home, d.away)):
+            continue
+        return d.date is None or stop < d.date
+    return True
 
 
 def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None) -> Move:
@@ -94,11 +99,12 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
     4. `eff` not against A, and the master's world has no record of its number with
        the same clubs: master, `b_fixture_unknown`; it may advance when `stop` is
        before `eff` and before B's next unplayed match in the master, else blocked
-       `b_fixture_conflict`.
+       `b_fixture_conflict`, data = (`eff`'s number,).
     5. `eff` against A (the clash, date `dc`). The master's world has no record
        of its number with the same clubs: blocked `b_fixture_conflict` (reason
        `b_fixture_unknown`), data = (the number,) (P9). Else: master before `dc` -> master,
-       `clash`; master at `dc` -> master, `clash` when the slave is at `dc` and
+       `clash`, or row 9's "may not advance" Move when the stop reaches B's next
+       unplayed match in the master (P12); master at `dc` -> master, `clash` when the slave is at `dc` and
        club B was returned (`b_digest`); slave before `dc` -> slave,
        `align_before_clash`, no advance; slave at `dc` without the digest ->
        master, `return_before_clash`, no advance. Any other dates (a world past
@@ -109,7 +115,8 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
        its league, dated on or after the slave's date: slave, `cup_day` (note 2).
     8. `eff` on or before `stop`: slave, `b_match_first` (design sec 5.3; note 4).
     In rows 6-8, when the slave's own next stop (`turns.next_stop(slave)`) is on
-    or after 30/06 (the `end` of row 3): blocked `season_end` instead (P10).
+    or after 30/06 (the `end` of row 3): blocked `season_end` instead (P10),
+    unless B has an unplayed match dated today in the slave (P13).
     9. Otherwise master, `master_catches_up`; it may advance when B has no dated
        unplayed match in the master's block or `stop` is strictly before it (note
        4, F17), else data = (the date of that match,).
@@ -124,16 +131,27 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
     stop = turns.next_stop(master)
     eff = _effective_b_match(world, slave, a, b)
     b_match = eff.date if eff is not None else None
+    end = datetime.date(standings.season_year(min(dm, ds)) + 1, *L.SEASON_LAST_DAY)
 
     def move(where: str, reason: str, may: bool, blocked: str = "", data: tuple = ()) -> Move:
         return Move(where, reason, may, b_match, stop, blocked, data)
 
     def slave_move(reason: str, data: tuple = ()) -> Move:
         """Rows 6-8: the slave may advance, unless its next stop reaches the season
-        end (P10, Plan decision 5: the worlds never reach 30/06)."""
-        if turns.next_stop(slave) >= end:
+        end (P10, Plan decision 5: the worlds never reach 30/06). A match of B dated
+        today in the slave stays playable (P13: playing it does not move the date)."""
+        today = any(not d.played and d.date == ds for d in matches.club_details(slave, b))
+        if not today and turns.next_stop(slave) >= end:
             return move("master", "", False, "season_end")
         return move("slave", reason, True, data=data)
+
+    def catch_up() -> Move:
+        """Row 9: the master, which may advance only while its stop is strictly
+        before B's next unplayed match in its block (note 4, F17)."""
+        if _before_master_b_match(master, b, stop):
+            return move("master", "master_catches_up", True)
+        return move("master", "master_catches_up", False,
+                    data=(matches.next_unplayed(master, b).date,))
 
     # 1
     if passed:
@@ -143,7 +161,6 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
     if clashes:
         return move("master", "", False, "clash_in_slave", clashes)
     # 3
-    end = datetime.date(standings.season_year(min(dm, ds)) + 1, *L.SEASON_LAST_DAY)
     if dm >= end or ds >= end or stop >= end:
         return move("master", "", False, "season_end")
     against_a = eff is not None and a in (eff.home, eff.away)
@@ -153,7 +170,7 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
         if w is None or (w.home, w.away) != (eff.home, eff.away):
             if stop < eff.date and _before_master_b_match(master, b, stop):
                 return move("master", "b_fixture_unknown", True)
-            return move("master", "b_fixture_unknown", False, "b_fixture_conflict")
+            return move("master", "b_fixture_unknown", False, "b_fixture_conflict", (eff.number,))
     # 5
     if against_a:
         w = matches.detail(world, eff.number)
@@ -161,6 +178,8 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
             return move("master", "b_fixture_unknown", False, "b_fixture_conflict", (eff.number,))
         dc = eff.date
         if dm < dc:
+            if not _before_master_b_match(master, b, stop, a):  # P12: an unreturned B match first
+                return catch_up()
             return move("master", "clash", True)
         if dm == dc and ds == dc:
             if b_digest is not None and b_digest == overlay.club_digest(slave, b):
@@ -182,6 +201,4 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
     if eff is not None and eff.date <= stop:
         return slave_move("b_match_first")
     # 9
-    if _before_master_b_match(master, b, stop):
-        return move("master", "master_catches_up", True)
-    return move("master", "master_catches_up", False, data=(matches.next_unplayed(master, b).date,))
+    return catch_up()
