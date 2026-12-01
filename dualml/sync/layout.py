@@ -73,6 +73,11 @@ DETAIL_HOME = 0x14                # u32 token (proven)
 DETAIL_AWAY = 0x18                # u32 token (proven)
 DETAIL_HOME_GOALS = 0x1C          # u8 (proven)
 DETAIL_AWAY_GOALS = 0x1F          # u8 (proven)
+# u8 goals in extra time, home / away (seen on screen in 4 ties and in dumps in 8 ties,
+# stage-10 sec 4). Read only (the goals a returned match is told with); +0x1E / +0x21
+# are the shoot-out goals, not counted
+DETAIL_HOME_EXTRA_GOALS = 0x1D
+DETAIL_AWAY_EXTRA_GOALS = 0x20
 FLAG_PLAYED = 0x40
 FLAGS_UNPLAYED = 0x20
 FLAGS_PLAYED = 0x60

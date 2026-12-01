@@ -9,6 +9,7 @@ from tests import golden, syncfake
 from tests import test_sync_birth as diff
 from tests import test_sync_loop as loop
 from tests import test_sync_returnb as ret
+from tests import test_sync_same_league as same
 
 D = datetime.date
 A, B, C, E = diff.A, diff.B, diff.C, diff.E
@@ -51,6 +52,15 @@ def return_result(block, **fields):
 
 def codes(findings):
     return [(f.code, f.kind, f.data) for f in findings]
+
+
+def play_with_extra_time(block, number, regular, extra, shootout):
+    """Mark detail `number` played after extra time: goals in regular time, in extra
+    time and in the shoot-out, home and away."""
+    loop.play(block, number, *regular)
+    off = layout.detail_off(number)
+    block[off + layout.DETAIL_HOME_EXTRA_GOALS], block[off + layout.DETAIL_AWAY_EXTRA_GOALS] = extra
+    block[off + layout.DETAIL_HOME_EXTRA_GOALS + 1], block[off + layout.DETAIL_AWAY_EXTRA_GOALS + 1] = shootout
 
 
 def with_b_players(master, slave):
@@ -113,27 +123,53 @@ class MovedPlayerTest(unittest.TestCase):
 class ReturnGateTest(unittest.TestCase):
     def test_match_returned(self):
         master, slave = pair()
+        loop.play(slave, B_MATCH, 2, 1)
+        loop.play(slave, B_MATCH + 1, 0, 0)
         r = return_result(master, matches=(B_MATCH, B_MATCH + 1))
         self.assertEqual(codes(gate.check_return(bytes(master), bytes(slave), A, B, r)),
-                         [("match_returned", gate.NOTE, (B_MATCH,)),
-                          ("match_returned", gate.NOTE, (B_MATCH + 1,))])
+                         [("match_returned", gate.NOTE, (B_MATCH, D(2026, 8, 22), B, E, 2, 1)),
+                          ("match_returned", gate.NOTE, (B_MATCH + 1, D(2026, 8, 29), B, E, 0, 0))])
+
+    def test_match_returned_adds_extra_time_goals_not_penalties(self):
+        master, slave = pair()
+        cup = loop.CUP_MATCHES[0]
+        for block in (master, slave):
+            syncfake.put_detail(block, cup, CUP, 0, D(2026, 7, 29), E, B)
+        play_with_extra_time(slave, cup, regular=(1, 1), extra=(0, 2), shootout=(4, 5))
+        r = returnb.return_b(bytes(master), bytes(slave), A, B)
+        self.assertEqual(r.matches, (cup,))
+        self.assertEqual(codes(gate.check_return(bytes(master), bytes(slave), A, B, r))[0],
+                         ("match_returned", gate.NOTE, (cup, D(2026, 7, 29), E, B, 1, 3)))
+
+    def test_match_returned_reads_the_slaves_record_through_the_reorder(self):
+        master, slave = loop.same_league_loop_pair()
+        # C2 - B: first in the slave's order, second (same.FIRST + 1) in the master's
+        struct.pack_into("<HBB", slave, layout.detail_off(same.FIRST) + layout.DETAIL_DATE, 2026, 8, 23)
+        play_with_extra_time(slave, same.FIRST, regular=(2, 2), extra=(1, 0), shootout=(0, 0))
+        r = returnb.return_b(bytes(master), bytes(slave), same.A, same.B)
+        self.assertEqual(r.matches, (same.FIRST + 1,))
+        self.assertEqual(codes(gate.check_return(bytes(master), bytes(slave), same.A, same.B, r))[0],
+                         ("match_returned", gate.NOTE, (same.FIRST + 1, D(2026, 8, 23), same.C2, same.B, 3, 2)))
 
     def test_clash_in_slave(self):
         master, slave = pair()
         clash = loop.CUP_MATCHES[0]
         for block in (master, slave):
             syncfake.put_detail(block, clash, CUP, 0, D(2026, 8, 24), A, B)
+        loop.play(slave, B_MATCH, 1, 0)
+        loop.play(slave, clash, 0, 2)
         r = return_result(master, matches=(B_MATCH, clash))
         self.assertEqual(codes(gate.check_return(bytes(master), bytes(slave), A, B, r)),
-                         [("match_returned", gate.NOTE, (B_MATCH,)),
+                         [("match_returned", gate.NOTE, (B_MATCH, D(2026, 8, 22), B, E, 1, 0)),
                           ("clash_in_slave", gate.STOP, (clash,))])
 
     def test_master_played_b_from_overwritten(self):
         master, slave = pair()
+        loop.play(slave, B_MATCH, 2, 1)
         r = return_result(master, matches=(B_MATCH,),
                           overwritten=(bmatches.Overwritten(B_MATCH, (0, 0), (2, 1)),))
         self.assertEqual(codes(gate.check_return(bytes(master), bytes(slave), A, B, r)),
-                         [("match_returned", gate.NOTE, (B_MATCH,)),
+                         [("match_returned", gate.NOTE, (B_MATCH, D(2026, 8, 22), B, E, 2, 1)),
                           ("master_played_b", gate.STOP, (B_MATCH,))])
 
     def test_table_recomputed(self):
@@ -194,7 +230,7 @@ class ReturnGateTest(unittest.TestCase):
         loop.play(slave, B_MATCH, 2, 1, entry=0x33)
         r = returnb.return_b(bytes(master), bytes(slave), A, B)
         self.assertEqual(codes(gate.check_return(bytes(master), bytes(slave), A, B, r)),
-                         [("match_returned", gate.NOTE, (B_MATCH,)),
+                         [("match_returned", gate.NOTE, (B_MATCH, D(2026, 8, 22), B, E, 2, 1)),
                           ("table_recomputed", gate.NOTE, (LB,)),
                           ("players_returned", gate.NOTE, ())])
 
@@ -495,7 +531,8 @@ class GoldenReturnGateTest(unittest.TestCase):
 
     def test_gate_return_league_diff_r3(self):
         self.assertEqual(codes(self.check_case("return_league_diff_r3")),
-                         [("match_returned", gate.NOTE, (3694,)), ("table_recomputed", gate.NOTE, (0x52,))])
+                         [("match_returned", gate.NOTE, (3694, D(2026, 9, 19), 0x0421814B, 0x0422013B, 1, 0)),
+                          ("table_recomputed", gate.NOTE, (0x52,))])
 
     def test_gate_return_league_same(self):
         self.assertEqual(codes(self.check_case("return_league_same")), [("players_returned", gate.NOTE, ())])

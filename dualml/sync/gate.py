@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import SyncError, clubs, layout as L, matches, overlay
+from dualml.sync import SyncError, bmatches, clubs, layout as L, matches, overlay
 from dualml.sync.returnb import ReturnResult
 from dualml.sync.transplant import LoopResult
 
@@ -85,21 +85,33 @@ def _friendly(slave: bytes, number: int) -> matches.Detail | None:
     return d if d is not None and d.comp == L.FRIENDLY else None
 
 
+def _goals(block: bytes, d: matches.Detail) -> tuple[int, int]:
+    """(home, away) goals of a played record: regular time plus extra time, the
+    shoot-out not counted (sec 2.3)."""
+    return (d.home_goals + block[d.off + L.DETAIL_HOME_EXTRA_GOALS],
+            d.away_goals + block[d.off + L.DETAIL_AWAY_EXTRA_GOALS])
+
+
 def check_return(master: bytes, slave: bytes, a: int, b: int, r: ReturnResult) -> list[Finding]:
     """Findings of a return (`returnb.return_b`) of the pair (master A, slave B).
 
-    `r.matches` and `r.skipped` carry the master's numbers; a skipped match's
-    competition is read in the slave (a same-league reorder keeps the record heads).
+    `r.matches` and `r.skipped` carry the master's numbers. A returned match is
+    read in the slave's record it came from (`bmatches.slave_world`, as the
+    return): note `match_returned` (number, date, home token, away token, home
+    goals, away goals). A skipped match's competition is read in the slave (a
+    same-league reorder keeps the record heads).
     """
     found = []
+    source = bmatches.slave_world(master, slave, a, b)[0] if r.matches else b""
     for number in r.matches:
-        d = matches.detail(r.block, number)
-        if d is None:
-            raise SyncError("returned match %d has no detail record in the block" % number)
+        d = matches.detail(source, number)
+        if d is None or not d.played:
+            raise SyncError("returned match %d is not a played record in the slave" % number)
         if a in (d.home, d.away):
             found.append(Finding("clash_in_slave", STOP, (number,)))    # played in the master only
         else:
-            found.append(Finding("match_returned", NOTE, (number,)))
+            found.append(Finding("match_returned", NOTE,
+                                 (number, d.date, d.home, d.away, *_goals(source, d))))
     if r.overwritten:
         found.append(Finding("master_played_b", STOP, tuple(o.number for o in r.overwritten)))
     if r.recomputed:
