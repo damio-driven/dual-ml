@@ -41,7 +41,8 @@ cartella numerata con i file dei salvataggi.
 
 ## Il gioco non viene toccato
 
-La finestra legge soltanto la memoria del gioco e non ci scrive mai. L'unica
+La finestra legge la memoria del gioco e ci scrive solo con una coppia nata,
+dopo un tuo clic su "Esegui passaggio" (vedi "Coppia sincronizzata"). L'altra
 eccezione è il comando di ripristino di un dump, che lanci tu da un terminale
 (vedi "Ripristino di un dump"): la finestra non lo usa.
 Preme tasti nel gioco solo dopo un tuo clic su "Esegui passaggio" (vedi
@@ -353,6 +354,78 @@ gioco vero questo ha creato un salvataggio in uno slot vuoto (gli slot
 registrati non sono stati toccati). Quello che resta sempre tuo: non toccare
 tastiera e controller finché il passaggio non finisce.
 
+## Coppia sincronizzata
+
+Quando la coppia è nata (la master con il tuo club e la slave con il club B
+sono diventate un solo mondo), il consiglio non segue più solo le date: dice di
+chi è il turno e perché, e "Esegui passaggio" fa anche la sincronizzazione.
+Non ancora provato sul gioco vero.
+
+Il pulsante si accende quando il consiglio chiede di salvare o di caricare
+l'altro mondo, e anche quando dice "Sincronizzazione necessaria prima di
+giocare: premi «Esegui passaggio»."; quando il consiglio è un fermo resta
+spento.
+
+Cosa fa un clic, in quest'ordine:
+
+- rilegge il mondo caricato e la fotografia dell'altro mondo e calcola il passo
+  di tutti e due. Se qualcosa ferma il giro non preme nessun tasto e non scrive
+  nulla: il Registro e un avviso dicono perché;
+- se un passo ha una domanda (un salto di date per il club B, un'amichevole che
+  andrebbe persa) la fa una volta sola, prima di cominciare: con "No" non parte
+  niente;
+- scrive nel mondo caricato il suo passo ("Scrivo nel gioco…"), lo salva nel
+  suo slot e lo ricarica ("Salvo e ricarico per controllare…"), poi controlla
+  il mondo ricaricato ("Controllo il mondo ricaricato…");
+- passa all'altro mondo, come il passaggio automatico. Con la coppia nata salva
+  sempre prima di uscire, tranne quando ha appena salvato e ricaricato quel
+  mondo: la casella "Salva sempre prima di uscire" qui non conta;
+- nell'altro mondo fa lo stesso: scrittura, salvataggio e ricaricamento,
+  controllo.
+
+Quando un mondo non ha niente da ricevere non si scrive niente, e il
+salvataggio con ricaricamento e il controllo di quel mondo si saltano. Prima di ogni scrittura il programma salva
+il blocco del mondo (cartella `predump`) e fa una copia di sicurezza dei due
+salvataggi ("prima della sincronizzazione" nell'elenco delle copie): il
+Registro dice i loro numeri. Ogni passo aspetta una lettura del gioco fatta dopo il
+passo precedente e che il menu della Master League sia pronto da 3 secondi; se dopo 60 secondi non lo è, si ferma senza scrivere.
+Se tutto va bene il Registro ha solo le righe dei passi e alla fine si sente un
+suono.
+
+Cosa vogliono dire i fermi. Dopo qualsiasi fermo non parte nessun altro passo
+e non viene premuto nessun altro tasto; si sente un suono di avviso.
+
+- "Il gioco è cambiato mentre preparavo la scrittura: non scrivo nulla.",
+  "Il menu della Master League non è pronto: non scrivo nulla.", "Nessuna
+  Master League caricata, oppure più di una: non scrivo nulla.": non è stato
+  scritto niente. Segui il consiglio e premi di nuovo.
+- "Copia di sicurezza non riuscita (…): non scrivo nulla.": non è stato scritto
+  niente. Controlla che la cartella delle copie e la cartella `predump` si
+  possano scrivere (unità collegata, disco non pieno).
+- "Scrittura NON riuscita. Niente è stato salvato: esci dal gioco senza salvare
+  e ricarica lo slot …": la memoria del gioco può essere cambiata a metà. Non
+  salvare: esci senza salvare. La coppia resta ferma finché non ripristini una
+  copia con "Ripristina" (a gioco chiuso).
+- "ATTENZIONE: dopo il ricaricamento il mondo non è quello scritto (…
+  differenze impreviste). Non giocare: chiudi il gioco e ripristina la copia
+  n. …": il salvataggio non è quello atteso. La coppia resta ferma finché non
+  ripristini quella copia.
+- "La scrittura di prima non era stata salvata: la rifaccio.": la scrittura non
+  è arrivata nel salvataggio, niente è rotto. Premi di nuovo "Esegui passaggio":
+  ricalcola il passo e lo riscrive.
+- «Ferma», la chiusura della finestra, un salvataggio in uno slot che non è
+  della coppia, un passaggio fermato: il giro si ferma dove si trova. Guarda il
+  gioco e segui il consiglio.
+
+Se DualML o il gioco si chiudono tra una scrittura e il suo controllo, la
+scrittura non viene mai data per buona: alla riapertura, con quel mondo
+caricato, il consiglio dice "Sincronizzazione necessaria prima di giocare" e
+"Esegui passaggio" lo salva e lo ricarica (se serve) e poi lo controlla. Con
+l'altro mondo caricato il consiglio è un fermo che chiede di caricare lo slot
+del mondo da controllare; nel menu principale o a gioco chiuso il consiglio
+chiede di caricare quello slot. Nessun turno si basa su una scrittura non
+controllata.
+
 ## Ripristino di un dump
 
 Regola: il ripristino è un ultimo rimedio, da usare solo con un dump **della
@@ -397,7 +470,7 @@ Cosa non torna con il ripristino:
 
 Rimette nella memoria del gioco uno dei dump della cartella `predump` (vedi
 "Dump prima del passaggio"). È un comando da terminale, non un pulsante: la
-finestra non scrive mai nella memoria del gioco. Il gioco gira come
+finestra non lo usa. Il gioco gira come
 amministratore, quindi apri il terminale come amministratore, nella cartella
 di DualML:
 
