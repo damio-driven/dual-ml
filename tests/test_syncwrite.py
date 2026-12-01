@@ -1,0 +1,410 @@
+import datetime, unittest
+from unittest import mock
+from dualml import backups, blockmap, blockwrite, menustate, predump, syncwrite
+from dualml.sync import layout as L, verify
+from tests import syncfake
+from tests.test_blockwrite import FakeKernel32, HANDLE, PID
+
+BASE = 0x2A0000000
+READY = menustate.MenuState(True, True, True)
+OTHER_CLUB = (1 << 14) | 1
+PTR_LO, PTR_HI = blockmap.LIVE_POINTER_OFF, blockmap.LIVE_POINTER_OFF + blockmap.LIVE_POINTER_LEN
+
+
+def _touches_pointer(lo, hi):
+    return lo < PTR_HI and hi > PTR_LO
+
+
+class WriteRangesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.block = bytes(range(256)) * (blockmap.SIZE // 256)
+
+    def writer(self, **kw):
+        self.k32 = FakeKernel32(**kw)
+        return blockwrite.BlockWriter(PID, kernel32=self.k32)
+
+    def test_write_ranges_writes_only_the_ranges(self):
+        w = self.writer()
+        ranges = [(0x10, 0x20), (0x1000, 0x1001), (PTR_LO - 0x10, PTR_LO), (PTR_HI, PTR_HI + 4)]
+        self.assertTrue(w.write_ranges(BASE, self.block, ranges))
+        self.assertEqual([(h, a, s, b) for h, a, s, b in self.k32.writes],
+                         [(HANDLE, BASE + lo, hi - lo, self.block[lo:hi]) for lo, hi in ranges])
+
+    def test_write_ranges_splits_long_ranges_in_chunks(self):
+        w = self.writer()
+        lo, hi = 0x10, 0x10 + 2 * blockwrite.CHUNK + 5
+        self.assertTrue(w.write_ranges(BASE, self.block, [(lo, hi)]))
+        self.assertEqual([(a, s) for _, a, s, _ in self.k32.writes],
+                         [(BASE + lo, blockwrite.CHUNK),
+                          (BASE + lo + blockwrite.CHUNK, blockwrite.CHUNK),
+                          (BASE + lo + 2 * blockwrite.CHUNK, 5)])
+        self.assertEqual(b"".join(b for _, _, _, b in self.k32.writes), self.block[lo:hi])
+
+    def test_write_ranges_refuses_a_range_touching_the_pointer(self):
+        for bad in ((PTR_LO, PTR_HI), (PTR_LO - 1, PTR_LO + 1), (PTR_HI - 1, PTR_HI),
+                    (PTR_LO + 3, PTR_LO + 4), (0, blockmap.SIZE)):
+            with self.subTest(bad=bad):
+                w = self.writer()
+                # a good range first: nothing at all is written
+                self.assertFalse(w.write_ranges(BASE, self.block, [(0x10, 0x20), bad]))
+                self.assertEqual(self.k32.writes, [])
+
+    def test_write_ranges_refuses_bad_input(self):
+        cases = {
+            "empty range": (BASE, self.block, [(0x10, 0x20), (0x30, 0x30)]),
+            "reversed range": (BASE, self.block, [(0x10, 0x20), (0x31, 0x30)]),
+            "negative": (BASE, self.block, [(-1, 4)]),
+            "past the block": (BASE, self.block, [(blockmap.SIZE - 4, blockmap.SIZE + 1)]),
+            "not an int": (BASE, self.block, [(0x10, 0x20), (0x30, 0x40 + 0.0)]),
+            "short data": (BASE, self.block[:-1], [(0x10, 0x20)]),
+            "long data": (BASE, self.block + b"\0", [(0x10, 0x20)]),
+            "no base": (0, self.block, [(0x10, 0x20)]),
+        }
+        for name, (base, data, ranges) in cases.items():
+            with self.subTest(name):
+                w = self.writer()
+                self.assertFalse(w.write_ranges(base, data, ranges))
+                self.assertEqual(self.k32.writes, [])
+
+    def test_write_ranges_refuses_after_close(self):
+        w = self.writer()
+        w.close()
+        self.assertFalse(w.write_ranges(BASE, self.block, [(0x10, 0x20)]))
+        self.assertEqual(self.k32.writes, [])
+
+    def test_write_ranges_stops_at_the_first_failure(self):
+        ranges = [(0x10, 0x20), (0x100, 0x110), (0x200, 0x210), (0x300, 0x310)]
+        for kw in ({"fail_at": 1}, {"short_at": 1}):
+            with self.subTest(**kw):
+                w = self.writer(**kw)
+                self.assertFalse(w.write_ranges(BASE, self.block, ranges))
+                self.assertEqual([a for _, a, _, _ in self.k32.writes], [BASE + 0x10, BASE + 0x100])
+
+
+class FakeGame:
+    """Stands in for the game of `syncwrite.write_block`: every call is logged
+    in `log`, written ranges are applied to an in-memory copy."""
+    def __init__(self, log, block, base=BASE, loads=None, menus=None, write_ok=True,
+                 write_exc=None, readback="memory"):
+        self.log, self.base = log, base
+        self.memory = {base: bytes(block)}
+        # one answer per call, in order; the last one is repeated
+        self.loads = list(loads) if loads is not None else [(base, bytes(block))]
+        self.menus = list(menus) if menus is not None else [READY]
+        self.write_ok, self.write_exc, self.readback = write_ok, write_exc, readback
+        self.writes = []
+
+    @staticmethod
+    def _next(answers):
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    def loaded(self):
+        self.log.append("loaded")
+        return self._next(self.loads)
+
+    def menu(self):
+        self.log.append("menu")
+        return self._next(self.menus)
+
+    def write_ranges(self, base, data, ranges):
+        self.log.append("write_ranges")
+        self.writes.append((base, list(ranges)))
+        if self.write_exc:
+            raise self.write_exc
+        if self.write_ok:
+            mem = bytearray(self.memory[base])
+            for lo, hi in ranges:
+                mem[lo:hi] = data[lo:hi]
+            self.memory[base] = bytes(mem)
+        return self.write_ok
+
+    def read_block(self, base):
+        self.log.append("read_block")
+        if isinstance(self.readback, Exception):
+            raise self.readback
+        return self.memory.get(base) if self.readback == "memory" else self.readback
+
+
+class FakePreDumps:
+    """Stands in for predump.PreDumpStore: saves recorded, nothing on disk."""
+    def __init__(self, log, exc=None, number=7):
+        self.log, self.exc, self.number, self.saved = log, exc, number, []
+
+    def save(self, role, club_token, club_name, block, date):
+        self.log.append("predump save")
+        if self.exc:
+            raise self.exc
+        self.saved.append((role, club_token, club_name, block, date))
+        return predump.DumpInfo(self.number, role, club_token, club_name, date,
+                                datetime.datetime(2026, 12, 1, 10, 0))
+
+
+class FakeBackups:
+    """Stands in for backups.BackupStore: creations recorded, nothing on disk."""
+    def __init__(self, log, exc=None, number=12, none=False):
+        self.log, self.exc, self.number, self.none, self.created = log, exc, number, none, []
+
+    def create(self, reason):
+        self.log.append("backup create")
+        if self.exc:
+            raise self.exc
+        self.created.append(reason)
+        if self.none:
+            return None
+        return backups.Version(self.number, datetime.datetime(2026, 12, 1, 10, 0), reason,
+                               ("ML00000000", "ML00000001"), (), "unused")
+
+
+class WriteBlockTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        block = syncfake.blank_block()
+        cls.token = blockmap.user_club_token(block)
+        cls.expected = bytes(block)
+        syncfake.put_player(block, 0, 5, cls.token)
+        block[PTR_LO - 0x10:PTR_LO] = b"\x11" * 0x10    # right before the pointer
+        block[PTR_HI:PTR_HI + 2] = b"\x22\x22"            # right after it
+        cls.out = bytes(block)
+        cls.diff = verify.diff_ranges(cls.expected, cls.out)
+        other = bytearray(cls.expected)
+        syncfake.set_date(other, datetime.date(2026, 8, 2))
+        cls.other_date = bytes(other)
+
+    def setUp(self):
+        self.log = []
+        self.predumps = FakePreDumps(self.log)
+        self.backups = FakeBackups(self.log)
+
+    def game(self, **kw):
+        self.g = FakeGame(self.log, self.expected, **kw)
+        return self.g
+
+    def write(self, game=None, out=None, expected=None):
+        return syncwrite.write_block(game if game is not None else self.game(),
+                                     self.expected if expected is None else expected,
+                                     self.out if out is None else out,
+                                     role="slave", club_name="Club 0",
+                                     predumps=self.predumps, backups=self.backups)
+
+    def assert_refused(self, got, code):
+        self.assertFalse(got.ok)
+        self.assertFalse(got.wrote)
+        self.assertEqual(got.code, code)
+        self.assertEqual(self.g.writes, [])
+
+    def test_constants(self):
+        self.assertEqual(syncwrite.BACKUP_REASON, "prima della sincronizzazione")
+        self.assertEqual(syncwrite.Outcome(True, False, "nothing"),
+                         syncwrite.Outcome(True, False, "nothing", "", 0, 0, None, None, None))
+
+    def test_happy_path_order(self):
+        got = self.write()
+        self.assertEqual(self.log, ["loaded", "menu", "predump save", "backup create",
+                                    "loaded", "menu", "write_ranges", "read_block"])
+        self.assertTrue(got.ok)
+        self.assertTrue(got.wrote)
+        self.assertEqual(got.code, "ok")
+        self.assertGreaterEqual(len(self.diff), 3)
+        self.assertEqual(got.ranges, len(self.diff))
+        self.assertEqual(got.nbytes, sum(hi - lo for lo, hi in self.diff))
+        self.assertEqual((got.dump, got.version), (7, 12))
+        self.assertEqual(got.readback, self.out)
+        self.assertEqual(self.g.writes, [(BASE, self.diff)])
+        self.assertFalse(any(_touches_pointer(lo, hi) for lo, hi in self.g.writes[0][1]))
+        self.assertTrue(any(hi == PTR_LO for lo, hi in self.diff))
+        self.assertTrue(any(lo == PTR_HI for lo, hi in self.diff))
+        self.assertEqual(self.g.memory[BASE], self.out)
+        self.assertEqual(self.predumps.saved,
+                         [("slave", self.token, "Club 0", self.expected, datetime.date(2026, 8, 1))])
+        self.assertEqual(self.backups.created, ["prima della sincronizzazione"])
+
+    def test_backup_none_is_fine(self):
+        self.backups.none = True
+        got = self.write()
+        self.assertEqual((got.ok, got.wrote, got.code, got.version), (True, True, "ok", None))
+
+    # Review Focus 1: the game changes between the recipe's dump and the write
+
+    def test_block_changed_before_the_safety_copy(self):
+        got = self.write(self.game(loads=[(BASE, self.other_date)]))
+        self.assert_refused(got, "changed")
+        self.assertEqual(self.log, ["loaded"])
+        self.assertEqual(self.predumps.saved, [])
+        self.assertEqual(self.backups.created, [])
+
+    def test_block_changed_after_the_safety_copy(self):
+        got = self.write(self.game(loads=[(BASE, self.expected), (BASE, self.other_date)]))
+        self.assert_refused(got, "changed")
+        self.assertEqual(self.log, ["loaded", "menu", "predump save", "backup create", "loaded"])
+        self.assertEqual(len(self.predumps.saved), 1)
+
+    def test_base_changed(self):
+        got = self.write(self.game(loads=[(BASE, self.expected), (BASE + 0x1000, self.expected)]))
+        self.assert_refused(got, "changed")
+        self.assertNotIn("write_ranges", self.log)
+
+    def test_two_loaded_worlds(self):
+        got = self.write(self.game(loads=[None]))
+        self.assert_refused(got, "no_world")
+        self.assertEqual(self.log, ["loaded"])
+        self.log.clear()
+        # the second reading finds zero or several worlds: the block is not the same any more
+        got = self.write(self.game(loads=[(BASE, self.expected), None]))
+        self.assert_refused(got, "changed")
+        self.assertNotIn("write_ranges", self.log)
+
+    def test_menu_unknown_refuses(self):
+        for menu in (menustate.UNKNOWN, None, menustate.MenuState(False, True, True),
+                     menustate.MenuState(None, True, True),
+                     menustate.MenuState(True, False, True),
+                     menustate.MenuState(True, True, False)):
+            with self.subTest(menu=menu):
+                self.log.clear()
+                got = self.write(self.game(menus=[menu]))
+                self.assert_refused(got, "menu")
+                self.assertEqual(self.log, ["loaded", "menu"])
+                self.assertEqual(self.predumps.saved, [])
+
+    def test_menu_ready_with_unknown_levels_writes(self):
+        got = self.write(self.game(menus=[menustate.MenuState(True, None, None)]))
+        self.assertEqual((got.ok, got.wrote, got.code), (True, True, "ok"))
+
+    def test_menu_not_ready_at_the_second_reading(self):
+        for second in (menustate.MenuState(False, None, False), menustate.UNKNOWN,
+                       menustate.MenuState(True, True, False)):
+            with self.subTest(second=second):
+                self.log.clear()
+                got = self.write(self.game(menus=[READY, second]))
+                self.assert_refused(got, "menu")
+                self.assertEqual(self.log, ["loaded", "menu", "predump save", "backup create",
+                                            "loaded", "menu"])
+
+    # the block to write
+
+    def test_out_with_another_pointer_is_refused(self):
+        out = bytearray(self.out)
+        out[PTR_LO] ^= 0xFF
+        got = self.write(self.game(), out=bytes(out))
+        self.assert_refused(got, "bad_block")
+        self.assertEqual(self.log, [])
+
+    def test_out_of_another_club_is_refused(self):
+        out = bytearray(self.out)
+        syncfake.set_user(out, OTHER_CLUB)
+        self.assertTrue(blockmap.is_consistent(out))
+        got = self.write(self.game(), out=bytes(out))
+        self.assert_refused(got, "bad_block")
+        self.assertEqual(self.log, [])
+
+    def test_out_not_a_block_is_refused(self):
+        broken = bytearray(self.out)
+        broken[L.DATE_OFF:L.DATE_OFF + 4] = b"\0\0\0\0"
+        self.assertFalse(blockmap.is_consistent(broken))
+        for name, out in (("short", self.out[:-1]), ("long", self.out + b"\0"),
+                          ("inconsistent", bytes(broken)), ("none", None)):
+            with self.subTest(name):
+                self.log.clear()
+                got = syncwrite.write_block(self.game(), self.expected, out, role="slave",
+                                            club_name="Club 0", predumps=self.predumps,
+                                            backups=self.backups)
+                self.assert_refused(got, "bad_block")
+                self.assertEqual(self.log, [])
+
+    def test_nothing_to_write_makes_no_copy(self):
+        got = self.write(self.game(), out=self.expected)
+        self.assertEqual(got, syncwrite.Outcome(True, False, "nothing"))
+        self.assertEqual(self.log, ["loaded", "menu"])
+        self.assertEqual((self.predumps.saved, self.backups.created, self.g.writes), ([], [], []))
+
+    # Review Focus 5: a safety copy that cannot be made, a write that fails
+
+    def test_predump_failure_refuses(self):
+        for exc in (OSError("predump non scrivibile"), ValueError("unknown role")):
+            with self.subTest(exc=exc):
+                self.log.clear()
+                self.predumps.exc = exc
+                got = self.write()
+                self.assert_refused(got, "safety")
+                self.assertIn(str(exc), got.detail)
+                self.assertEqual(self.log, ["loaded", "menu", "predump save"])
+                self.assertEqual(self.backups.created, [])
+
+    def test_backup_failure_refuses(self):
+        self.backups.exc = OSError("unità di backup assente")
+        got = self.write()
+        self.assert_refused(got, "safety")
+        self.assertIn("unità di backup assente", got.detail)
+        self.assertEqual(got.dump, 7)
+        self.assertEqual(self.log, ["loaded", "menu", "predump save", "backup create"])
+
+    def test_failed_write_reports_and_does_not_retry(self):
+        for kw in ({"write_ok": False}, {"write_exc": OSError("partial")}):
+            with self.subTest(**kw):
+                self.log.clear()
+                got = self.write(self.game(**kw))
+                self.assertFalse(got.ok)
+                self.assertTrue(got.wrote)
+                self.assertEqual(got.code, "write_failed")
+                self.assertEqual(len(self.g.writes), 1)
+                self.assertEqual(self.log[-1], "write_ranges")
+                self.assertEqual((got.dump, got.version), (7, 12))
+
+    def test_readback_mismatch_is_write_failed(self):
+        for readback in (self.expected, None, OSError("gone")):
+            with self.subTest(readback=type(readback).__name__):
+                self.log.clear()
+                got = self.write(self.game(readback=readback))
+                self.assertEqual((got.ok, got.code), (False, "write_failed"))
+                self.assertEqual(len(self.g.writes), 1)
+                self.assertEqual(self.log[-2:], ["write_ranges", "read_block"])
+                self.assertEqual(self.log.count("read_block"), 1)
+
+
+class FakeMonitor:
+    """Stands in for monitor.Monitor."""
+    def __init__(self, base, block, pid=PID, menu=READY):
+        self.base, self.block, self._pid, self.menu = base, block, pid, menu
+
+    def loaded_base(self): return self.base
+    def read_loaded_block(self): return self.block if self.base is not None else None
+    def read_menu(self): return self.menu
+    def pid(self): return self._pid
+
+
+class MonitorGameTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.block = bytes(syncfake.blank_block())
+
+    def test_reads_through_the_monitor(self):
+        g = syncwrite.MonitorGame(FakeMonitor(BASE, self.block))
+        self.assertEqual(g.loaded(), (BASE, self.block))
+        self.assertEqual(g.menu(), READY)
+        self.assertEqual(g.read_block(BASE), self.block)
+        self.assertIsNone(g.read_block(BASE + 0x1000))
+        self.assertIsNone(syncwrite.MonitorGame(FakeMonitor(None, self.block)).loaded())
+        self.assertIsNone(syncwrite.MonitorGame(FakeMonitor(BASE, None)).loaded())
+
+    def test_write_opens_a_writer_for_the_one_call(self):
+        k32 = FakeKernel32()
+        made, real = [], blockwrite.BlockWriter
+        def writer(pid):
+            made.append(pid)
+            return real(pid, kernel32=k32)
+        g = syncwrite.MonitorGame(FakeMonitor(BASE, self.block))
+        with mock.patch.object(syncwrite.blockwrite, "BlockWriter", writer):
+            self.assertTrue(g.write_ranges(BASE, self.block, [(0x10, 0x20)]))
+        self.assertEqual(made, [PID])
+        self.assertEqual([(a, s) for _, a, s, _ in k32.writes], [(BASE + 0x10, 0x10)])
+        self.assertEqual(k32.closed, [HANDLE])
+
+    def test_write_without_a_game_writes_nothing(self):
+        g = syncwrite.MonitorGame(FakeMonitor(BASE, self.block, pid=None))
+        with mock.patch.object(syncwrite.blockwrite, "BlockWriter",
+                               side_effect=AssertionError("opened")):
+            self.assertFalse(g.write_ranges(BASE, self.block, [(0x10, 0x20)]))
+
+
+if __name__ == "__main__":
+    unittest.main()

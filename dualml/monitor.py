@@ -147,6 +147,16 @@ class Monitor:
             return None
         return block
 
+    def loaded_base(self) -> int | None:
+        """Base of the loaded block as the last poll found it, or None. Reads
+        nothing."""
+        return self._base
+
+    def pid(self) -> int | None:
+        """Pid of the game process the last poll opened, or None. Reads
+        nothing."""
+        return self._pid
+
     def game_running(self) -> bool:
         """True if the game runs. Also True when the process list cannot be
         read: unknown counts as running (fail closed, no restore)."""

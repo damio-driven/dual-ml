@@ -4,7 +4,8 @@
     python -m dualml.restoredump <n> [--si]      restore dump number n
     python -m dualml.restoredump <path> [--si]   restore NNNNNN.bin.z (its .json beside it)
 
-The only writer of the game's memory, through `blockwrite`. Nothing is
+One of the two writers of the game's memory through `blockwrite` (the
+other is `syncwrite`, the window's only way in). Nothing is
 written unless every check passed and the user typed `ripristina` (or
 passed `--si`); then the loaded block is saved as a new dump first, the
 dump is written once over the whole block (keeping the game's live pointer,
