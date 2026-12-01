@@ -484,7 +484,7 @@ def _write(env: Env, p: pair.Pair, role: str, live: bytes, step: steps.Step,
     def record(dump: int, version: int | None) -> None:
         sha = env.written.save(step.block)
         new = dataclasses.replace(p, pending=pair.Pending(
-            role, step.recipe, sha, dump, version, step.b_digest))
+            role, step.recipe, sha, dump, version, appsync.pending_digest(step, p.b)))
         pair.save(new, env.pair_path)
         recorded.append(new)
     try:

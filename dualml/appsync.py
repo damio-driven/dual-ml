@@ -38,6 +38,34 @@ def _step_stop(step: steps.Step | None, names: synctext.Names) -> str:
     return text or synctext.blocked("step_stop", names)
 
 
+def _stale_digest_only(step: steps.Step | None) -> bool:
+    """A slave step whose only stop is `b_not_returned` (ruling F1). At an equal
+    date the stored digest is stale by construction after every transplant
+    the slave lived on from: in the view, and in a click that stays in the
+    slave, it means "no transplant now", not a stop. A write still refuses
+    it (`do_write`), and so does the step predicted in the slave when a click
+    leaves the master."""
+    if step is None or step.verdict.kind != gate.STOP:
+        return False
+    stops = [f.code for f in step.verdict.findings if f.kind == gate.STOP]
+    return bool(stops) and all(code == "b_not_returned" for code in stops)
+
+
+def pending_digest(step: steps.Step, b: int | None) -> str | None:
+    """Club B's digest the check of `step`'s write will store, decided at
+    write time (`pair.Pending.b_digest`; None keeps the pair's). A loop that
+    gave the slave club B from the master (`keep_b` False): club B of the
+    block written, which is club B of the live slave after a verified reload
+    (the digest skips the reload's player byte) and the club B the master
+    holds (ruling F1). A loop that kept the slave's club B: None. Any other
+    step: its own digest (the master's step at an equal date)."""
+    if step.recipe == steps.LOOP_SLAVE:
+        if step.keep_b or step.block is None or b is None:
+            return None
+        return overlay.club_digest(step.block, b)
+    return step.b_digest
+
+
 class _ReadFailed(Exception):
     """The loaded block or a photograph could not be read now: a stop that is
     not cached."""
@@ -281,6 +309,8 @@ class SyncController:
             step = steps.master_step(master, slave, p.a, p.b)
         elif loaded == "slave" and move.world == "slave":
             step = steps.slave_step(master, slave, p.a, p.b, p.b_digest)
+            if _stale_digest_only(step):
+                step = None
         stop = _step_stop(step, names)
         if stop:
             return advisor.SyncView(world=move.world, blocked=stop)
@@ -346,6 +376,8 @@ class SyncController:
                 here = steps.master_step(master, slave, p.a, p.b)
             elif target == "slave":
                 here = steps.slave_step(master, slave, p.a, p.b, p.b_digest)
+                if _stale_digest_only(here):          # staying: no transplant now
+                    here = None
             stop = _step_stop(here, names)
             if stop:
                 return Preflight((), stop=stop)
@@ -481,7 +513,7 @@ class SyncController:
         is pending that never started). Raises what the stores raise."""
         sha = self.written.save(step.block)
         new = dataclasses.replace(self.pair, pending=pair.Pending(
-            role, step.recipe, sha, dump, version, step.b_digest))
+            role, step.recipe, sha, dump, version, pending_digest(step, self.pair.b)))
         pair.save(new, self.pair_path)
         self.pair, self._key = new, None
 

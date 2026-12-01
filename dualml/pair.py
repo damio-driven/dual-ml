@@ -15,7 +15,9 @@ WRITTEN_NAME = "scritto.bin.z"
 @dataclasses.dataclass(frozen=True)
 class Pending:
     """A block written into `role`'s world, saved or not, not yet verified after
-    a reload. `dump` is the predump taken before the write."""
+    a reload. `dump` is the predump taken before the write. `b_digest`: club
+    B's digest the check stores once the write is verified, None to keep the
+    pair's (decided at write time: `appsync.pending_digest`)."""
     role: str
     recipe: str
     written_sha256: str

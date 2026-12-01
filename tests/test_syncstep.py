@@ -316,7 +316,8 @@ class EseguiTest(SyncStepCase):
             if line == synctext.safety_done(DUMP, VERSION):  # stored before the success lines
                 seen.append((self.pair_now().pending, self.written.load(sha(self.expected))))
         self.assertEqual(self.run_cmd(["esegui", "--si"], out=out), 0)
-        want = pair.Pending("slave", "loop_slave", sha(self.expected), DUMP, VERSION, None)
+        want = pair.Pending("slave", "loop_slave", sha(self.expected), DUMP, VERSION,
+                            overlay.club_digest(self.expected, B))   # ruling F1
         self.assertEqual(seen, [(want, self.expected)])
         self.assertEqual(self.out[-2:], [synctext.safety_done(DUMP, VERSION), syncstep.SAVE_NOW % SLAVE_SLOT])
         self.assertIn("Ora salva nello slot 8, torna al menu principale, ricarica lo slot, poi: "
@@ -479,7 +480,8 @@ class EseguiTest(SyncStepCase):
         self.assertEqual(self.game.writes, [])
 
     def want_pending(self):
-        return pair.Pending("slave", "loop_slave", sha(self.expected), DUMP, VERSION, None)
+        return pair.Pending("slave", "loop_slave", sha(self.expected), DUMP, VERSION,
+                            overlay.club_digest(self.expected, B))   # ruling F1
 
     def test_write_failed_blocks_the_pair(self):
         for kw in ({"write_ok": False}, {"write_exc": OSError("parziale")}):
@@ -507,6 +509,17 @@ class EseguiTest(SyncStepCase):
         self.game.write_ranges = write_ranges
         self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
         self.assertEqual(seen, [(self.want_pending(), self.expected)])
+
+    def test_a_verified_loop_stores_the_digest_of_the_live_slave(self):
+        # ruling F1: after the loop the master holds club B as the slave now has it
+        self.slave_env(predumps=predump.PreDumpStore(os.path.join(self.root, "predump")))
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+        live = ts.noisy(self.expected, [layout.POINTER[0] + 2,
+                                        layout.player_off(5) + layout.PLAYER_FLAGS_REL])
+        self.env(live, "slave", predumps=self.predumps)
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual(self.pair_now().b_digest, overlay.club_digest(live, B))
+        self.assertIsNone(self.pair_now().pending)
 
     def test_dying_inside_the_write_leaves_the_pending_on_disk(self):
         self.slave_env()

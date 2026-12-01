@@ -185,6 +185,22 @@ class ControllerTest(unittest.TestCase):
             view = c.view(loaded("slave"), CURRENT)
         self.assertEqual(view.blocked, synctext.finding(first, names()))
 
+    def test_a_stale_digest_alone_is_no_stop_in_the_view(self):
+        # ruling F1: the slave's step stopped only by b_not_returned: no transplant now
+        self.born()
+        move = giro.Move("slave", "b_match_first", True, D(2026, 8, 30), None)
+        stale = steps.Step("loop_slave", None, gate.verdict(
+            [gate.Finding("jump", gate.ASK, (3, D(2026, 8, 2), D(2026, 8, 5))),
+             gate.Finding("b_not_returned", gate.STOP)]))
+        p_move, p_master, p_slave = self.scripted(move, stale)
+        with p_move, p_master, p_slave:
+            c = self.make(FakeMonitor(bytes(syncfake.blank_block())),
+                          FakeSnaps(master=(bytes(syncfake.blank_block()), SHA_M)))
+            view = c.view(loaded("slave"), CURRENT)
+        self.assertEqual(view, advisor.SyncView(world="slave", text=synctext.reason(move, names())))
+        a = advisor.advise(cfg(), worldstate.State(), CURRENT, loaded("slave"), True, sync=view)
+        self.assertNotEqual(a.kind, advisor.BLOCKED)
+
     def test_a_blocked_move_is_shown_as_blocked(self):
         self.born()
         p_move, p_master, p_slave = self.scripted(
@@ -485,6 +501,21 @@ class PreflightTest(ControllerTest):
                              appsync.Preflight((), stop=synctext.blocked("unreadable", names(), ("lettura",))))
         move.assert_not_called()
 
+    def test_preflight_staying_in_the_slave_with_a_stale_digest_plans_nothing(self):
+        # ruling F1: no transplant now, no stop; another stop beside it still stops
+        stale = gate.Finding("b_not_returned", gate.STOP)
+        outside = gate.Finding("outside_overlay", gate.STOP, (4,))
+        stay = giro.Move("slave", "b_match_first", True, None, None)
+        for findings, want in (([JUMP, stale], appsync.Preflight(())),
+                               ([stale, outside], appsync.Preflight((), stop=synctext.finding(stale, names()))),
+                               ([outside, stale], appsync.Preflight((), stop=synctext.finding(outside, names())))):
+            with self.subTest(codes=[f.code for f in findings]):
+                c = self.ctl("slave")
+                p_move, p_master, p_slave = self.patched(
+                    stay, None, steps.Step("loop_slave", None, gate.verdict(findings)))
+                with p_move, p_master, p_slave:
+                    self.assertEqual(c.preflight(loaded("slave"), CURRENT), want)
+
     def test_preflight_collects_the_jump_question(self):
         c = self.ctl()
         here = step_of(edited(self.live), gate.Finding("players_returned", gate.NOTE))
@@ -618,7 +649,8 @@ class WriteSideTest(ControllerTest):
         c = self.slave_ready()
         got = c.do_write(self.status(), frozenset(), CURRENT)
         self.assertEqual(got, ("ok", [synctext.safety_done(1, 12)]))
-        want = pair.Pending("slave", "loop_slave", hashlib.sha256(self.expected).hexdigest(), 1, 12, None)
+        want = pair.Pending("slave", "loop_slave", hashlib.sha256(self.expected).hexdigest(), 1, 12,
+                            overlay.club_digest(self.expected, B))   # ruling F1: B as written
         # on disk when do_write returns: the pair file and the written block
         self.assertEqual(pair.load(self.pair_path).pending, want)
         self.assertEqual(self.written.load(want.written_sha256), self.expected)
@@ -717,7 +749,8 @@ class WriteSideTest(ControllerTest):
         got = c.do_write(self.status(), frozenset(), CURRENT)
         self.assertEqual(got, ("failed", [synctext.write_refusal("write_failed", slot=slot)]))
         p = pair.load(self.pair_path)
-        want = pair.Pending("slave", "loop_slave", hashlib.sha256(self.expected).hexdigest(), 1, 12, None)
+        want = pair.Pending("slave", "loop_slave", hashlib.sha256(self.expected).hexdigest(), 1, 12,
+                            overlay.club_digest(self.expected, B))   # ruling F1: B as written
         # ruling F3: the pending recorded before the write stays
         self.assertEqual((p.blocked, p.blocked_detail, p.pending),
                          ("write_failed", appsync.encode_detail((slot,)), want))
@@ -768,7 +801,8 @@ class WriteSideTest(ControllerTest):
             return real(base, data, ranges)
         self.game.write_ranges = write_ranges
         self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
-        want = pair.Pending("slave", "loop_slave", hashlib.sha256(self.expected).hexdigest(), 1, 12, None)
+        want = pair.Pending("slave", "loop_slave", hashlib.sha256(self.expected).hexdigest(), 1, 12,
+                            overlay.club_digest(self.expected, B))   # ruling F1: B as written
         self.assertEqual(seen, [(want, self.expected)])
 
     def test_a_write_that_raises_leaves_the_pending_and_blocks(self):
@@ -1346,6 +1380,106 @@ class GoldenBirthControllerTest(unittest.TestCase):
     @golden.needs("birth_master_same")
     def test_birth_of_the_same_league(self):
         self.drive("birth_slave_same", "birth_master_same")
+
+
+LOOPS = ("loop_same_date_diff_r3", "loop_same_date_same", "loop_jump_keep_b", "loop_jump_clash")
+
+
+class GoldenStaleDigestTest(unittest.TestCase):
+    """Ruling F1: at an equal date a digest left stale by a transplant is no stop
+    in the view; the write still refuses it; a verified loop stores the digest
+    of the live slave."""
+
+    def ctl(self, case, master, slave, b_digest, game=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        a, b = case["a"], case["b"]
+        c0 = config.register(config.default_config("."), "master", a, "Master")
+        self.cfg = config.register(c0, "slave", b, "Slave")
+        path = os.path.join(tmp.name, "coppia.json")
+        pair.save(pair.Pair(a=a, b=b, born=True, born_on=D(2026, 8, 1), b_digest=b_digest), path)
+        self.snaps = MemSnaps()
+        self.snaps.save("master", master, None, SHA_M)
+        self.log = []
+        self.game = game or CaptureGame(self.log, slave)
+        self.mon = WriteMonitor(self.game, loaded("slave"))
+        return appsync.SyncController(self.cfg, pair_path=path, written=MemWritten(),
+                                      snaps=self.snaps, predumps=MemDumps(),
+                                      backups=FakeBackups(self.log), mon=self.mon, game=self.game)
+
+    def check_view(self, case_id, master_name, slave_name, digest):
+        case = golden.case(case_id)
+        master, slave = golden.load(case[master_name]), golden.load(case[slave_name])
+        c = self.ctl(case, master, slave, digest)
+        view = c.view(loaded("slave"), CURRENT)
+        move = giro.next_move(master, slave, case["a"], case["b"], digest)
+        self.assertEqual(view, advisor.SyncView(world=move.world,
+                                                text=synctext.reason(move, c._names(master))),
+                         case_id)
+        return c, master, slave
+
+    def test_view_after_each_loop_is_not_blocked(self):
+        for case_id in LOOPS:
+            if not golden.available(case_id):
+                self.fail("golden case %s not available" % case_id)       # R26
+            with self.subTest(case_id):
+                case = golden.case(case_id)
+                stale = overlay.club_digest(golden.load(case["live_before"]), case["b"])
+                self.check_view(case_id, "master", "reloaded", stale)
+
+    @golden.needs("return_league_same")
+    @golden.needs("return_cup_with_cupfix")
+    def test_view_before_a_return_is_not_blocked_and_the_write_refuses(self):
+        for case_id in ("return_league_same", "return_cup_with_cupfix"):
+            with self.subTest(case_id):
+                c, master, slave = self.check_view(case_id, "live_before", "slave", None)
+                self.assertEqual(giro.next_move(master, slave, golden.case(case_id)["a"],
+                                                golden.case(case_id)["b"], None).world, "slave")
+                # the click plans nothing and stops nothing; the write itself still refuses
+                self.assertEqual(c.preflight(loaded("slave"), CURRENT), appsync.Preflight(()))
+                result, lines = c.do_write(loaded("slave"), frozenset(), CURRENT)
+                self.assertEqual((result, lines),
+                                 ("failed", [synctext.finding(gate.Finding("b_not_returned", gate.STOP),
+                                                              c._names(master))]))
+                self.assertEqual(self.game.writes, [])
+
+    def test_a_verified_loop_stores_the_digest_of_the_live_slave(self):
+        for case_id in LOOPS:
+            if not golden.available(case_id):
+                self.fail("golden case %s not available" % case_id)       # R26
+            with self.subTest(case_id):
+                case = golden.case(case_id)
+                a, b = case["a"], case["b"]
+                master, before = golden.load(case["master"]), golden.load(case["live_before"])
+                digest = overlay.club_digest(before, b)
+                step = steps.slave_step(master, before, a, b, digest)
+                c = self.ctl(case, master, before, digest)
+                asks = frozenset(f.code for f in step.verdict.findings if f.kind == gate.ASK)
+                self.assertEqual(c.do_write(loaded("slave"), asks, CURRENT)[0], "ok")
+                self.assertEqual(self.game.given[0], golden.load(case["written"]))
+                reloaded = golden.load(case["reloaded"])
+                self.game.memory[BASE] = reloaded                    # saved and reloaded
+                self.assertEqual(c.do_verify(loaded("slave"), CURRENT)[0], "ok")
+                want = digest if step.keep_b else overlay.club_digest(reloaded, b)
+                self.assertEqual(c.pair.b_digest, want)
+                self.assertEqual(pair.load(c.pair_path).b_digest, want)
+                self.assertEqual(step.keep_b, case_id == "loop_jump_keep_b")
+                # and the view of the slave just written agrees with the turn rule
+                view = c.view(loaded("slave"), CURRENT)
+                self.assertEqual(view.blocked, "")
+
+
+class PendingDigestTest(unittest.TestCase):
+    def test_the_digest_a_write_will_store(self):
+        block = bytes(syncfake.blank_block())
+        loop_kept = steps.Step(steps.LOOP_SLAVE, block, gate.verdict([]), keep_b=True)
+        loop = steps.Step(steps.LOOP_SLAVE, block, gate.verdict([]), keep_b=False)
+        ret = steps.Step(steps.RETURN_B, block, gate.verdict([]), b_digest="d")
+        birth = steps.Step(appsync.BIRTH_SLAVE, block, gate.verdict([]))
+        self.assertIsNone(appsync.pending_digest(loop_kept, B))
+        self.assertEqual(appsync.pending_digest(loop, B), overlay.club_digest(block, B))
+        self.assertEqual(appsync.pending_digest(ret, B), "d")
+        self.assertIsNone(appsync.pending_digest(birth, B))
 
 
 if __name__ == "__main__":
