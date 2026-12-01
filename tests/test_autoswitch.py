@@ -1514,6 +1514,155 @@ class ForceSaveTest(unittest.TestCase):
         h.run(2.7)
         self.assertEqual(h.keys(), ["right"])
 
+def ready_loaded(role, date=DAY):
+    return monitor.Status(monitor.LOADED, role=role, date=date,
+                          menu=ms.MenuState(ready=True, on_advance=True, clear=True))
+
+
+class ReloadHarness(ForceHarness):
+    """Harness for a save-and-reload run: PLAY advice throughout by default."""
+
+    def __init__(self, status=None, advice=PLAY_ADVICE, require_ready=True):
+        super().__init__(status, advice)
+        self.require_ready = require_ready
+
+    def start(self):
+        self.sw.start_reload(self.now, self.status, require_ready=self.require_ready)
+
+
+def reload_run(h, world):
+    """Drive a reload to the end: the slot event arrives one second into
+    WAIT_SAVED, then the menu, then the same world again."""
+    h.start()
+    for _ in range(20000):
+        ph = h.sw.phase
+        if ph == au.WAIT_SAVED and not h.saved:
+            h.run(1.0)
+            h.saved = True
+        elif ph == au.WAIT_MENU:
+            h.run(1.0)
+            h.status = NO_ML
+        elif ph == au.WAIT_LOADED:
+            h.run(1.0)
+            h.status = loaded(world)
+        elif ph in (au.DONE, au.FAILED):
+            return
+        h.step()
+    raise AssertionError("did not finish")
+
+
+class ReloadRunTest(unittest.TestCase):
+    def test_reload_run_key_sequence(self):
+        for world, slot in (("master", 1), ("slave", 2)):
+            with self.subTest(world=world):
+                h = ReloadHarness(status=ready_loaded(world))
+                reload_run(h, world)
+                self.assertEqual(h.sw.phase, au.DONE)
+                self.assertEqual(h.keys(),
+                                 au.save_keys(slot) + au.exit_keys() + au.load_keys(slot))
+                self.assertEqual(h.messages, [au.MSG_DONE])
+
+    def test_waits_for_the_slot_event_not_for_the_advice(self):
+        h = ReloadHarness(status=ready_loaded("master"))
+        h.start()
+        h.until(au.WAIT_SAVED)
+        t_last = h.log[-1][0]
+        while h.sw.phase == au.WAIT_SAVED:
+            h.step()
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertAlmostEqual(h.now - t_last, au.SAVE_TIMEOUT, places=3)
+        self.assertEqual(h.messages, [au.MSG_SAVE_TIMEOUT])
+        self.assertNotIn("esc", h.keys())
+
+    def test_other_world_loaded_fails(self):
+        h = ReloadHarness(status=ready_loaded("master"))
+        h.start()
+        h.until(au.WAIT_SAVED)
+        h.saved = True
+        h.until(au.WAIT_MENU)
+        h.status = NO_ML
+        h.until(au.WAIT_LOADED)
+        h.status = loaded("slave")
+        h.run(0.2)
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, [au.MSG_OTHER_WORLD])
+
+    def test_bad_advice_stops(self):
+        for kind in au._BAD_ADVICE:
+            with self.subTest(kind=kind):
+                h = ReloadHarness(status=ready_loaded("master"))
+                h.start()
+                h.until(au.WAIT_SAVED)
+                h.saved = True
+                h.advice = ad.Advice(kind, "Consiglio storto.", "master")
+                h.step()
+                self.assertEqual(h.sw.phase, au.FAILED)
+                self.assertEqual(h.messages, [au._STOP + "Consiglio storto."])
+                self.assertNotIn("esc", h.keys())
+
+    def test_date_change_before_exit_stops(self):
+        h = ReloadHarness(status=ready_loaded("master"))
+        h.start()
+        h.until(au.WAIT_SAVED)
+        h.saved = True
+        h.status = loaded("master", NEXT_DAY)
+        h.run(0.2)
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, [au.MSG_STATE_CHANGED])
+        self.assertNotIn("esc", h.keys())
+
+    def test_cannot_start_while_running(self):
+        h = ReloadHarness(status=ready_loaded("master"))
+        h.start()
+        self.assertFalse(h.sw.can_start_reload(h.status))
+        with self.assertRaises(ValueError):
+            h.sw.start_reload(h.now, h.status)
+
+    def test_cannot_start_without_a_loaded_world(self):
+        sw = au.Switcher(CFG)
+        for status in (NO_ML, monitor.Status(monitor.LOADED, role="other", date=DAY)):
+            self.assertFalse(sw.can_start_reload(status))
+            with self.assertRaises(ValueError):
+                sw.start_reload(0.0, status)
+        self.assertTrue(sw.can_start_reload(loaded("slave")))
+
+    def test_can_start_again_after_done_and_failed(self):
+        h = ReloadHarness(status=ready_loaded("master"))
+        reload_run(h, "master")
+        self.assertTrue(h.sw.can_start_reload(h.status))
+        h.sw.stop()                                  # no-op once DONE
+        h2 = ReloadHarness(status=ready_loaded("master"))
+        h2.start()
+        h2.sw.stop()
+        self.assertEqual(h2.sw.phase, au.FAILED)
+        self.assertTrue(h2.sw.can_start_reload(loaded("master")))
+
+    def test_require_ready_holds_an_unknown_menu(self):
+        h2 = ReloadHarness(status=loaded("master"))
+        h2.start()
+        h2.run(5.0)
+        self.assertEqual(h2.keys(), [])
+        h3 = ReloadHarness(status=loaded("master"), require_ready=False)
+        h3.start()
+        h3.run(3.0)
+        self.assertEqual(h3.keys(), ["right"])
+
+    def test_stop_ends_the_run(self):
+        h = ReloadHarness(status=ready_loaded("master"))
+        h.start()
+        h.until(au.WAIT_SAVED)
+        h.sw.stop("Fermato.")
+        h.saved = True
+        h.run(10.0)
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertNotIn("esc", h.keys())
+
+    def test_normal_switch_unchanged(self):
+        h = Harness(status=loaded("master"))
+        full_run(h)
+        self.assertEqual(h.sw.phase, au.DONE)
+        self.assertEqual(h.keys(), au.save_keys(1) + au.exit_keys() + au.load_keys(2))
+
 
 if __name__ == "__main__":
     unittest.main()
