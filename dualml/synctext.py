@@ -51,6 +51,9 @@ QUESTION_TAIL = " Passo lo stesso?"
 # (and a click there) stops, the write gate refuses a second write (% role, slot)
 PENDING_ELSEWHERE = ("C'è una scrittura nella %s ancora da controllare: carica lo slot %d e premi "
                      "«Esegui passaggio».")
+# the same with no world loaded: the reason of the LOAD advice for that world (% role)
+PENDING_LOAD = ("C'è una scrittura nella %s ancora da controllare: caricala e premi "
+                "«Esegui passaggio».")
 PENDING_NOT_CHECKED = "C'è una scrittura nella %s ancora da controllare: non scrivo nulla."
 # the check after the reload found the written block itself: no save and reload happened
 NOT_RELOADED = ("Il mondo scritto non risulta salvato e ricaricato: nessun controllo. "

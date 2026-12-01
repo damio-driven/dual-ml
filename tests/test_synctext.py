@@ -322,6 +322,9 @@ class TextTest(unittest.TestCase):
         self.assertEqual(T.PENDING_ELSEWHERE % ("master", 1),
                          "C'è una scrittura nella master ancora da controllare: carica lo slot 1 "
                          "e premi «Esegui passaggio».")
+        self.assertEqual(T.PENDING_LOAD % "master",
+                         "C'è una scrittura nella master ancora da controllare: caricala e premi "
+                         "«Esegui passaggio».")
         self.assertEqual(T.PENDING_NOT_CHECKED % "slave",
                          "C'è una scrittura nella slave ancora da controllare: non scrivo nulla.")
         self.assertEqual(T.NOT_RELOADED,

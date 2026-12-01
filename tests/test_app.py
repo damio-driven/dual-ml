@@ -3434,6 +3434,44 @@ class SyncChainTest(unittest.TestCase):
         self.cstep(a)
         self.assertEqual(a.switcher.phase, autoswitch.EXITING)
 
+    def test_the_reload_through_the_main_menu_is_no_stop(self):
+        # the real view: while the master's write is pending the reload run passes
+        # through "no world loaded"; that is a LOAD advice, never BLOCKED
+        real = appsync.SyncController(
+            a_cfg := both_cfg(), pair_path=os.path.join(self.tmp.name, "coppia.json"),
+            written=pair.WrittenStore(os.path.join(self.tmp.name, "sync")), snaps=None,
+            predumps=None, backups=None, mon=None, game=None)
+        real._set_pair(pair.Pair(a=a_cfg.master.club_token, b=a_cfg.slave.club_token, born=True))
+        ticks = [(autoswitch.FOCUS, (), ""), (autoswitch.WAIT_LOADED, (), ""),
+                 (autoswitch.DONE, (), autoswitch.MSG_DONE)]
+        a = self.chain_app(stages=syncchain.plan("master", "master", True), ticks=ticks,
+                           writes=[("ok", [])], verifies=[("ok", ["controllata"])])
+        fake_view = a.sync.view
+        def view(status, current):
+            if a.sync.pending is None:
+                return fake_view(status, current)
+            return real.view(status, current)
+        a.sync.view = view
+        def write():
+            real._set_pair(dataclasses.replace(real.pair, pending=pair.Pending(
+                "master", "return_b", "f" * 64, 1, 12, None)))
+        a.sync.on_write = write
+        a._start_auto()
+        self.cstep(a)                             # the reload run starts
+        self.assertEqual(a._advice.kind, advisor.SYNC)
+        a.mon.status = monitor.Status(monitor.NO_ML)
+        self.cstep(a)                             # in the main menu
+        self.assertEqual((a._advice.kind, a._advice.role), (advisor.LOAD, "master"))
+        a.mon.status = ready("master")
+        self.cstep(a)                             # reloaded: DONE
+        self.assertEqual(a._advice.kind, advisor.SYNC)
+        self.cstep(a, 3.0)                        # the check
+        self.assertEqual(self.calls[-1], "do_verify")
+        self.assertNotIn(advisor.BLOCKED, self.sounds)
+        self.assertFalse([l for l in self.lines(a)
+                          if "fermato" in l or "ancora da controllare: carica lo slot" in l])
+        self.assert_ended(a, autoswitch.DONE)
+
     def test_the_fresh_reading_wait_times_out(self):
         a = self.chain_app(writes=[("ok", [])])
         a._start_auto()

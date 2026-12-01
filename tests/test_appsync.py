@@ -324,10 +324,12 @@ class ControllerTest(unittest.TestCase):
             self.assertEqual(view, advisor.SyncView(world="slave", text=synctext.SYNC_NEEDED,
                                                     step_needed=True))
             self.assertEqual((self.mon.reads, self.snaps.infos), (0, []))
-            # another world loaded, or none: the pending stops the view (Review Focus 2)
+            # another world loaded: the pending stops the view (Review Focus 2)
             elsewhere = synctext.PENDING_ELSEWHERE % ("slave", cfg().slave.slot)
             self.assertEqual(c.view(loaded("master"), CURRENT), advisor.SyncView(blocked=elsewhere))
-            self.assertEqual(c.view(NO_GAME, CURRENT), advisor.SyncView(blocked=elsewhere))
+            # no world loaded: load the pending's slot, no stop
+            self.assertEqual(c.view(NO_GAME, CURRENT),
+                             advisor.SyncView(world="slave", text=synctext.PENDING_LOAD % "slave"))
         move.assert_not_called()
         a = advisor.advise(cfg(), worldstate.State(), CURRENT, loaded("slave"), True, sync=view)
         self.assertEqual(a, advisor.Advice(advisor.SYNC, synctext.SYNC_NEEDED, "slave"))
@@ -343,6 +345,21 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(view.blocked, synctext.PENDING_ELSEWHERE % ("master", cfg().master.slot))
         a = advisor.advise(cfg(), worldstate.State(), CURRENT, loaded("slave"), True, sync=view)
         self.assertEqual(a.kind, advisor.BLOCKED)
+
+    def test_pending_with_no_world_loaded_asks_to_load_its_slot(self):
+        self.born(pending=pair.Pending("master", "return_b", "f" * 64, 4, 12, "d"))
+        with mock.patch.object(giro, "next_move") as move,                 mock.patch.object(steps, "master_step") as m_step:
+            c = self.make()
+            for status in (NO_GAME, monitor.Status(monitor.NO_ML)):
+                with self.subTest(status.state):
+                    view = c.view(status, CURRENT)
+                    self.assertEqual(view, advisor.SyncView(
+                        world="master", text=synctext.PENDING_LOAD % "master", step_needed=False))
+                    a = advisor.advise(cfg(), worldstate.State(), CURRENT, status, True, sync=view)
+                    self.assertEqual((a.kind, a.role), (advisor.LOAD, "master"))
+                    self.assertTrue(a.text.endswith(synctext.PENDING_LOAD % "master"))
+        move.assert_not_called(); m_step.assert_not_called()
+        self.assertEqual((self.mon.reads, self.snaps.infos, self.snaps.loads), (0, [], []))
 
     # -- changes of the pair ---------------------------------------------------
     def test_forget_and_restored_are_saved_at_once(self):

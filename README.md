@@ -421,9 +421,10 @@ Se DualML o il gioco si chiudono tra una scrittura e il suo controllo, la
 scrittura non viene mai data per buona: alla riapertura, con quel mondo
 caricato, il consiglio dice "Sincronizzazione necessaria prima di giocare" e
 "Esegui passaggio" lo salva e lo ricarica (se serve) e poi lo controlla. Con
-l'altro mondo caricato, o con nessuno, il consiglio è un fermo che chiede di
-caricare lo slot del mondo da controllare: nessun turno si basa su una scrittura
-non controllata.
+l'altro mondo caricato il consiglio è un fermo che chiede di caricare lo slot
+del mondo da controllare; nel menu principale o a gioco chiuso il consiglio
+chiede di caricare quello slot. Nessun turno si basa su una scrittura non
+controllata.
 
 ## Ripristino di un dump
 

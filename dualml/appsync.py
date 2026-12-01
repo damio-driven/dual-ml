@@ -164,7 +164,12 @@ class SyncController:
             if p.pending.role == loaded:
                 return advisor.SyncView(world=loaded, text=synctext.SYNC_NEEDED, step_needed=True)
             # Review Focus 2: the other world may already hold the unchecked block as its
-            # photograph (a save made since): no turn is built on it before the check
+            # photograph (a save made since): no turn is built on it before the check.
+            # With no world loaded (the main menu, also inside the chain's own reload,
+            # or the game closed) that is no stop: load the pending's world
+            if loaded is None:
+                return advisor.SyncView(world=p.pending.role,
+                                        text=synctext.PENDING_LOAD % p.pending.role)
             return advisor.SyncView(blocked=self._pending_elsewhere(p.pending))
         try:
             live = self._read_live() if loaded is not None else None
