@@ -1,0 +1,166 @@
+"""The small on-disk state of the pair of Master League saves (coppia.json) and
+the store of the last written block awaiting verification."""
+import dataclasses
+import datetime
+import json
+import os
+import tempfile
+
+from dualml import snapshots
+
+BIRTH_STAGES = ("", "slave_done")
+WRITTEN_NAME = "scritto.bin.z"
+
+
+@dataclasses.dataclass(frozen=True)
+class Pending:
+    """A block written into `role`'s world, saved or not, not yet verified after
+    a reload. `dump` is the predump taken before the write."""
+    role: str
+    recipe: str
+    written_sha256: str
+    dump: int
+    version: int | None
+    b_digest: str | None
+
+
+@dataclasses.dataclass(frozen=True)
+class Pair:
+    a: int | None = None
+    b: int | None = None
+    born: bool = False
+    born_on: datetime.date | None = None
+    birth_stage: str = ""            # "" | "slave_done"
+    b_digest: str | None = None      # overlay.club_digest of the slave block whose club-B bytes the master holds
+    pending: Pending | None = None
+    blocked: str = ""                # a stop that survives a restart
+    blocked_detail: str = ""
+
+
+def forget(p: Pair) -> Pair:
+    """The registration changed: nothing about the old pair holds."""
+    return Pair()
+
+
+def after_restore(p: Pair) -> Pair:
+    """A save was restored: keep the clubs and the birth, drop what described the
+    state of the worlds."""
+    return Pair(a=p.a, b=p.b, born=p.born, born_on=p.born_on, birth_stage=p.birth_stage)
+
+
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _opt(d: dict, key: str, check):
+    v = d.get(key)
+    if v is not None and not check(v):
+        raise TypeError("bad type for %s" % key)
+    return v
+
+
+def _str(v) -> bool:
+    return isinstance(v, str)
+
+
+def _pending_from_dict(d) -> Pending:
+    if not isinstance(d, dict):
+        raise TypeError("pending must be an object")
+    role, recipe, sha, dump = d["role"], d["recipe"], d["written_sha256"], d["dump"]
+    if not (_str(role) and _str(recipe) and _str(sha) and _is_int(dump)):
+        raise TypeError("bad pending field")
+    return Pending(role, recipe, sha, dump,
+                   _opt(d, "version", _is_int), _opt(d, "b_digest", _str))
+
+
+def _pair_from_dict(d) -> Pair:
+    if not isinstance(d, dict):
+        raise TypeError("pair must be an object")
+    born = d.get("born", False)
+    stage = d.get("birth_stage", "")
+    blocked = d.get("blocked", "")
+    detail = d.get("blocked_detail", "")
+    if not isinstance(born, bool) or stage not in BIRTH_STAGES:
+        raise TypeError("bad born or birth_stage")
+    if not (_str(blocked) and _str(detail)):
+        raise TypeError("bad blocked")
+    born_on = _opt(d, "born_on", _str)
+    pending = d.get("pending")
+    return Pair(a=_opt(d, "a", _is_int), b=_opt(d, "b", _is_int), born=born,
+                born_on=None if born_on is None else datetime.date.fromisoformat(born_on),
+                birth_stage=stage, b_digest=_opt(d, "b_digest", _str),
+                pending=None if pending is None else _pending_from_dict(pending),
+                blocked=blocked, blocked_detail=detail)
+
+
+def load(path: str) -> Pair:
+    """Read the pair file. A missing file gives an empty Pair. An unreadable or
+    malformed file is renamed to <path>.rotto and gives an empty Pair."""
+    if not os.path.exists(path):
+        return Pair()
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            return _pair_from_dict(json.load(f))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        try:
+            os.replace(path, path + ".rotto")
+        except OSError:
+            pass
+        return Pair()
+
+
+def save(p: Pair, path: str) -> None:
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    data = {
+        "a": p.a, "b": p.b, "born": p.born,
+        "born_on": None if p.born_on is None else p.born_on.isoformat(),
+        "birth_stage": p.birth_stage, "b_digest": p.b_digest,
+        "pending": None if p.pending is None else dataclasses.asdict(p.pending),
+        "blocked": p.blocked, "blocked_detail": p.blocked_detail,
+    }
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".dualml-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+class WrittenStore:
+    """The last block written into a world, kept (one at a time) until it is
+    verified after a reload."""
+
+    def __init__(self, root: str):
+        self.root = root
+
+    def _path(self) -> str:
+        return os.path.join(self.root, WRITTEN_NAME)
+
+    def save(self, block: bytes) -> str:
+        packed, sha = snapshots.pack(block)
+        os.makedirs(self.root, exist_ok=True)
+        snapshots.atomic_write(self._path(), packed)
+        return sha
+
+    def load(self, sha256: str) -> bytes | None:
+        """The stored block, or None unless it is intact and has this hash."""
+        try:
+            with open(self._path(), "rb") as f:
+                packed = f.read()
+        except OSError:
+            return None
+        return snapshots.unpack(packed, len(packed), sha256)
+
+    def clear(self) -> None:
+        try:
+            os.remove(self._path())
+        except FileNotFoundError:
+            pass
