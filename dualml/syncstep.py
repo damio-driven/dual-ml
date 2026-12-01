@@ -111,6 +111,9 @@ _COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG), "verifica": (), "fot
 
 # Italian names of the block's regions for the `verifica` listing; the first match wins
 # (the pointer, the date unit, the day calendar and the agenda lie inside the tail).
+# The fourth item gives the record number: a stride, or a function of the offset (a
+# player record is the bytes its player owns, record boundary of stage 11: the last
+# 0x2D bytes of stride n are player n+1's; None = the tail of the last stride).
 _REGIONS = (
     (L.POINTER[0], L.POINTER[1], "puntatore", None),
     (L.DATE_UNIT[0], L.DATE_UNIT[1], "data", None),
@@ -118,7 +121,7 @@ _REGIONS = (
     (L.AGENDA_OFF, L.AGENDA_OFF + L.AGENDA_COUNT * L.AGENDA_ENTRY, "agenda", None),
     (L.TAIL[0], L.TAIL[1], "coda", None),
     (L.FORMATION[0], L.FORMATION[1], "formazione", None),
-    (L.PLAYERS_OFF, L.player_off(L.PLAYER_COUNT), "record giocatore n. %d", L.PLAYER_STRIDE),
+    (L.PLAYERS_OFF, L.player_off(L.PLAYER_COUNT), "record giocatore n. %d", L.player_owner),
     (L.CLUBS_OFF, L.CLUBS_OFF + L.CLUB_COUNT * L.CLUB_STRIDE, "record club n. %d", L.CLUB_STRIDE),
     (L.SHEET_OFF, L.SHEET_OFF + L.CLUB_COUNT * L.SHEET_STRIDE, "distinta n. %d", L.SHEET_STRIDE),
     (L.ORDER_SCAN[0], L.ORDER_SCAN[1], "liste dei campionati", None),
@@ -126,6 +129,8 @@ _REGIONS = (
     (L.DETAIL_OFF, L.detail_off(L.DETAIL_SCAN_COUNT), "record partita n. %d", L.DETAIL_STRIDE),
 )
 REGION_OTHER = "altro"
+# the last 0x2D bytes of the last player stride: no player's (stage 11)
+REGION_NO_PLAYER = "fine dei record giocatore (di nessun giocatore)"
 
 # The stops `--prova-passi-6-7` may let through, and the check it runs again.
 _PROVA_CODES = ("result_not_returned", "master_played_b", "outside_overlay")
@@ -215,7 +220,10 @@ def _born(p: pair.Pair, cfg: config.Config) -> bool:
 def _region(off: int) -> str:
     for lo, hi, name, stride in _REGIONS:
         if lo <= off < hi:
-            return name % ((off - lo) // stride) if stride else name
+            if stride is None:
+                return name
+            index = stride(off) if callable(stride) else (off - lo) // stride
+            return REGION_NO_PLAYER if index is None else name % index
     return REGION_OTHER
 
 

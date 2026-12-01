@@ -219,16 +219,16 @@ class LoopTest(unittest.TestCase):
         slave[layout.player_off(5) + 0x30] = 9                # the slave's version of B's player
         slave[layout.club_off(B) + 0x29A] = 7                 # a squad-parts byte
         m0, s0 = bytes(master), bytes(slave)
-        p = layout.player_off(5)
+        p, end = layout.player_own_range(5)                    # stage 11: the bytes player 5 owns
         shirt = layout.club_off(B) + 0x29A
         plain = transplant.loop_slave(m0, s0, A, B).block
-        self.assertEqual(bytes(plain[p:p + layout.PLAYER_STRIDE]), m0[p:p + layout.PLAYER_STRIDE])
+        self.assertEqual(bytes(plain[p:end]), m0[p:end])
         self.assertEqual(plain[shirt], m0[shirt])
         kept = transplant.loop_slave(m0, s0, A, B, keep_b_players=True).block
-        self.assertEqual(bytes(kept[p:p + layout.PLAYER_STRIDE]), s0[p:p + layout.PLAYER_STRIDE])
+        self.assertEqual(bytes(kept[p:end]), s0[p:end])
         self.assertEqual(kept[shirt], s0[shirt])
         differ = syncfake.diff_ranges(bytes(plain), bytes(kept))
-        self.assertTrue(all(p <= lo and hi <= p + layout.PLAYER_STRIDE or lo == shirt for lo, hi in differ))
+        self.assertTrue(all(p <= lo and hi <= end or lo == shirt for lo, hi in differ))
 
     def test_loop_reports_b_records_that_differ(self):
         master, slave = loop_pair()
@@ -350,11 +350,15 @@ class GoldenLoopMixin:
     def setUpClass(cls):
         c = golden.case(cls.case_id)
         cls.a, cls.b = c["a"], c["b"]
-        res = transplant.loop_slave(golden.load(c["master"]), golden.load(c["live_before"]),
+        # Stage 11: the spike's club-B copies took whole strides, so a same-date golden
+        # master lacks the abilities of a B player whose slot s-1 is not B (slots 728,
+        # 9808) and `--keep-b` wrote them likewise: master and written as the stage-11
+        # unit gives them (`golden.stage11_loop`); the rest of each case is unchanged.
+        res = transplant.loop_slave(golden.stage11_loop(cls.case_id, "master"), golden.load(c["live_before"]),
                                     cls.a, cls.b, keep_b_players=cls.keep_b)
         cls.res = res
         cls.out = bytes(res.block)
-        cls.written = golden.load(c["written"])
+        cls.written = golden.stage11_loop(cls.case_id, "written")
 
     @classmethod
     def tearDownClass(cls):

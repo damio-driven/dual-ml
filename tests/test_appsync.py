@@ -1518,14 +1518,18 @@ class GoldenStaleDigestTest(unittest.TestCase):
             with self.subTest(case_id):
                 case = golden.case(case_id)
                 a, b = case["a"], case["b"]
-                master, before = golden.load(case["master"]), golden.load(case["live_before"])
+                before = golden.load(case["live_before"])
+                # stage 11: master, written and reload as the stage-11 unit leaves club B
+                # (the spike's whole-stride copies missed the abilities of a B player
+                # whose slot s-1 is not B)
+                master = golden.stage11_loop(case_id, "master")
                 digest = overlay.club_digest(before, b)
                 step = steps.slave_step(master, before, a, b, digest)
                 c = self.ctl(case, master, before, digest)
                 asks = frozenset(f.code for f in step.verdict.findings if f.kind == gate.ASK)
                 self.assertEqual(c.do_write(loaded("slave"), asks, CURRENT)[0], "ok")
-                self.assertEqual(self.game.given[0], golden.load(case["written"]))
-                reloaded = golden.load(case["reloaded"])
+                self.assertEqual(self.game.given[0], golden.stage11_loop(case_id, "written"))
+                reloaded = golden.stage11_loop(case_id, "reloaded")
                 self.game.memory[BASE] = reloaded                    # saved and reloaded
                 self.assertEqual(c.do_verify(loaded("slave"), CURRENT)[0], "ok")
                 want = digest if step.keep_b else overlay.club_digest(reloaded, b)

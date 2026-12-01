@@ -75,11 +75,24 @@ def club_player_slots(block_a: bytes, block_b: bytes, club: int) -> list[int]:
     return sorted(slots)
 
 
+def own_record(block: bytes, slot: int) -> bytes:
+    """The bytes player `slot` owns, in record order: P(slot)+0x000..+0x14E, then
+    P(slot-1)+0x14F..+0x17B (record boundary, stage 11), so that a record offset
+    (PLAYER_DAILY, PLAYER_TIME, PLAYER_FLAGS_REL) indexes it. Slot 0: the first
+    0x14F bytes only (`L.player_own_range`)."""
+    lo, hi = L.player_own_range(slot)
+    p = L.player_off(slot)
+    return bytes(block[p:hi]) + bytes(block[lo:p])
+
+
 def player_ranges(club: int, slots: list[int]) -> list[tuple[int, int]]:
-    """Copy unit of `club`'s players (sec 4.a step 6): the whole records of `slots`,
-    then the club's squad parts, as half-open ranges."""
+    """Copy unit of `club`'s players (sec 4.a step 6): the bytes each player of `slots`
+    owns (`L.player_own_range`, stage 11: not the stride P(s)..P(s)+0x17B, whose last
+    0x2D bytes are player s+1's), then the club's squad parts, as half-open ranges.
+    Sorted `slots` give sorted ranges; adjacent slots give touching ranges, never
+    overlapping ones."""
     base = L.club_off(club)
-    return ([(L.player_off(s), L.player_off(s) + L.PLAYER_STRIDE) for s in slots]
+    return ([L.player_own_range(s) for s in slots]
             + [(base + lo, base + hi) for lo, hi in L.SQUAD_PARTS_REL])
 
 

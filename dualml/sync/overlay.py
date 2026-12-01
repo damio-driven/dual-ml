@@ -73,9 +73,11 @@ def copy_date(out: bytearray, master: bytes) -> None:
 
 def keep_club_players(out: bytearray, source: bytes, other: bytes, club: int,
                       allow_moves: bool = False) -> list[int]:
-    """Sec 4.a step 6: `club`'s whole player records and squad parts from `source`.
+    """Sec 4.a step 6: `club`'s player records and squad parts from `source`.
 
-    The slots are those whose club field is `club` in `source` or in `other`. Each
+    A player record is the bytes the player owns (`clubs.player_ranges`, record
+    boundary of stage 11): P(s-1)+0x14F..+0x17B and P(s)..P(s)+0x14E; P(s)+0x14F..
+    +0x17B stays `out`'s unless s+1 is copied too. The slots are those whose club field is `club` in `source` or in `other`. Each
     slot must hold the same player id in `out` and `source`. Unless `allow_moves`,
     each slot must also hold the same club field in `out` (before the copy) and in
     `source`: a player that one world has at `club` and the other at another club
@@ -117,9 +119,11 @@ def club_record_differences(x: bytes, y: bytes, slots: list[int], ignore: tuple[
                             masks: tuple[tuple[int, int], ...] = ()) -> list[int]:
     """Slots of `slots` whose player record differs between `x` and `y`, in the given order.
 
-    `ignore`: half-open ranges relative to the record start whose bytes are not
-    compared (e.g. `L.PLAYER_DAILY`, `L.PLAYER_TIME`); `masks`: (offset relative to
-    the record, bits) whose bits are not compared (e.g. `L.PLAYER_TIME_MASKS`).
+    The record of a slot is the bytes its player owns (`clubs.own_record`, stage 11).
+    `ignore`: half-open ranges of record offsets whose bytes are not compared (e.g.
+    `L.PLAYER_DAILY`, `L.PLAYER_TIME`; offsets from +0x14F on lie in the stride
+    before); `masks`: (record offset, bits) whose bits are not compared (e.g.
+    `L.PLAYER_TIME_MASKS`).
     """
     check_size(x, "first block")
     check_size(y, "second block")
@@ -131,9 +135,9 @@ def club_record_differences(x: bytes, y: bytes, slots: list[int], ignore: tuple[
     compared = int.from_bytes(keep, "little")
     found = []
     for slot in slots:
-        lo = L.player_off(slot)
-        a, b = x[lo:lo + L.PLAYER_STRIDE], y[lo:lo + L.PLAYER_STRIDE]
-        if a != b and (int.from_bytes(a, "little") ^ int.from_bytes(b, "little")) & compared:
+        a, b = clubs.own_record(x, slot), clubs.own_record(y, slot)
+        mask = compared if len(a) == L.PLAYER_STRIDE else int.from_bytes(keep[:len(a)], "little")   # slot 0
+        if a != b and (int.from_bytes(a, "little") ^ int.from_bytes(b, "little")) & mask:
             found.append(slot)
     return found
 
@@ -148,15 +152,16 @@ def squad_parts_differ(x: bytes, y: bytes, club: int) -> bool:
 
 def club_digest(block: bytes, club: int) -> str:
     """sha256 hex of `club` as this world has it: its squad parts (SQUAD_PARTS_REL, in
-    order), then the whole records of the slots whose club field is `club`, ascending,
-    each with the volatile byte +0x113 (sec 6) zeroed."""
+    order), then the records of the slots whose club field is `club`, ascending: the
+    bytes each player owns (`clubs.own_record`, stage 11), each with the volatile byte
+    +0x113 (sec 6) zeroed."""
     check_size(block)
     h = hashlib.sha256()
     base = L.club_off(club)
     for lo, hi in L.SQUAD_PARTS_REL:
         h.update(block[base + lo:base + hi])
     for slot in clubs.club_player_slots(block, block, club):
-        record = bytearray(block[L.player_off(slot):L.player_off(slot) + L.PLAYER_STRIDE])
+        record = bytearray(clubs.own_record(block, slot))
         record[L.PLAYER_FLAGS_REL] = 0
         h.update(record)
     return h.hexdigest()

@@ -466,7 +466,7 @@ Preconditions: both careers at the same date (day zero); different user clubs; e
 3. S: user markers of both user clubs: `C(A)`, `C(B)` `+0x28C`-`+0x293` and `+0x41C`-`+0x41F`.
 4. S: B's league `L` = the competition where B has ≥ 30 records in S's array: matchday array `[first matchday off, last matchday off + 0x208)` and detail records `[D(min n), D(max n + 1))`.
 5. S: `L`'s membership list (located per §1.4), `4 × members` bytes.
-6. S: B's whole player records for every slot whose `+0xFC` is B in M or in S (requires same id in that slot); B's squad parts (`C(B)+0x14C`-`+0x28B`, `+0x294`-`+0x2EB`, `+0x426`).
+6. S: B's player records for every slot whose `+0xFC` is B in M or in S (requires same id in that slot), each as the bytes the player owns, `P(s−1)+0x14F…+0x17B` and `P(s)…P(s)+0x14E` (stage 11: the last `0x2D` bytes of the stride `P(s)…P(s)+0x17B` are player s+1's abilities and age); B's squad parts (`C(B)+0x14C`-`+0x28B`, `+0x294`-`+0x2EB`, `+0x426`).
 7. C: rebuild the per-day calendar for B (§4.e rule).
 
 Verified (pair B and Brentford, proven): 18,659 ranges / 82,985 bytes (B), 26,034 / 91,985 (Brentford); read-back equal; reload = written except pointer; born-world diff 18,513 / 19,471 bytes, user overlay only (no player record, calendar, detail record, order list or team sheet differs); slave strip shows the master's cup draw; master `Database` shows B's squad (`stage-7 §1`, `§3`). Day calendar changed 1 entry each time (cup R1 draw).

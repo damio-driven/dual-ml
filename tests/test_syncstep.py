@@ -725,6 +725,17 @@ class VerificaTest(SyncStepCase):
         self.assertEqual(self.run_cmd(["verifica"]), 0)
         self.assertEqual(self.pair_now().b_digest, "old")
 
+    def test_verifica_names_the_player_who_owns_the_byte(self):
+        # stage 11: P(s)+0x14F..+0x17B are player s+1's; the last stride's tail is no player's
+        p5 = layout.player_off(5)
+        tail = layout.player_off(layout.PLAYER_COUNT) - 1
+        live = ts.noisy(self.written_block, self.noise + [p5 + 0x14E, p5 + 0x150, tail])
+        self.verify_env(live)
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out[:3], [syncstep.DIFF_LINE % ("record giocatore n. 5", p5 + 0x14E, p5 + 0x14F, 1),
+                                        syncstep.DIFF_LINE % ("record giocatore n. 6", p5 + 0x150, p5 + 0x151, 1),
+                                        syncstep.DIFF_LINE % (syncstep.REGION_NO_PLAYER, tail, tail + 1, 1)])
+
     def test_verifica_differs_blocks_the_pair_and_lists_ranges(self):
         player = layout.player_off(5) + 0x30
         club = layout.club_off(C) + 0x40

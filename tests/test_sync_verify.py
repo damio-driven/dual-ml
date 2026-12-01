@@ -238,10 +238,23 @@ class AlsoAllowedTest(unittest.TestCase):
         syncfake.put_player(block_b, 6, 78, THIRD)
         got = verify.club_player_ranges(bytes(block_a), bytes(block_b), B)
         base = L.club_off(B)
-        self.assertEqual(got, [(L.player_off(5), L.player_off(6)), (L.player_off(9), L.player_off(10))]
+        # stage 11: the bytes each player owns, P(s-1)+0x14F .. P(s)+0x14E, not the stride
+        self.assertEqual(got, [(L.player_off(4) + 0x14F, L.player_off(5) + 0x14F),
+                               (L.player_off(8) + 0x14F, L.player_off(9) + 0x14F)]
                          + [(base + lo, base + hi) for lo, hi in L.SQUAD_PARTS_REL])
         with self.assertRaises(SyncError):
             verify.club_player_ranges(bytes(block_a), bytes(block_b)[:-1], B)
+
+    def test_club_player_ranges_excuse_his_own_abilities_not_the_next_players(self):
+        block = bytearray(self.master)
+        syncfake.put_player(block, 5, 77, B)                    # slots 4 and 6: no B player
+        master = bytes(block)
+        allowed = verify.club_player_ranges(master, master, B)
+        own = L.player_off(4) + 0x150                           # player 5's abilities (stage 11)
+        nxt = L.player_off(5) + 0x150                           # player 6's
+        slave = changed(master, [(own, 1), (nxt, 1)])
+        self.assertEqual(verify.outside_overlay(master, slave, A, B, also_allowed=allowed), [(nxt, nxt + 1)])
+        self.assertEqual(verify.unexpected_after_reload(master, slave, also_allowed=allowed), [(nxt, nxt + 1)])
 
 
 class GoldenVerifyTest(unittest.TestCase):

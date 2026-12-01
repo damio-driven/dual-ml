@@ -40,8 +40,8 @@ def with_b_players(master, slave):
 
 
 def record(block, slot):
-    off = layout.player_off(slot)
-    return bytes(block[off:off + layout.PLAYER_STRIDE])
+    lo, hi = layout.player_own_range(slot)     # stage 11: the bytes the player owns, not the stride
+    return bytes(block[lo:hi])
 
 
 def lone_cup_pair():
@@ -348,11 +348,13 @@ class GoldenStepTest(unittest.TestCase):
 
     def slave_case(self, case_id, digest, keep_b):
         c, live, written = self.load(case_id)
-        master = golden.load(c["master"])
+        # stage 11: master and written as the stage-11 unit leaves club B (the spike's
+        # whole-stride copies missed the abilities of a B player whose slot s-1 is not B)
+        master = golden.stage11_loop(case_id, "master")
         digest = overlay.club_digest(live, c["b"]) if digest else None
         step = steps.slave_step(master, live, c["a"], c["b"], digest)
         self.assertEqual((step.recipe, step.keep_b), ("loop_slave", keep_b))
-        self.assert_block(step, written)
+        self.assert_block(step, golden.stage11_loop(case_id, "written"))
         return step
 
     def test_slave_step_loop_same_date_diff_r3(self):
@@ -375,8 +377,9 @@ class GoldenStepTest(unittest.TestCase):
         return c, live, slave, written, step
 
     def test_master_step_return_league_same(self):
-        c, _, slave, written, step = self.master_case("return_league_same")
-        self.assert_block(step, written)
+        c, live, slave, written, step = self.master_case("return_league_same")
+        # stage 11: `slsync clubb` copied whole strides; the step copies the bytes each player owns
+        self.assert_block(step, golden.stage11_unit(written, live, slave, c["b"]))
         self.assertEqual(step.b_digest, overlay.club_digest(slave, c["b"]))
 
     def test_master_step_return_cup_with_cupfix(self):

@@ -176,8 +176,8 @@ class SameLeagueBirthTest(unittest.TestCase):
         for lo, hi in order.league_ranges(master, LG):
             self.assertEqual(out[lo:hi], want[lo:hi])
         self.assertEqual(bytes(out[LIST:LIST + 16]), slave[LIST:LIST + 16])
-        p = layout.player_off(5)
-        self.assertEqual(bytes(out[p:p + layout.PLAYER_STRIDE]), slave[p:p + layout.PLAYER_STRIDE])
+        lo, hi = layout.player_own_range(5)                    # stage 11: the bytes player 5 owns
+        self.assertEqual(bytes(out[lo:hi]), slave[lo:hi])
         for lo, hi in (layout.POINTER, layout.FORMATION):
             self.assertEqual(bytes(out[lo:hi]), slave[lo:hi])
 
@@ -186,8 +186,8 @@ class SameLeagueBirthTest(unittest.TestCase):
         out = transplant.birth_master(master, slave, A, B)
         self.assertIsInstance(out, bytearray)
         expected = bytearray(master)
-        p = layout.player_off(5)
-        expected[p:p + layout.PLAYER_STRIDE] = slave[p:p + layout.PLAYER_STRIDE]
+        lo, hi = layout.player_own_range(5)                    # stage 11: the bytes player 5 owns
+        expected[lo:hi] = slave[lo:hi]
         self.assertEqual(out, expected)
 
     def test_birth_master_rejects_a_slave_with_another_calendar(self):

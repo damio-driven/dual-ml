@@ -126,11 +126,11 @@ class ReturnTest(unittest.TestCase):
         master, slave = loop.loop_pair()
         with_player(master, slave)
         m0, s0 = bytes(master), bytes(slave)
-        p = layout.player_off(5)
+        lo, hi = layout.player_own_range(5)                    # stage 11: the bytes player 5 owns
         shirt = layout.club_off(B) + 0x29A
         res = returnb.return_b(m0, s0, A, B)
         self.assertTrue(res.players_copied)
-        self.assertEqual(bytes(res.block[p:p + layout.PLAYER_STRIDE]), s0[p:p + layout.PLAYER_STRIDE])
+        self.assertEqual(bytes(res.block[lo:hi]), s0[lo:hi])
         self.assertEqual(res.block[shirt], s0[shirt])
         syncfake.set_date(slave, D(2026, 8, 4))               # the slave is ahead
         res = returnb.return_b(m0, bytes(slave), A, B)
@@ -459,7 +459,9 @@ class GoldenReturnDiffTest(GoldenReturnMixin, unittest.TestCase):
         self.assertEqual((self.res.cup_placements, self.res.cup_not_placed), (0, ()))
         with_players = bytearray(self.out)
         overlay.keep_club_players(with_players, self.slave, self.master, self.b)
-        self.assert_same(bytes(with_players), self.written)
+        # stage 11: that copy took whole strides; the product's unit is the bytes each
+        # player owns (player 9808's abilities, P(9807)+0x150, are the slave's here)
+        self.assert_same(bytes(with_players), golden.stage11_unit(self.written, self.master, self.slave, self.b))
         # written with the master's bytes back in every range that copy touches
         expected = bytearray(self.written)
         base = layout.club_off(self.b)
@@ -473,7 +475,9 @@ class GoldenReturnDiffTest(GoldenReturnMixin, unittest.TestCase):
     def test_return_leaves_b_players_at_different_dates(self):
         slots = clubs.club_player_slots(self.slave, self.master, self.b)
         for lo, hi in syncfake.diff_ranges(self.out, self.master):
-            self.assertFalse(any(layout.player_off(s) <= lo < layout.player_off(s + 1) for s in slots), hex(lo))
+            # from the start of his own bytes (stage 11: P(s)-0x2D) to the end of his stride
+            self.assertFalse(any(layout.player_own_range(s)[0] <= lo < layout.player_off(s + 1) for s in slots),
+                             hex(lo))
 
 
 @golden.needs("return_league_same")
@@ -481,7 +485,10 @@ class GoldenReturnSameTest(GoldenReturnMixin, unittest.TestCase):
     case_id = "return_league_same"
 
     def test_return_league_same(self):
-        self.assert_same(self.out, self.written)
+        # stage 11: `slsync clubb` copied whole strides; the product copies the bytes each
+        # player owns (player 728's abilities, P(727)+0x155, are the slave's here)
+        self.assert_same(self.out, golden.stage11_unit(self.written, self.master, self.slave, self.b))
+        self.assertNotEqual(self.out, self.written)
         self.assertTrue(self.res.players_copied)
         self.assertEqual((self.res.matches, self.res.overwritten, self.res.recomputed,
                           self.res.cup_placements, self.res.skipped, self.res.cup_not_placed),

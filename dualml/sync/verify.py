@@ -125,6 +125,9 @@ def drop_reload_noise(ranges: list[Range], max_sheet_lists: int = 1) -> list[Ran
 def club_player_ranges(block_a: bytes, block_b: bytes, club: int) -> list[Range]:
     """`club`'s player records (club field `club` in either block) and its squad parts.
 
+    A record is the bytes its player owns (`clubs.player_ranges`, stage 11): a
+    difference in P(s)+0x14F..+0x17B (player s+1's) is not excused by s being `club`'s.
+
     The ranges a club-B player copy may change (`overlay.keep_club_players`): pass
     them as `also_allowed` after a loop with `keep_b_players=True`.
     """

@@ -1,10 +1,12 @@
 import datetime
 import struct
 import unittest
+import zlib
 
 from dualml import blockmap
 from dualml.sync import SyncError, bmatches, clubs, layout, overlay
 from tests import golden, syncfake
+from tests.test_sync_turns import real_spike_dir
 
 D = datetime.date
 A, B = 0x001F4023, 0x00500016          # club indexes 35 and 22
@@ -204,22 +206,89 @@ class KeepClubPlayersTest(unittest.TestCase):
         syncfake.put_player(other, 6, 78, B)
         syncfake.put_player(out, 6, 78, B)
         last = layout.PLAYER_STRIDE - 1
-        source[layout.player_off(5) + last] = 0x5A     # a byte only the source holds
-        source[layout.player_off(6) + last] = 0x6A
+        source[layout.player_off(5) + last] = 0x5A     # a byte only the source holds (player 6's)
+        source[layout.player_off(6) + last] = 0x6A     # player 7's (record boundary, stage 11)
+        source[layout.player_off(4) + last] = 0x4A     # player 5's own, in the stride before
         syncfake.put_squad(source, B, [(5, 77)])
         syncfake.put_squad(out, B, [(6, 78)])
         source[layout.club_off(B) + layout.SQUAD_PARTS_REL[1][0]] = 0x44   # second squad part
         src0 = bytes(source)
         slots = overlay.keep_club_players(out, src0, bytes(other), B, allow_moves=True)
         self.assertEqual(slots, [5, 6])
+        # stage 11: the copy unit is the bytes each player owns, P(s)-0x2D .. P(s)+0x14E,
+        # not the stride P(s) .. P(s)+0x17B (that unit took player s+1's abilities)
         for slot in (5, 6):
-            off = layout.player_off(slot)
-            self.assertEqual(bytes(out[off:off + layout.PLAYER_STRIDE]),
-                             src0[off:off + layout.PLAYER_STRIDE])
+            lo, hi = layout.player_own_range(slot)
+            self.assertEqual(bytes(out[lo:hi]), src0[lo:hi])
+        self.assertEqual(out[layout.player_off(4) + last], 0x4A)
+        self.assertEqual(out[layout.player_off(5) + last], 0x5A)
+        self.assertEqual(out[layout.player_off(6) + last], 0)          # player 7 is not B's
         base = layout.club_off(B)
         for lo, hi in layout.SQUAD_PARTS_REL:
             self.assertEqual(bytes(out[base + lo:base + hi]), src0[base + lo:base + hi])
         self.assertEqual(bytes(source), src0)
+
+    def boundary_pair(self, b_slots, around):
+        """(out, source): the strides of `around` filled with 0x11 in `out` and 0x22 in
+        `source`, a player in each (club B for `b_slots`, else C); B's squad = `b_slots`."""
+        out, source = pair()
+        for block, value in ((out, 0x11), (source, 0x22)):
+            for s in around:
+                fill(block, layout.player_off(s), layout.player_off(s + 1), value)
+                syncfake.put_player(block, s, 100 + s, B if s in b_slots else C)
+            syncfake.put_squad(block, B, [(s, 100 + s) for s in sorted(b_slots)])
+        return out, source
+
+    def assert_only_changed(self, out, out0, ranges):
+        allowed = list(ranges) + [(layout.club_off(B) + lo, layout.club_off(B) + hi)
+                                  for lo, hi in layout.SQUAD_PARTS_REL]
+        for lo, hi in syncfake.diff_ranges(bytes(out), out0):
+            self.assertTrue(any(a <= lo and hi <= b for a, b in allowed), hex(lo))
+
+    def test_keep_club_players_takes_his_own_bytes_not_the_next_players(self):
+        # stage 11 sec 5.3: a club-B player at slot 10 between two players of another club
+        out, source = self.boundary_pair({10}, range(9, 12))
+        out0, src0 = bytes(out), bytes(source)
+        self.assertEqual(overlay.keep_club_players(out, src0, src0, B), [10])
+        p9, p10, p11 = (layout.player_off(s) for s in (9, 10, 11))
+        nxt = layout.PLAYER_NEXT_REL
+        # the slave's P(s-1)+0x14F..+0x17B (his abilities and age) and P(s)..P(s)+0x14E
+        self.assertEqual(bytes(out[p9 + nxt:p10]), src0[p9 + nxt:p10])
+        self.assertEqual(bytes(out[p10:p10 + nxt]), src0[p10:p10 + nxt])
+        # the master's P(s)+0x14F..+0x17B (player s+1's abilities) and P(s-1)..P(s-1)+0x14E
+        self.assertEqual(bytes(out[p10 + nxt:p11]), out0[p10 + nxt:p11])
+        self.assertEqual(bytes(out[p9:p9 + nxt]), out0[p9:p9 + nxt])
+        self.assert_only_changed(out, out0, [(p9 + nxt, p10 + nxt)])
+
+    def test_keep_club_players_two_adjacent_slots(self):
+        out, source = self.boundary_pair({10, 11}, range(9, 13))
+        out0, src0 = bytes(out), bytes(source)
+        overlay.keep_club_players(out, src0, src0, B)
+        p9, p10, p11, p12 = (layout.player_off(s) for s in (9, 10, 11, 12))
+        nxt = layout.PLAYER_NEXT_REL
+        self.assertEqual(clubs.player_ranges(B, [10, 11])[:2], [(p9 + nxt, p10 + nxt), (p10 + nxt, p11 + nxt)])
+        self.assertEqual(bytes(out[p9 + nxt:p11 + nxt]), src0[p9 + nxt:p11 + nxt])
+        self.assertEqual(bytes(out[p11 + nxt:p12]), out0[p11 + nxt:p12])     # player 12's
+        self.assertEqual(bytes(out[p9:p9 + nxt]), out0[p9:p9 + nxt])
+        self.assert_only_changed(out, out0, [(p9 + nxt, p11 + nxt)])
+
+    def test_keep_club_players_first_and_last_slot(self):
+        last = layout.PLAYER_COUNT - 1
+        out, source = self.boundary_pair({0, last}, (0, 1, last - 1, last))
+        fill(source, 0, layout.PLAYERS_OFF, 0x22)               # before the record area
+        out0, src0 = bytes(out), bytes(source)
+        self.assertEqual(overlay.keep_club_players(out, src0, src0, B), [0, last])
+        nxt = layout.PLAYER_NEXT_REL
+        p0, p1, pl, end = (layout.player_off(s) for s in (0, 1, last, layout.PLAYER_COUNT))
+        # slot 0: nothing below PLAYERS_OFF is taken; its own stride up to +0x14E
+        self.assertEqual(bytes(out[:layout.PLAYERS_OFF]), out0[:layout.PLAYERS_OFF])
+        self.assertEqual(bytes(out[p0:p0 + nxt]), src0[p0:p0 + nxt])
+        self.assertEqual(bytes(out[p0 + nxt:p1]), out0[p0 + nxt:p1])
+        # last slot: his bytes in the stride before; the tail of his stride is no player's
+        self.assertEqual(bytes(out[pl - layout.PLAYER_NEXT_SIZE:pl + nxt]),
+                         src0[pl - layout.PLAYER_NEXT_SIZE:pl + nxt])
+        self.assertEqual(bytes(out[pl + nxt:end]), out0[pl + nxt:end])
+        self.assert_only_changed(out, out0, [(p0, p0 + nxt), (pl - layout.PLAYER_NEXT_SIZE, pl + nxt)])
 
     def test_keep_club_players_refuses_a_player_whose_club_differs(self):
         for source_club, out_club in ((B, C), (C, B)):
@@ -317,6 +386,47 @@ class RecordClassesTest(unittest.TestCase):
         with self.assertRaises(SyncError):
             overlay.club_record_differences(bytes(x), bytes(y[:-1]), slots, ())
 
+    def test_comparison_and_digest_see_his_own_abilities_not_the_next_players(self):
+        # stage 11: player s's abilities are P(s-1)+0x14F..; P(s)+0x14F.. are player s+1's
+        x = self.records()                                      # B at 5, 6, 7; 4 and 8 are not
+        slots = [5, 6, 7]
+        digest = overlay.club_digest(bytes(x), B)
+        own = bytearray(x)
+        own[layout.player_off(4) + 0x150] ^= 1                  # player 5's abilities
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(own), slots, ()), [5])
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(own), slots, layout.PLAYER_DAILY), [5])
+        # record offset +0x150 of PLAYER_TIME (abilities) is his own byte in the stride before
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(own), slots, layout.PLAYER_TIME), [])
+        self.assertNotEqual(overlay.club_digest(bytes(own), B), digest)
+        mid = bytearray(x)
+        mid[layout.player_off(5) + 0x150] ^= 1                  # player 6's
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(mid), slots, ()), [6])
+        nxt = bytearray(x)
+        nxt[layout.player_off(7) + 0x150] ^= 1                  # player 8's, not a B player
+        nxt[layout.player_off(7) + 0x17B] ^= 1
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(nxt), slots, ()), [])
+        self.assertEqual(overlay.club_digest(bytes(nxt), B), digest)
+        kept = bytearray(x)
+        kept[layout.player_off(4) + 0x17A] ^= 1                 # record +0x17A of player 5: class a/c
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(kept), slots, layout.PLAYER_TIME,
+                                                         layout.PLAYER_TIME_MASKS), [5])
+
+    def test_comparison_and_digest_of_slot_0(self):
+        x, _ = pair()
+        syncfake.put_player(x, 0, 1, B)
+        digest = overlay.club_digest(bytes(x), B)
+        y = bytearray(x)
+        y[layout.PLAYERS_OFF - 1] ^= 1                          # before the record area: no player's
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(y), [0], ()), [])
+        self.assertEqual(overlay.club_digest(bytes(y), B), digest)
+        y[layout.player_off(0) + 0x116] ^= 1                    # a daily byte of his own
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(y), [0], ()), [0])
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(y), [0], layout.PLAYER_DAILY), [])
+        y[layout.player_off(0) + 0x108] ^= 1                    # contract end: class c
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(y), [0], layout.PLAYER_TIME,
+                                                         layout.PLAYER_TIME_MASKS), [0])
+        self.assertNotEqual(overlay.club_digest(bytes(y), B), digest)
+
     def test_squad_parts_differ(self):
         x = self.records()
         y = bytearray(x)
@@ -357,9 +467,12 @@ class RecordClassesTest(unittest.TestCase):
 class GoldenRecordClassesTest(unittest.TestCase):
     """Club B's records in the master's world and in the slave (golden loops)."""
 
-    def differences(self, case_id, ignore, masks=()):
+    def differences(self, case_id, ignore, masks=(), stage11=True):
+        """`stage11`: the master as the stage-11 unit leaves B (`golden.stage11_loop`: a
+        same-date golden master lacks the abilities of a B player whose slot s-1 is not B)."""
         c = golden.case(case_id)
-        master, slave = golden.load(c["master"]), golden.load(c["live_before"])
+        slave = golden.load(c["live_before"])
+        master = golden.stage11_loop(case_id, "master") if stage11 else golden.load(c["master"])
         world = bmatches.master_world(master, slave, c["a"], c["b"])[0]
         slots = clubs.club_player_slots(slave, world, c["b"])
         self.assertGreater(len(slots), 0)
@@ -371,19 +484,53 @@ class GoldenRecordClassesTest(unittest.TestCase):
         # without the daily bytes left out: the 11 records of the loop's `b_records_differ`
         volatile = ((layout.PLAYER_FLAGS_REL, layout.PLAYER_FLAGS_REL + 1),)
         self.assertEqual(len(self.differences("loop_same_date_diff_r3", volatile)), 11)
+        # stage 11: the golden master (whole-stride return) lacks player 9808's abilities
+        self.assertEqual(self.differences("loop_same_date_diff_r3", layout.PLAYER_DAILY, stage11=False), [9808])
 
     @golden.needs("loop_same_date_same")
     def test_same_date_same_league_differs_only_in_daily_bytes(self):
         self.assertEqual(self.differences("loop_same_date_same", layout.PLAYER_DAILY), [])
+        self.assertEqual(self.differences("loop_same_date_same", layout.PLAYER_DAILY, stage11=False), [728])
 
     @golden.needs("loop_jump_clash")
     def test_jump_clash_differs_only_in_time_bytes(self):
         self.assertEqual(self.differences("loop_jump_clash", layout.PLAYER_TIME, layout.PLAYER_TIME_MASKS), [])
 
     @golden.needs("loop_jump_keep_b")
-    def test_jump_keep_b_differs_in_five_records(self):
+    def test_jump_keep_b_differs_in_six_records(self):
         found = self.differences("loop_jump_keep_b", layout.PLAYER_TIME, layout.PLAYER_TIME_MASKS)
-        self.assertEqual(len(found), 5)
+        # stage 11: 6, was 5 — record byte +0x16E of player 737 lies in stride 736; the old
+        # unit counted it for 736, which differed in other bytes as well
+        self.assertEqual(found, [736, 737, 740, 747, 748, 754])
+
+
+class RealStage11ReturnTest(unittest.TestCase):
+    """Club-B return on the stage-11 dumps (sec 5.4), skipped without the spike folder
+    (`DUALML_SPIKE` or its place under the repo root): master `M7_clubb_pre` (Roma,
+    21/11, before the return), slave `0096` (Benevento, 21/11). `M8_bfix_written` is
+    the spike's `clubb` + `bfix` result, seen on screen with França equal in both worlds."""
+
+    NAMES = ("M7_clubb_pre.bin.z", "0096_20261121_m.bin.z", "M8_bfix_written.bin.z")
+    B = 0x0422013B                         # Benevento
+    FRANCA, SLOT = 151794, 1184
+
+    @classmethod
+    def setUpClass(cls):
+        spike = real_spike_dir()
+        paths = [spike / "dumps11" / n for n in cls.NAMES] if spike else []
+        if not paths or not all(p.is_file() for p in paths):
+            raise unittest.SkipTest("stage-11 dumps not available")
+        cls.master, cls.slave, cls.fixed = (zlib.decompress(p.read_bytes()) for p in paths)
+
+    def test_franca_gets_his_own_abilities_and_the_block_is_the_fixed_one(self):
+        out = bytearray(self.master)
+        slots = overlay.keep_club_players(out, self.slave, self.master, self.B)
+        self.assertIn(self.SLOT, slots)
+        self.assertEqual(clubs.player_id(out, self.SLOT), self.FRANCA)
+        own = slice(layout.player_off(self.SLOT - 1) + layout.PLAYER_NEXT_REL, layout.player_off(self.SLOT))
+        self.assertNotEqual(self.master[own], self.slave[own])      # he grew in B (1681 -> 1689)
+        self.assertEqual(bytes(out[own]), self.slave[own])
+        self.assertEqual(bytes(out), self.fixed)
 
 
 class RebuildDaycalTest(unittest.TestCase):

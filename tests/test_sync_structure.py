@@ -84,6 +84,44 @@ class PlayerClassesTest(unittest.TestCase):
             self.assertTrue(all(0 <= lo < hi <= L.PLAYER_STRIDE for lo, hi in ranges))
 
 
+class RecordBoundaryTest(unittest.TestCase):
+    """Stage 11: the last 0x2D bytes of the stride of slot s are player s+1's."""
+
+    def test_boundary_constants(self):
+        self.assertEqual((L.PLAYER_NEXT_REL, L.PLAYER_NEXT_SIZE), (0x14F, 0x2D))
+        self.assertEqual(L.PLAYER_NEXT_REL + L.PLAYER_NEXT_SIZE, L.PLAYER_STRIDE)
+
+    def test_own_range_is_the_tail_of_the_stride_before_and_the_head_of_his_own(self):
+        p = L.player_off(1184)                                 # Wesley França, stage 11
+        self.assertEqual(L.player_own_range(1184), (L.player_off(1183) + 0x14F, p + 0x14F))
+        self.assertEqual(L.player_own_range(1184), (p - 0x2D, p + 0x14F))
+
+    def test_slot_0_has_no_stride_before_and_takes_nothing_below_the_area(self):
+        self.assertEqual(L.player_own_range(0), (L.PLAYERS_OFF, L.PLAYERS_OFF + 0x14F))
+
+    def test_last_slot_and_the_tail_that_belongs_to_no_player(self):
+        last = L.PLAYER_COUNT - 1
+        self.assertEqual(L.player_own_range(last), (L.player_off(last) - 0x2D, L.player_off(last) + 0x14F))
+        for off in (L.player_off(last) + 0x14F, L.player_off(L.PLAYER_COUNT) - 1):
+            self.assertIsNone(L.player_owner(off), hex(off))
+
+    def test_adjacent_ranges_touch_and_never_overlap(self):
+        for s in (0, 1, 5, L.PLAYER_COUNT - 2):
+            with self.subTest(slot=s):
+                self.assertEqual(L.player_own_range(s)[1], L.player_own_range(s + 1)[0])
+
+    def test_owner_of_each_byte_matches_the_own_ranges(self):
+        for s in (0, 1, 1183, 1184, L.PLAYER_COUNT - 1):
+            lo, hi = L.player_own_range(s)
+            for off in range(lo, hi):
+                self.assertEqual(L.player_owner(off), s, hex(off))
+        self.assertEqual(L.player_owner(L.player_off(5) + 0x14E), 5)
+        self.assertEqual(L.player_owner(L.player_off(5) + 0x14F), 6)
+        self.assertEqual(L.player_owner(L.player_off(5) + 0x17B), 6)
+        for off in (0, L.PLAYERS_OFF - 1, L.player_off(L.PLAYER_COUNT)):
+            self.assertIsNone(L.player_owner(off), hex(off))
+
+
 class CompetitionCodesTest(unittest.TestCase):
     def test_competition_codes(self):
         self.assertIn(0x18, L.NATIONAL_CUPS)                 # Coppa Italia (golden cupfix case)

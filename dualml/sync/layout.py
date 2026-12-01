@@ -13,9 +13,18 @@ PLAYER_CLUB_FIELD = 0xFC          # u32 club token (proven)
 # u8 volatile at load, excused as a whole byte after a reload (sec 6): bits 6-7 per the
 # reference (proven), bits 3-5 seen changing instead after a date jump (175 players)
 PLAYER_FLAGS_REL = 0x113
+# Record boundary, sec 1.2 (stage 11, seen on screen: 150/150 ability values of 6 players,
+# and the club-B return of two switches): the last 0x2D bytes of the stride of slot s,
+# P(s)+0x14F..+0x17B, are player s+1's (his 25 ability values and his current age).
+# Player s owns P(s)-0x2D .. P(s)+0x14E: P(s-1)+0x14F..+0x17B, then P(s)+0x000..+0x14E
+# (`player_own_range`). A "record offset" rel >= PLAYER_NEXT_REL of player s is the byte
+# P(s) + rel - PLAYER_STRIDE, in the stride before.
+PLAYER_NEXT_REL = 0x14F           # first byte of the stride of slot s that is player s+1's
+PLAYER_NEXT_SIZE = PLAYER_STRIDE - PLAYER_NEXT_REL   # 0x2D
 # Change classes of the player record, sec 2.1 (offline-1 item 1); half-open ranges
-# relative to the record. Read only: they choose which bytes a comparison leaves out,
-# never what is written.
+# relative to the record, as record offsets of the player who owns the bytes (offsets
+# from +0x14F on lie in the stride before, record boundary above). Read only: they
+# choose which bytes a comparison leaves out, never what is written.
 # Bytes that differ for club B between the two worlds at the same date: form +0x10E
 # (proven, measured), +0x113 (volatile, proven), condition +0x116 (inferred meaning,
 # measured dynamics). Measured on golden loop_same_date_diff_r3: 11 records, only these
@@ -186,6 +195,29 @@ CLUB_INDEX_MASK = 0x3FFF
 
 def player_off(slot: int) -> int:
     return PLAYERS_OFF + slot * PLAYER_STRIDE
+
+
+def player_own_range(slot: int) -> tuple[int, int]:
+    """Half-open range of the bytes player `slot` owns (record boundary, stage 11):
+    P(slot) - 0x2D .. P(slot) + 0x14E, one run (the tail of the stride before, then
+    the head of his own).
+
+    Slot 0 has no stride before: the range starts at PLAYERS_OFF. The stage-11 report
+    does not say what the 0x2D bytes before PLAYERS_OFF hold (nor where slot 0's
+    abilities are), so they are never taken (clamped, not guessed). The tail of the
+    last slot's stride, P(PLAYER_COUNT-1)+0x14F .. +0x17B, is in no player's range.
+    The ranges of adjacent slots touch and never overlap.
+    """
+    return max(player_off(slot) - PLAYER_NEXT_SIZE, PLAYERS_OFF), player_off(slot) + PLAYER_NEXT_REL
+
+
+def player_owner(off: int) -> int | None:
+    """Slot of the player whose `player_own_range` holds byte `off`; None outside the
+    record area and in the tail of the last slot's stride."""
+    if not PLAYERS_OFF <= off < player_off(PLAYER_COUNT):
+        return None
+    slot = (off - PLAYERS_OFF + PLAYER_NEXT_SIZE) // PLAYER_STRIDE
+    return slot if slot < PLAYER_COUNT else None
 
 
 def club_off(token: int) -> int:

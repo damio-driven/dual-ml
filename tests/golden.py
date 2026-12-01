@@ -99,6 +99,52 @@ def slow(test):
     return run
 
 
+def stage11_unit(block: bytes, base: bytes, source: bytes, b: int) -> bytes:
+    """`block` with club `b`'s player copy as the stage-11 copy unit gives it.
+
+    The spike tools of these cases (`lpsync` / `slsync clubb`, `loop-slave --keep-b`)
+    copied whole strides P(s)..P(s)+0x17B, whose last 0x2D bytes are player s+1's
+    (record boundary, stage 11); the same unit made the masters of the later loops.
+    As `pggrow.py bfix`: for each slot s of `b` (club field `b` in `source` or `base`),
+    P(s)-0x2D..P(s) (his abilities and age) from `source`; for each such s whose s+1
+    is not `b`'s, P(s)+0x14F..+0x17B (player s+1's) from `base`. Slot 0 takes nothing
+    below the record area (`layout.player_own_range`).
+    """
+    from dualml.sync import clubs, layout as L
+    slots = clubs.club_player_slots(source, base, b)
+    out = bytearray(block)
+    for s in slots:
+        lo, _ = L.player_own_range(s)
+        out[lo:L.player_off(s)] = source[lo:L.player_off(s)]
+    for s in slots:
+        if s + 1 not in slots:
+            lo, hi = L.player_off(s) + L.PLAYER_NEXT_REL, L.player_off(s + 1)
+            out[lo:hi] = base[lo:hi]
+    return bytes(out)
+
+
+def stage11_loop(case_id: str, name: str) -> bytes:
+    """Block `name` ("master", "written" or "reloaded") of a loop case as the stage-11
+    unit gives it (`stage11_unit`).
+
+    Same date: the golden master holds club B as the spike's whole-stride return of
+    that same date left it, so the master is the one the stage-11 return leaves (the
+    loop then writes those bytes, and so do written and reload). `--keep-b`: written
+    and reload are the stage-11 copy from the slave. A jump without `--keep-b` and the
+    master of a jump (it lived its own days after that return) are unchanged.
+    """
+    from dualml import blockmap
+    c = case(case_id)
+    master, slave = load(c["master"]), load(c["live_before"])
+    same_date = blockmap.current_date(master) == blockmap.current_date(slave)
+    if name == "master":
+        return stage11_unit(master, master, slave, c["b"]) if same_date else master
+    block = load(c[name])
+    if same_date or "--keep-b" in c["tool"]:
+        return stage11_unit(block, master, slave, c["b"])
+    return block
+
+
 def stop_files(case_id: str) -> list[tuple[pathlib.Path, str]]:
     """(path in the spike folder, ISO date) of a `stops_*` case, in file order."""
     c = case(case_id)

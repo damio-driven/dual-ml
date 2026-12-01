@@ -476,14 +476,20 @@ class GoldenLoopGateMixin:
     @classmethod
     def setUpClass(cls):
         c = golden.case(cls.case_id)
-        cls.master, cls.slave = golden.load(c["master"]), golden.load(c["live_before"])
+        raw, cls.slave = golden.load(c["master"]), golden.load(c["live_before"])
         cls.b = c["b"]
+        # Stage 11: a same-date golden master holds B as the spike's whole-stride return
+        # left it, without the abilities of a B player whose slot s-1 is not B; `found` is
+        # the check on the master as the stage-11 unit leaves it, `raw_found` on the golden one
+        cls.master = golden.stage11_loop(cls.case_id, "master")
         res = transplant.loop_slave(cls.master, cls.slave, c["a"], cls.b, keep_b_players=cls.keep_b)
         cls.found = gate.check_loop(cls.master, cls.slave, c["a"], cls.b, res, cls.keep_b)
+        res = transplant.loop_slave(raw, cls.slave, c["a"], cls.b, keep_b_players=cls.keep_b)
+        cls.raw_found = gate.check_loop(raw, cls.slave, c["a"], cls.b, res, cls.keep_b)
 
     @classmethod
     def tearDownClass(cls):
-        cls.found = cls.master = cls.slave = None
+        cls.found = cls.raw_found = cls.master = cls.slave = None
 
     def kinds(self, kind):
         return [f for f in self.found if f.kind == kind]
@@ -499,6 +505,10 @@ class GoldenGateLoopSameDateDiffTest(GoldenLoopGateMixin, unittest.TestCase):
         slots = clubs.club_player_slots(self.slave, self.master, self.b)
         self.assertEqual(len(overlay.club_record_differences(self.master, self.slave, slots, ())), 11)
 
+    def test_gate_loop_same_date_diff_r3_stops_on_the_golden_master(self):
+        # stage 11: player 9808's abilities (P(9807)+0x150) never reached the golden master
+        self.assertEqual(self.raw_found, [gate.Finding("b_not_returned", gate.STOP, (9808,))])
+
 
 @golden.needs("loop_same_date_same")
 class GoldenGateLoopSameDateSameTest(GoldenLoopGateMixin, unittest.TestCase):
@@ -506,6 +516,10 @@ class GoldenGateLoopSameDateSameTest(GoldenLoopGateMixin, unittest.TestCase):
 
     def test_gate_loop_same_date_same(self):
         self.assertEqual(self.found, [])
+
+    def test_gate_loop_same_date_same_stops_on_the_golden_master(self):
+        # stage 11: player 728's abilities (P(727)+0x155) never reached the golden master
+        self.assertEqual(self.raw_found, [gate.Finding("b_not_returned", gate.STOP, (728,))])
 
 
 @golden.needs("loop_jump_keep_b")
