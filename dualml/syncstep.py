@@ -86,7 +86,6 @@ SAVE_NOW = ("Ora salva nello slot %d, torna al menu principale, ricarica lo slot
 FILE_FAILED = "Non riesco a scrivere i file di DualML (%s)."
 NO_PENDING = "Nessuna scrittura da verificare."
 WRONG_WORLD = "La scrittura da verificare è nella %s: carica lo slot %d."
-NOT_VERIFIABLE = "Il blocco scritto o il dump n. %d non si leggono: nessuna verifica."
 NOT_RELOADED = ("Il mondo scritto non è ancora stato salvato e ricaricato: salva nello slot %d, "
                 "torna al menu principale, ricarica lo slot, poi: python -m dualml.syncstep verifica")
 ZERO_DIFF = "0 differenze impreviste."
@@ -666,16 +665,13 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         say(WRONG_WORLD % (pend.role, slot))
         return 1
     names = _names(env.cfg, live)
-    written = env.written.load(pend.written_sha256)
-    found = env.predumps.load(pend.dump)
-    if written is None or found is None:
-        say(NOT_VERIFIABLE % pend.dump)
-        return 1
     try:
-        state = steps.pending_state(written, found[0], live)
-    except SyncError as e:                             # a block that is not whole: fail closed
-        say(synctext.blocked("unreadable", names, (str(e),)))
+        # the window's check (M3): a written block gone differs, a predump gone never says lost
+        check = appsync.check_pending(pend, env.written, env.predumps, live)
+    except Exception as e:                             # a block that is not whole: fail closed
+        say(synctext.blocked("unreadable", names, (str(e) or type(e).__name__,)))
         return 1
+    state, written = check.state, check.written
     if state == "not_reloaded":
         say(NOT_RELOADED % slot)
         return 1
@@ -705,7 +701,7 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         say(ZERO_DIFF)
         say(synctext.VERIFIED)
         return 0
-    ranges = verify.unexpected_after_reload(written, live)
+    ranges = check.unexpected
     for lo, hi in ranges:
         say(DIFF_LINE % (_region(lo), lo, hi, hi - lo))
     n = len(ranges)

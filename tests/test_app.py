@@ -3713,7 +3713,7 @@ class BirthSync(ChainSync):
         self.seen.append(("do_settle", status.role))
         return self.settles.pop(0) if self.settles else ("ok", [])
 
-    def do_born(self):
+    def do_born(self, current):
         self.log.append("do_born")
         return self.borns.pop(0) if self.borns else ("ok", [synctext.BIRTH_DONE])
 

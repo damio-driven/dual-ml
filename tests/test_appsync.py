@@ -1228,14 +1228,48 @@ class BirthTest(ControllerTest):
         written = self.master_verified(c, born_slave)
         self.assertEqual(self.written.load(sha(written)), written)     # kept for do_born
         self.assertEqual(pair.load(self.pair_path).pending, None)
-        self.assertEqual(c.do_born(), ("ok", [synctext.birth_done(names())]))
+        self.assertEqual(c.do_born(CURRENT), ("ok", [synctext.birth_done(names())]))
         p = pair.load(self.pair_path)
         self.assertEqual(p, pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1), birth_stage="",
                                       b_digest=overlay.club_digest(born_slave, B)))
         self.assertIsNone(self.written.load(sha(written)))              # cleared
         self.assertIsNotNone(c.view(self.mon.status, CURRENT))           # the sync advice now
-        self.assertEqual(c.do_born()[0], "failed")                       # nothing to check again
+        self.assertEqual(c.do_born(CURRENT)[0], "failed")                       # nothing to check again
         self.assertTrue(pair.load(self.pair_path).born)
+
+    def test_do_born_needs_the_slave_photograph_of_its_save_file(self):
+        # M4: the photograph checked against the slot's hash, as everywhere else
+        born_slave = stp.noisy(bytes(transplant.birth_slave(self.master, self.slave, A, B)), NOISE)
+        for current in ({"master": SHA_M, "slave": SHA_OLD}, {"master": SHA_M, "slave": None}):
+            with self.subTest(current=current):
+                c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done"))
+                self.master_verified(c, born_slave)
+                self.assertEqual(c.do_born(current), ("failed", [self.no_snapshot("slave")]))
+                p = pair.load(self.pair_path)
+                self.assertEqual((p.born, p.blocked, p.birth_stage), (False, "", "slave_done"))
+
+    def test_a_restart_between_the_master_check_and_born_ends_born(self):
+        born_slave = stp.noisy(bytes(transplant.birth_slave(self.master, self.slave, A, B)), NOISE)
+        c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done"))
+        written = self.master_verified(c, born_slave)
+        self.assertIsNone(pair.load(self.pair_path).pending)
+        # DualML closed and opened again: a new controller on the same folder
+        fresh = appsync.SyncController(cfg(), pair_path=self.pair_path, written=self.written,
+                                       snaps=self.snaps, predumps=self.predumps,
+                                       backups=self.backups, mon=self.mon, game=self.game)
+        st = self.load(fresh, "master", self.game.memory[BASE])       # the master as reloaded
+        pre = fresh.birth_preflight(st, CURRENT)
+        S = syncchain.Stage
+        self.assertEqual(pre.stages, (S("write", "master"), S("reload", "master"),
+                                      S("verify", "master"), S("born", "master")))
+        chain = syncchain.Chain(pre.stages)
+        result, lines = fresh.do_write(st, frozenset(), CURRENT)
+        self.assertEqual((result, lines), ("nothing", []))
+        chain.done(result)
+        self.assertEqual(chain.current(), S("born", "master"))
+        self.assertEqual(fresh.do_born(CURRENT), ("ok", [synctext.birth_done(names())]))
+        self.assertTrue(pair.load(self.pair_path).born)
+        self.assertEqual(self.game.memory[BASE], stp.noisy(written, NOISE))   # nothing written again
 
     def test_do_born_differences_block_the_pair(self):
         born_slave = stp.noisy(bytes(transplant.birth_slave(self.master, self.slave, A, B)), NOISE)
@@ -1243,7 +1277,7 @@ class BirthTest(ControllerTest):
         c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done"))
         self.master_verified(c, other)
         text = synctext.blocked("birth_differs", names(), (1,), 12)
-        self.assertEqual(c.do_born(), ("failed", [text]))
+        self.assertEqual(c.do_born(CURRENT), ("failed", [text]))
         self.assertIn("ripristina la copia n. 12", text)
         p = pair.load(self.pair_path)
         self.assertEqual((p.born, p.blocked, p.blocked_detail, p.birth_stage),
@@ -1253,7 +1287,7 @@ class BirthTest(ControllerTest):
         c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done"))
         self.master_verified(c, born_slave)
         with mock.patch.object(birthcheck, "born_check", side_effect=SyncError("no league")):
-            got = c.do_born()
+            got = c.do_born(CURRENT)
         error = synctext.finding(gate.Finding("sync_error", gate.STOP, ("no league",)), names())
         self.assertEqual(got, ("failed", [error, synctext.blocked("birth_differs", names(), (), 12)]))
         p = pair.load(self.pair_path)
@@ -1377,7 +1411,7 @@ class GoldenBirthControllerTest(unittest.TestCase):
             self.assertEqual(c.do_verify(mon.status, CURRENT), ("ok", [synctext.VERIFIED]), role)
         # the slave's photograph is its reloaded block, the one the master's write took
         self.assertEqual(snaps.load("slave")[0], golden.load(m["slave"]))
-        self.assertEqual(c.do_born()[0], "ok")
+        self.assertEqual(c.do_born(CURRENT)[0], "ok")
         self.assertTrue(c.pair.born)
         self.assertEqual(c.pair.b_digest, overlay.club_digest(golden.load(s["reloaded"]), b))
 

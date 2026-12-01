@@ -754,22 +754,43 @@ class VerificaTest(SyncStepCase):
             self.assertEqual(self.run_cmd(["verifica"]), 1)
         self.assertEqual(self.out[-1], synctext.blocked("unreadable", NAMES, ("reloaded block: size",)))
         self.assertEqual(self.pair_now().pending, self.pending)
-        # the written block or the dump cannot be read
-        for broken in ("written", "dump"):
-            with self.subTest(broken=broken):
-                self.out.clear()
-                self.verify_env(live)
-                with mock.patch.object(self.written if broken == "written" else self.dumps, "load",
-                                       return_value=None):
-                    self.assertEqual(self.run_cmd(["verifica"]), 1)
-                self.assertEqual(self.out, [syncstep.NOT_VERIFIABLE % self.pending.dump])
-                self.assertEqual(self.pair_now().pending, self.pending)
         # another world loaded
         self.out.clear()
         self.env(self.master, "master", predumps=self.dumps)
         self.assertEqual(self.run_cmd(["verifica"]), 1)
         self.assertEqual(self.out, [syncstep.WRONG_WORLD % ("slave", SLAVE_SLOT)])
         self.assertIsNone(self.snaps.load("slave"))
+
+    def test_verifica_without_the_written_block_blocks_as_the_window(self):
+        # M3: the window's rule (appsync.check_pending): nothing to check against, ever
+        self.verify_env(ts.noisy(self.written_block, self.noise))
+        self.written.clear()
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        text = synctext.blocked("reload_differs", NAMES, (0,), version=VERSION)
+        self.assertEqual(self.out, [text])
+        p = self.pair_now()
+        self.assertEqual((p.blocked, p.blocked_detail, p.pending),
+                         ("reload_differs", '{"data": [0], "version": 12}', self.pending))
+
+    def test_verifica_without_the_predump_never_says_lost(self):
+        # M3: the written block stands for the block before the write, as in the window
+        live = ts.noisy(self.written_block, self.noise)
+        os.remove(os.path.join(self.root, "predump", "%06d.json" % self.pending.dump))
+        self.verify_env(live)
+        self.assertEqual(self.run_cmd(["verifica"]), 0)                 # still verified
+        self.assertIsNone(self.pair_now().pending)
+        self.set_pair(b_digest="old", pending=self.pending)
+        self.out.clear()
+        self.verify_env(ts.noisy(self.before, self.noise))              # would be "lost"
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        p = self.pair_now()
+        self.assertEqual((p.blocked, p.pending), ("reload_differs", self.pending))
+        self.assertNotIn(synctext.WRITE_LOST, self.out)
+        self.assertEqual(self.out[-1], synctext.blocked("reload_differs", NAMES,
+                                                        *appsync.decode_detail(p.blocked_detail)))
+
+    def test_no_text_for_a_write_that_cannot_be_checked(self):
+        self.assertFalse(hasattr(syncstep, "NOT_VERIFIABLE"))
 
     def test_verifica_without_a_pending(self):
         self.set_pair()

@@ -145,6 +145,37 @@ def born_pair(p: pair.Pair, written: bytes, slave: bytes, a: int, b: int, versio
     return born, [synctext.birth_done(names)]
 
 
+@dataclass(frozen=True)
+class PendingCheck:
+    """What a pending write is against the live block of its world.
+    `state`: `steps.pending_state`'s ("not_reloaded", "verified", "lost",
+    "differs"); "differs" also when the written block is gone (nothing to
+    check against, ever again: only a restore helps). `written`: the written
+    block, None when gone. `unexpected`: with "differs", the ranges the reload
+    changed that sec 6 does not expect (none when the written block is gone)."""
+    state: str
+    written: bytes | None
+    unexpected: tuple = ()
+
+
+def check_pending(pend: pair.Pending, written_store, predumps, live: bytes) -> PendingCheck:
+    """The one check of a pending write after the save and reload, for the
+    window (`SyncController.do_verify`) and the command line (`syncstep
+    verifica`). `written_store`: pair.WrittenStore; `predumps`:
+    predump.PreDumpStore. Without the predump of the block before the write
+    "lost" cannot be told: the written block stands in its place, so a reload
+    that is not the written one differs. Raises SyncError for a block that is
+    not whole, and what the stores raise."""
+    written = written_store.load(pend.written_sha256)
+    if written is None:
+        return PendingCheck("differs", None)
+    found = predumps.load(pend.dump)
+    before = found[0] if found is not None else written
+    state = steps.pending_state(written, before, live)
+    unexpected = tuple(verify.unexpected_after_reload(written, live)) if state == "differs" else ()
+    return PendingCheck(state, written, unexpected)
+
+
 def _other(role: str) -> str:
     return "slave" if role == "master" else "master"
 
@@ -688,11 +719,13 @@ class SyncController:
             return FAILED, [self._error(str(e) or type(e).__name__)]
         return OK, []
 
-    def do_born(self) -> tuple[str, list[str]]:
+    def do_born(self, current: dict[str, str | None]) -> tuple[str, list[str]]:
         """The check of the born pair: the master's written block (kept by its
         check, or its live block when there was nothing to write) against the
-        slave's photograph (`born_pair`). The kept block and the written store
-        are cleared, whatever the outcome."""
+        slave's photograph (`born_pair`), which must belong to the slave's save
+        file in `current` (the slot hashes of the window's tracker); a stale or
+        missing one stops with the `no_snapshot` text, the pair not born. The
+        kept block and the written store are cleared, whatever the outcome."""
         kept, self._birth_written = self._birth_written, None
         p = self.pair
         try:
@@ -701,10 +734,10 @@ class SyncController:
             if kept is None or p.a is None or p.b is None:
                 return FAILED, [self._error("no written master block to check")]
             written, version = kept
-            found = self.snaps.load("slave")
-            if found is None:
+            slave = self._photograph("slave", current.get("slave"))
+            if slave is None:
                 return FAILED, [self._no_snapshot("slave")]
-            new, lines = born_pair(p, written, found[0], p.a, p.b, version, self._names(written))
+            new, lines = born_pair(p, written, slave, p.a, p.b, version, self._names(written))
             self._set_pair(new)
             return (OK if new.born else FAILED), lines
         except Exception as e:
@@ -739,7 +772,7 @@ class SyncController:
     def do_verify(self, status, current: dict[str, str | None]) -> tuple[str, list[str]]:
         """The check of the pending write after the save and reload
         (`steps.pending_state` on the written block, its predump and the live
-        block). "verified": the live block becomes the world's photograph (with
+        block, `check_pending`). "verified": the live block becomes the world's photograph (with
         the hash of its slot file in `current`), the step's digest is stored,
         the pending and the written block are cleared. "lost": the pending is
         cleared (the next click writes again). "differs": the pair is blocked
@@ -756,15 +789,8 @@ class SyncController:
             if not self._polled(role):
                 return FAILED, [synctext.write_refusal("no_world")]
             live = self._read_live()
-            written = self.written.load(pend.written_sha256)
-            if written is None:
-                # nothing to check against, ever again: only a restore helps
-                return FAILED, [self._block_reload_differs(0, pend)]
-            found = self.predumps.load(pend.dump)
-            # without the dump before the write "lost" cannot be told: with the
-            # written block in its place a reload that is not the written one differs
-            before = found[0] if found is not None else written
-            state = steps.pending_state(written, before, live)
+            check = check_pending(pend, self.written, self.predumps, live)
+            state, written = check.state, check.written
         except Exception as e:              # SyncError of a block that is not whole: fail closed
             return FAILED, [self._error(str(e) or type(e).__name__)]
         names = self._names(live)
@@ -790,8 +816,7 @@ class SyncController:
                 if pend.recipe == steps.LOOP_SLAVE:
                     return OK, [synctext.transplant_done(names, date)]
                 return OK, [synctext.VERIFIED]
-            return FAILED, [self._block_reload_differs(
-                len(verify.unexpected_after_reload(written, live)), pend)]
+            return FAILED, [self._block_reload_differs(len(check.unexpected), pend)]
         except Exception as e:
             return FAILED, [self._error(str(e) or type(e).__name__)]
 

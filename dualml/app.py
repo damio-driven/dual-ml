@@ -1335,7 +1335,7 @@ class App(tk.Tk):
             self.switcher.start_reload(self.clock(), status, require_ready=True)
             self._run_started(status)
         elif kind == syncchain.BORN:
-            self._stage_done(*self.sync.do_born())
+            self._stage_done(*self.sync.do_born(dict(self.tracker.current)))
         elif kind == syncchain.WRITE:
             self.log(synctext.WRITING)
             self._stage_done(*self.sync.do_write(status, self._chain_accepted,
