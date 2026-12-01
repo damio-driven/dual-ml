@@ -1,0 +1,636 @@
+"""Command line: one sync step on the loaded world, through the window's write gate.
+
+    python -m dualml.syncstep stato
+    python -m dualml.syncstep esegui [--si] [--prova-passi-6-7]
+    python -m dualml.syncstep verifica
+    python -m dualml.syncstep fotografa
+    python -m dualml.syncstep nascita [--si]
+
+The instrument of the real-game acceptance checks, as safe as the window: the
+game's memory is reached only through `syncwrite.write_block` (predump and
+backup version first, live block and menu checked twice, read back); every
+refusal writes nothing and exits 1. A young `auto.lock` (the window is running
+an automatic switch) refuses every command that writes, as in `restoredump`.
+
+`stato`     the two worlds, the turn rule's move and the step of the loaded world.
+`esegui`    the step of the loaded world (the other world = its photograph in
+            `snapshots\\`, which must belong to its slot file as it is now); asks
+            need the typed answer "sì", then the typed word "sincronizza" (or
+            `--si`); on success the written block and a `pair.Pending` are stored.
+`verifica`  after save + reload: `steps.pending_state` on the pending write.
+`fotografa` the loaded block saved as its world's photograph.
+`nascita`   not available yet (a later task).
+
+`run` is the testable core; `env` (an `Env`) holds everything it touches:
+`cfg` (config.Config), `game` (the `game` of `syncwrite.write_block`), `snaps`
+(snapshots.SnapshotStore), `predumps` (predump.PreDumpStore), `backups`
+(backups.BackupStore), `pair_path` (coppia.json), `written` (pair.WrittenStore)
+and `poll` (monitor.Monitor.poll: `MonitorGame` sees the block of the last poll,
+so the monitor is polled before the step is built and again before the write).
+"""
+import dataclasses
+import hashlib
+import json
+import os
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from . import backups, blockmap, config, monitor, pair, predump, restoredump, snapshots, synctext
+from . import syncwrite
+from .sync import SyncError, bmatches, clubs, gate, giro, layout as L, steps, transplant, verify
+
+APP_DIR = restoredump.APP_DIR
+LOCK_PATH = restoredump.LOCK_PATH
+CFG_PATH = os.path.join(APP_DIR, "dualml.json")
+PAIR_PATH = os.path.join(APP_DIR, "coppia.json")
+
+# Italian lines of this command line only (the sync's own texts live in synctext).
+USAGE = ("Uso: python -m dualml.syncstep stato | esegui [--si] [--prova-passi-6-7] | verifica "
+         "| fotografa | nascita [--si]")
+NASCITA_UNAVAILABLE = "nascita: non disponibile in questa versione."
+NO_WORLD = "Nessun mondo della coppia caricato (%s): carica la master o la slave e fermati sul menu."
+UNREGISTERED = "club non registrato"
+NOT_BORN = "La coppia non è nata: nessun passaggio."
+PENDING_FIRST = ("C'è una scrittura nella %s ancora da verificare: prima "
+                 "python -m dualml.syncstep verifica")
+READ_FAILED = "Il gioco non si legge (%s): non scrivo nulla."
+IN_GAME = "Nel gioco: %s, %s al %s."
+PHOTO_LINE = "Fotografia della %s: %s al %s."
+MOVE_LINE = "Turno: %s. %s"
+MOVE_BLOCKED = "Turno: fermo. %s"
+STEP_LINE = "Passo della %s: %s, %d intervalli, %d byte."
+STEP_NOTHING = "Passo della %s: %s, niente da scrivere."
+FINDING_LINE = "  %s (%s): %s"
+KINDS = {gate.NOTE: "nota", gate.ASK: "domanda", gate.STOP: "stop"}
+ASK_PROMPT = "Rispondi sì per continuare: "
+YES_ANSWER = "sì"
+CONFIRM_WORD = "sincronizza"
+PROMPT = "Scrivi sincronizza per scrivere nel gioco: "
+NOTHING = "Niente da scrivere: per questo passo i due mondi sono già allineati."
+SAVE_NOW = ("Ora salva nello slot %d, torna al menu principale, ricarica lo slot, poi: "
+            "python -m dualml.syncstep verifica")
+STORE_FAILED = ("Scrittura fatta, ma non riesco a registrarla (%s): non salvare, esci dal gioco "
+                "senza salvare e ricarica lo slot %d.")
+FILE_FAILED = "Non riesco a scrivere i file di DualML (%s)."
+NO_PENDING = "Nessuna scrittura da verificare."
+WRONG_WORLD = "La scrittura da verificare è nella %s: carica lo slot %d."
+NOT_VERIFIABLE = "Il blocco scritto o il dump n. %d non si leggono: nessuna verifica."
+NOT_RELOADED = ("Il mondo scritto non è ancora stato salvato e ricaricato: salva nello slot %d, "
+                "torna al menu principale, ricarica lo slot, poi: python -m dualml.syncstep verifica")
+ZERO_DIFF = "0 differenze impreviste."
+DIFF_LINE = "Differenza imprevista: %s (0x%07X-0x%07X, %d byte)"
+SLOT_UNREADABLE = "Il file dello slot %d non si legge."
+PHOTO_DONE = "Fotografia della %s salvata: %s al %s."
+PROVA = ("PROVA DI ACCETTAZIONE (--prova-passi-6-7): i risultati di %s tenuti dalla slave non "
+         "fermano la scrittura. Solo su copie di prova, mai sulla carriera vera.")
+PROVA_SLAVE_ONLY = "--prova-passi-6-7 vale solo con la slave caricata."
+START_FAILED = "Impossibile avviare: %s"
+
+YES_FLAG = "--si"
+PROVA_FLAG = "--prova-passi-6-7"
+_COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG), "verifica": (), "fotografa": (),
+             "nascita": (YES_FLAG,)}
+
+# Italian names of the block's regions for the `verifica` listing; the first match wins
+# (the pointer, the date unit, the day calendar and the agenda lie inside the tail).
+_REGIONS = (
+    (L.POINTER[0], L.POINTER[1], "puntatore", None),
+    (L.DATE_UNIT[0], L.DATE_UNIT[1], "data", None),
+    (L.DAYCAL_OFF, L.DAYCAL_OFF + L.DAYCAL_COUNT * L.DAYCAL_ENTRY, "calendario giornaliero", None),
+    (L.AGENDA_OFF, L.AGENDA_OFF + L.AGENDA_COUNT * L.AGENDA_ENTRY, "agenda", None),
+    (L.TAIL[0], L.TAIL[1], "coda", None),
+    (L.FORMATION[0], L.FORMATION[1], "formazione", None),
+    (L.PLAYERS_OFF, L.player_off(L.PLAYER_COUNT), "record giocatore n. %d", L.PLAYER_STRIDE),
+    (L.CLUBS_OFF, L.CLUBS_OFF + L.CLUB_COUNT * L.CLUB_STRIDE, "record club n. %d", L.CLUB_STRIDE),
+    (L.SHEET_OFF, L.SHEET_OFF + L.CLUB_COUNT * L.SHEET_STRIDE, "distinta n. %d", L.SHEET_STRIDE),
+    (L.ORDER_SCAN[0], L.ORDER_SCAN[1], "liste dei campionati", None),
+    (L.MATCHDAY_OFF, L.MATCHDAY_END, "giornate", None),
+    (L.DETAIL_OFF, L.detail_off(L.DETAIL_SCAN_COUNT), "record partita n. %d", L.DETAIL_STRIDE),
+)
+REGION_OTHER = "altro"
+
+# The stops `--prova-passi-6-7` may let through, and the check it runs again.
+_PROVA_CODES = ("result_not_returned", "master_played_b", "outside_overlay")
+
+
+@dataclass
+class Env:
+    """Everything `run` touches (tests pass fakes); see the module doc."""
+    cfg: config.Config
+    game: object
+    snaps: object
+    predumps: object
+    backups: object
+    pair_path: str
+    written: object
+    poll: Callable[[], monitor.Status]
+
+
+# -- small helpers -------------------------------------------------------------------
+
+def _parse(argv) -> tuple[str, frozenset[str]] | None:
+    """(command, flags); None for a wrong usage."""
+    args = list(argv)
+    if not args or args[0] not in _COMMANDS:
+        return None
+    flags = args[1:]
+    if len(set(flags)) != len(flags) or any(f not in _COMMANDS[args[0]] for f in flags):
+        return None
+    return args[0], frozenset(flags)
+
+
+def _young(clock) -> bool:
+    """A run of the window is going on (restoredump's rule: a negative age is young)."""
+    age = restoredump.lock_age(LOCK_PATH, clock)
+    return age is not None and age < restoredump.LOCK_MAX_AGE
+
+
+def _other(role: str) -> str:
+    return "slave" if role == "master" else "master"
+
+
+def _world(cfg: config.Config, role: str) -> config.World:
+    return cfg.master if role == "master" else cfg.slave
+
+
+def _date(d) -> str:
+    return d.strftime("%d/%m/%Y") if d is not None else "?"
+
+
+def _slot_sha(cfg: config.Config, role: str) -> str | None:
+    """sha256 of the save file of `role`'s slot, None when it cannot be read."""
+    h = hashlib.sha256()
+    try:
+        with open(os.path.join(cfg.save_dir, backups.slot_filename(_world(cfg, role).slot)), "rb") as f:
+            while chunk := f.read(1 << 20):
+                h.update(chunk)
+    except (OSError, ValueError):
+        return None
+    return h.hexdigest()
+
+
+def _names(cfg: config.Config, *blocks: bytes) -> synctext.Names:
+    known = {}
+    for block in blocks:
+        known.update({token: club.name for token, club in blockmap.clubs(block).items()})
+    return synctext.Names(cfg.master.club_name or known.get(cfg.master.club_token, ""),
+                          cfg.slave.club_name or known.get(cfg.slave.club_token, ""), known)
+
+
+def _club(names: synctext.Names, role: str) -> str:
+    return names.a if role == "master" else names.b
+
+
+# The format of `pair.blocked_detail` is owned by `appsync.encode_detail` /
+# `appsync.decode_detail` (Task 11); these two local copies are byte-compatible with
+# them and are replaced by those functions once both live in one checkout.
+
+def blocked_detail(data: tuple = (), version: int | None = None) -> str:
+    """`pair.blocked_detail` for `synctext.blocked`'s `data` and `version`:
+    JSON {"data": [...], "version": n or null}."""
+    return json.dumps({"data": list(data), "version": version})
+
+
+def blocked_data(detail: str) -> tuple[tuple, int | None]:
+    """(data, version) of a `pair.blocked_detail`. A detail that is not
+    `blocked_detail`'s shape is the data itself (empty: no data)."""
+    try:
+        d = json.loads(detail)
+        data, version = d["data"], d.get("version")
+        if not isinstance(data, list):
+            raise TypeError("data must be a list")
+        if version is not None and (not isinstance(version, int) or isinstance(version, bool)):
+            raise TypeError("version must be an int")
+        return tuple(data), version
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return ((detail,) if detail else ()), None
+
+
+def _blocked_text(p: pair.Pair, names: synctext.Names) -> str:
+    data, version = blocked_data(p.blocked_detail)
+    return synctext.blocked(p.blocked, names, data, version=version)
+
+
+def _born(p: pair.Pair, cfg: config.Config) -> bool:
+    """Born, and bound to the two registered clubs (decision 4)."""
+    return (p.born and p.a is not None and p.b is not None
+            and p.a == cfg.master.club_token and p.b == cfg.slave.club_token)
+
+
+def _region(off: int) -> str:
+    for lo, hi, name, stride in _REGIONS:
+        if lo <= off < hi:
+            return name % ((off - lo) // stride) if stride else name
+    return REGION_OTHER
+
+
+def _answer(ask, prompt: str) -> str | None:
+    try:
+        answer = ask(prompt)
+    except (EOFError, KeyboardInterrupt):
+        return None
+    return answer.strip() if isinstance(answer, str) else None
+
+
+# -- reading the game ------------------------------------------------------------------
+
+def _polled_role(env: Env, say) -> str | None:
+    """The role of the world the monitor finds now; None (said) unless it is a loaded,
+    registered world."""
+    status = env.poll()
+    if status.state != monitor.LOADED:
+        say(NO_WORLD % status.state)
+        return None
+    if status.role not in config.ROLES:
+        say(NO_WORLD % UNREGISTERED)
+        return None
+    return status.role
+
+
+def _loaded(env: Env, say) -> tuple[str, bytes] | None:
+    """(role, live block) after a fresh poll; None (said) otherwise."""
+    role = _polled_role(env, say)
+    if role is None:
+        return None
+    try:
+        found = env.game.loaded()
+    except Exception as e:
+        say(READ_FAILED % e)
+        return None
+    if found is None:
+        say(NO_WORLD % monitor.NO_ML)
+        return None
+    live = bytes(found[1])
+    if config.role_of(env.cfg, blockmap.user_club_token(live)) != role:
+        say(NO_WORLD % UNREGISTERED)
+        return None
+    return role, live
+
+
+def _photo(env: Env, role: str, names: synctext.Names, say) -> bytes | None:
+    """The photograph of `role`'s world when it belongs to its slot file as it is now
+    (Review Focus 3); None (the `no_snapshot` text said) otherwise."""
+    world = _world(env.cfg, role)
+    found = env.snaps.load(role)
+    sha = _slot_sha(env.cfg, role)
+    if (found is None or sha is None or found[1].save_sha256 != sha
+            or blockmap.user_club_token(found[0]) != world.club_token):
+        say(synctext.blocked("no_snapshot", names, (world.club_name or world.club_token, world.slot)))
+        return None
+    return found[0]
+
+
+# -- the step ---------------------------------------------------------------------------
+
+def _without_steps_6_7(r: transplant.LoopResult, world: bytes) -> bytes:
+    """The loop's block with the bytes of its steps 6-7 put back as the master's world
+    (`world`, numbered as the block) holds them: the flags byte and the result part of
+    every kept match, the stat slot of every club of every recomputed competition."""
+    block = bytes(r.block)
+    out = bytearray(block)
+    lo, hi = L.DETAIL_RESULT_REL
+    for number in r.kept_b_matches:
+        off = L.detail_off(number)
+        out[off + L.DETAIL_FLAGS] = world[off + L.DETAIL_FLAGS]
+        out[off + lo:off + hi] = world[off + lo:off + hi]
+    for comp in r.recomputed:
+        for club in clubs.computed_table(block, comp):
+            off = clubs.stat_slot_off(block, club, comp)
+            if off is not None:
+                out[off:off + L.STAT_SLOT_SIZE] = world[off:off + L.STAT_SLOT_SIZE]
+    return bytes(out)
+
+
+def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None) -> steps.Step:
+    """Acceptance check 10 only (`--prova-passi-6-7`): `steps.slave_step`, except that the
+    stops `result_not_returned` and `master_played_b` coming from the loop's
+    `kept_b_matches` / `replaced_master_results` become notes, and the overlay check
+    runs on the block with the bytes of steps 6-7 put back (they are meant).
+
+    Any other stop still stops: when the product step has a stop outside these three
+    codes it is returned as it is. Otherwise the loop runs again exactly as
+    `slave_step` runs it (same `keep_b`) to get the block a stop withholds. No core
+    flag is passed: a B match played in both worlds is not one the master's AI
+    "played alone" (`ai_played_b_matches`), so the loop builds it without
+    `accept_ai_played`; a match only the master played still makes the loop raise,
+    which stays a stop.
+    """
+    step = steps.slave_step(master, slave, a, b, b_digest)
+    stops = [f for f in step.verdict.findings if f.kind == gate.STOP]
+    if not stops or any(f.code not in _PROVA_CODES for f in stops):
+        return step
+    try:
+        r = transplant.loop_slave(master, slave, a, b, keep_b_players=step.keep_b)
+        world, league, same = bmatches.master_world(master, slave, a, b)
+        allowed = verify.club_player_ranges(master, slave, b) if step.keep_b else ()
+        outside = verify.outside_overlay(master, _without_steps_6_7(r, world), a, b,
+                                         league if same else None, also_allowed=allowed)
+    except SyncError as e:
+        return steps.Step(steps.LOOP_SLAVE, None, gate.verdict([gate.sync_error(e)]))
+    through = set()
+    if not r.ai_played_b_matches:
+        through = {("result_not_returned", r.kept_b_matches),
+                   ("master_played_b", tuple(o.number for o in r.replaced_master_results))}
+    findings = []
+    for f in step.verdict.findings:
+        if f.code == "outside_overlay":
+            continue                                   # checked again below
+        if f.kind == gate.STOP and f.data and (f.code, f.data) in through:
+            f = gate.Finding(f.code, gate.NOTE, f.data)
+        findings.append(f)
+    if outside:
+        findings.append(gate.Finding("outside_overlay", gate.STOP, (len(outside),)))
+    verdict = gate.verdict(findings)
+    block = None if verdict.kind == gate.STOP or r.block == slave else bytes(r.block)
+    return steps.Step(steps.LOOP_SLAVE, block, verdict, keep_b=step.keep_b)
+
+
+def _step(role: str, live: bytes, photo: bytes, p: pair.Pair, prova: bool) -> steps.Step:
+    if role == "master":
+        return steps.master_step(live, photo, p.a, p.b)
+    if prova:
+        return prova_slave_step(photo, live, p.a, p.b, p.b_digest)
+    return steps.slave_step(photo, live, p.a, p.b, p.b_digest)
+
+
+def _step_lines(role: str, live: bytes, step: steps.Step, names: synctext.Names) -> list[str]:
+    if step.block is None:
+        lines = [STEP_NOTHING % (role, step.recipe)]
+    else:
+        ranges = verify.diff_ranges(live, step.block)
+        lines = [STEP_LINE % (role, step.recipe, len(ranges), sum(hi - lo for lo, hi in ranges))]
+    return lines + [FINDING_LINE % (KINDS[f.kind], f.code, synctext.finding(f, names) or "-")
+                    for f in step.verdict.findings]
+
+
+# -- commands ---------------------------------------------------------------------------
+
+def _stato(env: Env, flags, say, ask, clock) -> int:
+    p = pair.load(env.pair_path)
+    world = _loaded(env, say)
+    if world is None:
+        return 1
+    role, live = world
+    names = _names(env.cfg, live)
+    say(IN_GAME % (role, _club(names, role), _date(blockmap.current_date(live))))
+    other = _other(role)
+    photo = _photo(env, other, names, say)
+    if photo is None:
+        return 1
+    names = _names(env.cfg, live, photo)
+    say(PHOTO_LINE % (other, _club(names, other), _date(blockmap.current_date(photo))))
+    if not _born(p, env.cfg):
+        say(NOT_BORN)
+        return 0
+    if p.blocked:
+        say(_blocked_text(p, names))
+        return 0
+    if p.pending is not None:
+        say(PENDING_FIRST % p.pending.role)
+        return 0
+    master, slave = (live, photo) if role == "master" else (photo, live)
+    try:
+        move = giro.next_move(master, slave, p.a, p.b, p.b_digest)
+        step = _step(role, live, photo, p, False)
+    except Exception as e:
+        say(synctext.blocked("unreadable", names, (str(e),)))
+        return 1
+    text = synctext.reason(move, names)
+    say(MOVE_BLOCKED % text if move.blocked else MOVE_LINE % (move.world, text))
+    for line in _step_lines(role, live, step, names):
+        say(line)
+    return 0
+
+
+def _save_pair(p: pair.Pair, env: Env, say) -> bool:
+    try:
+        pair.save(p, env.pair_path)
+    except OSError as e:
+        say(FILE_FAILED % e)
+        return False
+    return True
+
+
+def _esegui(env: Env, flags, say, ask, clock) -> int:
+    prova = PROVA_FLAG in flags
+    p = pair.load(env.pair_path)
+    if not _born(p, env.cfg):
+        say(NOT_BORN)
+        return 1
+    if p.blocked:                                      # any value is a stop
+        say(_blocked_text(p, _names(env.cfg)))
+        return 1
+    if p.pending is not None:                          # never a second write over an unverified one
+        say(PENDING_FIRST % p.pending.role)
+        return 1
+    world = _loaded(env, say)
+    if world is None:
+        return 1
+    role, live = world
+    if prova and role != "slave":
+        say(PROVA_SLAVE_ONLY)
+        return 1
+    names = _names(env.cfg, live)
+    photo = _photo(env, _other(role), names, say)
+    if photo is None:
+        return 1
+    names = _names(env.cfg, live, photo)
+    if prova:
+        say(PROVA % names.b)
+    try:
+        step = _step(role, live, photo, p, prova)
+    except Exception as e:
+        say(synctext.blocked("unreadable", names, (str(e),)))
+        return 1
+    for line in _step_lines(role, live, step, names):
+        say(line)
+    # a stop's recipe is not reliable: only the verdict decides
+    if step.verdict.kind == gate.STOP:
+        return 1
+    if step.block is None:
+        return _nothing(env, p, step, say)
+    asks = [f for f in step.verdict.findings if f.kind == gate.ASK]
+    if asks:
+        say(synctext.question(asks, names))
+        if _answer(ask, ASK_PROMPT) != YES_ANSWER:
+            say(restoredump.CANCELLED)
+            return 1
+    if YES_FLAG not in flags and _answer(ask, PROMPT) != CONFIRM_WORD:
+        say(restoredump.CANCELLED)
+        return 1
+    # the user may have waited: the lock and the monitor again, right before the write
+    if _young(clock):
+        say(restoredump.AUTO_RUNNING)
+        return 1
+    now = _polled_role(env, say)
+    if now is None:
+        return 1
+    if now != role:
+        say(synctext.write_refusal("changed"))
+        return 1
+    slot = _world(env.cfg, role).slot
+    try:
+        got = syncwrite.write_block(env.game, live, step.block, role=role,
+                                    club_name=_club(names, role),
+                                    predumps=env.predumps, backups=env.backups)
+    except Exception as e:                             # loaded() / menu(): nothing written
+        say(READ_FAILED % e)
+        return 1
+    if got.code == "ok":
+        try:
+            sha = env.written.save(step.block)
+            pair.save(dataclasses.replace(p, pending=pair.Pending(
+                role, step.recipe, sha, got.dump, got.version, step.b_digest)), env.pair_path)
+        except Exception as e:
+            say(STORE_FAILED % (e, slot))
+            return 1
+        say(synctext.safety_done(got.dump, got.version))
+        say(SAVE_NOW % slot)
+        return 0
+    if got.code == "nothing":
+        return _nothing(env, p, step, say)
+    say(synctext.write_refusal(got.code, got.detail, slot))
+    if got.code == "write_failed":
+        _save_pair(dataclasses.replace(p, blocked="write_failed",
+                                       blocked_detail=blocked_detail((slot,))), env, say)
+    return 1
+
+
+def _nothing(env: Env, p: pair.Pair, step: steps.Step, say) -> int:
+    """No block to write; a master step at the same date still gives club B's digest."""
+    if step.b_digest is not None and step.b_digest != p.b_digest:
+        if not _save_pair(dataclasses.replace(p, b_digest=step.b_digest), env, say):
+            return 1
+    say(NOTHING)
+    return 0
+
+
+def _verifica(env: Env, flags, say, ask, clock) -> int:
+    p = pair.load(env.pair_path)
+    pend = p.pending
+    if pend is None:
+        say(NO_PENDING)
+        return 1
+    world = _loaded(env, say)
+    if world is None:
+        return 1
+    role, live = world
+    slot = _world(env.cfg, pend.role).slot
+    if role != pend.role:
+        say(WRONG_WORLD % (pend.role, slot))
+        return 1
+    names = _names(env.cfg, live)
+    written = env.written.load(pend.written_sha256)
+    found = env.predumps.load(pend.dump)
+    if written is None or found is None:
+        say(NOT_VERIFIABLE % pend.dump)
+        return 1
+    try:
+        state = steps.pending_state(written, found[0], live)
+    except SyncError as e:                             # a block that is not whole: fail closed
+        say(synctext.blocked("unreadable", names, (str(e),)))
+        return 1
+    if state == "not_reloaded":
+        say(NOT_RELOADED % slot)
+        return 1
+    if state == "lost":
+        if not _save_pair(dataclasses.replace(p, pending=None), env, say):
+            return 1
+        env.written.clear()
+        say(synctext.WRITE_LOST)
+        return 1
+    if state == "verified":
+        sha = _slot_sha(env.cfg, role)
+        if sha is None:
+            say(SLOT_UNREADABLE % slot)
+            return 1
+        try:
+            env.snaps.save(role, live, blockmap.current_date(live), sha)
+        except (OSError, ValueError) as e:
+            say(FILE_FAILED % e)
+            return 1
+        digest = pend.b_digest if pend.b_digest is not None else p.b_digest
+        if not _save_pair(dataclasses.replace(p, pending=None, b_digest=digest), env, say):
+            return 1
+        env.written.clear()
+        say(ZERO_DIFF)
+        say(synctext.VERIFIED)
+        return 0
+    ranges = verify.unexpected_after_reload(written, live)
+    for lo, hi in ranges:
+        say(DIFF_LINE % (_region(lo), lo, hi, hi - lo))
+    n = len(ranges)
+    _save_pair(dataclasses.replace(p, blocked="reload_differs",
+                                   blocked_detail=blocked_detail((n,), pend.version)), env, say)
+    say(synctext.blocked("reload_differs", names, (n,), version=pend.version))
+    return 1
+
+
+def _fotografa(env: Env, flags, say, ask, clock) -> int:
+    p = pair.load(env.pair_path)
+    if p.pending is not None:
+        say(PENDING_FIRST % p.pending.role)
+        return 1
+    world = _loaded(env, say)
+    if world is None:
+        return 1
+    role, live = world
+    sha = _slot_sha(env.cfg, role)
+    if sha is None:
+        say(SLOT_UNREADABLE % _world(env.cfg, role).slot)
+        return 1
+    date = blockmap.current_date(live)
+    try:
+        env.snaps.save(role, live, date, sha)
+    except (OSError, ValueError) as e:
+        say(FILE_FAILED % e)
+        return 1
+    say(PHOTO_DONE % (role, _club(_names(env.cfg, live), role), _date(date)))
+    return 0
+
+
+_RUN = {"stato": _stato, "esegui": _esegui, "verifica": _verifica, "fotografa": _fotografa}
+
+
+def run(argv, *, env: Env, out, ask, clock) -> int:
+    """0 done, 1 refused or failed, 2 wrong usage. `out(line)` prints a line, `ask(prompt)`
+    reads an answer, `clock()` gives the wall-clock time of `auto.lock`."""
+    parsed = _parse(argv)
+    if parsed is None:
+        out(USAGE)
+        return 2
+    command, flags = parsed
+    if command == "nascita":
+        out(NASCITA_UNAVAILABLE)
+        return 1
+    if command != "stato" and _young(clock):
+        out(restoredump.AUTO_RUNNING)
+        return 1
+    return _RUN[command](env, flags, out, ask, clock)
+
+
+def main(argv=None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    cfg = config.load(CFG_PATH, APP_DIR)
+    mon = monitor.Monitor(cfg)
+    try:
+        try:
+            store = backups.BackupStore(cfg.backup_dir, cfg.save_dir, (cfg.master.slot, cfg.slave.slot))
+        except (OSError, ValueError) as e:
+            print(START_FAILED % e)
+            return 1
+        env = Env(cfg=cfg, game=syncwrite.MonitorGame(mon),
+                  snaps=snapshots.SnapshotStore(os.path.join(APP_DIR, "snapshots")),
+                  predumps=predump.PreDumpStore(os.path.join(APP_DIR, "predump")),
+                  backups=store, pair_path=PAIR_PATH,
+                  written=pair.WrittenStore(os.path.join(APP_DIR, "sync")), poll=mon.poll)
+        return run(argv, env=env, out=print, ask=input, clock=time.time)
+    finally:
+        mon.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

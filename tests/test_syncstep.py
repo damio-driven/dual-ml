@@ -1,0 +1,677 @@
+"""Command line for one sync step (syncstep): fakes only, no process is ever touched."""
+import dataclasses
+import datetime
+import hashlib
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from dualml import blockmap, config, menustate, monitor, pair, predump, restoredump, snapshots
+from dualml import syncstep, synctext
+from dualml.sync import SyncError, gate, giro, layout, overlay, steps, transplant, verify
+from tests import test_sync_loop as loop
+from tests import test_sync_steps as ts
+from tests.test_syncwrite import BASE, FakeBackups, FakeGame, FakePreDumps
+
+D = datetime.date
+A, B, C = ts.A, ts.B, ts.C
+NOW = 1_800_000_000.0
+MASTER_SLOT, SLAVE_SLOT = 3, 8
+DUMP, VERSION = 7, 12                      # numbers the store fakes give
+NAMES = synctext.Names("A", "B")
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def slave_go():
+    """(master, slave) at 25/08/2026 with B's players equal: the loop gives a block, no finding."""
+    master, slave = ts.dated(D(2026, 8, 25), D(2026, 8, 25))
+    ts.with_b_players(master, slave)
+    return bytes(master), bytes(slave)
+
+
+def slave_jump():
+    """(master, slave) with the master three days ahead: the loop asks `jump`."""
+    master, slave = ts.dated(D(2026, 8, 13), D(2026, 8, 10))
+    ts.with_b_players(master, slave)
+    return bytes(master), bytes(slave)
+
+
+def master_go():
+    """(master, slave): the slave played B's match of 22/08, the master is behind: a return."""
+    master, slave = ts.dated(D(2026, 8, 1), D(2026, 8, 25))
+    loop.play(slave, loop.B_MATCH, 2, 1, entry=0x33)
+    return bytes(master), bytes(slave)
+
+
+def prova_pair():
+    """Acceptance check 10: B's match played in both worlds with other results."""
+    master, slave = ts.dated(D(2026, 8, 25), D(2026, 8, 25))
+    loop.play(slave, loop.B_MATCH, 2, 1, entry=0x33)
+    loop.play(master, loop.B_MATCH, 0, 0, entry=0x44)      # the master's AI result
+    return bytes(master), bytes(slave)
+
+
+def loaded(role):
+    return monitor.Status(monitor.LOADED, role=role)
+
+
+class FakePoll:
+    """Stands in for monitor.Monitor.poll: one answer per call, the last one repeated."""
+    def __init__(self, log, statuses):
+        self.log, self.statuses = log, list(statuses)
+
+    def __call__(self):
+        self.log.append("poll")
+        return self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+
+
+class RaisingGame(FakeGame):
+    """A FakeGame whose `loaded()` (or `menu()`) raises from call number `at` on."""
+    def __init__(self, log, block, what="loaded", at=1, **kw):
+        super().__init__(log, block, **kw)
+        self.what, self.at, self.calls = what, at, 0
+
+    def _maybe(self, what):
+        if what == self.what:
+            self.calls += 1
+            if self.calls >= self.at:
+                raise OSError("lettura fallita")
+
+    def loaded(self):
+        self._maybe("loaded")
+        return super().loaded()
+
+    def menu(self):
+        self._maybe("menu")
+        return super().menu()
+
+
+class SyncStepCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        self.save_dir = os.path.join(self.root, "save")
+        os.makedirs(self.save_dir)
+        self.cfg = config.Config(save_dir=self.save_dir, backup_dir=os.path.join(self.root, "backups"),
+                                 master=config.World(MASTER_SLOT, A, "A"),
+                                 slave=config.World(SLAVE_SLOT, B, "B"))
+        self.slot_bytes = {"master": b"salvataggio della master", "slave": b"salvataggio della slave"}
+        for role, data in self.slot_bytes.items():
+            self.write_slot(role, data)
+        self.lock = os.path.join(self.root, "auto.lock")
+        patcher = mock.patch.object(syncstep, "LOCK_PATH", self.lock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.pair_path = os.path.join(self.root, "coppia.json")
+        self.snaps = snapshots.SnapshotStore(os.path.join(self.root, "snapshots"))
+        self.written = pair.WrittenStore(os.path.join(self.root, "sync"))
+        self.log, self.out, self.prompts, self.answers = [], [], [], []
+
+    # -- set-up helpers ----------------------------------------------------------
+
+    def slot_path(self, role):
+        world = self.cfg.master if role == "master" else self.cfg.slave
+        return os.path.join(self.save_dir, "ML%08d" % (world.slot - 1))
+
+    def write_slot(self, role, data):
+        with open(self.slot_path(role), "wb") as f:
+            f.write(data)
+
+    def photograph(self, role, block, save_sha=None):
+        self.snaps.save(role, block, blockmap.current_date(block),
+                        save_sha or sha(self.slot_bytes[role]))
+
+    def set_pair(self, **fields):
+        p = pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1), **fields)
+        pair.save(p, self.pair_path)
+        return p
+
+    def env(self, live, role, other=None, *, game=None, statuses=None, predumps=None, **game_kw):
+        """The loaded world `live` in `role`; `other` (the other world's block) is
+        photographed with the hash of its slot file when given."""
+        if other is not None:
+            self.photograph("slave" if role == "master" else "master", other)
+        self.game = game or FakeGame(self.log, live, **game_kw)
+        self.predumps = predumps or FakePreDumps(self.log)
+        self.backups = FakeBackups(self.log)
+        self.poll = FakePoll(self.log, statuses or [loaded(role)])
+        self.e = syncstep.Env(cfg=self.cfg, game=self.game, snaps=self.snaps, predumps=self.predumps,
+                              backups=self.backups, pair_path=self.pair_path, written=self.written,
+                              poll=self.poll)
+        return self.e
+
+    def ask(self, prompt):
+        self.prompts.append(prompt)
+        if not self.answers:
+            raise EOFError
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    def run_cmd(self, argv, answers=(), out=None):
+        self.answers = list(answers)
+        return syncstep.run(argv, env=self.e, out=out or self.out.append, ask=self.ask,
+                            clock=lambda: NOW)
+
+    # -- assertions ----------------------------------------------------------------
+
+    def assert_no_write(self):
+        self.assertEqual(self.game.writes, [])
+        self.assertNotIn("write_ranges", self.log)
+        self.assertEqual(self.predumps.saved, [])
+        self.assertEqual(self.backups.created, [])
+
+    def assert_said(self, line):
+        self.assertIn(line, self.out)
+
+    def pair_now(self):
+        return pair.load(self.pair_path)
+
+
+class UsageTest(SyncStepCase):
+    def test_usage(self):
+        self.env(slave_go()[1], "slave")
+        for argv in ([], ["boh"], ["stato", "--si"], ["esegui", "--si", "--si"], ["esegui", "--boh"],
+                     ["verifica", "x"], ["fotografa", "--si"], ["nascita", "--prova-passi-6-7"],
+                     ["--si", "esegui"], ["ESEGUI"]):
+            with self.subTest(argv=argv):
+                self.out.clear()
+                self.assertEqual(self.run_cmd(argv), 2)
+                self.assertEqual(self.out, [syncstep.USAGE])
+        self.assertEqual(self.log, [])                     # nothing was read
+        self.assertFalse(os.path.exists(self.pair_path))
+
+    def test_nascita_is_not_available(self):
+        self.env(slave_go()[1], "slave")
+        for argv in (["nascita"], ["nascita", "--si"]):
+            with self.subTest(argv=argv):
+                self.out.clear()
+                self.assertEqual(self.run_cmd(argv), 1)
+                self.assertEqual(self.out, [syncstep.NASCITA_UNAVAILABLE])
+        self.assertIn("non disponibile", syncstep.NASCITA_UNAVAILABLE)
+        self.assertEqual(self.log, [])
+
+
+class BlockedDetailTest(unittest.TestCase):
+    """The JSON of `pair.blocked_detail`, byte-compatible with `appsync.encode_detail`."""
+
+    def test_exact_json_of_reload_differs_and_write_failed(self):
+        self.assertEqual(syncstep.blocked_detail((4,), 12), '{"data": [4], "version": 12}')
+        self.assertEqual(syncstep.blocked_detail((SLAVE_SLOT,)), '{"data": [8], "version": null}')
+        self.assertEqual(syncstep.blocked_data('{"data": [4], "version": 12}'), ((4,), 12))
+        self.assertEqual(syncstep.blocked_data('{"data": [8], "version": null}'), ((8,), None))
+
+    def test_a_detail_of_another_shape_is_the_data_itself(self):
+        for detail, want in (("", ((), None)), ("non json", (("non json",), None)),
+                             ('{"data": 3}', (('{"data": 3}',), None)),
+                             ('{"data": [1], "version": true}',
+                              (('{"data": [1], "version": true}',), None))):
+            with self.subTest(detail=detail):
+                self.assertEqual(syncstep.blocked_data(detail), want)
+
+
+class StatoTest(SyncStepCase):
+    def test_stato_prints_move_and_step_and_writes_nothing(self):
+        master, slave = master_go()
+        p = self.set_pair()
+        self.env(master, "master", slave)
+        self.assertEqual(self.run_cmd(["stato"]), 0)
+        names = synctext.Names("A", "B", {t: c.name for t, c in blockmap.clubs(master).items()})
+        move = giro.next_move(master, slave, A, B, None)
+        step = steps.master_step(master, slave, A, B)
+        n = len(verify.diff_ranges(master, step.block))
+        nbytes = sum(hi - lo for lo, hi in verify.diff_ranges(master, step.block))
+        self.assert_said(syncstep.IN_GAME % ("master", "A", "01/08/2026"))
+        self.assert_said(syncstep.PHOTO_LINE % ("slave", "B", "25/08/2026"))
+        self.assert_said(syncstep.MOVE_LINE % (move.world, synctext.reason(move, names)))
+        self.assert_said(syncstep.STEP_LINE % ("master", "return_b", n, nbytes))
+        for f in step.verdict.findings:
+            self.assert_said(syncstep.FINDING_LINE % ("nota", f.code, synctext.finding(f, names) or "-"))
+        self.assertEqual(self.game.writes, [])
+        self.assertEqual((self.predumps.saved, self.backups.created), ([], []))
+        self.assertEqual(self.pair_now(), p)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "sync")))
+
+    def test_stato_without_a_loaded_world(self):
+        self.set_pair()
+        self.env(slave_go()[1], "slave", statuses=[monitor.Status(monitor.NO_ML)])
+        self.assertEqual(self.run_cmd(["stato"]), 1)
+        self.assertEqual(self.out, [syncstep.NO_WORLD % monitor.NO_ML])
+
+
+class EseguiTest(SyncStepCase):
+    def slave_env(self, pair_pair=None, **kw):
+        master, slave = pair_pair or slave_go()
+        self.master, self.slave = master, slave
+        self.set_pair(b_digest=overlay.club_digest(slave, B))
+        self.expected = bytes(transplant.loop_slave(master, slave, A, B).block)
+        return self.env(slave, "slave", master, **kw)
+
+    def test_esegui_stop_exits_1_without_a_write(self):
+        master, slave = slave_go()
+        self.set_pair()                                       # no digest: b_not_returned
+        self.env(slave, "slave", master)
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        stop = gate.Finding("b_not_returned", gate.STOP)
+        self.assert_said(syncstep.FINDING_LINE % ("stop", stop.code, synctext.finding(stop, NAMES)))
+        self.assert_no_write()
+        self.assertEqual(self.prompts, [])
+        self.assertIsNone(self.pair_now().pending)
+
+    def test_esegui_needs_the_word_sincronizza(self):
+        for answer in ("", "sincronizz", "ripristina", "sì", EOFError(), KeyboardInterrupt()):
+            with self.subTest(answer=answer):
+                self.log.clear()
+                self.out.clear()
+                self.slave_env()
+                self.assertEqual(self.run_cmd(["esegui"], [answer]), 1)
+                self.assertEqual(self.prompts[-1], syncstep.PROMPT)
+                self.assert_said(restoredump.CANCELLED)
+                self.assert_no_write()
+        self.log.clear()
+        self.slave_env()
+        self.assertEqual(self.run_cmd(["esegui"], [" sincronizza "]), 0)
+        self.assertEqual(len(self.game.writes), 1)
+        self.assertEqual(self.game.memory[BASE], self.expected)
+
+    def test_esegui_ask_needs_si(self):
+        for answers, flags in ((["no"], ["--si"]), (["si"], ["--si"]), ([""], ["--si"]), ([], ["--si"]),
+                               (["sì", "no"], [])):
+            with self.subTest(answers=answers, flags=flags):
+                self.log.clear()
+                self.out.clear()
+                self.slave_env(slave_jump())
+                self.assertEqual(self.run_cmd(["esegui", *flags], answers), 1)
+                self.assert_said(restoredump.CANCELLED)
+                self.assert_no_write()
+        self.log.clear()
+        self.out.clear()
+        self.prompts.clear()
+        self.slave_env(slave_jump())
+        step = steps.slave_step(self.master, self.slave, A, B, overlay.club_digest(self.slave, B))
+        asks = [f for f in step.verdict.findings if f.kind == gate.ASK]
+        self.assertEqual([f.code for f in asks], ["jump"])
+        self.assertEqual(self.run_cmd(["esegui", "--si"], ["sì"]), 0)
+        self.assert_said(synctext.question(asks, synctext.Names("A", "B", {A: "A", B: "B"})))
+        self.assertEqual(self.prompts, [syncstep.ASK_PROMPT])  # --si: no word, the ask stays
+        self.assertEqual(len(self.game.writes), 1)
+
+    def test_esegui_stores_pending_and_written_block(self):
+        self.slave_env()
+        seen = []
+
+        def out(line):
+            self.out.append(line)
+            if line == synctext.safety_done(DUMP, VERSION):  # stored before the success lines
+                seen.append((self.pair_now().pending, self.written.load(sha(self.expected))))
+        self.assertEqual(self.run_cmd(["esegui", "--si"], out=out), 0)
+        want = pair.Pending("slave", "loop_slave", sha(self.expected), DUMP, VERSION, None)
+        self.assertEqual(seen, [(want, self.expected)])
+        self.assertEqual(self.out[-2:], [synctext.safety_done(DUMP, VERSION), syncstep.SAVE_NOW % SLAVE_SLOT])
+        self.assertIn("Ora salva nello slot 8, torna al menu principale, ricarica lo slot, poi: "
+                      "python -m dualml.syncstep verifica", self.out)
+        self.assertEqual(self.game.memory[BASE], self.expected)
+        self.assertEqual(self.predumps.saved[0][:3], ("slave", B, "B"))
+        # the monitor is polled before the step and again right before the write
+        self.assertEqual(self.log[:3], ["poll", "loaded", "poll"])
+        self.assertEqual(self.log.count("poll"), 2)
+        self.assertEqual(self.log[3:], ["loaded", "menu", "predump save", "backup create",
+                                        "loaded", "menu", "write_ranges", "read_block"])
+
+    def test_esegui_master_return_carries_the_digest_in_the_pending(self):
+        master, slave = ts.dated(D(2026, 8, 25), D(2026, 8, 25))
+        ts.with_b_players(master, slave)
+        slave[layout.player_off(6) + ts.CONTRACT_END_REL] = 9      # renewed in the slave
+        master, slave = bytes(master), bytes(slave)
+        self.set_pair()
+        self.env(master, "master", slave)
+        step = steps.master_step(master, slave, A, B)
+        self.assertIsNotNone(step.b_digest)
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+        self.assertEqual(self.pair_now().pending,
+                         pair.Pending("master", "return_b", sha(step.block), DUMP, VERSION, step.b_digest))
+        self.assert_said(syncstep.SAVE_NOW % MASTER_SLOT)
+
+    def test_esegui_nothing_to_write_stores_the_digest(self):
+        master, slave = slave_go()
+        self.set_pair()
+        self.env(master, "master", slave)
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+        self.assert_said(syncstep.NOTHING)
+        self.assert_no_write()
+        self.assertEqual(self.pair_now().b_digest, overlay.club_digest(slave, B))
+        self.assertIsNone(self.pair_now().pending)
+
+    def test_young_lock_refuses(self):
+        for content in (repr(NOW - 299), repr(NOW + 5)):
+            with open(self.lock, "w", encoding="utf-8") as f:
+                f.write(content)
+            for argv in (["esegui", "--si"], ["verifica"], ["fotografa"]):
+                with self.subTest(content=content, argv=argv):
+                    self.log.clear()
+                    self.out.clear()
+                    self.slave_env()
+                    before = self.pair_now()
+                    self.assertEqual(self.run_cmd(argv), 1)
+                    self.assertEqual(self.out, [restoredump.AUTO_RUNNING])
+                    self.assertEqual(self.log, [])
+                    self.assertEqual(self.pair_now(), before)
+        with open(self.lock, "w", encoding="utf-8") as f:
+            f.write(repr(NOW - 301))                           # a leftover
+        self.log.clear()
+        self.slave_env()
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+
+    def test_young_lock_at_the_write_refuses(self):
+        self.slave_env()
+
+        def ask(prompt):
+            with open(self.lock, "w", encoding="utf-8") as f:   # a run started while asking
+                f.write(repr(NOW))
+            return "sincronizza"
+        self.assertEqual(syncstep.run(["esegui"], env=self.e, out=self.out.append, ask=ask,
+                                      clock=lambda: NOW), 1)
+        self.assertEqual(self.out[-1], restoredump.AUTO_RUNNING)
+        self.assert_no_write()
+
+    # Review Focus 3: the photograph of the other world
+
+    def test_missing_photograph_refuses(self):
+        master, slave = slave_go()
+        self.set_pair(b_digest=overlay.club_digest(slave, B))
+        self.env(slave, "slave")                                # no photograph of the master
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(self.out[-1], synctext.blocked("no_snapshot", NAMES, ("A", MASTER_SLOT)))
+        self.assert_no_write()
+
+    def test_photograph_of_an_older_save_refuses(self):
+        self.slave_env()
+        self.write_slot("master", b"salvato di nuovo senza DualML")
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(self.out[-1], synctext.blocked("no_snapshot", NAMES, ("A", MASTER_SLOT)))
+        self.assert_no_write()
+        os.remove(self.slot_path("master"))                     # slot file gone: same
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(self.out[-1], synctext.blocked("no_snapshot", NAMES, ("A", MASTER_SLOT)))
+
+    def test_blocked_pair_refuses(self):
+        cases = {"reload_differs": syncstep.blocked_detail((4,), 9),
+                 "write_failed": syncstep.blocked_detail((SLAVE_SLOT,)),
+                 "birth_differs": "", "qualcosa": "non json"}
+        for code, detail in cases.items():
+            with self.subTest(code=code):
+                self.log.clear()
+                self.out.clear()
+                master, slave = slave_go()
+                self.set_pair(blocked=code, blocked_detail=detail)
+                self.env(slave, "slave", master)
+                self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+                self.assertEqual(len(self.out), 1)
+                self.assert_no_write()
+        self.assertEqual(self.out, [synctext.blocked("qualcosa", NAMES)])
+        self.set_pair(blocked="reload_differs", blocked_detail=syncstep.blocked_detail((4,), 9))
+        self.out.clear()
+        self.run_cmd(["esegui", "--si"])
+        self.assertEqual(self.out, [synctext.blocked("reload_differs", NAMES, (4,), version=9)])
+
+    def test_pending_refuses_a_second_write(self):
+        self.slave_env()
+        p = self.set_pair(pending=pair.Pending("slave", "loop_slave", "x", 3, None, None))
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(self.out, [syncstep.PENDING_FIRST % "slave"])
+        self.assert_no_write()
+        self.assertEqual(self.pair_now(), p)
+
+    def test_pair_not_born_refuses(self):
+        master, slave = slave_go()
+        pair.save(pair.Pair(a=A, b=B), self.pair_path)
+        self.env(slave, "slave", master)
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(self.out, [syncstep.NOT_BORN])
+        self.assert_no_write()
+
+    # Review Focus 1 and 5, and the carries of Task 2
+
+    def test_exception_of_the_game_writes_nothing(self):
+        for what, at in (("loaded", 1), ("loaded", 2), ("loaded", 3), ("menu", 1), ("menu", 2)):
+            with self.subTest(what=what, at=at):
+                self.log.clear()
+                self.out.clear()
+                master, slave = slave_go()
+                game = RaisingGame(self.log, slave, what, at)
+                self.slave_env(game=game)
+                self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+                self.assertEqual(self.out[-1], syncstep.READ_FAILED % "lettura fallita")
+                self.assertEqual(game.writes, [])
+                self.assertIsNone(self.pair_now().pending)
+
+    def test_world_gone_before_the_write_refuses(self):
+        for second in (monitor.Status(monitor.NO_ML), monitor.Status(monitor.BAD_LAYOUT),
+                       loaded("master"), loaded("sconosciuto")):
+            with self.subTest(second=second):
+                self.log.clear()
+                self.out.clear()
+                self.slave_env(statuses=[loaded("slave"), second])
+                self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+                self.assertIn(self.out[-1], (syncstep.NO_WORLD % second.state,
+                                             syncstep.NO_WORLD % syncstep.UNREGISTERED,
+                                             synctext.write_refusal("changed")))
+                self.assert_no_write()
+
+    def test_write_refusal_is_told_and_leaves_the_pair(self):
+        self.slave_env(menus=[menustate.MenuState(False, None, None)])
+        before = self.pair_now()
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(self.out[-1], synctext.write_refusal("menu"))
+        self.assertEqual(self.pair_now(), before)
+        self.assertEqual(self.game.writes, [])
+
+    def test_write_failed_blocks_the_pair(self):
+        self.slave_env(write_ok=False)
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(self.out[-1], synctext.write_refusal("write_failed", slot=SLAVE_SLOT))
+        p = self.pair_now()
+        self.assertEqual((p.blocked, p.pending), ("write_failed", None))
+        self.assertEqual(p.blocked_detail, '{"data": [8], "version": null}')
+        self.assertEqual(len(self.game.writes), 1)              # no second attempt
+
+
+class ProvaTest(SyncStepCase):
+    def prova_env(self, digest=True, **kw):
+        self.master, self.slave = prova_pair()
+        self.set_pair(b_digest=overlay.club_digest(self.slave, B) if digest else None)
+        return self.env(self.slave, "slave", self.master, **kw)
+
+    def test_prova_passi_6_7_lets_kept_results_through_and_says_it_is_a_test(self):
+        self.prova_env()
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)   # the product stops
+        self.assert_no_write()
+        r = transplant.loop_slave(self.master, self.slave, A, B)
+        self.assertEqual((r.kept_b_matches, tuple(o.number for o in r.replaced_master_results)),
+                         ((loop.B_MATCH,), (loop.B_MATCH,)))
+        self.out.clear()
+        self.log.clear()
+        with mock.patch.object(transplant, "loop_slave", wraps=transplant.loop_slave) as recipe:
+            self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-passi-6-7"]), 0)
+        for call in recipe.call_args_list:                       # no core flag is passed
+            self.assertNotIn("accept_ai_played", call.kwargs)
+            self.assertNotIn("allow_deadline_jump", call.kwargs)
+        self.assertEqual(self.out[0], syncstep.PROVA % "B")
+        for f in (gate.Finding("result_not_returned", gate.STOP, (loop.B_MATCH,)),
+                  gate.Finding("master_played_b", gate.STOP, (loop.B_MATCH,))):
+            self.assert_said(syncstep.FINDING_LINE % ("nota", f.code, synctext.finding(f, NAMES)))
+        self.assertFalse(any("outside_overlay" in line for line in self.out))
+        self.assertEqual(self.game.memory[BASE], bytes(r.block))   # steps 6-7 written
+        self.assertEqual(self.pair_now().pending.written_sha256, sha(bytes(r.block)))
+
+    def test_prova_other_stops_still_stop(self):
+        # no digest at the same date: b_not_returned before the loop
+        self.prova_env(digest=False)
+        self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-passi-6-7"]), 1)
+        self.assert_no_write()
+        # a byte outside the overlay that steps 6-7 do not explain
+        self.log.clear()
+        self.prova_env()
+        with mock.patch.object(verify, "outside_overlay", return_value=[(0x10, 0x12)]):
+            self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-passi-6-7"]), 1)
+        self.assert_said(syncstep.FINDING_LINE % ("stop", "outside_overlay", synctext.finding(
+            gate.Finding("outside_overlay", gate.STOP, (1,)), NAMES)))
+        self.assert_no_write()
+        # the master's AI played a B match the slave did not play: still a stop
+        self.log.clear()
+        master, slave = ts.dated(D(2026, 8, 26), D(2026, 8, 20))
+        loop.play(master, loop.B_MATCH, 1, 1, entry=0x55)
+        self.set_pair(b_digest=overlay.club_digest(bytes(slave), B))
+        self.env(bytes(slave), "slave", bytes(master))
+        self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-passi-6-7"]), 1)
+        self.assert_no_write()
+
+    def test_prova_only_with_the_slave(self):
+        master, slave = prova_pair()
+        self.set_pair()
+        self.env(master, "master", slave)
+        self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-passi-6-7"]), 1)
+        self.assertEqual(self.out[-1], syncstep.PROVA_SLAVE_ONLY)
+        self.assert_no_write()
+
+    def test_prova_step_equals_the_product_step_without_kept_results(self):
+        for pair_ in (slave_go(), slave_jump()):
+            master, slave = pair_
+            digest = overlay.club_digest(slave, B)
+            self.assertEqual(syncstep.prova_slave_step(master, slave, A, B, digest),
+                             steps.slave_step(master, slave, A, B, digest))
+
+
+class VerificaTest(SyncStepCase):
+    def setUp(self):
+        super().setUp()
+        self.master, self.before = slave_go()
+        self.written_block = bytes(transplant.loop_slave(self.master, self.before, A, B).block)
+        self.dumps = predump.PreDumpStore(os.path.join(self.root, "predump"))
+        number = self.dumps.save("slave", B, "B", self.before, blockmap.current_date(self.before)).number
+        self.pending = pair.Pending("slave", "loop_slave", self.written.save(self.written_block),
+                                    number, VERSION, "digest-of-the-step")
+        self.set_pair(b_digest="old", pending=self.pending)
+        self.noise = [layout.POINTER[0] + 2, layout.player_off(5) + layout.PLAYER_FLAGS_REL]
+
+    def verify_env(self, live, **kw):
+        return self.env(live, "slave", predumps=self.dumps, **kw)
+
+    def test_verifica_verified_clears_pending_and_saves_the_photograph(self):
+        live = ts.noisy(self.written_block, self.noise)
+        self.assertEqual(steps.pending_state(self.written_block, self.before, live), "verified")
+        self.verify_env(live)
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assert_said(syncstep.ZERO_DIFF)
+        self.assertIn("0 differenze impreviste", syncstep.ZERO_DIFF)
+        block, info = self.snaps.load("slave")
+        self.assertEqual((block, info.date, info.save_sha256),
+                         (live, D(2026, 8, 25), sha(self.slot_bytes["slave"])))
+        p = self.pair_now()
+        self.assertEqual((p.pending, p.b_digest, p.blocked), (None, "digest-of-the-step", ""))
+        self.assertIsNone(self.written.load(self.pending.written_sha256))
+        self.assertEqual(self.game.writes, [])
+
+    def test_verifica_keeps_the_digest_when_the_step_had_none(self):
+        self.set_pair(b_digest="old", pending=dataclasses.replace(self.pending, b_digest=None))
+        self.verify_env(ts.noisy(self.written_block, self.noise))
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual(self.pair_now().b_digest, "old")
+
+    def test_verifica_differs_blocks_the_pair_and_lists_ranges(self):
+        player = layout.player_off(5) + 0x30
+        club = layout.club_off(C) + 0x40
+        live = ts.noisy(self.written_block, self.noise + [player, club])
+        self.assertEqual(steps.pending_state(self.written_block, self.before, live), "differs")
+        self.verify_env(live)
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out[:2], [syncstep.DIFF_LINE % ("record giocatore n. 5", player, player + 1, 1),
+                                        syncstep.DIFF_LINE % ("record club n. 5", club, club + 1, 1)])
+        self.assertEqual(self.out[-1], synctext.blocked("reload_differs", NAMES, (2,), version=VERSION))
+        p = self.pair_now()
+        self.assertEqual((p.blocked, p.pending), ("reload_differs", self.pending))
+        self.assertEqual(p.blocked_detail, '{"data": [2], "version": 12}')
+        self.assertIsNone(self.snaps.load("slave"))
+
+    def test_verifica_lost_clears_pending(self):
+        live = ts.noisy(self.before, self.noise)
+        self.verify_env(live)
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out, [synctext.WRITE_LOST])
+        p = self.pair_now()
+        self.assertEqual((p.pending, p.b_digest, p.blocked), (None, "old", ""))
+        self.assertIsNone(self.written.load(self.pending.written_sha256))
+        self.assertIsNone(self.snaps.load("slave"))
+
+    def test_verifica_not_reloaded(self):
+        self.verify_env(self.written_block)
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out, [syncstep.NOT_RELOADED % SLAVE_SLOT])
+        self.assertEqual(self.pair_now().pending, self.pending)
+
+    def test_verifica_fails_closed(self):
+        live = ts.noisy(self.written_block, self.noise)
+        # pending_state raises on a block that is not whole
+        self.verify_env(live)
+        with mock.patch.object(steps, "pending_state", side_effect=SyncError("reloaded block: size")):
+            self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out[-1], synctext.blocked("unreadable", NAMES, ("reloaded block: size",)))
+        self.assertEqual(self.pair_now().pending, self.pending)
+        # the written block or the dump cannot be read
+        for broken in ("written", "dump"):
+            with self.subTest(broken=broken):
+                self.out.clear()
+                self.verify_env(live)
+                with mock.patch.object(self.written if broken == "written" else self.dumps, "load",
+                                       return_value=None):
+                    self.assertEqual(self.run_cmd(["verifica"]), 1)
+                self.assertEqual(self.out, [syncstep.NOT_VERIFIABLE % self.pending.dump])
+                self.assertEqual(self.pair_now().pending, self.pending)
+        # another world loaded
+        self.out.clear()
+        self.env(self.master, "master", predumps=self.dumps)
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out, [syncstep.WRONG_WORLD % ("slave", SLAVE_SLOT)])
+        self.assertIsNone(self.snaps.load("slave"))
+
+    def test_verifica_without_a_pending(self):
+        self.set_pair()
+        self.verify_env(self.written_block)
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out, [syncstep.NO_PENDING])
+
+
+class FotografaTest(SyncStepCase):
+    def test_fotografa_saves_the_photograph_with_the_slot_hash(self):
+        master, _ = slave_go()
+        self.env(master, "master")
+        self.assertEqual(self.run_cmd(["fotografa"]), 0)
+        block, info = self.snaps.load("master")
+        self.assertEqual((block, info.date, info.save_sha256),
+                         (master, D(2026, 8, 25), sha(self.slot_bytes["master"])))
+        self.assertEqual(self.out, [syncstep.PHOTO_DONE % ("master", "A", "25/08/2026")])
+        self.assertEqual(self.game.writes, [])
+
+    def test_fotografa_refuses_with_a_pending_or_no_slot_file(self):
+        master, _ = slave_go()
+        self.set_pair(pending=pair.Pending("slave", "loop_slave", "x", 3, None, None))
+        self.env(master, "master")
+        self.assertEqual(self.run_cmd(["fotografa"]), 1)
+        self.assertEqual(self.out, [syncstep.PENDING_FIRST % "slave"])
+        self.set_pair()
+        os.remove(self.slot_path("master"))
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["fotografa"]), 1)
+        self.assertEqual(self.out, [syncstep.SLOT_UNREADABLE % MASTER_SLOT])
+        self.assertIsNone(self.snaps.load("master"))
+
+
+if __name__ == "__main__":
+    unittest.main()
