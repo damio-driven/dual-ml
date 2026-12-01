@@ -404,6 +404,26 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual((c.pair, pair.load(self.pair_path)), (pair.Pair(), pair.Pair()))
         self.assertIsNone(c.view(NO_GAME, CURRENT))
 
+    def test_a_broken_pair_file_is_told_and_holds(self):
+        # M6: a corrupt coppia.json is no silent "not born"
+        with open(self.pair_path, "w", encoding="utf-8") as f:
+            f.write("{non json")
+        c = self.make()
+        self.assertEqual((c.pair, c.broken, c.notice), (pair.Pair(), True, synctext.PAIR_BROKEN))
+        self.assertEqual(c.birth_preflight(loaded("master"), CURRENT),
+                         appsync.Preflight((), stop=synctext.PAIR_BROKEN))
+        self.assertEqual(c.do_write(loaded("master"), frozenset(), CURRENT),
+                         ("failed", [synctext.PAIR_BROKEN]))
+        c.restored(5)
+        self.assertEqual((c.broken, c.notice), (False, ""))
+        with open(self.pair_path, "w", encoding="utf-8") as f:
+            f.write("{non json")
+        c = self.make()
+        c.forget()
+        self.assertFalse(c.broken)
+        # a good file or none: nothing to tell
+        self.assertEqual((self.make().broken, self.make().notice), (False, ""))
+
     def test_set_config_renames_the_clubs(self):
         self.born()
         c = self.make(FakeMonitor(bytes(syncfake.blank_block())))
@@ -1462,10 +1482,12 @@ class GoldenStaleDigestTest(unittest.TestCase):
                          case_id)
         return c, master, slave
 
+    @golden.needs(LOOPS[0])
+    @golden.needs(LOOPS[1])
+    @golden.needs(LOOPS[2])
+    @golden.needs(LOOPS[3])
     def test_view_after_each_loop_is_not_blocked(self):
         for case_id in LOOPS:
-            if not golden.available(case_id):
-                self.fail("golden case %s not available" % case_id)       # R26
             with self.subTest(case_id):
                 case = golden.case(case_id)
                 stale = overlay.club_digest(golden.load(case["live_before"]), case["b"])
@@ -1487,10 +1509,12 @@ class GoldenStaleDigestTest(unittest.TestCase):
                                                               c._names(master))]))
                 self.assertEqual(self.game.writes, [])
 
+    @golden.needs(LOOPS[0])
+    @golden.needs(LOOPS[1])
+    @golden.needs(LOOPS[2])
+    @golden.needs(LOOPS[3])
     def test_a_verified_loop_stores_the_digest_of_the_live_slave(self):
         for case_id in LOOPS:
-            if not golden.available(case_id):
-                self.fail("golden case %s not available" % case_id)       # R26
             with self.subTest(case_id):
                 case = golden.case(case_id)
                 a, b = case["a"], case["b"]

@@ -209,7 +209,11 @@ class SyncController:
         self.pair_path = pair_path
         self.written, self.snaps, self.predumps, self.backups = written, snaps, predumps, backups
         self.mon, self.game = mon, game
-        self.pair: pair.Pair = pair.load(pair_path)
+        # M6: a broken coppia.json is no silent "not born": `notice` is the line the
+        # window logs once, and `broken` holds every switch until a restore or a
+        # new registration (the pair it described is not known)
+        self.pair, self.broken = pair.load_checked(pair_path)
+        self.notice = synctext.PAIR_BROKEN if self.broken else ""
         self._key = None
         self._view: advisor.SyncView | None = None
         # birth: (role, block) read at the start of a settle; (the master's
@@ -232,11 +236,13 @@ class SyncController:
         """The registration changed: nothing about the old pair holds."""
         self._settle = self._birth_written = None
         self._set_pair(pair.forget(self.pair))
+        self.broken, self.notice = False, ""
 
     def restored(self, version: int | None = None) -> None:
         """A restore of backup `version` (None: not known) succeeded."""
         self._settle = self._birth_written = None
         self._set_pair(pair.after_restore(self.pair, version))
+        self.broken, self.notice = False, ""
 
     # -- read side -------------------------------------------------------------
     def _world(self, role: str) -> config.World:
@@ -483,6 +489,8 @@ class SyncController:
             return FAILED, [self._blocked_text()]
         if p.pending is not None:           # never a second write over an unverified one
             return FAILED, [synctext.PENDING_NOT_CHECKED % p.pending.role]
+        if self.broken:
+            return FAILED, [synctext.PAIR_BROKEN]
         if not p.born:
             return self._birth_write(role, current)
         if p.a is None or p.b is None:
@@ -645,6 +653,8 @@ class SyncController:
             return Preflight((), stop=advisor.advise(self.cfg, worldstate.State(), dict(current),
                                                      None, False).text)
         p = self.pair
+        if self.broken:                     # what the broken file described is not known
+            return Preflight((), stop=synctext.PAIR_BROKEN)
         if p.born:
             return Preflight((), stop=synctext.BIRTH_ALREADY)
         if p.blocked:

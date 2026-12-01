@@ -536,8 +536,6 @@ class GoldenReturnGateTest(unittest.TestCase):
     """check_return on the three return goldens: no stop, no ask."""
 
     def check_case(self, case_id):
-        if not golden.available(case_id):
-            self.skipTest("golden case %s not available" % case_id)
         c = golden.case(case_id)
         master, slave = golden.load(c["live_before"]), golden.load(c["slave"])
         res = returnb.return_b(master, slave, c["a"], c["b"])
@@ -545,14 +543,17 @@ class GoldenReturnGateTest(unittest.TestCase):
         self.assertEqual([f for f in found if f.kind != gate.NOTE], [])
         return found
 
+    @golden.needs("return_league_diff_r3")
     def test_gate_return_league_diff_r3(self):
         self.assertEqual(codes(self.check_case("return_league_diff_r3")),
                          [("match_returned", gate.NOTE, (3694, D(2026, 9, 19), 0x0421814B, 0x0422013B, 1, 0)),
                           ("table_recomputed", gate.NOTE, (0x52,))])
 
+    @golden.needs("return_league_same")
     def test_gate_return_league_same(self):
         self.assertEqual(codes(self.check_case("return_league_same")), [("players_returned", gate.NOTE, ())])
 
+    @golden.needs("return_cup_with_cupfix")
     def test_gate_return_cup_with_cupfix(self):
         self.assertEqual(codes(self.check_case("return_cup_with_cupfix")),
                          [("players_returned", gate.NOTE, ()), ("cup_placed", gate.NOTE, (1,))])

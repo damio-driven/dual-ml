@@ -61,6 +61,18 @@ class PairFileTests(unittest.TestCase):
         self.assertEqual(pair.load(self.path), pair.Pair())
         self.assertTrue(os.path.exists(self.path + ".rotto"))
 
+    def test_load_checked_tells_a_broken_file(self):
+        # M6: the caller learns that the file was set aside
+        self.assertEqual(pair.load_checked(self.path), (pair.Pair(), False))     # missing
+        p = _full()
+        pair.save(p, self.path)
+        self.assertEqual(pair.load_checked(self.path), (p, False))
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("{rotto")
+        self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
+        self.assertTrue(os.path.exists(self.path + ".rotto"))
+        self.assertEqual(pair.load_checked(self.path), (pair.Pair(), False))     # set aside once
+
     def test_file_of_a_newer_version_with_unknown_keys_loads(self):
         p = _full()
         pair.save(p, self.path)

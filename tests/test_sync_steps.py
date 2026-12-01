@@ -135,6 +135,21 @@ class MasterStepTest(unittest.TestCase):
         home = layout.detail_off(NEXT) + layout.DETAIL_HOME
         self.assertEqual(struct.unpack_from("<I", step.block, home)[0], B)
 
+    def test_master_step_keeps_a_result_the_first_return_overwrote(self):
+        # F14 merge: the master's own result of #5473 is overwritten by the first call
+        # only; the second call (after the cup side is placed) sees nothing to overwrite
+        master, slave = next_round_pair()
+        loop.play(master, 5473, 0, 3, entry=0x44)             # the master's AI result
+        m0, s0 = bytes(master), bytes(slave)
+        once = returnb.return_b(m0, s0, A, B)
+        self.assertEqual(([o.number for o in once.overwritten], once.cup_placements, once.skipped),
+                         ([5473], 1, (NEXT,)))
+        twice = returnb.return_b(bytes(once.block), s0, A, B)
+        self.assertEqual(twice.overwritten, ())
+        step = steps.master_step(m0, s0, A, B)
+        self.assertEqual((step.verdict.kind, step.block, step.b_digest), (gate.STOP, None, None))
+        self.assertIn(("master_played_b", gate.STOP, (5473,)), codes(step))
+
     def test_master_step_nothing_to_do_gives_no_block(self):
         master, slave = dated(D(2026, 8, 25), D(2026, 8, 25))
         step = steps.master_step(bytes(master), bytes(slave), A, B)

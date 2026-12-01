@@ -108,17 +108,24 @@ def _pair_from_dict(d) -> Pair:
 def load(path: str) -> Pair:
     """Read the pair file. A missing file gives an empty Pair. An unreadable or
     malformed file is renamed to <path>.rotto and gives an empty Pair."""
+    return load_checked(path)[0]
+
+
+def load_checked(path: str) -> tuple[Pair, bool]:
+    """`load`, and whether the file was there but unreadable or malformed (set
+    aside as <path>.rotto): the caller then knows the empty Pair stands for a
+    state that is not known."""
     if not os.path.exists(path):
-        return Pair()
+        return Pair(), False
     try:
         with open(path, "r", encoding="utf-8-sig") as f:
-            return _pair_from_dict(json.load(f))
+            return _pair_from_dict(json.load(f)), False
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         try:
             os.replace(path, path + ".rotto")
         except OSError:
             pass
-        return Pair()
+        return Pair(), True
 
 
 def save(p: Pair, path: str) -> None:

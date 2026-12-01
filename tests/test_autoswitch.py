@@ -1574,6 +1574,20 @@ class ReloadRunTest(unittest.TestCase):
         self.assertEqual(h.messages, [au.MSG_SAVE_TIMEOUT])
         self.assertNotIn("esc", h.keys())
 
+    def test_saved_before_wait_saved_is_not_latched(self):
+        # a slot event seen before the last save key proves nothing about this save
+        h = ReloadHarness(status=ready_loaded("master"))
+        h.start()
+        h.saved = True                              # every FOCUS and SAVING tick
+        h.until(au.WAIT_SAVED)
+        self.assertEqual(h.keys(), au.save_keys(1))
+        h.saved = False
+        while h.sw.phase == au.WAIT_SAVED:
+            h.step()
+        self.assertEqual(h.sw.phase, au.FAILED)
+        self.assertEqual(h.messages, [au.MSG_SAVE_TIMEOUT])
+        self.assertNotIn("esc", h.keys())
+
     def test_other_world_loaded_fails(self):
         h = ReloadHarness(status=ready_loaded("master"))
         h.start()

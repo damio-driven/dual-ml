@@ -3924,6 +3924,40 @@ class BirthChainTest(unittest.TestCase):
         a._stop_auto()
         self.assert_ended(a)
 
+    def test_birth_switch_keeps_the_stops_of_the_engine(self):
+        # M5: during a birth SWITCH only an advice the engine runs anyway becomes a LOAD
+        pre = appsync.Preflight((syncchain.Stage(syncchain.SWITCH, "slave"),))
+        a = self.birth_app(pre=pre)
+        a._chain = syncchain.Chain(pre.stages)
+        a._chain_birth = True
+        for kind in (advisor.WAIT, advisor.LEARN):
+            self.assertIn(kind, app._BIRTH_SWITCH_STOPS)
+        for kind in (advisor.WAIT, advisor.LEARN, advisor.WAIT_COPY, advisor.BLOCKED,
+                     advisor.WRONG_SLOT):
+            with self.subTest(kind=kind):
+                advice = advisor.Advice(kind, "testo", "master")
+                self.assertEqual(a._engine_advice(advice), advice)
+        for kind in (advisor.PLAY, advisor.SAVE, advisor.LOAD):
+            with self.subTest(kind=kind):
+                self.assertEqual(a._engine_advice(advisor.Advice(kind, "testo", "master")),
+                                 advisor.Advice(advisor.LOAD, "testo", "slave"))
+        # the stage cannot start on a WAIT or a LEARN advice
+        for kind in (advisor.WAIT, advisor.LEARN):
+            with self.subTest(blocker=kind):
+                fail, _ = a._birth_switch_blocker(pre.stages[0], a._status,
+                                                  advisor.Advice(kind, "testo", "slave"))
+                self.assertTrue(fail)
+        a._chain = None
+
+    def test_a_write_with_nothing_to_write_keeps_the_world_settled(self):
+        # M5: as Chain.saved_here, only a write that answered "ok" undoes the settle
+        a = self.birth_app(writes=[("nothing", []), ("ok", ["dump m"])], runs=6)
+        a._start_birth()
+        self.drive(a)
+        slave_switch = [s for s in self.sw.starts if s[0] == "start" and s[1] == "slave"]
+        self.assertEqual(slave_switch, [("start", "slave", advisor.LOAD, False, True, True)])
+        self.assert_ended(a, autoswitch.DONE)
+
     # -- ruling P17: no plain switch while the birth left something open ---------------
     def old_app(self, p):
         """By the dates the slave is behind: the old LOAD advice towards it, the
@@ -3980,6 +4014,25 @@ class BirthChainTest(unittest.TestCase):
         a._start_auto()
         self.assertEqual(self.calls, [])
         self.assertFalse(os.path.exists(self.lock))
+
+    def test_broken_pair_file_holds_the_plain_switch(self):
+        # M6: the controller found coppia.json broken: no plain run by the dates
+        self.sync = None
+        a = self.old_app(pair.Pair())
+        a.sync.broken = True
+        a.refresh()
+        self.assert_held(a, synctext.PAIR_BROKEN)
+
+    def test_the_controller_notice_is_logged_once_at_start(self):
+        class Noticed(BirthSync):
+            notice = synctext.PAIR_BROKEN
+            broken = True
+        self.calls = []
+        sync = Noticed(self.calls, appsync.Preflight(()))
+        a = self.auto_app(ready("master", D0), known((SHA_M, "master", D0), (SHA_S, "slave", D0)),
+                          FakeTracker({"master": SHA_M, "slave": SHA_S}), sync=sync)
+        a.refresh()
+        self.assertEqual([l for l in self.lines(a) if l == synctext.PAIR_BROKEN], [synctext.PAIR_BROKEN])
 
     def test_pair_never_touched_by_a_birth_keeps_the_old_run(self):
         a = self.old_app(pair.Pair())

@@ -333,6 +333,13 @@ class TextTest(unittest.TestCase):
         self.assertEqual(T.PAIR_SAVE_FAILED % "disco",
                          "Impossibile aggiornare lo stato della coppia: disco")
 
+    def test_broken_pair_file_message(self):
+        self.assertEqual(T.PAIR_BROKEN,
+                         "Il file della coppia (coppia.json) era rovinato ed è stato messo da parte "
+                         "come coppia.json.rotto: lo stato della coppia non è noto. Nessun passaggio "
+                         "finché non ripristini una copia di sicurezza (a gioco chiuso) o registri "
+                         "un altro club.")
+
     def test_birth_window_messages(self):
         self.assertEqual(T.BIRTH_ALREADY, "La coppia è già nata.")
         self.assertEqual(T.BIRTH_PENDING % ("slave", 2),

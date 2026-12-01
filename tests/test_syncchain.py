@@ -124,6 +124,19 @@ class ChainTests(unittest.TestCase):
         chain.done("ok")
         self.assertFalse(chain.saved_here("master"))
 
+    def test_saved_here_kept_by_a_later_write_with_nothing_to_write(self):
+        # nothing was written: the reload done before still holds
+        chain = Chain([Stage(WRITE, "master"), Stage(RELOAD, "master"), Stage(VERIFY, "master"),
+                       Stage(WRITE, "master"), Stage(RELOAD, "master"), Stage(VERIFY, "master"),
+                       Stage(SWITCH, "slave")])
+        chain.done("ok")
+        chain.done("ok")
+        chain.done("ok")
+        self.assertTrue(chain.saved_here("master"))
+        chain.done("nothing")
+        self.assertEqual(chain.current(), Stage(SWITCH, "slave"))
+        self.assertTrue(chain.saved_here("master"))
+
     def test_invalid_use_raises(self):
         chain = Chain(syncchain.plan("master", "slave", True))
         with self.assertRaises(ValueError):

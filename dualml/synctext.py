@@ -69,6 +69,11 @@ PENDING_NOT_CHECKED = "C'è una scrittura nella %s ancora da controllare: non sc
 NOT_RELOADED = ("Il mondo scritto non risulta salvato e ricaricato: nessun controllo. "
                 "Premi di nuovo «Esegui passaggio».")
 PAIR_SAVE_FAILED = "Impossibile aggiornare lo stato della coppia: %s"
+# coppia.json found broken at the start: logged once, and no switch until a restore
+# or a new registration
+PAIR_BROKEN = ("Il file della coppia (coppia.json) era rovinato ed è stato messo da parte come "
+               "coppia.json.rotto: lo stato della coppia non è noto. Nessun passaggio finché non "
+               "ripristini una copia di sicurezza (a gioco chiuso) o registri un altro club.")
 
 _RESTORE = "Non salvare: chiudi il gioco e ripristina l'ultima copia di sicurezza."
 

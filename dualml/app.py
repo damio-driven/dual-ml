@@ -72,9 +72,11 @@ AUTO_ADVICE_CHANGED = "Passaggio automatico fermato: %s"
 # seconds a stage of a sync chain waits for the game to be ready for it (a WRITE:
 # _ready_quiet()) before the chain fails; a WRITE fails with the "menu" refusal
 WRITE_READY_TIMEOUT = 60.0
-# advice that stops a switch of the birth chain (whose target comes from its stage)
+# advice that stops a switch of the birth chain (whose target comes from its stage):
+# every advice the plain engine does not run on (WAIT: a datum not readable yet;
+# LEARN: a slot of unknown content)
 _BIRTH_SWITCH_STOPS = (advisor.WRONG_SLOT, advisor.FOREIGN, advisor.BLIND, advisor.OLD_SAVE,
-                       advisor.UNREGISTERED, advisor.BLOCKED)
+                       advisor.UNREGISTERED, advisor.BLOCKED, advisor.WAIT, advisor.LEARN)
 _SLOT_FILE = re.compile(r"ML\d{8}", re.ASCII)   # a slot file of the game (fullmatch)
 STATE_RETRY_TICKS = 30   # ticks between two attempts to write the state file after a failure
 DASH = "—"
@@ -256,6 +258,9 @@ class App(tk.Tk):
         self.date_var = tk.StringVar(value=DASH)
         self.mono = _mono_font(self)
         self._build()
+        notice = getattr(self.sync, "notice", "") if self.sync is not None else ""
+        if isinstance(notice, str) and notice:
+            self.log(notice)             # e.g. coppia.json found broken (M6)
         if self.tracker is not None:
             self._pin_backups()
         self._tick()   # first refresh now, then every poll_ms
@@ -866,8 +871,12 @@ class App(tk.Tk):
         plain run sends save keys (always, with «Salva sempre prima di uscire»):
         it would save that block unverified, or leave the birth half done
         (Global Constraints: "no save key is ever sent after it"; Review Focus
-        5). The birth button is the way to go on. With no controller, a born
+        5). The birth button is the way to go on. A pair file found broken at
+        the start (M6) holds too, until a restore or a new registration: the
+        pair it described is not known. With no controller, a born
         pair or a pair no birth touched: ""."""
+        if self.sync is not None and getattr(self.sync, "broken", False) is True:
+            return synctext.PAIR_BROKEN       # coppia.json was broken: the pair is not known
         p = getattr(self.sync, "pair", None) if self.sync is not None else None
         if not isinstance(p, pair.Pair) or p.born:
             return ""
@@ -1306,11 +1315,14 @@ class App(tk.Tk):
     def _engine_advice(self, advice: advisor.Advice | None) -> advisor.Advice | None:
         """The advice the engine runs on. During a SWITCH of the birth chain:
         a LOAD towards the stage's world (with the advice's text), unless the
-        advice is one that stops any run; otherwise the advice itself."""
+        advice is one that stops any run, or the wait for the copy of a new
+        save (the engine sees it as in a plain run); otherwise the advice
+        itself."""
         if advice is None or not self._chain_birth or self._chain is None:
             return advice
         stage = self._chain.current()
-        if stage is None or stage.kind != syncchain.SWITCH or advice.kind in _BIRTH_SWITCH_STOPS:
+        if (stage is None or stage.kind != syncchain.SWITCH or advice.kind in _BIRTH_SWITCH_STOPS
+                or advice.kind == advisor.WAIT_COPY):
             return advice
         return advisor.Advice(advisor.LOAD, advice.text, stage.role)
 
@@ -1395,7 +1407,8 @@ class App(tk.Tk):
             return
         if stage.kind == syncchain.SETTLE and result == "ok":
             self._chain_settled.add(stage.role)
-        elif stage.kind == syncchain.WRITE:
+        elif stage.kind == syncchain.WRITE and result == "ok":
+            # as Chain.saved_here: a write that found nothing to write leaves the world as settled
             self._chain_settled.discard(stage.role)
         self._stage_begin()
 
