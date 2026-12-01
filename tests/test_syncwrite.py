@@ -350,6 +350,68 @@ class WriteBlockTest(unittest.TestCase):
                 self.assertEqual(self.log[-1], "write_ranges")
                 self.assertEqual((got.dump, got.version), (7, 12))
 
+    # the intent record (ruling F3): on disk before the first byte
+
+    def write_with(self, record, game=None):
+        return syncwrite.write_block(game if game is not None else self.game(), self.expected,
+                                     self.out, role="slave", club_name="Club 0",
+                                     predumps=self.predumps, backups=self.backups,
+                                     before_write=record)
+
+    def test_before_write_runs_after_the_second_reading_and_before_the_write(self):
+        seen = []
+
+        def record(dump, version):
+            self.log.append("before_write")
+            seen.append((dump, version))
+        got = self.write_with(record)
+        self.assertEqual(self.log, ["loaded", "menu", "predump save", "backup create",
+                                    "loaded", "menu", "before_write", "write_ranges", "read_block"])
+        self.assertEqual(seen, [(7, 12)])
+        self.assertEqual((got.ok, got.code), (True, "ok"))
+        # no version made now: None is passed
+        self.log.clear()
+        seen.clear()
+        self.backups.none = True
+        self.write_with(record)
+        self.assertEqual(seen, [(7, None)])
+
+    def test_before_write_failure_is_a_safety_refusal_with_zero_writes(self):
+        for exc, detail in ((OSError("disco pieno"), "disco pieno"), (ValueError(), "ValueError")):
+            with self.subTest(exc=type(exc).__name__):
+                self.log.clear()
+
+                def record(dump, version):
+                    self.log.append("before_write")
+                    raise exc
+                got = self.write_with(record)
+                self.assert_refused(got, "safety")
+                self.assertEqual(got.detail, detail)
+                self.assertEqual((got.dump, got.version), (7, 12))
+                self.assertEqual(self.log[-1], "before_write")
+                self.assertNotIn("write_ranges", self.log)
+
+    def test_before_write_is_not_called_on_a_refusal(self):
+        called = []
+        record = lambda dump, version: called.append(dump)
+        for game, out in ((self.game(loads=[(BASE, self.other_date)]), None),
+                          (self.game(loads=[(BASE, self.expected), (BASE, self.other_date)]), None),
+                          (self.game(menus=[READY, menustate.UNKNOWN]), None),
+                          (self.game(), self.expected)):
+            syncwrite.write_block(game, self.expected, out or self.out, role="slave",
+                                  club_name="Club 0", predumps=self.predumps, backups=self.backups,
+                                  before_write=record)
+        self.predumps.exc = OSError("predump")
+        self.write_with(record)
+        self.assertEqual(called, [])
+
+    def test_an_empty_error_text_gives_the_exception_name(self):
+        self.predumps.exc = OSError()
+        self.assertEqual(self.write().detail, "OSError")
+        self.predumps.exc = None
+        self.log.clear()
+        self.assertEqual(self.write(self.game(write_exc=OSError())).detail, "OSError")
+
     def test_readback_mismatch_is_write_failed(self):
         for readback in (self.expected, None, OSError("gone")):
             with self.subTest(readback=type(readback).__name__):

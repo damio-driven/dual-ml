@@ -58,12 +58,19 @@ def _menu_ready(state) -> bool:
             and state.on_advance is not False and state.clear is not False)
 
 
+def _detail(e: BaseException) -> str:
+    """The text of an exception; its type's name when the text is empty."""
+    return str(e) or type(e).__name__
+
+
 def write_block(game, expected: bytes, out: bytes, *, role: str, club_name: str,
-                predumps, backups) -> Outcome:
+                predumps, backups, before_write=None) -> Outcome:
     """Write into the game the ranges where `out` differs from `expected`,
     the block the recipe ran on. `predumps`: predump.PreDumpStore;
-    `backups`: backups.BackupStore. The order is fixed and nothing is
-    written unless every step before the write passed:
+    `backups`: backups.BackupStore; `before_write(dump, version)`: the
+    caller's intent record (the block to write and its pending write put on
+    disk), None for none. The order is fixed and nothing is written unless
+    every step before the write passed:
 
     1. `out` and `expected` are whole consistent blocks of the same user club
        with the same live pointer, else "bad_block";
@@ -75,6 +82,9 @@ def write_block(game, expected: bytes, out: bytes, *, role: str, club_name: str,
        exception: "safety";
     6. the live block and the menu read again: same base and bytes, else
        "changed"; menu ready, else "menu";
+    6b. `before_write(dump, version)`, so that a write is on record before
+       its first byte (a crash inside the write leaves something to check
+       at the next start); any exception: "safety", nothing written;
     7. one write of the ranges, then one read-back: "ok" when it equals
        `out`; a false return, an exception or another read-back:
        "write_failed".
@@ -109,7 +119,7 @@ def write_block(game, expected: bytes, out: bytes, *, role: str, club_name: str,
         made = backups.create(BACKUP_REASON)
         version = made.number if made is not None else None
     except Exception as e:
-        return Outcome(False, False, "safety", str(e), n, nbytes, dump, version)
+        return Outcome(False, False, "safety", _detail(e), n, nbytes, dump, version)
 
     # the copies took a while; note 12: checked against the block read now
     found = game.loaded()
@@ -118,13 +128,19 @@ def write_block(game, expected: bytes, out: bytes, *, role: str, club_name: str,
     if not _menu_ready(game.menu()):
         return Outcome(False, False, "menu", "", n, nbytes, dump, version)
 
+    if before_write is not None:
+        try:
+            before_write(dump, version)
+        except Exception as e:
+            return Outcome(False, False, "safety", _detail(e), n, nbytes, dump, version)
+
     try:
         if game.write_ranges(base, out, ranges) is not True:
             return Outcome(False, True, "write_failed", "write not completed", n, nbytes,
                            dump, version)
         back = game.read_block(base)
     except Exception as e:
-        return Outcome(False, True, "write_failed", str(e), n, nbytes, dump, version)
+        return Outcome(False, True, "write_failed", _detail(e), n, nbytes, dump, version)
     if back != out:
         return Outcome(False, True, "write_failed", "read-back differs", n, nbytes,
                        dump, version, back if isinstance(back, bytes) else None)

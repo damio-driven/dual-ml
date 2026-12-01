@@ -43,6 +43,10 @@ def loaded(role, date=D(2026, 8, 25)):
 NO_GAME = monitor.Status(monitor.NO_GAME)
 
 
+class Died(BaseException):
+    """DualML killed inside a call: not an Exception, nothing catches it."""
+
+
 class FakeMonitor:
     def __init__(self, block=None, exc=None):
         self.block, self.exc, self.reads = block, exc, 0
@@ -713,25 +717,86 @@ class WriteSideTest(ControllerTest):
         got = c.do_write(self.status(), frozenset(), CURRENT)
         self.assertEqual(got, ("failed", [synctext.write_refusal("write_failed", slot=slot)]))
         p = pair.load(self.pair_path)
+        want = pair.Pending("slave", "loop_slave", hashlib.sha256(self.expected).hexdigest(), 1, 12, None)
+        # ruling F3: the pending recorded before the write stays
         self.assertEqual((p.blocked, p.blocked_detail, p.pending),
-                         ("write_failed", appsync.encode_detail((slot,)), None))
+                         ("write_failed", appsync.encode_detail((slot,)), want))
+        self.assertEqual(self.written.load(want.written_sha256), self.expected)
         self.assertIn("esci dal gioco senza salvare", got[1][0])
         self.assertEqual(c.view(self.status(), CURRENT).blocked,
                          synctext.blocked("write_failed", names(), (slot,)))
-        # written, but the pending cannot be stored: the same stop
+        # the block or the pending cannot be stored: refused before the first byte
         c = self.slave_ready()
         with mock.patch.object(self.written, "save", side_effect=OSError("disco pieno")):
-            result, lines = c.do_write(self.status(), frozenset(), CURRENT)
-        self.assertEqual(result, "failed")
-        self.assertIn("esci dal gioco senza salvare", lines[0])
-        self.assertEqual(pair.load(self.pair_path).blocked, "write_failed")
-        # the pair file cannot be written either: one more line says so
+            got = c.do_write(self.status(), frozenset(), CURRENT)
+        self.assertEqual(got, ("failed", [synctext.write_refusal("safety", "disco pieno")]))
+        self.assertEqual(self.game.writes, [])
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.blocked, p.pending, c.pair.pending), ("", None, None))
+        c = self.slave_ready()
+        with mock.patch.object(pair, "save", side_effect=OSError("sola lettura")):
+            got = c.do_write(self.status(), frozenset(), CURRENT)
+        self.assertEqual(got, ("failed", [synctext.write_refusal("safety", "sola lettura")]))
+        self.assertEqual(self.game.writes, [])
+        self.assertEqual((pair.load(self.pair_path).pending, c.pair.pending), (None, None))
+        # the pair file cannot be written after a failed write: one more line says so
         c = self.slave_ready()
         self.game.write_ok = False
-        with mock.patch.object(pair, "save", side_effect=OSError("sola lettura")):
+        real, calls = pair.save, []
+
+        def save_once(p, path):
+            calls.append(p)
+            if len(calls) > 1:
+                raise OSError("sola lettura")
+            real(p, path)
+        with mock.patch.object(pair, "save", side_effect=save_once):
             got = c.do_write(self.status(), frozenset(), CURRENT)
         self.assertEqual(got, ("failed", [synctext.write_refusal("write_failed", slot=slot),
                                           synctext.PAIR_SAVE_FAILED % "sola lettura"]))
+        # the predump store is the same folder: its number grows with each write
+        self.assertEqual(dataclasses.replace(pair.load(self.pair_path).pending, dump=1), want)
+
+    def test_do_write_records_the_write_before_the_first_byte(self):
+        # ruling F3: the written block and the Pending are on disk when write_ranges runs
+        c = self.slave_ready()
+        seen = []
+        real = self.game.write_ranges
+
+        def write_ranges(base, data, ranges):
+            seen.append((pair.load(self.pair_path).pending, self.written.load(
+                hashlib.sha256(self.expected).hexdigest())))
+            return real(base, data, ranges)
+        self.game.write_ranges = write_ranges
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
+        want = pair.Pending("slave", "loop_slave", hashlib.sha256(self.expected).hexdigest(), 1, 12, None)
+        self.assertEqual(seen, [(want, self.expected)])
+
+    def test_a_write_that_raises_leaves_the_pending_and_blocks(self):
+        c = self.slave_ready()
+        self.game.write_exc = OSError("parziale")
+        result, lines = c.do_write(self.status(), frozenset(), CURRENT)
+        self.assertEqual(result, "failed")
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.blocked, p.pending.role, p.pending.recipe), ("write_failed", "slave", "loop_slave"))
+        self.assertEqual(self.written.load(p.pending.written_sha256), self.expected)
+
+    def test_dualml_dying_inside_the_write_leaves_the_pending_on_disk(self):
+        c = self.slave_ready()
+        real = self.game.write_ranges
+
+        def write_then_die(base, data, ranges):
+            real(base, data, ranges)                  # every byte in, then killed
+            raise Died()
+        self.game.write_ranges = write_then_die
+        with self.assertRaises(Died):
+            c.do_write(self.status(), frozenset(), CURRENT)
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.pending.role, p.pending.recipe, p.blocked), ("slave", "loop_slave", ""))
+        self.assertEqual(self.written.load(p.pending.written_sha256), self.expected)
+        # the next start finds it: the check first (not reloaded: save, reload, check)
+        fresh = self.controller()
+        self.assertEqual(fresh.preflight(self.status(), CURRENT).stages,
+                         (syncchain.Stage("reload", "slave"), syncchain.Stage("verify", "slave")))
 
     def test_do_write_nothing_stores_the_digest(self):
         master, slave = sstep.slave_go()
@@ -1039,6 +1104,19 @@ class BirthTest(ControllerTest):
         self.assertEqual(self.game.memory[BASE], want_m)
         self.assertEqual(pair.load(self.pair_path).pending,
                          pair.Pending("master", "birth_master", sha(want_m), 2, 12, None))
+
+    def test_a_failed_birth_write_keeps_its_pending_and_blocks(self):
+        c = self.ctl()
+        self.photo("master", self.master)
+        st = self.load(c, "slave", self.slave)
+        self.game.write_ok = False
+        want = bytes(transplant.birth_slave(self.master, self.slave, A, B))
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT),
+                         ("failed", [synctext.write_refusal("write_failed", slot=cfg().slave.slot)]))
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.pending, p.blocked),
+                         (pair.Pending("slave", "birth_slave", sha(want), 1, 12, None), "write_failed"))
+        self.assertEqual(self.written.load(sha(want)), want)
 
     def test_birth_write_refusals_and_order(self):
         # the slave's write checks the refusals again, on the live slave

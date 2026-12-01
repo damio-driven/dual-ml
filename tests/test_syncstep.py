@@ -92,6 +92,10 @@ class RaisingGame(FakeGame):
         return super().menu()
 
 
+class Died(BaseException):
+    """The command line killed inside a call: not an Exception, nothing catches it."""
+
+
 class SyncStepCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -474,35 +478,66 @@ class EseguiTest(SyncStepCase):
         self.assertEqual(self.pair_now(), before)
         self.assertEqual(self.game.writes, [])
 
-    def test_write_failed_blocks_the_pair(self):
-        self.slave_env(write_ok=False)
-        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
-        self.assertEqual(self.out[-1], synctext.write_refusal("write_failed", slot=SLAVE_SLOT))
-        p = self.pair_now()
-        self.assertEqual((p.blocked, p.pending), ("write_failed", None))
-        self.assertEqual(p.blocked_detail, '{"data": [8], "version": null}')
-        self.assertEqual(len(self.game.writes), 1)              # no second attempt
+    def want_pending(self):
+        return pair.Pending("slave", "loop_slave", sha(self.expected), DUMP, VERSION, None)
 
-    def test_store_failure_after_the_write_blocks_the_pair(self):
-        # ruling P16: the written block cannot be stored: the pair is blocked
+    def test_write_failed_blocks_the_pair(self):
+        for kw in ({"write_ok": False}, {"write_exc": OSError("parziale")}):
+            with self.subTest(**kw):
+                self.log.clear()
+                self.out.clear()
+                self.slave_env(**kw)
+                self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+                self.assertEqual(self.out[-1], synctext.write_refusal("write_failed", slot=SLAVE_SLOT))
+                p = self.pair_now()
+                # ruling F3: the pending recorded before the write stays
+                self.assertEqual((p.blocked, p.pending), ("write_failed", self.want_pending()))
+                self.assertEqual(p.blocked_detail, '{"data": [8], "version": null}')
+                self.assertEqual(self.written.load(sha(self.expected)), self.expected)
+                self.assertEqual(len(self.game.writes), 1)              # no second attempt
+
+    def test_the_write_is_recorded_before_the_first_byte(self):
         self.slave_env()
+        seen = []
+        real = self.game.write_ranges
+
+        def write_ranges(base, data, ranges):
+            seen.append((self.pair_now().pending, self.written.load(sha(self.expected))))
+            return real(base, data, ranges)
+        self.game.write_ranges = write_ranges
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+        self.assertEqual(seen, [(self.want_pending(), self.expected)])
+
+    def test_dying_inside_the_write_leaves_the_pending_on_disk(self):
+        self.slave_env()
+        real = self.game.write_ranges
+
+        def write_then_die(base, data, ranges):
+            real(base, data, ranges)
+            raise Died()
+        self.game.write_ranges = write_then_die
+        with self.assertRaises(Died):
+            self.run_cmd(["esegui", "--si"])
+        self.assertEqual(self.pair_now().pending, self.want_pending())
+        self.assertEqual(self.written.load(sha(self.expected)), self.expected)
+
+    def test_store_failure_refuses_before_the_write(self):
+        # ruling F3: the intent record cannot be stored: nothing is written
+        self.slave_env()
+        before = self.pair_now()
         with mock.patch.object(self.written, "save", side_effect=OSError("disco pieno")):
             self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
-        self.assertEqual(len(self.game.writes), 1)
-        self.assertEqual(self.out[-1], syncstep.STORE_FAILED % ("disco pieno", SLAVE_SLOT))
-        p = self.pair_now()
-        self.assertEqual((p.blocked, p.blocked_detail, p.pending),
-                         ("write_failed", '{"data": [8], "version": null}', None))
-        # the pair file cannot be written either: the text only, the pair as it was
+        self.assertEqual(self.game.writes, [])
+        self.assertEqual(self.out[-1], synctext.write_refusal("safety", "disco pieno"))
+        self.assertEqual(self.pair_now(), before)
+        # the pair file cannot be written: the same refusal, the pair as it was
         self.log.clear()
         self.out.clear()
         self.slave_env()
-        before = self.pair_now()
         with mock.patch.object(pair, "save", side_effect=OSError("sola lettura")):
             self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
-        self.assertEqual(len(self.game.writes), 1)
-        self.assertEqual(self.out[-1], syncstep.STORE_FAILED % ("sola lettura", SLAVE_SLOT))
-        self.assertFalse([line for line in self.out if line.startswith("Non riesco a scrivere")])
+        self.assertEqual(self.game.writes, [])
+        self.assertEqual(self.out[-1], synctext.write_refusal("safety", "sola lettura"))
         self.assertEqual(self.pair_now(), before)
 
 

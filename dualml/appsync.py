@@ -388,12 +388,13 @@ class SyncController:
                  current: dict[str, str | None]) -> tuple[str, list[str]]:
         """The step of the loaded world, recomputed on fresh reads, written
         through `syncwrite.write_block`. Its verdict must be go, or ask with
-        every ask code in `accepted`. "ok": the written block and the
-        `Pending` are on disk before this returns; the lines are the safety
-        copies and the notes. "nothing": no block to write (the step's digest is
-        stored). "failed": nothing written, or (`write_failed`) a write that may
-        have changed the game: then the pair is blocked and the line tells the
-        user to leave without saving. `current`: the slot hashes of the
+        every ask code in `accepted`. The written block and the `Pending` are
+        on disk before the first byte (`_write_step`). "ok": the lines are the
+        safety copies and the notes. "nothing": no block to write (the step's
+        digest is stored). "failed": nothing written, or (`write_failed`) a
+        write that may have changed the game: then the pending stays, the pair
+        is blocked and the line tells the user to leave without saving.
+        `current`: the slot hashes of the
         window's tracker (the photograph of the other world must be the one of
         its save file now). A pair not born: the birth write of the loaded
         world (`_birth_write`)."""
@@ -445,24 +446,44 @@ class SyncController:
     def _write_step(self, role: str, slot: int, live: bytes, step: steps.Step,
                     names: synctext.Names, nothing) -> tuple[str, list[str]]:
         """`step.block` through the write gate, over `live` (the block it was
-        made from); `nothing()` answers when the gate finds nothing to write."""
+        made from); `nothing()` answers when the gate finds nothing to write.
+        The written block and its `Pending` reach the disk inside the gate,
+        after its last check and before the first byte (`_record`): a write
+        that fails, or DualML dying inside it, leaves the pending for its
+        check (`steps.pending_state`); a write that failed also blocks the
+        pair `write_failed`."""
+        def record(dump: int, version: int | None) -> None:
+            self._record(role, step, dump, version)
         try:
             # right before the gate: the block of the last poll is the one written to
             if not self._polled(role):
                 return FAILED, [synctext.write_refusal("no_world")]
             got = syncwrite.write_block(self.game, live, step.block, role=role,
                                         club_name=names.a if role == "master" else names.b,
-                                        predumps=self.predumps, backups=self.backups)
+                                        predumps=self.predumps, backups=self.backups,
+                                        before_write=record)
         except Exception as e:              # loaded() / menu(): nothing was written
             return FAILED, [self._error(str(e) or type(e).__name__)]
         if got.code == "ok":
-            return self._written(role, slot, step, got, names)
+            notes = (synctext.finding(f, names) for f in step.verdict.findings if f.kind == gate.NOTE)
+            return OK, [synctext.safety_done(got.dump, got.version)] + [t for t in notes if t]
         if got.code == "nothing":
             return nothing()
         lines = [synctext.write_refusal(got.code, got.detail, slot)]
         if got.wrote:                       # write_failed: the game's memory may have changed
             lines += self._block_write_failed(slot)
         return FAILED, lines
+
+    def _record(self, role: str, step: steps.Step, dump: int, version: int | None) -> None:
+        """The intent record of a write: the block to write, then the pair with
+        its `Pending`, on disk. The pair in memory changes only once its file
+        is written (a failure here refuses the write: nothing may say a write
+        is pending that never started). Raises what the stores raise."""
+        sha = self.written.save(step.block)
+        new = dataclasses.replace(self.pair, pending=pair.Pending(
+            role, step.recipe, sha, dump, version, step.b_digest))
+        pair.save(new, self.pair_path)
+        self.pair, self._key = new, None
 
     # -- birth ---------------------------------------------------------------------
     def _tokens(self) -> tuple[int | None, int | None]:
@@ -649,20 +670,6 @@ class SyncController:
                     self.written.clear()
             except Exception:
                 pass
-
-    def _written(self, role: str, slot: int, step: steps.Step, got: syncwrite.Outcome,
-                 names: synctext.Names) -> tuple[str, list[str]]:
-        """A write that read back right: the block and the Pending on disk."""
-        try:
-            sha = self.written.save(step.block)
-            self._set_pair(dataclasses.replace(self.pair, pending=pair.Pending(
-                role, step.recipe, sha, got.dump, got.version, step.b_digest)))
-        except Exception as e:
-            # written, but nothing would find it after a restart: never saved
-            return FAILED, ([synctext.write_refusal("write_failed", str(e), slot)]
-                            + self._block_write_failed(slot))
-        notes = (synctext.finding(f, names) for f in step.verdict.findings if f.kind == gate.NOTE)
-        return OK, [synctext.safety_done(got.dump, got.version)] + [t for t in notes if t]
 
     def _block_write_failed(self, slot: int) -> list[str]:
         """Block the pair `write_failed`; [] or the line telling the pair file

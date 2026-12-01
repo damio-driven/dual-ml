@@ -16,7 +16,8 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
 `esegui`    the step of the loaded world (the other world = its photograph in
             `snapshots\\`, which must belong to its slot file as it is now); asks
             need the typed answer "sì", then the typed word "sincronizza" (or
-            `--si`); on success the written block and a `pair.Pending` are stored.
+            `--si`); the written block and a `pair.Pending` are stored before the
+            first byte is written.
 `verifica`  after save + reload: `steps.pending_state` on the pending write; for a
             write of the birth, the slave's binds the pair to the two clubs, the
             master's runs the check of the born pair.
@@ -79,8 +80,6 @@ PROMPT = "Scrivi sincronizza per scrivere nel gioco: "
 NOTHING = "Niente da scrivere: per questo passo i due mondi sono già allineati."
 SAVE_NOW = ("Ora salva nello slot %d, torna al menu principale, ricarica lo slot, poi: "
             "python -m dualml.syncstep verifica")
-STORE_FAILED = ("Scrittura fatta, ma non riesco a registrarla (%s): non salvare, esci dal gioco "
-                "senza salvare e ricarica lo slot %d.")
 FILE_FAILED = "Non riesco a scrivere i file di DualML (%s)."
 NO_PENDING = "Nessuna scrittura da verificare."
 WRONG_WORLD = "La scrittura da verificare è nella %s: carica lo slot %d."
@@ -455,8 +454,11 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
 def _write(env: Env, p: pair.Pair, role: str, live: bytes, step: steps.Step,
            names: synctext.Names, flags, say, ask, clock, nothing) -> int:
     """The asks and the confirmation, then `step.block` through the write gate
-    over `live`; on success the written block and the pending are stored.
-    `nothing()` answers when the gate finds nothing to write."""
+    over `live`. The written block and the pending are stored inside the gate,
+    after its last check and before the first byte (ruling F3): a write that
+    fails keeps its pending and blocks the pair `write_failed`; a record that
+    cannot be stored refuses the write. `nothing()` answers when the gate
+    finds nothing to write."""
     asks = [f for f in step.verdict.findings if f.kind == gate.ASK]
     if asks:
         say(synctext.question(asks, names))
@@ -477,21 +479,23 @@ def _write(env: Env, p: pair.Pair, role: str, live: bytes, step: steps.Step,
         say(synctext.write_refusal("changed"))
         return 1
     slot = _world(env.cfg, role).slot
+    recorded = []                                      # the pair with its pending, once on disk
+
+    def record(dump: int, version: int | None) -> None:
+        sha = env.written.save(step.block)
+        new = dataclasses.replace(p, pending=pair.Pending(
+            role, step.recipe, sha, dump, version, step.b_digest))
+        pair.save(new, env.pair_path)
+        recorded.append(new)
     try:
         got = syncwrite.write_block(env.game, live, step.block, role=role,
                                     club_name=_club(names, role),
-                                    predumps=env.predumps, backups=env.backups)
+                                    predumps=env.predumps, backups=env.backups,
+                                    before_write=record)
     except Exception as e:                             # loaded() / menu(): nothing written
         say(READ_FAILED % e)
         return 1
     if got.code == "ok":
-        try:
-            sha = env.written.save(step.block)
-            pair.save(dataclasses.replace(p, pending=pair.Pending(
-                role, step.recipe, sha, got.dump, got.version, step.b_digest)), env.pair_path)
-        except Exception as e:
-            _store_failed(env, p, slot, e, say)
-            return 1
         say(synctext.safety_done(got.dump, got.version))
         say(SAVE_NOW % slot)
         return 0
@@ -499,21 +503,10 @@ def _write(env: Env, p: pair.Pair, role: str, live: bytes, step: steps.Step,
         return nothing()
     say(synctext.write_refusal(got.code, got.detail, slot))
     if got.code == "write_failed":
-        _save_pair(dataclasses.replace(p, blocked="write_failed",
+        # the pending stays: a restore clears it, `verifica` never runs on a blocked pair
+        _save_pair(dataclasses.replace(recorded[-1] if recorded else p, blocked="write_failed",
                                        blocked_detail=appsync.encode_detail((slot,))), env, say)
     return 1
-
-
-def _store_failed(env: Env, p: pair.Pair, slot: int, error: Exception, say) -> None:
-    """Written, but the block or the pending could not be stored: nothing would
-    find the write after this, so the pair is blocked `write_failed` when the pair
-    file can still be written (silently not otherwise: the text says it all)."""
-    try:
-        pair.save(dataclasses.replace(p, blocked="write_failed",
-                                      blocked_detail=appsync.encode_detail((slot,))), env.pair_path)
-    except Exception:
-        pass
-    say(STORE_FAILED % (error, slot))
 
 
 def _nothing(env: Env, p: pair.Pair, step: steps.Step, say) -> int:
