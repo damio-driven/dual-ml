@@ -2142,3 +2142,42 @@ Solo 24 dei 36 club hanno uno slot `0x405` (un club ha al massimo 3 slot: la Rom
 - `tools\pmcup.py`: `show` (decodifica supplementari e rigori), `copy` (risultato di partite qualsiasi da un altro mondo), `place` (vincitore nel turno successivo, come `slsync.py cupfix`).
 - `tools\pmdeal.py`: `restore` (blocco intero da un dump, tranne il puntatore), `aiside` (club IA controparte di un affare del club B).
 - `tools\pmext.py`: `blocks`, `show CODE`, `calc SRC CODE` (sola lettura), `write` (un blocco della zona fuori dal blocco, solo carriere di prova).
+
+## Sync exploration — session B: growth travels with the player (01/12/2026)
+
+Spike stage 11 (01/12 19:07 → 21:05), report `.superpowers\spike\2026-11-29-esplorazione-sync\stage-11-report.md`. Pre-flight passed (session `Attivo`, desktop screenshot). One start with `FL 2027 start.exe` and a real click on `Ignora`, closed with `WM_CLOSE` from the main menu; no hang, no crash. Protected slots identical at the end (sha256). Written in English as the stage reports.
+
+### Where the player page's values are
+
+- The 25 values of `Rosa squadra` → player panel `Abilità` (pages 2/9 and 3/9) are stored exactly, with no modifier, **in the 0x17C block before the player's own record**: bits 24-30 of u32 `P(s−1)+0x14C`, then the 7-bit fields of u32 `P(s−1)+0x150`…`+0x164` (layout of offline-2). 150 of 150 values on 6 players. The current age ("Età") is `P(s−1)+0x168`. So the bytes `P(s)+0x14F…+0x17B` belong to player s+1; player s owns `P(s)−0x2D … P(s)+0x14E`.
+- Index → screen name: 0 Comportamento offensivo, 1 Comportamento difensivo, 2 Comportamento PT, 3 Dribbling, 4 Controllo palla, 5 Possesso stretto, 6 Finalizzazione, 7 Passaggio rasoterra, 8 Passaggio alto, 9 Colpo di testa, 10 Recupero palla, 11 Aggressività, 12 Calci piazzati, 13 Tiro a giro, 14-17 Presa / Respinta / Riflessi / Estensione PT, 18 Velocità, 19 Contatto fisico, 20 Controllo corpo, 21 Potenza di tiro, 22 Accelerazione, 23 Elevazione, 24 Resistenza.
+- The overall shown is computed by the game (a template's cached overall `0x16BF720 +0x164` = 75 was not shown: 77, 69, 77).
+
+### What the user rows show
+
+- `0x16E8E58`: the history graph (page 8/9), entry i = overall at age 10 + i/2, the window is age ± 3.
+- `0x16BF720 +0x08…+0x15`: the 14 tactical style values of pages 5/9 and 6/9 (`0x32` = 50, `0x14` = 20, `0x43` = 67).
+- Position mastery (page 9/9) and the training style of `Gestione squadra → Allenamento` also follow the row (a template shows the template's).
+- `0x16BF720 +0x30…+0x69`: 29 counters = the training progress of each ability. Wrap 9999→0 = +1, 0→99xx = −1 (99 of 99 wraps, no ability change without a wrap). They move a little every day and by 400-2,100 on each match the player plays: a player who does not play does not grow.
+- Row bound of `0x16BF720` and `0x16E8E58`: 82 (free keys through row 81).
+
+### Club-B return and deals
+
+- `lpsync clubb` (copy unit `P(s)…P(s)+0x17B`) carries the next player's values and leaves the B player's own in the master: seen on screen (club B's growth missing, the next Roma player rolled back). The next transplant would wipe B's growth in the slave. `tools\pggrow.py bfix` fixes it after `clubb`.
+- A deal between the two clubs with the player's own user rows (`tools\pggrow.py rows`, after `dlwrite.py slave`) gives the same screens in the club he joins as in the club he left; with a template the history graph, tactics, positions and training style are the template's.
+- Newcomers are appended to the bench: to grow they must be put in the line-up (here two bytes of the user formation `0x0CB7D84`).
+
+### Driving
+
+- Squad screen keys: R1 = `e`, L1 = `q` (panel pages, wrapping). `Database → Informazioni squadra`: league list in country order (Serie BKT = 7 × down from the first entry in this save), clubs alphabetical by main name.
+- Deadline day: `Salta 1 ora` shows the hour screen (68/18) and goes back to the row by itself; an incoming offer came as a cut-scene "Ultimo giorno finestra mercato Capitolo 2" (26/17, 39/17) at the third hour; `Trattative → La mia squadra → player → Accetta termini` → "sarà svincolato … Questa procedura durerà 2 ora/e. Continuare?" → `Sì` → "Hai ceduto …": in the summer window the player is at the buying club at once.
+- `Gestione squadra → Allenamento` and `Allenamento abilità` show a one-time tutorial (`Conferma`).
+
+### New tool
+
+`tools\pggrow.py`: `show` (the 25 values in screen order and the user rows of chosen players), `screen`, `diff` (who grew between two dumps), `wraps` (ability changes against counter wraps and appearances), `rows` (a moved player's own user rows from the world he left; test careers only), `bfix` (corrected club-B unit after `lpsync clubb`; test careers only).
+
+### To an AI club; career statistics
+
+- The game's own sale (deadline day, `Accetta termini`) moved Arena to US Cremonese at once: user rows wiped, the 25 values kept. 4 months unchanged, then on 01/01 +15 (15 values +1), a step added to his current values that fits the AI players of his age (17: mean +13, range +5…+21); not a reset towards day zero.
+- `Prestazioni club → Risultati giocatori` and `Database → club → Statistiche giocatori` show the current season only (total + one page per competition). The user club's total is the season block of `0x1675168` (appearances `+0x0A`, goals `+0x0C`, assists `+0x0E`, rating = `+0x12` / `+0x10`); its previous-season (`+0x14`) and total-at-club (`+0x20`) blocks are not shown on any screen found. No career statistics across clubs found.
