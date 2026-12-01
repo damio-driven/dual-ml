@@ -17,9 +17,13 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
             `snapshots\\`, which must belong to its slot file as it is now); asks
             need the typed answer "sì", then the typed word "sincronizza" (or
             `--si`); on success the written block and a `pair.Pending` are stored.
-`verifica`  after save + reload: `steps.pending_state` on the pending write.
+`verifica`  after save + reload: `steps.pending_state` on the pending write; for a
+            write of the birth, the slave's binds the pair to the two clubs, the
+            master's runs the check of the born pair.
 `fotografa` the loaded block saved as its world's photograph.
-`nascita`   not available yet (a later task).
+`nascita`   the birth of a pair of day-zero careers, the slave first, then the
+            master (each photographed after a load and a save); the same
+            confirmation, write, pending and `verifica` as `esegui`.
 
 `run` is the testable core; `env` (an `Env`) holds everything it touches:
 `cfg` (config.Config), `game` (the `game` of `syncwrite.write_block`), `snaps`
@@ -39,7 +43,8 @@ from dataclasses import dataclass
 from . import (appsync, backups, blockmap, config, monitor, pair, predump, restoredump, snapshots,
                synctext)
 from . import syncwrite
-from .sync import SyncError, bmatches, clubs, gate, giro, layout as L, steps, transplant, verify
+from .sync import (SyncError, birthcheck, bmatches, clubs, gate, giro, layout as L, steps, transplant,
+                   verify)
 
 APP_DIR = restoredump.APP_DIR
 LOCK_PATH = restoredump.LOCK_PATH
@@ -49,7 +54,10 @@ PAIR_PATH = os.path.join(APP_DIR, "coppia.json")
 # Italian lines of this command line only (the sync's own texts live in synctext).
 USAGE = ("Uso: python -m dualml.syncstep stato | esegui [--si] [--prova-passi-6-7] | verifica "
          "| fotografa | nascita [--si]")
-NASCITA_UNAVAILABLE = "nascita: non disponibile in questa versione."
+NASCITA_SLAVE_FIRST = ("La coppia nasce prima nella slave: carica lo slot %d, poi: "
+                       "python -m dualml.syncstep nascita")
+NASCITA_MASTER = ("La slave è nata: ora carica la master (slot %d), poi: "
+                  "python -m dualml.syncstep nascita")
 NO_WORLD = "Nessun mondo della coppia caricato (%s): carica la master o la slave e fermati sul menu."
 UNREGISTERED = "club non registrato"
 NOT_BORN = "La coppia non è nata: nessun passaggio."
@@ -440,6 +448,15 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
         return 1
     if step.block is None:
         return _nothing(env, p, step, say)
+    return _write(env, p, role, live, step, names, flags, say, ask, clock,
+                  lambda: _nothing(env, p, step, say))
+
+
+def _write(env: Env, p: pair.Pair, role: str, live: bytes, step: steps.Step,
+           names: synctext.Names, flags, say, ask, clock, nothing) -> int:
+    """The asks and the confirmation, then `step.block` through the write gate
+    over `live`; on success the written block and the pending are stored.
+    `nothing()` answers when the gate finds nothing to write."""
     asks = [f for f in step.verdict.findings if f.kind == gate.ASK]
     if asks:
         say(synctext.question(asks, names))
@@ -479,7 +496,7 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
         say(SAVE_NOW % slot)
         return 0
     if got.code == "nothing":
-        return _nothing(env, p, step, say)
+        return nothing()
     say(synctext.write_refusal(got.code, got.detail, slot))
     if got.code == "write_failed":
         _save_pair(dataclasses.replace(p, blocked="write_failed",
@@ -506,6 +523,133 @@ def _nothing(env: Env, p: pair.Pair, step: steps.Step, say) -> int:
             return 1
     say(NOTHING)
     return 0
+
+
+def _nascita(env: Env, flags, say, ask, clock) -> int:
+    """The birth write of the loaded world: the slave (the refusals of the pair,
+    then `transplant.birth_slave` on the master's photograph), then, once its
+    check bound the pair, the master (its photograph, taken after a load and a
+    save, must still be the live block except reload noise; then
+    `transplant.birth_master` on the born slave's photograph)."""
+    p = pair.load(env.pair_path)
+    if p.born:
+        say(synctext.BIRTH_ALREADY)
+        return 1
+    if p.blocked:
+        say(_blocked_text(p, _names(env.cfg)))
+        return 1
+    if p.pending is not None:                          # never a second write over an unverified one
+        say(PENDING_FIRST % p.pending.role)
+        return 1
+    world = _loaded(env, say)
+    if world is None:
+        return 1
+    role, live = world
+    a, b = env.cfg.master.club_token, env.cfg.slave.club_token
+    if a is None or b is None:
+        say(NO_WORLD % UNREGISTERED)
+        return 1
+    if role == "master" and p.birth_stage != "slave_done":
+        say(NASCITA_SLAVE_FIRST % env.cfg.slave.slot)
+        return 1
+    if role == "slave" and p.birth_stage == "slave_done":
+        say(NASCITA_MASTER % env.cfg.master.slot)
+        return 1
+    names = _names(env.cfg, live)
+    photo = _photo(env, _other(role), names, say)
+    if photo is None:
+        return 1
+    names = _names(env.cfg, live, photo)
+    try:
+        if role == "slave":
+            found = birthcheck.refusals(photo, live, a, b)
+            if found:
+                for line in appsync.refusal_lines(found, names):
+                    say(line)
+                return 1
+            block, recipe = bytes(transplant.birth_slave(photo, live, a, b)), appsync.BIRTH_SLAVE
+        else:
+            own = _photo(env, "master", names, say)
+            if own is None:
+                return 1
+            if not birthcheck.settled(own, live):          # changed since its photograph
+                say(synctext.write_refusal("changed"))
+                return 1
+            block, recipe = bytes(transplant.birth_master(live, photo, a, b)), appsync.BIRTH_MASTER
+    except SyncError as e:
+        say(synctext.finding(gate.Finding("sync_error", gate.STOP, (str(e),)), names))
+        return 1
+    step = steps.Step(recipe, None if block == live else block, gate.verdict([]))
+    for line in _step_lines(role, live, step, names):
+        say(line)
+
+    def nothing() -> int:
+        return _birth_nothing(env, p, role, live, photo, names, say)
+
+    if step.block is None:
+        return nothing()
+    return _write(env, p, role, live, step, names, flags, say, ask, clock, nothing)
+
+
+def _birth_nothing(env: Env, p: pair.Pair, role: str, live: bytes, slave: bytes,
+                   names: synctext.Names, say) -> int:
+    """The world already holds its birth block: the slave is born as its check
+    would have left it; the master's live block goes to the check of the pair."""
+    say(NOTHING)
+    a, b = env.cfg.master.club_token, env.cfg.slave.club_token
+    if role == "slave":
+        if not _save_pair(dataclasses.replace(p, a=a, b=b, birth_stage="slave_done"), env, say):
+            return 1
+        say(NASCITA_MASTER % env.cfg.master.slot)
+        return 0
+    return _born_check(env, p, live, slave, None, names, say)
+
+
+def _born_check(env: Env, p: pair.Pair, written: bytes, slave: bytes, version: int | None,
+                names: synctext.Names, say) -> int:
+    """`appsync.born_pair` (`p` holds no pending): the pair born, or blocked
+    `birth_differs`; its lines. The written block is cleared once the pair is
+    saved."""
+    new, lines = appsync.born_pair(p, written, slave, env.cfg.master.club_token,
+                                   env.cfg.slave.club_token, version, names)
+    if not _save_pair(new, env, say):
+        return 1
+    env.written.clear()
+    for line in lines:
+        say(line)
+    return 0 if new.born else 1
+
+
+def _birth_verified(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes, live: bytes,
+                    sha: str, names: synctext.Names, say) -> int:
+    """A write of the birth checked good: the live block is the world's
+    photograph. The slave: the pair is bound to the two clubs ("slave_done").
+    The master: the check of the born pair, on the block written and the
+    slave's photograph."""
+    slave = None
+    if pend.role == "master":
+        slave = _photo(env, "slave", names, say)
+        if slave is None:
+            return 1
+    try:
+        env.snaps.save(pend.role, live, blockmap.current_date(live), sha)
+    except (OSError, ValueError) as e:
+        say(FILE_FAILED % e)
+        return 1
+    rest = dataclasses.replace(p, pending=None)
+    if pend.role == "slave":
+        if not _save_pair(dataclasses.replace(rest, a=env.cfg.master.club_token,
+                                              b=env.cfg.slave.club_token,
+                                              birth_stage="slave_done"), env, say):
+            return 1
+        env.written.clear()
+        say(ZERO_DIFF)
+        say(synctext.VERIFIED)
+        say(NASCITA_MASTER % env.cfg.master.slot)
+        return 0
+    say(ZERO_DIFF)
+    say(synctext.VERIFIED)
+    return _born_check(env, rest, written, slave, pend.version, names, say)
 
 
 def _verifica(env: Env, flags, say, ask, clock) -> int:
@@ -541,13 +685,15 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
             return 1
         env.written.clear()
         say(synctext.WRITE_LOST)
-        say(RUN_AGAIN % "esegui")
+        say(RUN_AGAIN % ("esegui" if p.born else "nascita"))
         return 1
     if state == "verified":
         sha = _slot_sha(env.cfg, role)
         if sha is None:
             say(SLOT_UNREADABLE % slot)
             return 1
+        if not p.born:                                 # a write of the birth
+            return _birth_verified(env, p, pend, written, live, sha, names, say)
         try:
             env.snaps.save(role, live, blockmap.current_date(live), sha)
         except (OSError, ValueError) as e:
@@ -593,7 +739,8 @@ def _fotografa(env: Env, flags, say, ask, clock) -> int:
     return 0
 
 
-_RUN = {"stato": _stato, "esegui": _esegui, "verifica": _verifica, "fotografa": _fotografa}
+_RUN = {"stato": _stato, "esegui": _esegui, "verifica": _verifica, "fotografa": _fotografa,
+        "nascita": _nascita}
 
 
 def run(argv, *, env: Env, out, ask, clock) -> int:
@@ -604,9 +751,6 @@ def run(argv, *, env: Env, out, ask, clock) -> int:
         out(USAGE)
         return 2
     command, flags = parsed
-    if command == "nascita":
-        out(NASCITA_UNAVAILABLE)
-        return 1
     if command != "stato" and _young(clock):
         out(restoredump.AUTO_RUNNING)
         return 1

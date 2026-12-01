@@ -41,12 +41,13 @@ cartella numerata con i file dei salvataggi.
 
 ## Il gioco non viene toccato
 
-La finestra legge la memoria del gioco e ci scrive solo con una coppia nata,
-dopo un tuo clic su "Esegui passaggio" (vedi "Coppia sincronizzata"). L'altra
-eccezione è il comando di ripristino di un dump, che lanci tu da un terminale
-(vedi "Ripristino di un dump"): la finestra non lo usa.
+La finestra legge la memoria del gioco e ci scrive solo dopo un tuo clic su
+"Fai nascere la coppia" (vedi "Far nascere la coppia") o, con una coppia nata,
+su "Esegui passaggio" (vedi "Coppia sincronizzata"). L'altra eccezione è il
+comando di ripristino di un dump, che lanci tu da un terminale (vedi
+"Ripristino di un dump"): la finestra non lo usa.
 Preme tasti nel gioco solo dopo un tuo clic su "Esegui passaggio" (vedi
-"Passaggio automatico"). Scrive solo nella sua cartella e, quando premi
+"Passaggio automatico") o su "Fai nascere la coppia". Scrive solo nella sua cartella e, quando premi
 "Ripristina" a gioco chiuso, nei file di salvataggio. Nella sua cartella ci
 sono `dualml.json` (le impostazioni), `backups` (le copie di sicurezza),
 `stato.json` (cosa contiene ogni slot e l'ultimo salvataggio giusto di ogni
@@ -353,6 +354,91 @@ cursore su un'altra scheda, i tasti partono alla cieca. Nella prova con il
 gioco vero questo ha creato un salvataggio in uno slot vuoto (gli slot
 registrati non sono stati toccati). Quello che resta sempre tuo: non toccare
 tastiera e controller finché il passaggio non finisce.
+
+## Far nascere la coppia
+
+La coppia nasce una volta sola, al giorno zero: due carriere nuove, senza
+nessuna partita giocata e senza nessun giorno avanzato. Dopo la nascita i due
+mondi sono uno solo, tranne la parte di ciascun club. Non ancora provato sul
+gioco vero.
+
+Come si fa:
+
+1. Crea nel gioco due Master League nuove con le stesse impostazioni (stesso
+   database, stessi campionati): una con il tuo club (la master), una con il
+   club B (la slave).
+2. Salva ognuna nel suo slot senza avanzare, con DualML aperto.
+3. Registra le due: carica ogni slot e premi "Registra come master" o
+   "Registra come slave".
+4. Carica la master e premi "Fai nascere la coppia".
+
+Il pulsante si vede finché i due mondi sono registrati e la coppia non è nata.
+Si accende alle stesse condizioni di "Esegui passaggio" (menu della Master
+League pronto, nessun passaggio e nessun ripristino in corso), ma non guarda il
+consiglio: finché la coppia non è nata il consiglio resta quello delle date.
+
+Cosa fa un clic, in quest'ordine (11 passi):
+
+- salva e ricarica la master e controlla che il ricaricamento non la cambi
+  più; se la cambia, la ricarica una seconda volta;
+- passa alla slave (senza salvare di nuovo la master) e fa lo stesso;
+- scrive nella slave il mondo della master con la parte del club B, la salva,
+  la ricarica e la controlla;
+- torna alla master, ci scrive il campionato e la rosa del club B presi dalla
+  slave, la salva, la ricarica e la controlla;
+- controlla che i due mondi siano uguali tranne la parte di ciascun club:
+  "Coppia nata: i due mondi sono uguali, tranne la parte di …". Da qui vale
+  "Coppia sincronizzata".
+
+Prima di ogni scrittura, come nella sincronizzazione, il programma salva il
+blocco del mondo (cartella `predump`) e fa una copia di sicurezza dei due
+salvataggi.
+
+I rifiuti. Prima di cominciare il programma controlla la coppia. Se qualcosa
+non va, un avviso elenca ogni motivo, una riga per motivo, e non parte niente:
+
+- "Per far nascere la coppia carica la master (slot …) e premi «Fai nascere la
+  coppia».": è caricata la slave, oppure nessun mondo.
+- "Non ho la fotografia aggiornata di …: carica lo slot … e salvalo nello
+  stesso slot.": il programma non ha visto l'ultimo salvataggio di quel mondo
+  (salvato a DualML chiuso).
+- "I due mondi non sono alla stessa data (…)", "La coppia può nascere solo al
+  giorno zero: …": almeno un mondo è già avanzato o ha partite giocate. Crea
+  due Master League nuove e salvale senza avanzare.
+- "I due salvataggi non sono stati creati con le stesse impostazioni (club o
+  giocatori diversi).", "Il campionato di … ha squadre diverse nei due
+  mondi.": le due carriere non vengono dallo stesso database.
+- "Il campionato di … non è ancora gestito (campionati in due fasi o su anno
+  solare).", "Struttura del salvataggio non riconosciuta: …": questa versione
+  non sa far nascere quella coppia.
+- "La coppia è già nata."
+
+I fermi durante la nascita sono quelli di "Coppia sincronizzata", più questi:
+
+- "Il salvataggio di … cambia ancora a ogni caricamento: nascita annullata,
+  nessuna scrittura.": dopo due ricaricamenti il mondo cambiava ancora. Non è
+  stato scritto niente: premi di nuovo più tardi.
+- "Il gioco è cambiato mentre preparavo la scrittura: non scrivo nulla." al
+  passo della master: la master non è più quella controllata all'inizio. Non è
+  stato scritto niente nella master.
+- "ATTENZIONE: dopo la nascita i due mondi differiscono in … punti imprevisti.
+  Non giocare: chiudi il gioco e ripristina la copia n. …": la coppia resta
+  ferma. Ripristina quella copia a gioco chiuso, carica e salva ogni slot, poi
+  carica la master e premi di nuovo il pulsante.
+
+Se il giro si ferma dopo che la slave è nata, il clic successivo (con la
+master caricata) riparte dalla scrittura nella master. Se DualML o il gioco si
+chiudono tra una scrittura e il suo controllo, il clic successivo controlla
+prima quella scrittura e poi continua; con un altro mondo caricato un avviso
+chiede di caricare lo slot da controllare ("C'è una scrittura nella … ancora
+da controllare: carica lo slot … e premi «Fai nascere la coppia»."). Non
+scrive mai sopra una scrittura non controllata.
+
+Dalla riga di comando la nascita si fa a mano, un mondo alla volta:
+`python -m dualml.syncstep fotografa` in ogni mondo dopo averlo caricato e
+salvato; `python -m dualml.syncstep nascita` con la slave caricata, poi salva,
+ricarica e `python -m dualml.syncstep verifica`; poi lo stesso con la master
+caricata. La `verifica` della master controlla anche la coppia nata.
 
 ## Coppia sincronizzata
 

@@ -9,7 +9,9 @@ from unittest import mock
 
 from dualml import blockmap, config, menustate, monitor, pair, predump, restoredump, snapshots
 from dualml import appsync, syncstep, synctext
-from dualml.sync import SyncError, gate, giro, layout, overlay, steps, transplant, verify
+from dualml.sync import SyncError, birthcheck, gate, giro, layout, overlay, steps, transplant, verify
+from tests import syncfake
+from tests import test_sync_birth as birth_t
 from tests import test_sync_loop as loop
 from tests import test_sync_steps as ts
 from tests.test_syncwrite import BASE, FakeBackups, FakeGame, FakePreDumps
@@ -187,15 +189,9 @@ class UsageTest(SyncStepCase):
         self.assertEqual(self.log, [])                     # nothing was read
         self.assertFalse(os.path.exists(self.pair_path))
 
-    def test_nascita_is_not_available(self):
-        self.env(slave_go()[1], "slave")
-        for argv in (["nascita"], ["nascita", "--si"]):
-            with self.subTest(argv=argv):
-                self.out.clear()
-                self.assertEqual(self.run_cmd(argv), 1)
-                self.assertEqual(self.out, [syncstep.NASCITA_UNAVAILABLE])
-        self.assertIn("non disponibile", syncstep.NASCITA_UNAVAILABLE)
-        self.assertEqual(self.log, [])
+    def test_nascita_is_available(self):
+        self.assertFalse(hasattr(syncstep, "NASCITA_UNAVAILABLE"))
+        self.assertIn("nascita [--si]", syncstep.USAGE)
 
 
 class BlockedDetailTest(unittest.TestCase):
@@ -680,6 +676,102 @@ class VerificaTest(SyncStepCase):
         self.verify_env(self.written_block)
         self.assertEqual(self.run_cmd(["verifica"]), 1)
         self.assertEqual(self.out, [syncstep.NO_PENDING])
+
+
+class NascitaTest(SyncStepCase):
+    """`nascita`: the birth of the pair, the slave first, then the master."""
+
+    def setUp(self):
+        super().setUp()
+        master, slave = birth_t.pair()
+        self.master, self.slave = bytes(master), bytes(slave)
+        self.dumps = predump.PreDumpStore(os.path.join(self.root, "predump"))
+        self.noise = [layout.POINTER[0] + 2, layout.player_off(5) + layout.PLAYER_FLAGS_REL]
+
+    def test_nascita_slave_then_master_then_born(self):
+        # the slave, with the master photographed after a load and a save
+        self.env(self.slave, "slave", self.master, predumps=self.dumps)
+        self.assertEqual(self.run_cmd(["nascita"], ["sincronizza"]), 0)
+        self.assertEqual(self.prompts, [syncstep.PROMPT])
+        want = bytes(transplant.birth_slave(self.master, self.slave, A, B))
+        self.assertEqual(self.game.memory[BASE], want)
+        self.assertEqual(self.pair_now().pending,
+                         pair.Pending("slave", "birth_slave", sha(want), 1, VERSION, None))
+        n = len(verify.diff_ranges(self.slave, want))
+        self.assert_said(syncstep.STEP_LINE % ("slave", "birth_slave", n,
+                                               sum(hi - lo for lo, hi in verify.diff_ranges(self.slave, want))))
+        self.assertEqual(self.out[-2:], [synctext.safety_done(1, VERSION), syncstep.SAVE_NOW % SLAVE_SLOT])
+        self.assertTrue(n > 0)
+        # a second nascita before the check: refused
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["nascita", "--si"]), 1)
+        self.assertEqual(self.out, [syncstep.PENDING_FIRST % "slave"])
+        self.assertEqual(len(self.game.writes), 1)
+        # saved and reloaded: verifica binds the clubs and photographs the slave
+        reloaded = ts.noisy(want, self.noise)
+        self.out.clear()
+        self.env(reloaded, "slave", predumps=self.dumps)
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual(self.out, [syncstep.ZERO_DIFF, synctext.VERIFIED,
+                                    syncstep.NASCITA_MASTER % MASTER_SLOT])
+        p = self.pair_now()
+        self.assertEqual((p.a, p.b, p.birth_stage, p.born, p.pending), (A, B, "slave_done", False, None))
+        self.assertEqual(self.snaps.load("slave")[0], reloaded)
+        # the master, photographed after its own load and save
+        self.photograph("master", self.master)
+        self.out.clear()
+        self.env(self.master, "master", predumps=self.dumps)
+        self.assertEqual(self.run_cmd(["nascita", "--si"]), 0)
+        want_m = bytes(transplant.birth_master(self.master, reloaded, A, B))
+        self.assertEqual(self.game.memory[BASE], want_m)
+        self.assertEqual(self.pair_now().pending,
+                         pair.Pending("master", "birth_master", sha(want_m), 2, VERSION, None))
+        # saved and reloaded: verifica checks the born pair
+        self.out.clear()
+        self.env(ts.noisy(want_m, self.noise), "master", predumps=self.dumps)
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual(self.out, [syncstep.ZERO_DIFF, synctext.VERIFIED, synctext.birth_done(NAMES)])
+        self.assertEqual(self.pair_now(), pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1),
+                                                    b_digest=overlay.club_digest(reloaded, B)))
+        self.assertIsNone(self.written.load(sha(want_m)))
+        # born: nascita refuses, esegui now works on the pair
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["nascita", "--si"]), 1)
+        self.assertEqual(self.out, [synctext.BIRTH_ALREADY])
+
+    def test_nascita_refuses(self):
+        # the master first: the slave is born first
+        self.env(self.master, "master", self.slave)
+        self.assertEqual(self.run_cmd(["nascita", "--si"]), 1)
+        self.assertEqual(self.out[-1], syncstep.NASCITA_SLAVE_FIRST % SLAVE_SLOT)
+        # the refusals of the pair, every one in Italian
+        slave = bytearray(self.slave)
+        syncfake.set_date(slave, D(2026, 8, 2))
+        syncfake.put_player(slave, 1, 77, 0x4000)
+        self.out.clear()
+        self.env(bytes(slave), "slave", self.master)
+        self.assertEqual(self.run_cmd(["nascita", "--si"]), 1)
+        names = synctext.Names("A", "B", {t: c.name for t, c in blockmap.clubs(bytes(slave)).items()})
+        self.assertEqual(self.out, [synctext.refusal(r, names) for r in
+                                    birthcheck.refusals(self.master, bytes(slave), A, B)])
+        self.assertEqual(len(self.out), 2)
+        # the master changed since its photograph
+        pair.save(pair.Pair(a=A, b=B, birth_stage="slave_done"), self.pair_path)
+        changed = bytearray(self.master)
+        syncfake.put_player(changed, 3, 55, A)
+        self.photograph("master", self.master)
+        self.photograph("slave", bytes(transplant.birth_slave(self.master, self.slave, A, B)))
+        self.out.clear()
+        self.env(bytes(changed), "master")
+        self.assertEqual(self.run_cmd(["nascita", "--si"]), 1)
+        self.assertEqual(self.out[-1], synctext.write_refusal("changed"))
+        # the slave again after its birth
+        self.out.clear()
+        self.env(self.slave, "slave")
+        self.assertEqual(self.run_cmd(["nascita", "--si"]), 1)
+        self.assertEqual(self.out[-1], syncstep.NASCITA_MASTER % MASTER_SLOT)
+        self.assertEqual(self.game.writes, [])
+        self.assertIsNone(self.pair_now().pending)
 
 
 class FotografaTest(SyncStepCase):

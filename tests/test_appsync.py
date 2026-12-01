@@ -10,8 +10,9 @@ from unittest import mock
 
 from dualml import (advisor, appsync, blockmap, config, monitor, pair, predump, snapshots, syncchain,
                     synctext, worldstate)
-from dualml.sync import SyncError, gate, giro, layout, overlay, steps, transplant
-from tests import syncfake
+from dualml.sync import SyncError, birthcheck, gate, giro, layout, overlay, steps, transplant
+from tests import golden, syncfake
+from tests import test_sync_birth as birth_t
 from tests import test_syncstep as sstep
 from tests import test_sync_giro as giro_t
 from tests import test_sync_loop as loop
@@ -853,6 +854,420 @@ class WriteSideTest(ControllerTest):
                          (syncchain.Stage("verify", "slave"),))
         self.assertEqual(fresh.do_verify(self.status(), CURRENT)[0], "ok")
         self.assertIsNone(pair.load(self.pair_path).pending)
+
+
+# -- birth of the pair (Task 14) -----------------------------------------------------
+
+SHA_X = "c" * 64
+NOISE = [layout.POINTER[0] + 2, layout.player_off(5) + layout.PLAYER_FLAGS_REL]   # a reload's
+
+
+def day_zero():
+    """A synthetic day-zero pair (master, slave) at 01/08/2026 with no refusal."""
+    master, slave = birth_t.pair()
+    return bytes(master), bytes(slave)
+
+
+def sha(block):
+    return hashlib.sha256(block).hexdigest()
+
+
+class BirthTest(ControllerTest):
+    """birth_preflight, the settle, the birth writes and checks, do_born."""
+
+    def setUp(self):
+        super().setUp()
+        self.master, self.slave = day_zero()
+        self.log = []
+        self.snaps = snapshots.SnapshotStore(os.path.join(self.dir, "snapshots"))
+        self.predumps = predump.PreDumpStore(os.path.join(self.dir, "predump"))
+        self.backups = FakeBackups(self.log)
+        self.written = pair.WrittenStore(os.path.join(self.dir, "sync"))
+
+    def ctl(self, p=None, role="master", block=None):
+        """A controller of a pair not born (or `p`), `block` loaded in `role`."""
+        pair.save(p or pair.Pair(), self.pair_path)
+        self.game = FakeGame(self.log, self.master)
+        self.mon = WriteMonitor(self.game, loaded(role))
+        c = appsync.SyncController(cfg(), pair_path=self.pair_path, written=self.written,
+                                   snaps=self.snaps, predumps=self.predumps, backups=self.backups,
+                                   mon=self.mon, game=self.game)
+        self.load(c, role, block if block is not None else self.master)
+        return c
+
+    def load(self, c, role, block):
+        """`block` loaded in `role`'s world (a game of its own); its status."""
+        self.game = FakeGame(self.log, block)
+        self.mon.game, self.mon.status = self.game, loaded(role, blockmap.current_date(block))
+        c.game = self.game
+        return self.mon.status
+
+    def photo(self, role, block, save_sha=None):
+        self.snaps.save(role, block, blockmap.current_date(block), save_sha or CURRENT[role])
+
+    def assert_no_write(self):
+        self.assertEqual(self.game.writes, [])
+        self.assertEqual(self.backups.created, [])
+        self.assertEqual(self.predumps.list(), [])
+
+    # -- birth_preflight -----------------------------------------------------------
+    def test_birth_preflight_lists_every_refusal_in_italian(self):
+        slave = bytearray(self.slave)
+        syncfake.set_date(slave, D(2026, 8, 2))
+        syncfake.put_player(slave, 1, 77, 0x4000)
+        slave = bytes(slave)
+        c = self.ctl()
+        self.photo("master", self.master)
+        self.photo("slave", slave)
+        found = birthcheck.refusals(self.master, slave, A, B)
+        self.assertEqual([r.code for r in found], ["dates_differ", "different_setup"])
+        texts = [synctext.refusal(r, block_names(self.master)) for r in found]
+        self.assertEqual(c.birth_preflight(self.mon.status, CURRENT),
+                         appsync.Preflight((), stop="\n".join(texts)))
+        self.assertIn("I due mondi non sono alla stessa data (01/08/2026 e 02/08/2026)", texts[0])
+        # members_differ of a league both clubs play comes twice: one line
+        twice = [birthcheck.Refusal("members_differ", (A,))] * 2 + [birthcheck.Refusal("different_setup")]
+        with mock.patch.object(birthcheck, "refusals", return_value=twice):
+            stop = c.birth_preflight(self.mon.status, CURRENT).stop
+        self.assertEqual(stop.split("\n"), [synctext.refusal(twice[0], block_names(self.master)),
+                                            synctext.refusal(twice[2], block_names(self.master))])
+        self.assert_no_write()
+        self.assertEqual(pair.load(self.pair_path), pair.Pair())
+
+    def test_birth_preflight_needs_the_master_loaded(self):
+        c = self.ctl()
+        self.photo("master", self.master)
+        self.photo("slave", self.slave)
+        hint = synctext.birth_hint(cfg().master.slot)
+        for status in (loaded("slave"), NO_GAME, monitor.Status(monitor.NO_ML)):
+            with self.subTest(status=status.state):
+                self.assertEqual(c.birth_preflight(status, CURRENT), appsync.Preflight((), stop=hint))
+        self.assertEqual(c.birth_preflight(self.mon.status, CURRENT),
+                         appsync.Preflight(syncchain.birth_plan("")))
+        self.assertEqual(len(c.birth_preflight(self.mon.status, CURRENT).stages), 11)
+        # both photographs belong to their save files now (as in the view)
+        for role in config.ROLES:
+            with self.subTest(stale=role):
+                current = dict(CURRENT, **{role: SHA_OLD})
+                self.assertEqual(c.birth_preflight(self.mon.status, current),
+                                 appsync.Preflight((), stop=self.no_snapshot(role)))
+        # a world not registered: the advice's own text
+        c.set_config(dataclasses.replace(cfg(), slave=config.World(cfg().slave.slot)))
+        text = advisor.advise(c.cfg, worldstate.State(), CURRENT, None, False).text
+        self.assertTrue(text.startswith("Registra la slave"))
+        self.assertEqual(c.birth_preflight(self.mon.status, CURRENT), appsync.Preflight((), stop=text))
+        self.assert_no_write()
+
+    def test_birth_preflight_already_born(self):
+        c = self.ctl(pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1)))
+        self.photo("master", self.master)
+        self.photo("slave", self.slave)
+        reads = self.mon.reads
+        self.assertEqual(c.birth_preflight(self.mon.status, CURRENT),
+                         appsync.Preflight((), stop="La coppia è già nata."))
+        self.assertEqual(self.mon.reads, reads)
+        # a birth stopped by a stop of the pair: its text
+        c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done", blocked="birth_differs",
+                               blocked_detail=appsync.encode_detail((3,), 12)))
+        self.assertEqual(c.birth_preflight(self.mon.status, CURRENT).stop,
+                         synctext.blocked("birth_differs", names(), (3,), 12))
+
+    # -- the settle ---------------------------------------------------------------
+    def test_do_settle_ok_again(self):
+        c = self.ctl()
+        st = self.mon.status
+        self.assertTrue(c.begin_settle(st))
+        reloaded = stp.noisy(self.master, NOISE)          # a reload: only its noise
+        self.game.memory[BASE] = reloaded
+        self.assertEqual(c.do_settle(st, {"master": SHA_X, "slave": SHA_S}), ("ok", []))
+        block, info = self.snaps.load("master")
+        self.assertEqual((block, info.save_sha256, info.date), (reloaded, SHA_X, D(2026, 8, 1)))
+        # the world still changes at a reload: again, no new photograph
+        self.assertTrue(c.begin_settle(st))
+        self.game.memory[BASE] = stp.noisy(reloaded, [layout.club_off(stp.C) + 0x40])
+        self.assertEqual(c.do_settle(st, CURRENT), ("again", []))
+        self.assertEqual(self.snaps.load("master")[0], reloaded)
+        # a check with no settle begun, or in another world: failed
+        self.assertEqual(c.do_settle(st, CURRENT)[0], "failed")
+        self.assertTrue(c.begin_settle(st))
+        self.assertEqual(c.do_settle(loaded("slave"), CURRENT)[0], "failed")
+        self.assert_no_write()
+
+    def test_begin_settle_unreadable_block_fails_the_stage(self):
+        c = self.ctl()
+        st = self.mon.status
+        with mock.patch.object(self.mon, "read_loaded_block", side_effect=OSError("lettura")):
+            self.assertFalse(c.begin_settle(st))
+        with mock.patch.object(self.mon, "read_loaded_block", return_value=None):
+            self.assertFalse(c.begin_settle(st))
+        self.assertFalse(c.begin_settle(NO_GAME))
+        self.game.memory[BASE] = self.slave                 # the club of the other world
+        self.assertFalse(c.begin_settle(st))
+        self.assertEqual(c.do_settle(st, CURRENT)[0], "failed")
+        self.assertIsNone(self.snaps.load("master"))
+
+    # -- the writes -----------------------------------------------------------------
+    def test_birth_write_slave_then_master_blocks_equal_the_recipes(self):
+        c = self.ctl()
+        self.photo("master", self.master)                   # taken at the master's settle
+        self.photo("slave", self.slave)
+        st = self.load(c, "slave", self.slave)
+        want = bytes(transplant.birth_slave(self.master, self.slave, A, B))
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT), ("ok", [synctext.safety_done(1, 12)]))
+        self.assertEqual(self.game.memory[BASE], want)
+        p = pair.load(self.pair_path)
+        self.assertEqual(p.pending, pair.Pending("slave", "birth_slave", sha(want), 1, 12, None))
+        self.assertEqual((p.born, p.birth_stage), (False, ""))
+        self.assertEqual(self.written.load(sha(want)), want)
+        # never a second write over the unverified one
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT),
+                         ("failed", [synctext.PENDING_NOT_CHECKED % "slave"]))
+        self.assertEqual(len(self.game.writes), 1)
+        # saved and reloaded: the check binds the clubs, the slave is born
+        reloaded = stp.noisy(want, NOISE)
+        self.game.memory[BASE] = reloaded
+        self.assertEqual(c.do_verify(st, CURRENT), ("ok", [synctext.VERIFIED]))
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.a, p.b, p.birth_stage, p.pending, p.born), (A, B, "slave_done", None, False))
+        self.assertEqual(self.snaps.load("slave")[0], reloaded)
+        self.assertIsNone(self.written.load(sha(want)))
+        self.assertIsNone(c.view(st, CURRENT))              # still the old advice
+        # the master: its block given to the game is birth_master's
+        st = self.load(c, "master", self.master)
+        want_m = bytes(transplant.birth_master(self.master, reloaded, A, B))
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT), ("ok", [synctext.safety_done(2, 12)]))
+        self.assertEqual(self.game.memory[BASE], want_m)
+        self.assertEqual(pair.load(self.pair_path).pending,
+                         pair.Pending("master", "birth_master", sha(want_m), 2, 12, None))
+
+    def test_birth_write_refusals_and_order(self):
+        # the slave's write checks the refusals again, on the live slave
+        c = self.ctl()
+        self.photo("master", self.master)
+        changed = bytearray(self.slave)
+        syncfake.put_player(changed, 1, 77, 0x4000)
+        st = self.load(c, "slave", bytes(changed))
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT),
+                         ("failed", [synctext.refusal(birthcheck.Refusal("different_setup"), names())]))
+        # a SyncError of the recipe: the sync_error text
+        st = self.load(c, "slave", self.slave)
+        with mock.patch.object(transplant, "birth_slave", side_effect=SyncError("lista")):
+            self.assertEqual(c.do_write(st, frozenset(), CURRENT),
+                             ("failed", [synctext.finding(gate.Finding("sync_error", gate.STOP,
+                                                                       ("lista",)), names())]))
+        # the master before the slave is born, the slave after: nothing written
+        self.photo("slave", self.slave)
+        st = self.load(c, "master", self.master)
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT)[0], "failed")
+        c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done"), "slave", self.slave)
+        self.assertEqual(c.do_write(self.mon.status, frozenset(), CURRENT)[0], "failed")
+        # the other world's photograph must belong to its save file now
+        c = self.ctl(role="slave", block=self.slave)
+        self.assertEqual(c.do_write(self.mon.status, frozenset(), {"master": SHA_OLD, "slave": SHA_S}),
+                         ("failed", [self.no_snapshot("master")]))
+        self.assert_no_write()
+        self.assertIsNone(pair.load(self.pair_path).pending)
+
+    def test_master_changed_since_its_settle_refuses(self):
+        born_slave = stp.noisy(bytes(transplant.birth_slave(self.master, self.slave, A, B)), NOISE)
+        c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done"))
+        self.photo("master", self.master)                   # the master's settle
+        self.photo("slave", born_slave)
+        st = self.load(c, "master", edited(self.master))   # changed since
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT),
+                         ("failed", [synctext.write_refusal("changed")]))
+        self.assert_no_write()
+        self.assertEqual(pair.load(self.pair_path).pending, None)
+        # its photograph gone stale: no_snapshot
+        st = self.load(c, "master", self.master)
+        self.assertEqual(c.do_write(st, frozenset(), {"master": SHA_OLD, "slave": SHA_S}),
+                         ("failed", [self.no_snapshot("master")]))
+        self.assert_no_write()
+        # reload noise only: the write goes
+        st = self.load(c, "master", stp.noisy(self.master, NOISE))
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT)[0], "ok")
+
+    # -- do_born --------------------------------------------------------------------
+    def master_verified(self, c, slave_photo):
+        """The slave born (`slave_photo`), the master written and checked: the
+        block written."""
+        self.photo("master", self.master)
+        self.photo("slave", slave_photo)
+        st = self.load(c, "master", self.master)
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT)[0], "ok")
+        written = self.game.memory[BASE]
+        self.game.memory[BASE] = stp.noisy(written, NOISE)
+        self.assertEqual(c.do_verify(st, CURRENT), ("ok", [synctext.VERIFIED]))
+        return written
+
+    def test_do_born_sets_the_pair_born_with_digest(self):
+        born_slave = stp.noisy(bytes(transplant.birth_slave(self.master, self.slave, A, B)), NOISE)
+        c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done"))
+        written = self.master_verified(c, born_slave)
+        self.assertEqual(self.written.load(sha(written)), written)     # kept for do_born
+        self.assertEqual(pair.load(self.pair_path).pending, None)
+        self.assertEqual(c.do_born(), ("ok", [synctext.birth_done(names())]))
+        p = pair.load(self.pair_path)
+        self.assertEqual(p, pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1), birth_stage="",
+                                      b_digest=overlay.club_digest(born_slave, B)))
+        self.assertIsNone(self.written.load(sha(written)))              # cleared
+        self.assertIsNotNone(c.view(self.mon.status, CURRENT))           # the sync advice now
+        self.assertEqual(c.do_born()[0], "failed")                       # nothing to check again
+        self.assertTrue(pair.load(self.pair_path).born)
+
+    def test_do_born_differences_block_the_pair(self):
+        born_slave = stp.noisy(bytes(transplant.birth_slave(self.master, self.slave, A, B)), NOISE)
+        other = stp.noisy(born_slave, [layout.club_off(stp.C) + 0x40])  # outside the user part
+        c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done"))
+        self.master_verified(c, other)
+        text = synctext.blocked("birth_differs", names(), (1,), 12)
+        self.assertEqual(c.do_born(), ("failed", [text]))
+        self.assertIn("ripristina la copia n. 12", text)
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.born, p.blocked, p.blocked_detail, p.birth_stage),
+                         (False, "birth_differs", appsync.encode_detail((1,), 12), "slave_done"))
+        self.assertEqual(c.birth_preflight(self.mon.status, CURRENT).stop, text)
+        # the pair cannot be read (no league): the same stop, the technical detail first
+        c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done"))
+        self.master_verified(c, born_slave)
+        with mock.patch.object(birthcheck, "born_check", side_effect=SyncError("no league")):
+            got = c.do_born()
+        error = synctext.finding(gate.Finding("sync_error", gate.STOP, ("no league",)), names())
+        self.assertEqual(got, ("failed", [error, synctext.blocked("birth_differs", names(), (), 12)]))
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.born, p.blocked, p.blocked_detail),
+                         (False, "birth_differs", appsync.encode_detail((), 12)))
+
+    # -- Review Focus 2: resume ------------------------------------------------------
+    def test_birth_resumes_from_slave_done(self):
+        born_slave = stp.noisy(bytes(transplant.birth_slave(self.master, self.slave, A, B)), NOISE)
+        c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done"))
+        self.photo("master", self.master)
+        self.photo("slave", born_slave)
+        pre = c.birth_preflight(self.mon.status, CURRENT)
+        self.assertEqual(pre, appsync.Preflight(syncchain.birth_plan("slave_done")))
+        self.assertEqual([(s.kind, s.role) for s in pre.stages],
+                         [("write", "master"), ("reload", "master"), ("verify", "master"),
+                          ("born", "master")])
+        S = syncchain.Stage
+        rest_after_slave = (S("switch", "master"),) + syncchain.birth_plan("slave_done")
+        # a pending write of the slave: its check first, then the rest of the birth
+        written_s = bytes(transplant.birth_slave(self.master, self.slave, A, B))
+        pend = pair.Pending("slave", "birth_slave", self.written.save(written_s), 1, 12, None)
+        c = self.ctl(pair.Pair(pending=pend), "slave", written_s)
+        self.assertEqual(c.birth_preflight(self.mon.status, CURRENT).stages,
+                         (S("reload", "slave"), S("verify", "slave")) + rest_after_slave)
+        self.load(c, "slave", born_slave)
+        self.assertEqual(c.birth_preflight(self.mon.status, CURRENT).stages,
+                         (S("verify", "slave"),) + rest_after_slave)
+        for status in (loaded("master"), NO_GAME):
+            with self.subTest(status=status.state):
+                self.assertEqual(c.birth_preflight(status, CURRENT),
+                                 appsync.Preflight((), stop=synctext.BIRTH_PENDING
+                                                   % ("slave", cfg().slave.slot)))
+        # never a second write over it, in either world
+        for role, block in (("slave", born_slave), ("master", self.master)):
+            st = self.load(c, role, block)
+            self.assertEqual(c.do_write(st, frozenset(), CURRENT),
+                             ("failed", [synctext.PENDING_NOT_CHECKED % "slave"]))
+            self.assert_no_write()
+        # a pending write of the master: its check, then the born check
+        pend = pair.Pending("master", "birth_master", self.written.save(self.master), 1, 12, None)
+        c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done", pending=pend))
+        self.assertEqual(c.birth_preflight(self.mon.status, CURRENT).stages,
+                         (S("reload", "master"), S("verify", "master"), S("born", "master")))
+
+
+class MemSnaps:
+    """snapshots.SnapshotStore in memory (golden blocks need no packing here)."""
+    def __init__(self):
+        self.photos = {}
+    def save(self, role, block, date, save_sha):
+        self.photos[role] = (bytes(block), snapshots.SnapshotInfo(role, date, save_sha, TAKEN))
+    def info(self, role):
+        return self.photos[role][1] if role in self.photos else None
+    def load(self, role):
+        return self.photos.get(role)
+
+
+class MemDumps:
+    """predump.PreDumpStore in memory."""
+    def __init__(self):
+        self.blocks = []
+    def save(self, role, token, name, block, date):
+        self.blocks.append(bytes(block))
+        return predump.DumpInfo(len(self.blocks), role, token, name, date, TAKEN)
+    def load(self, number):
+        return (self.blocks[number - 1], None) if 0 < number <= len(self.blocks) else None
+
+
+class MemWritten:
+    """pair.WrittenStore in memory."""
+    def __init__(self):
+        self.block = None
+    def save(self, block):
+        self.block = bytes(block)
+        return sha(self.block)
+    def load(self, sha256):
+        return self.block if self.block is not None and sha(self.block) == sha256 else None
+    def clear(self):
+        self.block = None
+
+
+class CaptureGame(FakeGame):
+    """FakeGame that keeps the data given to `write_ranges`."""
+    def write_ranges(self, base, data, ranges):
+        self.given = (bytes(data), list(ranges))
+        return super().write_ranges(base, data, ranges)
+
+
+class GoldenBirthControllerTest(unittest.TestCase):
+    """The controller drives the proven births of the spike: the block given to
+    the game reproduces the block the spike wrote, on every range written."""
+
+    def drive(self, slave_case, master_case):
+        s, m = golden.case(slave_case), golden.case(master_case)
+        a, b = s["a"], s["b"]
+        c0 = config.register(config.default_config("."), "master", a, "Master")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        log = []
+        snaps = MemSnaps()
+        snaps.save("master", golden.load(s["master"]), None, SHA_M)       # the master's settle
+        snaps.save("slave", golden.load(s["live_before"]), None, SHA_S)   # the slave's settle
+        game = CaptureGame(log, golden.load(s["live_before"]))
+        mon = WriteMonitor(game, loaded("slave"))
+        c = appsync.SyncController(config.register(c0, "slave", b, "Slave"),
+                                   pair_path=os.path.join(tmp.name, "coppia.json"),
+                                   written=MemWritten(), snaps=snaps, predumps=MemDumps(),
+                                   backups=FakeBackups(log), mon=mon, game=game)
+        for case, role in ((s, "slave"), (m, "master")):
+            if role == "master":
+                game = CaptureGame(log, golden.load(case["live_before"]))
+                c.game = mon.game = game
+                mon.status = loaded("master")
+            self.assertEqual(c.do_write(mon.status, frozenset(), CURRENT)[0], "ok", role)
+            data, ranges = game.given
+            written = golden.load(case["written"])
+            self.assertTrue(ranges)
+            self.assertEqual([r for r in ranges if data[r[0]:r[1]] != written[r[0]:r[1]]], [], role)
+            game.memory[BASE] = golden.load(case["reloaded"])          # saved and reloaded
+            self.assertEqual(c.do_verify(mon.status, CURRENT), ("ok", [synctext.VERIFIED]), role)
+        # the slave's photograph is its reloaded block, the one the master's write took
+        self.assertEqual(snaps.load("slave")[0], golden.load(m["slave"]))
+        self.assertEqual(c.do_born()[0], "ok")
+        self.assertTrue(c.pair.born)
+        self.assertEqual(c.pair.b_digest, overlay.club_digest(golden.load(s["reloaded"]), b))
+
+    @golden.needs("birth_slave_diff")
+    @golden.needs("birth_master_diff")
+    def test_birth_of_different_leagues(self):
+        self.drive("birth_slave_diff", "birth_master_diff")
+
+    @golden.needs("birth_slave_same")
+    @golden.needs("birth_master_same")
+    def test_birth_of_the_same_league(self):
+        self.drive("birth_slave_same", "birth_master_same")
 
 
 if __name__ == "__main__":

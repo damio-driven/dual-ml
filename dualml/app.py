@@ -72,6 +72,9 @@ AUTO_ADVICE_CHANGED = "Passaggio automatico fermato: %s"
 # seconds a stage of a sync chain waits for the game to be ready for it (a WRITE:
 # _ready_quiet()) before the chain fails; a WRITE fails with the "menu" refusal
 WRITE_READY_TIMEOUT = 60.0
+# advice that stops a switch of the birth chain (whose target comes from its stage)
+_BIRTH_SWITCH_STOPS = (advisor.WRONG_SLOT, advisor.FOREIGN, advisor.BLIND, advisor.OLD_SAVE,
+                       advisor.UNREGISTERED, advisor.BLOCKED)
 _SLOT_FILE = re.compile(r"ML\d{8}", re.ASCII)   # a slot file of the game (fullmatch)
 STATE_RETRY_TICKS = 30   # ticks between two attempts to write the state file after a failure
 DASH = "—"
@@ -216,6 +219,10 @@ class App(tk.Tk):
         # with it the automatic switch counts as running, also between two runs
         self._chain = None
         self._chain_accepted: frozenset[str] = frozenset()   # the asks the user said yes to
+        self._chain_birth = False       # the chain is the birth of the pair (Task 14)
+        self._settle_reloaded = False   # the current SETTLE's reload run is done: its check is due
+        self._chain_settled: set[str] = set()   # worlds settled by this chain, not written since
+        self.birth_btn = None           # «Fai nascere la coppia»: only with a sync controller
         self._stage_since = 0.0     # when the current stage became due (its wait)
         self._polls = 0             # refreshes done (status and advice read again)
         # the refresh count when the current stage became due; it starts only
@@ -328,6 +335,10 @@ class App(tk.Tk):
             self.stop_btn = ttk.Button(bar, text="Ferma", command=self._stop_auto)
             self.auto_btn.pack(side="left", padx=(0, 6))
             self.stop_btn.pack(side="left")
+            if self.sync is not None:
+                # shown only while both worlds are registered and the pair is not born
+                self.birth_btn = ttk.Button(bar, text=synctext.BIRTH_BUTTON,
+                                            command=self._start_birth)
             # the line next to the buttons: the menu line of _menu_gate (a wait,
             # or the warning of a start without a ready menu) when the menu
             # condition is the one thing left, AUTO_DUMPING while the dump is saved
@@ -750,6 +761,39 @@ class App(tk.Tk):
         self.stop_btn.configure(state="normal" if running else "disabled")
         # a line only when the menu condition is the one thing left
         self.auto_wait_var.set(line if ready else "")
+        if self.birth_btn is not None:
+            self._update_birth_button()
+
+    def _update_birth_button(self) -> None:
+        """«Fai nascere la coppia» is shown while both worlds are registered and
+        the pair is not born; it works under the conditions of «Esegui
+        passaggio» without the advice (see _birth_can_start)."""
+        shown = self._birth_shown()
+        if shown and not self.birth_btn.winfo_manager():
+            self.birth_btn.pack(side="left", padx=(6, 0), after=self.stop_btn)
+        elif not shown and self.birth_btn.winfo_manager():
+            self.birth_btn.pack_forget()
+        try:
+            can = shown and self._birth_can_start()
+        except Exception:
+            can = False
+        self.birth_btn.configure(state="normal" if can else "disabled")
+
+    def _birth_shown(self) -> bool:
+        p = getattr(self.sync, "pair", None) if self.sync is not None else None
+        return (isinstance(p, pair.Pair) and not p.born
+                and self.cfg.master.club_token is not None and self.cfg.slave.club_token is not None)
+
+    def _birth_can_start(self) -> bool:
+        """The birth may start now, from the last poll: what «Esegui passaggio»
+        needs except the advice (the pair is not born: the advice is the one of
+        the dates): a registered world loaded, the engine idle, no run, no
+        restore, and the menu gate."""
+        st = self._status
+        return (self._birth_shown() and self.switcher is not None and self.sender is not None
+                and self.tracker is not None and not self._restoring
+                and not self._auto_running() and st is not None
+                and self.switcher.can_start_reload(st) and self._menu_gate()[0])
 
     def _quiet(self) -> bool:
         return self.clock() - self._last_change >= QUIET_TIME - 1e-9
@@ -908,6 +952,31 @@ class App(tk.Tk):
             self._update_auto_buttons()   # drops the "Salvo il dump…" line
         self._auto_tick()
 
+    def _start_birth(self) -> None:
+        """«Fai nascere la coppia»: the birth's preflight, then its chain of
+        stages, driven as the chain of «Esegui passaggio» (Task 12)."""
+        if (self.sync is None or self.switcher is None or self.sender is None
+                or self.tracker is None or self._restoring or self._auto_running()):
+            return
+        status = self._status
+        try:
+            if not self._birth_can_start():
+                self.log(AUTO_REFUSED)
+                self._update_auto_buttons()
+                return
+            _, _, unrecognised = self._menu_gate()
+            if not self._fresh_menu_agrees(status, unrecognised):
+                self.log(AUTO_REFUSED)
+                self._update_auto_buttons()
+                return
+            self._start_chain(status, birth=True)
+        except Exception as e:
+            if self._auto_running():
+                self._halt(AUTO_ERROR % e)
+            else:
+                self.log(AUTO_ERROR % e)
+                self._update_auto_buttons()
+
     def _toggle_always_save(self) -> None:
         """«Salva sempre prima di uscire»: the settings file is written at once;
         if it cannot be, the checkbox goes back. Only the settings change: the
@@ -1035,8 +1104,9 @@ class App(tk.Tk):
         """The run is over: no pending tick, the stray-save check, the final
         sound, buttons back after the quiet time. In a sync chain: a run of a
         RELOAD or SWITCH stage that ended DONE moves the chain to its next
-        stage; anything else (a FAILED run, `halted` by «Ferma», the window
-        closing, a stray save...) ends the chain with no further stage."""
+        stage, the reload run of a SETTLE to the settle's check; anything else
+        (a FAILED run, `halted` by «Ferma», the window closing, a stray
+        save...) ends the chain with no further stage."""
         self._cancel_auto_job()
         if self._chain is not None:
             self._run_source = self._run_date = None
@@ -1044,9 +1114,13 @@ class App(tk.Tk):
             self._last_change = self._run_ended = self.clock()
             stage = self._chain.current()
             if stage is not None:
-                ok = (not halted and stage.kind in (syncchain.RELOAD, syncchain.SWITCH)
+                ok = (not halted
+                      and stage.kind in (syncchain.RELOAD, syncchain.SWITCH, syncchain.SETTLE)
                       and not self.switcher.running() and self.switcher.phase == autoswitch.DONE)
-                self._chain.done("ok" if ok else "failed")
+                if ok and stage.kind == syncchain.SETTLE:
+                    self._settle_reloaded = True      # the settle's check is due, after a reading
+                else:
+                    self._chain.done("ok" if ok else "failed")
             if self._chain.failed() or self._chain.finished():
                 self._finish_chain(sound)
             else:
@@ -1064,28 +1138,35 @@ class App(tk.Tk):
         self._update_auto_buttons()
 
     # -- the chain of sync stages (a born pair) ---------------------------------
-    def _start_chain(self, status: monitor.Status) -> None:
-        """«Esegui passaggio» with a born pair, after the checks of the click:
-        the preflight (a stop: told, nothing started, no lock), the question
-        of its asks (no: nothing started), then the first stage. A stage starts
-        only here, right after a synchronous stage (WRITE, VERIFY) that went
+    def _start_chain(self, status: monitor.Status, birth: bool = False) -> None:
+        """«Esegui passaggio» with a born pair (or, with `birth`, «Fai nascere
+        la coppia»), after the checks of the click: the preflight (a stop:
+        told, nothing started, no lock), the question of its asks (no: nothing
+        started), then the first stage. A stage starts only here, right after a
+        synchronous stage (WRITE, VERIFY, the check of a SETTLE, BORN) that went
         well, or from `_end_auto` of a run that ended DONE."""
-        pre = self.sync.preflight(status, dict(self.tracker.current))
+        current = dict(self.tracker.current)
+        pre = (self.sync.birth_preflight(status, current) if birth
+               else self.sync.preflight(status, current))
+        title = synctext.BIRTH_BUTTON if birth else "Passaggio"
         if pre.stop:
             self.log(pre.stop)
             self._update_auto_buttons()
-            messagebox.showwarning("Passaggio", pre.stop)
+            messagebox.showwarning(title, pre.stop)
             return
         if not pre.stages:
             self.log(AUTO_REFUSED)
             self._update_auto_buttons()
             return
-        if pre.question and not messagebox.askyesno("Passaggio", pre.question):
+        if pre.question and not messagebox.askyesno(title, pre.question):
             self._update_auto_buttons()
             return
         if self._restoring or self._auto_running():   # the dialog let other events in
             return
         self._chain = syncchain.Chain(pre.stages)
+        self._chain_birth = birth
+        self._settle_reloaded = False
+        self._chain_settled = set()
         self._chain_accepted = frozenset(pre.accepted)
         self._key_ok = True
         self._stray_base = self._foreign_saves()
@@ -1144,7 +1225,8 @@ class App(tk.Tk):
         bounded like the others, failing with the "menu" refusal); every stage
         needs the world it acts on loaded (a SWITCH: the other one) and the menu read
         ready for QUIET_READY seconds after the last run; a SWITCH also needs
-        the advice to save or to load the world it goes to."""
+        the advice to save or to load the world it goes to (in the birth chain
+        the world comes from the stage: see _birth_switch_blocker)."""
         if self._stage_poll is not None and self._polls <= self._stage_poll:
             return False, synctext.write_refusal("menu")   # no reading since the last stage
         st, adv = self._status, self._advice
@@ -1161,6 +1243,8 @@ class App(tk.Tk):
             return True, autoswitch.MSG_STATE_CHANGED
         if not self._ready_quiet():
             return False, late
+        if stage.kind == syncchain.SWITCH and self._chain_birth:
+            return self._birth_switch_blocker(stage, st, adv)
         if stage.kind == syncchain.SWITCH:
             if adv.kind == advisor.WAIT_COPY:         # the copy of the new save comes
                 return False, AUTO_ADVICE_CHANGED % adv.text
@@ -1168,16 +1252,60 @@ class App(tk.Tk):
                       else adv.role if adv.kind == advisor.LOAD else None)
             if target != stage.role or not self.switcher.can_start(st, adv):
                 return True, AUTO_ADVICE_CHANGED % adv.text
-        elif stage.kind == syncchain.RELOAD and not self.switcher.can_start_reload(st):
+        elif ((stage.kind == syncchain.RELOAD
+               or (stage.kind == syncchain.SETTLE and not self._settle_reloaded))
+              and not self.switcher.can_start_reload(st)):
             return True, autoswitch.MSG_STATE_CHANGED
         return None
 
+    def _birth_switch_blocker(self, stage: syncchain.Stage, st, adv) -> tuple[bool, str] | None:
+        """A SWITCH of the birth chain: the pair is not born, so the advice is
+        the one of the dates and its turn says nothing about the birth; the
+        world to load is the stage's. An advice that stops any run (another
+        slot's content, a foreign or unreadable world...) still stops it; the
+        copy of a new save is waited for."""
+        if adv.kind in _BIRTH_SWITCH_STOPS:
+            return True, AUTO_ADVICE_CHANGED % adv.text
+        if adv.kind == advisor.WAIT_COPY:
+            return False, AUTO_ADVICE_CHANGED % adv.text
+        if not self.switcher.can_start(st, self._engine_advice(adv)):
+            return True, AUTO_ADVICE_CHANGED % adv.text
+        return None
+
+    def _engine_advice(self, advice: advisor.Advice | None) -> advisor.Advice | None:
+        """The advice the engine runs on. During a SWITCH of the birth chain:
+        a LOAD towards the stage's world (with the advice's text), unless the
+        advice is one that stops any run; otherwise the advice itself."""
+        if advice is None or not self._chain_birth or self._chain is None:
+            return advice
+        stage = self._chain.current()
+        if stage is None or stage.kind != syncchain.SWITCH or advice.kind in _BIRTH_SWITCH_STOPS:
+            return advice
+        return advisor.Advice(advisor.LOAD, advice.text, stage.role)
+
     def _run_stage(self, stage: syncchain.Stage) -> None:
-        """WRITE and VERIFY run here and the chain goes on at once; RELOAD and
-        SWITCH start a run of the engine, whose end (`_end_auto`) goes on."""
+        """WRITE, VERIFY and BORN run here and the chain goes on at once;
+        RELOAD and SWITCH start a run of the engine, whose end (`_end_auto`)
+        goes on. A SETTLE is `begin_settle` and a reload run, then (due again
+        after a fresh reading) `do_settle`."""
         status = self._status
         kind = stage.kind
-        if kind == syncchain.WRITE:
+        if kind == syncchain.SETTLE and self._settle_reloaded:
+            self._settle_reloaded = False
+            self.log(synctext.VERIFYING)
+            self._stage_done(*self.sync.do_settle(status, dict(self.tracker.current)))
+        elif kind == syncchain.SETTLE:
+            self.log(synctext.RELOADING)
+            if not self.sync.begin_settle(status):
+                self._chain_failed(AUTO_READ_ERROR)
+                return
+            if not self.sender.focus_game():
+                self.log(AUTO_FOCUS)   # the engine waits in FOCUS
+            self.switcher.start_reload(self.clock(), status, require_ready=True)
+            self._run_started(status)
+        elif kind == syncchain.BORN:
+            self._stage_done(*self.sync.do_born())
+        elif kind == syncchain.WRITE:
             self.log(synctext.WRITING)
             self._stage_done(*self.sync.do_write(status, self._chain_accepted,
                                                  dict(self.tracker.current)))
@@ -1194,10 +1322,12 @@ class App(tk.Tk):
             if self.predumps is not None and not self._dump_before_start(status):
                 self._chain_failed(None)              # the reason is logged
                 return
-            advice = self._advice
+            advice = self._engine_advice(self._advice)
             # Plan decision 3: a born pair always saves before it leaves, unless
-            # this chain has just saved and reloaded the world it leaves
-            force_save = not self._chain.saved_here(status.role)
+            # this chain has just saved and reloaded the world it leaves (a
+            # RELOAD, or the reload of a SETTLE of the birth)
+            force_save = not (self._chain.saved_here(status.role)
+                              or status.role in self._chain_settled)
             if not self.sender.focus_game():
                 self.log(AUTO_FOCUS)
             self.switcher.start(self.clock(), status, advice, trust_ready=True,
@@ -1218,13 +1348,24 @@ class App(tk.Tk):
         self._auto_tick()
 
     def _stage_done(self, result: str, lines) -> None:
-        """A synchronous stage gave `result` ("ok", "nothing", "failed")."""
+        """A synchronous stage gave `result` ("ok", "nothing", "failed"; a
+        SETTLE's check "again": the settle once more, a second time a failure
+        told with the `not_settled` text)."""
         for line in lines:
             self.log(line)
+        stage = self._chain.current()
         self._chain.done(result)
         if self._chain.failed():
+            if result == "again":
+                w = self._world_of(stage.role)
+                self.log(synctext.blocked("not_settled", synctext.Names("", ""),
+                                          (w.club_name or "slot %d" % w.slot,)))
             self._finish_chain()
             return
+        if stage.kind == syncchain.SETTLE and result == "ok":
+            self._chain_settled.add(stage.role)
+        elif stage.kind == syncchain.WRITE:
+            self._chain_settled.discard(stage.role)
         self._stage_begin()
 
     def _chain_failed(self, message: str | None) -> None:
@@ -1245,6 +1386,8 @@ class App(tk.Tk):
         if chain is None:
             return
         self._chain_accepted = frozenset()
+        self._chain_birth = self._settle_reloaded = False
+        self._chain_settled = set()
         self._cancel_auto_job()
         self._remove_lock()
         self._run_source = self._run_date = None
@@ -1286,7 +1429,7 @@ class App(tk.Tk):
         if not self._auto_running():
             return
         try:
-            status, advice = self._status, self._advice
+            status, advice = self._status, self._engine_advice(self._advice)
             if status is None:
                 self._halt(AUTO_READ_ERROR)
                 return

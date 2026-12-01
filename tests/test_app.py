@@ -3684,3 +3684,250 @@ class SyncChainTest(unittest.TestCase):
         self.assertIn(app.AUTO_ERROR % "guasto", self.lines(a))
         self.assertEqual(self.sw.starts, [])
         self.assert_ended(a)
+
+
+# -- Task 14: «Fai nascere la coppia» -------------------------------------------------
+
+class BirthSync(ChainSync):
+    """A pair not born (the view is None: the advice of the dates) whose birth
+    side is scripted too: `settles` / `borns` pop the answers of `do_settle` /
+    `do_born` ("ok" when empty)."""
+    def __init__(self, log, pre, settles=(), borns=(), begin_ok=True, **kw):
+        super().__init__(log, None, born=False, **kw)
+        self.birth_pre, self.settles, self.borns = pre, list(settles), list(borns)
+        self.begin_ok = begin_ok
+
+    def birth_preflight(self, status, current):
+        self.log.append("birth_preflight")
+        self.seen.append(("birth_preflight", status.role, dict(current)))
+        return self.birth_pre
+
+    def begin_settle(self, status):
+        self.log.append("begin_settle")
+        self.seen.append(("begin_settle", status.role))
+        return self.begin_ok
+
+    def do_settle(self, status, current):
+        self.log.append("do_settle")
+        self.seen.append(("do_settle", status.role))
+        return self.settles.pop(0) if self.settles else ("ok", [])
+
+    def do_born(self):
+        self.log.append("do_born")
+        return self.borns.pop(0) if self.borns else ("ok", [synctext.BIRTH_DONE])
+
+
+D0 = D(2026, 8, 5)
+BIRTH_CALLS = ["birth_preflight", "begin_settle", "start_reload", "do_settle", "start",
+               "begin_settle", "start_reload", "do_settle", "do_write", "start_reload", "do_verify",
+               "start", "do_write", "start_reload", "do_verify", "do_born"]
+
+
+class BirthChainTest(unittest.TestCase):
+    """Task 14: the birth button and the chain of the birth."""
+    setUp = SwitchPanelTest.setUp
+    make_panel = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+    auto_app = AutoSwitchTest.auto_app
+    write_save = AutoSwitchTest.write_save
+    fake_after = AutoSwitchTest.fake_after
+    fake_cancel = AutoSwitchTest.fake_cancel
+    step = AutoSwitchTest.step
+    lines = AutoSwitchTest.lines
+    st = AutoSwitchTest.st
+    cstep = SyncChainTest.cstep
+    chain_lines = SyncChainTest.chain_lines
+    assert_ended = SyncChainTest.assert_ended
+
+    def birth_app(self, pre=None, settles=(), borns=(), runs=7, sync=None, status=None,
+                  writes=(("ok", ["dump s"]), ("ok", ["dump m"])),
+                  verifies=(("ok", ["controllata s"]), ("ok", ["controllata m"])), **kw):
+        """Both worlds saved at the same date (the old advice: play the master),
+        the master loaded with a ready menu, a scripted birth side and engine
+        sharing `self.calls`, auto.lock in the temp folder."""
+        self.calls = []
+        pre = pre if pre is not None else appsync.Preflight(syncchain.birth_plan(""))
+        self.sync = sync or BirthSync(self.calls, pre, settles, borns, writes=writes,
+                                      verifies=verifies)
+        self.sw = ChainSwitcher(self.calls, RUN * runs)
+        self.lock = os.path.join(self.tmp.name, "auto.lock")
+        return self.auto_app(status or ready("master", D0),
+                             known((SHA_M, "master", D0), (SHA_S, "slave", D0)),
+                             FakeTracker({"master": SHA_M, "slave": SHA_S}), switcher=self.sw,
+                             sync=self.sync, lock_path=self.lock, **kw)
+
+    def drive(self, a, limit=200):
+        """Steps of 3 s until the chain ends; the world a switch goes to is
+        loaded while its run goes on."""
+        for _ in range(limit):
+            if not a._auto_running():
+                return
+            stage = a._chain.current()
+            if (stage is not None and stage.kind == syncchain.SWITCH and a.switcher.running()
+                    and a.mon.status.role != stage.role):
+                a.mon.status = ready(stage.role, D0)
+            self.cstep(a, 3.0)
+        self.fail("the chain did not end")
+
+    # -- the button --------------------------------------------------------------------
+    def test_birth_button_hidden_when_born_or_unregistered(self):
+        a = self.birth_app()
+        self.assertEqual(a._advice.kind, advisor.PLAY)            # the old advice, unchanged
+        self.assertEqual(str(a.birth_btn.cget("text")), synctext.BIRTH_BUTTON)
+        self.assertTrue(a.birth_btn.winfo_manager())
+        self.assertEqual(self.st(a.birth_btn), "normal")
+        self.assertEqual(self.st(a.auto_btn), "disabled")         # nothing to switch by the dates
+        a._restoring = True                                       # same conditions as the switch
+        a.refresh()
+        self.assertEqual(self.st(a.birth_btn), "disabled")
+        a._restoring = False
+        a.mon.status = loaded("master", D0)                       # the menu not read ready
+        a.refresh()
+        self.assertEqual(self.st(a.birth_btn), "disabled")
+        a.mon.status = ready("master", D0)
+        a.refresh()
+        self.assertEqual(self.st(a.birth_btn), "disabled")       # ready for QUIET_READY first
+        self.now += 3.0
+        a.refresh()
+        self.assertEqual(self.st(a.birth_btn), "normal")
+        # a born pair: hidden (Task 12's chain is the button «Esegui passaggio»)
+        a.sync.pair = dataclasses.replace(a.sync.pair, born=True)
+        a.refresh()
+        self.assertFalse(a.birth_btn.winfo_manager())
+        # not born, a world not registered: hidden
+        a.sync.pair = dataclasses.replace(a.sync.pair, born=False)
+        a.refresh()
+        self.assertTrue(a.birth_btn.winfo_manager())
+        a.cfg = dataclasses.replace(a.cfg, slave=config.World(a.cfg.slave.slot))
+        a.refresh()
+        self.assertFalse(a.birth_btn.winfo_manager())
+        # no controller: no button, nothing else changes
+        plain = self.auto_app(ready("master", D0), known((SHA_M, "master", D0), (SHA_S, "slave", D0)),
+                              FakeTracker({"master": SHA_M, "slave": SHA_S}))
+        self.assertIsNone(plain.birth_btn)
+        plain._start_birth()
+        self.assertFalse(plain._auto_running())
+
+    def test_birth_refusals_shown_and_nothing_started(self):
+        stop = "Il campionato di Frosinone ha squadre diverse nei due mondi.\nUn'altra riga."
+        a = self.birth_app(pre=appsync.Preflight((), stop=stop))
+        with mock.patch("tkinter.messagebox.showwarning") as box:
+            a._start_birth()
+        box.assert_called_once_with(synctext.BIRTH_BUTTON, stop)
+        self.assertEqual(self.calls, ["birth_preflight"])
+        self.assertEqual(self.sync.seen, [("birth_preflight", "master",
+                                           {"master": SHA_M, "slave": SHA_S})])
+        self.assertIn(stop, self.lines(a))
+        self.assertEqual((self.sender.focused, self.sender.pressed, self.jobs), (0, [], []))
+        self.assertFalse(os.path.exists(self.lock))
+        self.assertFalse(a._auto_running())
+        self.assertEqual(self.st(a.birth_btn), "normal")
+        # the menu not ready at the click: not even the preflight
+        a.mon.status = loaded("master", D0)
+        a.refresh()
+        a._start_birth()
+        self.assertEqual(self.calls, ["birth_preflight"])
+        self.assertIn(app.AUTO_REFUSED, self.lines(a))
+
+    def test_birth_chain_stage_order(self):
+        a = self.birth_app()
+        a._start_birth()
+        self.assertTrue(a._auto_running())
+        self.assertEqual(self.st(a.birth_btn), "disabled")
+        self.assertEqual(self.st(a.restore_btn), "disabled")
+        self.drive(a)
+        self.assertEqual(self.calls, BIRTH_CALLS)
+        self.assertEqual(self.sync.seen[1:], [
+            ("begin_settle", "master"), ("do_settle", "master"),
+            ("begin_settle", "slave"), ("do_settle", "slave"),
+            ("do_write", "slave", frozenset()), ("do_verify", "slave", {"master": SHA_M, "slave": SHA_S}),
+            ("do_write", "master", frozenset()), ("do_verify", "master", {"master": SHA_M, "slave": SHA_S})])
+        # the switches go where the stages say, from settled worlds: no second save
+        self.assertEqual(self.sw.starts, [
+            ("start_reload", "master", True), ("start", "master", advisor.LOAD, False, True, True),
+            ("start_reload", "slave", True), ("start_reload", "slave", True),
+            ("start", "slave", advisor.LOAD, False, True, True), ("start_reload", "master", True)])
+        self.assert_ended(a, autoswitch.DONE)
+        self.assertEqual(self.chain_lines(a)[-1], synctext.BIRTH_DONE)
+        self.assertEqual(self.chain_lines(a).count(synctext.RELOADING), 4)
+        self.assertEqual(self.st(a.restore_btn), "normal")
+        # the first settle answers "again": one more settle of the master
+        a = self.birth_app(settles=[("again", [])], runs=8)
+        a._start_birth()
+        self.drive(a)
+        self.assertEqual(self.calls, BIRTH_CALLS[:4] + ["begin_settle", "start_reload", "do_settle"]
+                         + BIRTH_CALLS[4:])
+        self.assert_ended(a, autoswitch.DONE)
+        # a second "again" of the same world: the not_settled stop, no further key
+        a = self.birth_app(settles=[("again", []), ("again", [])])
+        a._start_birth()
+        self.drive(a)
+        self.assertEqual(self.calls, BIRTH_CALLS[:4] + ["begin_settle", "start_reload", "do_settle"])
+        self.assertEqual(self.chain_lines(a)[-1],
+                         synctext.blocked("not_settled", synctext.Names("", ""), ("AS Roma",)))
+        self.assert_ended(a)
+
+    def test_birth_failures_end_the_chain(self):
+        # the block cannot be read at a settle: no reload run
+        sync = BirthSync([], appsync.Preflight(syncchain.birth_plan("")), begin_ok=False)
+        a = self.birth_app(sync=sync)
+        sync.log = self.calls
+        a._start_birth()
+        self.assertEqual(self.calls, ["birth_preflight", "begin_settle"])
+        self.assertIn(app.AUTO_READ_ERROR, self.lines(a))
+        self.assertEqual(self.sw.starts, [])
+        self.assert_ended(a)
+        # the reload run of a settle fails: no check, no switch
+        a = self.birth_app()
+        self.sw.ticks = [(autoswitch.FOCUS, (), ""), (autoswitch.FAILED, (), autoswitch.MSG_SAVE_TIMEOUT)]
+        a._start_birth()
+        self.drive(a)
+        self.assertEqual(self.calls, ["birth_preflight", "begin_settle", "start_reload"])
+        self.assert_ended(a)
+        # the born check finds differences: the chain ends on its line
+        a = self.birth_app(borns=[("failed", ["ATTENZIONE: differiscono."])])
+        a._start_birth()
+        self.drive(a)
+        self.assertEqual(self.calls, BIRTH_CALLS)
+        self.assertEqual(self.chain_lines(a)[-1], "ATTENZIONE: differiscono.")
+        self.assert_ended(a)
+        # a failed write of the slave: nothing after it
+        a = self.birth_app(writes=[("failed", [FAIL_TEXT])])
+        a._start_birth()
+        self.drive(a)
+        self.assertEqual(self.calls, BIRTH_CALLS[:9])
+        self.assert_ended(a)
+        self.assertEqual(self.sender.pressed, [])
+        # «Ferma» during a settle
+        a = self.birth_app()
+        a._start_birth()
+        a._stop_auto()
+        self.assertEqual(self.calls, ["birth_preflight", "begin_settle", "start_reload"])
+        self.assert_ended(a)
+
+    def test_birth_switch_follows_the_stage_not_the_dates(self):
+        # the real engine: by the dates the master is the world to play, the stage
+        # says the slave; the engine works with a LOAD towards the slave
+        pre = appsync.Preflight((syncchain.Stage(syncchain.SWITCH, "slave"),))
+        a = self.birth_app(pre=pre)
+        a.switcher = autoswitch.Switcher(a.cfg)
+        self.assertEqual(a._advice.kind, advisor.PLAY)
+        a._start_birth()
+        self.assertEqual(a.switcher.phase, autoswitch.FOCUS)
+        self.cstep(a, autoswitch.FOCUS_WAIT)
+        # not saved by this chain: it saves before leaving
+        self.assertEqual(self.sender.pressed, ["right"])
+        self.assertEqual(a.switcher.phase, autoswitch.SAVING)
+        self.assertEqual(a._advice.kind, advisor.PLAY)
+        self.assertIn(app.AUTO_STARTED_LOAD_SAVE, self.lines(a))
+        a._stop_auto()
+        self.assert_ended(a)
+
+    def test_birth_resume_runs_the_pending_check_first(self):
+        S = syncchain.Stage
+        pre = appsync.Preflight((S(syncchain.VERIFY, "master"), S(syncchain.BORN, "master")))
+        a = self.birth_app(pre=pre, verifies=[("ok", ["controllata m"])])
+        a._start_birth()
+        self.drive(a)
+        self.assertEqual(self.calls, ["birth_preflight", "do_verify", "do_born"])
+        self.assert_ended(a, autoswitch.DONE)

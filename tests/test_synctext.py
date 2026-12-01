@@ -333,6 +333,12 @@ class TextTest(unittest.TestCase):
         self.assertEqual(T.PAIR_SAVE_FAILED % "disco",
                          "Impossibile aggiornare lo stato della coppia: disco")
 
+    def test_birth_window_messages(self):
+        self.assertEqual(T.BIRTH_ALREADY, "La coppia è già nata.")
+        self.assertEqual(T.BIRTH_PENDING % ("slave", 2),
+                         "C'è una scrittura nella slave ancora da controllare: carica lo slot 2 "
+                         "e premi «Fai nascere la coppia».")
+
     def test_no_text_contains_a_token_or_offset(self):
         texts = [T.finding(gate.Finding(c, k, d), N) for c, (k, d) in GATE.items()]
         texts += [T.blocked(c, N, (B_TOK, 2), 3) for c in (

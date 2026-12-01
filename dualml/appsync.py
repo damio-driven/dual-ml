@@ -1,23 +1,30 @@
 """The window's sync controller (no tkinter): what a born pair says now, and
-the stages of one click of «Esegui passaggio».
+the stages of one click of «Esegui passaggio» or «Fai nascere la coppia».
 
 Read side: `view` reads the loaded block and the photographs of the other world
 and tells the advisor whose turn it is, why, and whether the loaded world needs
 a sync step. Write side: `preflight` plans the stages of a click, `do_write`
 runs the step of the loaded world through `syncwrite.write_block` (the one gate
 to the game's memory) and records the pending write, `do_verify` checks it
-after the save and reload. The window drives the stages (`app.App`).
+after the save and reload. Birth: `birth_preflight` plans the stages of the
+birth, `begin_settle` / `do_settle` check that a world no longer changes at a
+reload, `do_write` / `do_verify` of a pair not born run the two birth recipes,
+`do_born` checks the born pair. The window drives the stages (`app.App`).
 """
 import dataclasses
 import hashlib
 import json
 from dataclasses import dataclass
 
-from dualml import advisor, blockmap, config, monitor, pair, syncchain, synctext, syncwrite
-from dualml.sync import gate, giro, layout as L, steps, verify
+from dualml import (advisor, blockmap, config, monitor, pair, syncchain, synctext, syncwrite,
+                    worldstate)
+from dualml.sync import (SyncError, birthcheck, gate, giro, layout as L, overlay, steps, transplant,
+                         verify)
 
 READ_FAILED = "blocco del mondo caricato non leggibile"
-OK, NOTHING, FAILED = "ok", "nothing", "failed"
+OK, NOTHING, AGAIN, FAILED = "ok", "nothing", "again", "failed"
+# the recipes of the birth, as `pair.Pending.recipe`
+BIRTH_SLAVE, BIRTH_MASTER = "birth_slave", "birth_master"
 # the match detail records, as far as `matches` scans them: a match played changes them
 _MATCHES = (L.DETAIL_OFF, L.DETAIL_OFF + L.DETAIL_SCAN_COUNT * L.DETAIL_STRIDE)
 
@@ -64,6 +71,38 @@ def decode_detail(detail: str) -> tuple[tuple, int | None]:
         return ((detail,) if detail else ()), None
 
 
+def refusal_lines(found, names: synctext.Names) -> list[str]:
+    """The sentences of a birth's refusals (`birthcheck.Refusal`), each line
+    once (`members_differ` comes twice when both clubs play one league)."""
+    return list(dict.fromkeys(synctext.refusal(r, names) for r in found))
+
+
+def born_pair(p: pair.Pair, written: bytes, slave: bytes, a: int, b: int, version: int | None,
+              names: synctext.Names) -> tuple[pair.Pair, list[str]]:
+    """The pair after `birthcheck.born_check` of the master's written block and
+    the slave's photograph, and the lines to tell. Nothing found: born, on the
+    block's date, with club B's digest of the slave and no birth stage left
+    (`BIRTH_DONE`). Differences: blocked `birth_differs` with their number and
+    `version`, the copy to restore. A pair that cannot be read (SyncError): the
+    same stop with no number, its technical detail first. Never born unless the
+    check is empty."""
+    try:
+        found = birthcheck.born_check(written, slave, a, b)
+    except SyncError as e:
+        stop = dataclasses.replace(p, blocked="birth_differs",
+                                   blocked_detail=encode_detail((), version))
+        return stop, [synctext.finding(gate.Finding("sync_error", gate.STOP, (str(e),)), names),
+                      synctext.blocked("birth_differs", names, (), version)]
+    if found:
+        stop = dataclasses.replace(p, blocked="birth_differs",
+                                   blocked_detail=encode_detail((len(found),), version))
+        return stop, [synctext.blocked("birth_differs", names, (len(found),), version)]
+    born = dataclasses.replace(p, a=a, b=b, born=True, born_on=blockmap.current_date(written),
+                               b_digest=overlay.club_digest(slave, b), birth_stage="",
+                               pending=None, blocked="", blocked_detail="")
+    return born, [synctext.birth_done(names)]
+
+
 def _other(role: str) -> str:
     return "slave" if role == "master" else "master"
 
@@ -100,6 +139,10 @@ class SyncController:
         self.pair: pair.Pair = pair.load(pair_path)
         self._key = None
         self._view: advisor.SyncView | None = None
+        # birth: (role, block) read at the start of a settle; (the master's
+        # written block, the copy made before it) kept from its check to do_born
+        self._settle: tuple[str, bytes] | None = None
+        self._birth_written: tuple[bytes, int | None] | None = None
 
     # -- changes of the pair ---------------------------------------------------
     def _set_pair(self, p: pair.Pair) -> None:
@@ -114,10 +157,12 @@ class SyncController:
 
     def forget(self) -> None:
         """The registration changed: nothing about the old pair holds."""
+        self._settle = self._birth_written = None
         self._set_pair(pair.forget(self.pair))
 
     def restored(self) -> None:
         """A restore of the save files succeeded."""
+        self._settle = self._birth_written = None
         self._set_pair(pair.after_restore(self.pair))
 
     # -- read side -------------------------------------------------------------
@@ -350,17 +395,20 @@ class SyncController:
         have changed the game: then the pair is blocked and the line tells the
         user to leave without saving. `current`: the slot hashes of the
         window's tracker (the photograph of the other world must be the one of
-        its save file now)."""
+        its save file now). A pair not born: the birth write of the loaded
+        world (`_birth_write`)."""
         p = self.pair
         role = _loaded_role(status)
         if role is None:
             return FAILED, [synctext.write_refusal("no_world")]
-        if not p.born or p.a is None or p.b is None:
-            return FAILED, [self._error("pair not born")]
         if p.blocked:
             return FAILED, [self._blocked_text()]
         if p.pending is not None:           # never a second write over an unverified one
             return FAILED, [synctext.PENDING_NOT_CHECKED % p.pending.role]
+        if not p.born:
+            return self._birth_write(role, current)
+        if p.a is None or p.b is None:
+            return FAILED, [self._error("pair not born")]
         slot = self._world(role).slot
         try:
             if not self._polled(role):
@@ -392,6 +440,12 @@ class SyncController:
                 or [synctext.question(new, names)]
         if step.block is None:
             return self._nothing(step)
+        return self._write_step(role, slot, live, step, names, lambda: self._nothing(step))
+
+    def _write_step(self, role: str, slot: int, live: bytes, step: steps.Step,
+                    names: synctext.Names, nothing) -> tuple[str, list[str]]:
+        """`step.block` through the write gate, over `live` (the block it was
+        made from); `nothing()` answers when the gate finds nothing to write."""
         try:
             # right before the gate: the block of the last poll is the one written to
             if not self._polled(role):
@@ -404,11 +458,197 @@ class SyncController:
         if got.code == "ok":
             return self._written(role, slot, step, got, names)
         if got.code == "nothing":
-            return self._nothing(step)
+            return nothing()
         lines = [synctext.write_refusal(got.code, got.detail, slot)]
         if got.wrote:                       # write_failed: the game's memory may have changed
             lines += self._block_write_failed(slot)
         return FAILED, lines
+
+    # -- birth ---------------------------------------------------------------------
+    def _tokens(self) -> tuple[int | None, int | None]:
+        return self.cfg.master.club_token, self.cfg.slave.club_token
+
+    def _birth_write(self, role: str, current: dict[str, str | None]) -> tuple[str, list[str]]:
+        """The birth write of the loaded world, recomputed on fresh reads. The
+        slave (birth stage ""): the refusals again, on the master's photograph
+        and the live slave, then `transplant.birth_slave`. The master (birth
+        stage "slave_done"): the live master must be the photograph taken at its
+        settle except reload noise, then `transplant.birth_master` with the born
+        slave's photograph. Then exactly as a loop write: the write gate, the
+        safety copies, the pending."""
+        a, b = self._tokens()
+        if a is None or b is None:
+            return FAILED, [self._error("a world of the pair is not registered")]
+        if self.pair.birth_stage != ("" if role == "slave" else "slave_done"):
+            return FAILED, [self._error("birth stage %r: no birth write in the %s"
+                                        % (self.pair.birth_stage, role))]
+        slot = self._world(role).slot
+        try:
+            if not self._polled(role):
+                return FAILED, [synctext.write_refusal("no_world")]
+            found = self.game.loaded()
+            if found is None:
+                return FAILED, [synctext.write_refusal("no_world")]
+            live = bytes(found[1])
+            if config.role_of(self.cfg, blockmap.user_club_token(live)) != role:
+                return FAILED, [synctext.write_refusal("no_world")]
+            other = _other(role)
+            photo = self._photograph(other, current.get(other))
+            if photo is None:
+                return FAILED, [self._no_snapshot(other)]
+            names = self._names(live if role == "master" else photo)
+            if role == "slave":
+                found = birthcheck.refusals(photo, live, a, b)
+                if found:
+                    return FAILED, refusal_lines(found, names)
+                block = bytes(transplant.birth_slave(photo, live, a, b))
+                recipe = BIRTH_SLAVE
+            else:
+                own = self._photograph("master", current.get("master"))
+                if own is None:
+                    return FAILED, [self._no_snapshot("master")]
+                if not birthcheck.settled(own, live):        # changed since its settle
+                    return FAILED, [synctext.write_refusal("changed")]
+                block = bytes(transplant.birth_master(live, photo, a, b))
+                recipe = BIRTH_MASTER
+        except Exception as e:              # SyncError of a recipe: the sync_error text
+            return FAILED, [self._error(str(e) or type(e).__name__)]
+        if block == live:
+            return self._birth_nothing(role, live)
+        step = steps.Step(recipe, block, gate.verdict([]))
+        return self._write_step(role, slot, live, step, names,
+                                lambda: self._birth_nothing(role, live))
+
+    def _birth_nothing(self, role: str, live: bytes) -> tuple[str, list[str]]:
+        """The world already holds its birth block: the master's is kept for
+        `do_born` (no copy was made before it); the slave is born as its check
+        would have left it."""
+        if role == "master":
+            self._birth_written = (live, None)
+            return NOTHING, []
+        a, b = self._tokens()
+        try:
+            self._set_pair(dataclasses.replace(self.pair, a=a, b=b, birth_stage="slave_done"))
+        except Exception as e:
+            return FAILED, [self._error(str(e) or type(e).__name__)]
+        return NOTHING, []
+
+    def birth_preflight(self, status, current: dict[str, str | None]) -> Preflight:
+        """The stages of «Fai nascere la coppia», or the stop that forbids them,
+        the first that applies: a world not registered (the advice's own text);
+        a born pair; a stop of the pair; a pending write of the birth (its world
+        loaded: its check, as `preflight` plans it, then the rest of the birth;
+        else load that world); the master not loaded (`BIRTH_HINT`); a
+        photograph that does not belong to its save file now (`no_snapshot`);
+        the refusals of the live master and the slave's photograph, one line
+        each. Then `syncchain.birth_plan(pair.birth_stage)`. Fresh reads,
+        nothing cached."""
+        a, b = self._tokens()
+        if a is None or b is None:
+            return Preflight((), stop=advisor.advise(self.cfg, worldstate.State(), dict(current),
+                                                     None, False).text)
+        p = self.pair
+        if p.born:
+            return Preflight((), stop=synctext.BIRTH_ALREADY)
+        if p.blocked:
+            return Preflight((), stop=self._blocked_text())
+        loaded = _loaded_role(status)
+        try:
+            if p.pending is not None:
+                pend = p.pending
+                if pend.role != loaded:
+                    return Preflight((), stop=synctext.BIRTH_PENDING
+                                     % (pend.role, self._world(pend.role).slot))
+                check = self._pending_plan(pend, loaded, self._read_live()).stages
+                rest = ((syncchain.Stage(syncchain.SWITCH, "master"),) + syncchain.birth_plan("slave_done")
+                        if pend.role == "slave" else (syncchain.Stage(syncchain.BORN, "master"),))
+                return Preflight(check + rest)
+            if loaded != "master":
+                return Preflight((), stop=synctext.birth_hint(self.cfg.master.slot))
+            photos = {}
+            for role in config.ROLES:
+                photos[role] = self._photograph(role, current.get(role))
+                if photos[role] is None:
+                    return Preflight((), stop=self._no_snapshot(role))
+            live = self._read_live()
+            found = birthcheck.refusals(live, photos["slave"], a, b)
+            if found:
+                return Preflight((), stop="\n".join(refusal_lines(found, self._names(live))))
+            return Preflight(syncchain.birth_plan(p.birth_stage))
+        except Exception as e:
+            return Preflight((), stop=synctext.blocked("unreadable", self._names(),
+                                                       (str(e) or type(e).__name__,)))
+
+    def begin_settle(self, status) -> bool:
+        """The start of a settle: the live block of the loaded world is read and
+        kept. False when it cannot be read (or is not that world's): the stage
+        fails."""
+        self._settle = None
+        role = _loaded_role(status)
+        if role is None:
+            return False
+        try:
+            live = self._read_live()
+        except Exception:
+            return False
+        if config.role_of(self.cfg, blockmap.user_club_token(live)) != role:
+            return False
+        self._settle = (role, live)
+        return True
+
+    def do_settle(self, status, current: dict[str, str | None]) -> tuple[str, list[str]]:
+        """After the reload of a settle: "ok" when the reload changed only its
+        noise (`birthcheck.settled`), the live block then saved as the world's
+        photograph with the hash of its save file in `current`; "again" when it
+        changed more (the window allows one more settle); "failed" with no
+        settle begun in this world or a block that cannot be read."""
+        kept, self._settle = self._settle, None
+        role = _loaded_role(status)
+        if kept is None:
+            return FAILED, [self._error("no settle begun")]
+        if role != kept[0]:
+            return FAILED, [synctext.write_refusal("no_world")]
+        try:
+            live = self._read_live()
+            if config.role_of(self.cfg, blockmap.user_club_token(live)) != role:
+                return FAILED, [synctext.write_refusal("no_world")]
+            if not birthcheck.settled(kept[1], live):
+                return AGAIN, []
+            sha = current.get(role)
+            if sha is None:
+                return FAILED, [self._error("save file of slot %d not read" % self._world(role).slot)]
+            self.snaps.save(role, live, blockmap.current_date(live), sha)
+        except Exception as e:
+            return FAILED, [self._error(str(e) or type(e).__name__)]
+        return OK, []
+
+    def do_born(self) -> tuple[str, list[str]]:
+        """The check of the born pair: the master's written block (kept by its
+        check, or its live block when there was nothing to write) against the
+        slave's photograph (`born_pair`). The kept block and the written store
+        are cleared, whatever the outcome."""
+        kept, self._birth_written = self._birth_written, None
+        p = self.pair
+        try:
+            if p.born:
+                return FAILED, [synctext.BIRTH_ALREADY]
+            if kept is None or p.a is None or p.b is None:
+                return FAILED, [self._error("no written master block to check")]
+            written, version = kept
+            found = self.snaps.load("slave")
+            if found is None:
+                return FAILED, [self._no_snapshot("slave")]
+            new, lines = born_pair(p, written, found[0], p.a, p.b, version, self._names(written))
+            self._set_pair(new)
+            return (OK if new.born else FAILED), lines
+        except Exception as e:
+            return FAILED, [self._error(str(e) or type(e).__name__)]
+        finally:
+            try:
+                if self.pair.pending is None:     # never the block of a write not checked
+                    self.written.clear()
+            except Exception:
+                pass
 
     def _written(self, role: str, slot: int, step: steps.Step, got: syncwrite.Outcome,
                  names: synctext.Names) -> tuple[str, list[str]]:
@@ -489,6 +729,8 @@ class SyncController:
                     return FAILED, [self._error("save file of slot %d not read"
                                                 % self._world(role).slot)]
                 date = blockmap.current_date(live)
+                if not p.born:
+                    return self._birth_verified(role, live, date, sha, written, pend)
                 self.snaps.save(role, live, date, sha)
                 digest = pend.b_digest if pend.b_digest is not None else p.b_digest
                 self._set_pair(dataclasses.replace(p, pending=None, b_digest=digest))
@@ -500,6 +742,25 @@ class SyncController:
                 len(verify.unexpected_after_reload(written, live)), pend)]
         except Exception as e:
             return FAILED, [self._error(str(e) or type(e).__name__)]
+
+    def _birth_verified(self, role: str, live: bytes, date, sha: str, written: bytes,
+                        pend: pair.Pending) -> tuple[str, list[str]]:
+        """A birth write checked good: the live block is the world's photograph.
+        The slave: the pair is bound to the two clubs, birth stage "slave_done".
+        The master: its written block (and the copy made before it) kept for
+        `do_born`, which clears the written store."""
+        a, b = self._tokens()
+        if a is None or b is None:
+            return FAILED, [self._error("a world of the pair is not registered")]
+        self.snaps.save(role, live, date, sha)
+        if role == "slave":
+            self._set_pair(dataclasses.replace(self.pair, pending=None, a=a, b=b,
+                                               birth_stage="slave_done"))
+            self.written.clear()
+        else:
+            self._set_pair(dataclasses.replace(self.pair, pending=None))
+            self._birth_written = (written, pend.version)
+        return OK, [synctext.VERIFIED]
 
     def _block_reload_differs(self, n: int, pend: pair.Pending) -> str:
         """Block the pair `reload_differs` (`n` unexpected differences, the
