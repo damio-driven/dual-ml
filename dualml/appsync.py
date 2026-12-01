@@ -4,16 +4,27 @@ Read side only: `view` reads the loaded block and the photographs of the other
 world and tells the advisor whose turn it is, why, and whether the loaded world
 needs a sync step. Nothing here writes into the game.
 """
+import hashlib
 import json
 
 from dualml import advisor, blockmap, config, monitor, pair, synctext
-from dualml.sync import gate, giro, steps
+from dualml.sync import gate, giro, layout as L, steps
 
 READ_FAILED = "blocco del mondo caricato non leggibile"
+# the match detail records, as far as `matches` scans them: a match played changes them
+_MATCHES = (L.DETAIL_OFF, L.DETAIL_OFF + L.DETAIL_SCAN_COUNT * L.DETAIL_STRIDE)
 
 
 class _ReadFailed(Exception):
-    """The loaded block could not be read now: a stop that is not cached."""
+    """The loaded block or a photograph could not be read now: a stop that is
+    not cached."""
+
+
+def matches_fingerprint(block: bytes) -> str:
+    """sha256 of the match detail records of `block`: changes when a match is
+    played, even when the date and the save files do not."""
+    lo, hi = _MATCHES
+    return hashlib.sha256(memoryview(block)[lo:hi]).hexdigest()
 
 
 def encode_detail(data: tuple = (), version: int | None = None) -> str:
@@ -80,41 +91,30 @@ class SyncController:
         return synctext.Names(a.club_name or "slot %d" % a.slot, b.club_name or "slot %d" % b.slot,
                               clubs)
 
-    def view(self, status, current: dict[str, str | None]) -> advisor.SyncView | None:
-        """What the pair says now; None when the pair is not born. Cached on
-        (loaded role, date, the two slot hashes, the pair): with an unchanged key
-        no block is read or unpacked. A loaded block that cannot be read now is
-        not cached."""
-        if not self.pair.born:
-            return None
-        key = (getattr(status, "role", None), getattr(status, "date", None),
-               current.get("master"), current.get("slave"), self.pair)
-        if key == self._key:
-            return self._view
+    def _unreadable(self, detail: str) -> advisor.SyncView:
+        return advisor.SyncView(blocked=synctext.blocked("unreadable", self._names(), (detail,)))
+
+    def _read_live(self) -> bytes:
         try:
-            out = self._compute(status, current)
-        except _ReadFailed as e:
-            return advisor.SyncView(blocked=synctext.blocked("unreadable", self._names(),
-                                                             (str(e),)))
+            live = self.mon.read_loaded_block()
         except Exception as e:
-            out = advisor.SyncView(blocked=synctext.blocked("unreadable", self._names(),
-                                                            (str(e) or type(e).__name__,)))
-        self._key, self._view = key, out
-        return out
+            raise _ReadFailed(str(e) or type(e).__name__) from e
+        if live is None:
+            raise _ReadFailed(READ_FAILED)
+        return live
 
-    def _photograph(self, role: str, sha: str | None) -> bytes | None:
-        """The photograph of `role`'s world, only when it belongs to the save
-        file in its slot now (Review Focus 3)."""
-        info = self.snaps.info(role)
-        if info is None or sha is None or info.save_sha256 != sha:
-            return None
-        found = self.snaps.load(role)
-        if found is None or found[1].save_sha256 != sha:
-            return None
-        return found[0]
+    def view(self, status, current: dict[str, str | None]) -> advisor.SyncView | None:
+        """What the pair says now; None when the pair is not born.
 
-    def _compute(self, status, current: dict[str, str | None]) -> advisor.SyncView:
+        A stop of the pair and a pending write of the loaded world are answered
+        without reading anything. Otherwise the loaded block is read once and the
+        result is cached on (loaded role, date, the two slot hashes, the pair,
+        `matches_fingerprint` of the loaded block): with an unchanged key no
+        photograph is unpacked and neither giro nor a step runs. A block or a
+        photograph that cannot be read now gives a stop that is not cached."""
         p = self.pair
+        if not p.born:
+            return None
         if p.blocked:                     # any value is a stop
             data, version = decode_detail(p.blocked_detail)
             return advisor.SyncView(blocked=synctext.blocked(p.blocked, self._names(), data,
@@ -123,6 +123,43 @@ class SyncController:
                   and status.role in config.ROLES else None)
         if p.pending is not None and p.pending.role == loaded:
             return advisor.SyncView(world=loaded, text=synctext.SYNC_NEEDED, step_needed=True)
+        try:
+            live = self._read_live() if loaded is not None else None
+            key = (getattr(status, "role", None), getattr(status, "date", None),
+                   current.get("master"), current.get("slave"), p,
+                   matches_fingerprint(live) if live is not None else None)
+        except _ReadFailed as e:
+            return self._unreadable(str(e))
+        except Exception as e:
+            return self._unreadable(str(e) or type(e).__name__)
+        if key == self._key:
+            return self._view
+        try:
+            out = self._compute(loaded, live, current)
+        except _ReadFailed as e:
+            return self._unreadable(str(e))
+        except Exception as e:
+            out = self._unreadable(str(e) or type(e).__name__)
+        self._key, self._view = key, out
+        return out
+
+    def _photograph(self, role: str, sha: str | None) -> bytes | None:
+        """The photograph of `role`'s world, only when it belongs to the save
+        file in its slot now (Review Focus 3). A store error is not cached."""
+        try:
+            info = self.snaps.info(role)
+            if info is None or sha is None or info.save_sha256 != sha:
+                return None
+            found = self.snaps.load(role)
+        except OSError as e:
+            raise _ReadFailed(str(e) or type(e).__name__) from e
+        if found is None or found[1].save_sha256 != sha:
+            return None
+        return found[0]
+
+    def _compute(self, loaded: str | None, live: bytes | None,
+                 current: dict[str, str | None]) -> advisor.SyncView:
+        p = self.pair
         blocks: dict[str, bytes] = {}
         for role in config.ROLES:         # every world not loaded: its photograph, current
             if role == loaded:
@@ -135,12 +172,6 @@ class SyncController:
                                                                  (club, w.slot)))
             blocks[role] = photo
         if loaded is not None:
-            try:
-                live = self.mon.read_loaded_block()
-            except Exception as e:
-                raise _ReadFailed(str(e) or type(e).__name__) from e
-            if live is None:
-                raise _ReadFailed(READ_FAILED)
             blocks[loaded] = live
         master, slave = blocks["master"], blocks["slave"]
         if p.a is None or p.b is None:

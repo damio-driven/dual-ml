@@ -6,8 +6,9 @@ import unittest
 from unittest import mock
 
 from dualml import advisor, appsync, blockmap, config, monitor, pair, snapshots, synctext, worldstate
-from dualml.sync import SyncError, gate, giro, steps
+from dualml.sync import SyncError, gate, giro, overlay, steps
 from tests import syncfake
+from tests import test_sync_giro as giro_t
 from tests import test_sync_loop as loop
 from tests import test_sync_steps as stp
 
@@ -206,17 +207,57 @@ class ControllerTest(unittest.TestCase):
             c = self.make(FakeMonitor(live), FakeSnaps(master=(photo, SHA_OLD), slave=(photo, SHA_S)))
             first = c.view(loaded("master"), CURRENT)
             self.assertEqual(c.view(loaded("master"), dict(CURRENT)), first)
-            self.assertEqual((self.mon.reads, self.snaps.infos, self.snaps.loads), (1, ["slave"], ["slave"]))
+            # the live block is read for its fingerprint; no photograph, no giro, no step
+            self.assertEqual((self.mon.reads, self.snaps.infos, self.snaps.loads), (2, ["slave"], ["slave"]))
             self.assertEqual((move.call_count, m_step.call_count), (1, 1))
             c.view(loaded("master", D(2026, 8, 26)), CURRENT)               # the date moved
-            self.assertEqual((self.mon.reads, len(self.snaps.loads)), (2, 2))
+            self.assertEqual((len(self.snaps.loads), move.call_count), (2, 2))
             c.view(loaded("master", D(2026, 8, 26)), {"master": SHA_OLD, "slave": SHA_S})   # a save
-            self.assertEqual((self.mon.reads, len(self.snaps.loads)), (3, 3))
+            self.assertEqual((len(self.snaps.loads), move.call_count), (3, 3))
             c.view(loaded("slave", D(2026, 8, 26)), {"master": SHA_OLD, "slave": SHA_S})    # a load
-            self.assertEqual(self.mon.reads, 4)
+            self.assertEqual((len(self.snaps.loads), move.call_count), (4, 4))
             c.pair = pair.Pair(a=A, b=B, born=True, b_digest="d")            # the pair changed
             c.view(loaded("slave", D(2026, 8, 26)), {"master": SHA_OLD, "slave": SHA_S})
-            self.assertEqual(self.mon.reads, 5)
+            self.assertEqual((len(self.snaps.loads), move.call_count), (5, 5))
+            c.view(loaded("slave", D(2026, 8, 26)), {"master": SHA_OLD, "slave": SHA_S})
+            self.assertEqual((len(self.snaps.loads), move.call_count, self.mon.reads), (5, 5, 7))
+            # no world loaded: nothing to read, nothing recomputed
+            c.view(NO_GAME, {"master": SHA_OLD, "slave": SHA_S})
+            c.view(NO_GAME, {"master": SHA_OLD, "slave": SHA_S})
+            self.assertEqual((self.snaps.loads[5:], move.call_count, self.mon.reads),
+                             (["master", "slave"], 6, 7))
+
+    def test_a_match_played_today_refreshes_the_view(self):
+        # same role, date, slot hashes and pair: only the loaded world's matches changed
+        master, slave = giro_t.at(D(2026, 9, 11), D(2026, 9, 11), {giro_t.B_LEAGUE[3]: D(2026, 9, 11)})
+        self.born(b_digest=overlay.club_digest(bytes(slave), B))
+        c = self.make(FakeMonitor(bytes(slave)), FakeSnaps(master=(bytes(master), SHA_M)))
+        status = loaded("slave", D(2026, 9, 11))
+        before = c.view(status, CURRENT)
+        self.assertEqual((before.world, before.blocked), ("slave", ""))
+        self.assertEqual(before.text, "Frosinone gioca il 11/09/2026: prima la slave.")
+        loop.play(slave, giro_t.B_LEAGUE[3], 1, 0)               # B's match played in the slave
+        self.mon.block = bytes(slave)
+        after = c.view(status, CURRENT)
+        move = giro.next_move(bytes(master), bytes(slave), A, B, c.pair.b_digest)
+        self.assertEqual(after, advisor.SyncView(world="master", text=synctext.reason(move, names())))
+        self.assertTrue(after.text.startswith("Non avanzare con AS Roma"))
+        self.assertEqual((self.mon.reads, len(self.snaps.loads)), (2, 2))
+
+    def test_snapshot_store_error_is_not_cached(self):
+        self.born()
+        p_move, p_master, p_slave = self.scripted(
+            giro.Move("master", "master_catches_up", True, None, None))
+        with p_move, p_master, p_slave:
+            snaps = FakeSnaps(slave=(bytes(syncfake.blank_block()), SHA_S))
+            c = self.make(FakeMonitor(bytes(syncfake.blank_block())), snaps)
+            with mock.patch.object(snaps, "load", side_effect=OSError("disco occupato")):
+                view = c.view(loaded("master"), CURRENT)
+            self.assertEqual(view.blocked, synctext.blocked("unreadable", names(), ("disco occupato",)))
+            with mock.patch.object(snaps, "info", side_effect=OSError("disco occupato")):
+                self.assertEqual(c.view(loaded("master"), CURRENT), view)
+            view = c.view(loaded("master"), CURRENT)
+        self.assertEqual((view.world, view.blocked), ("master", ""))
 
     def test_unreadable_live_block_is_read_again(self):
         self.born()
@@ -272,7 +313,7 @@ class ControllerTest(unittest.TestCase):
     def test_pending_for_the_loaded_world_needs_a_step(self):
         self.born(pending=pair.Pending("slave", "loop_slave", "f" * 64, 4, None, None))
         with mock.patch.object(giro, "next_move") as move:
-            c = self.make()
+            c = self.make(FakeMonitor(bytes(syncfake.blank_block())))
             view = c.view(loaded("slave"), CURRENT)
             self.assertEqual(view, advisor.SyncView(world="slave", text=synctext.SYNC_NEEDED,
                                                     step_needed=True))
@@ -298,7 +339,7 @@ class ControllerTest(unittest.TestCase):
 
     def test_set_config_renames_the_clubs(self):
         self.born()
-        c = self.make()
+        c = self.make(FakeMonitor(bytes(syncfake.blank_block())))
         self.assertIn("Frosinone", c.view(loaded("master"), CURRENT).blocked)
         c.set_config(config.register(cfg(), "slave", B, "Latina"))
         self.assertIn("Latina", c.view(loaded("master"), CURRENT).blocked)
