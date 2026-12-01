@@ -146,6 +146,18 @@ class ClashTest(unittest.TestCase):
                 with self.assertRaisesRegex(SyncError, "clash"):
                     move(master, slave)
 
+    def test_clash_unknown_to_the_master_is_a_fixture_conflict(self):
+        """P9: the slave's draw gives B - A, the master's world has no such record."""
+        for label, other in (("missing", None), ("other clubs", (B, C))):
+            with self.subTest(label):
+                master, slave = at(D(2026, 9, 13), D(2026, 9, 13))
+                cup((slave,), CLASH, D(2026, 9, 15), B, A)
+                if other is not None:
+                    cup((master,), CLASH, D(2026, 9, 15), *other)
+                self.assertEqual(move(master, slave),
+                                 giro.Move("master", "b_fixture_unknown", False, D(2026, 9, 15),
+                                           D(2026, 9, 19), "b_fixture_conflict", (CLASH,)))
+
 
 class StopDayTest(unittest.TestCase):
     def test_master_on_b_match_day_with_the_match_unreturned_may_not_play(self):
@@ -216,6 +228,15 @@ class CupDayTest(unittest.TestCase):
         m = move(master, slave)
         self.assertEqual((m.world, m.reason), ("master", "master_catches_up"))
 
+    def test_friendly_played_today_is_not_a_cup_day(self):
+        """P11: a friendly is never returned and places no cup side."""
+        day = D(2026, 9, 2)
+        master, slave = at(day, day, {A_LEAGUE[2]: D(2026, 9, 4)})
+        syncfake.put_detail(slave, B_CUP, layout.FRIENDLY, 0, day, B, C)   # the slave only
+        loop.play(slave, B_CUP, 1, 0)
+        self.assertEqual(move(master, slave),
+                         giro.Move("master", "master_catches_up", True, D(2026, 9, 5), D(2026, 9, 4)))
+
 
 class FixtureUnknownTest(unittest.TestCase):
     def pair(self, cup_date):
@@ -265,6 +286,27 @@ class SeasonEndTest(unittest.TestCase):
             with self.subTest(dm=dm, ds=ds):
                 master, slave = at(dm, ds)
                 self.assertEqual(move(master, slave).blocked, "season_end")
+
+    def test_slave_never_reaches_30_06(self):
+        """P10: B's last match played (cup final) or played today (league), the
+        slave's next stop is 30/06: blocked instead of a slave move."""
+        end = D(2027, 6, 30)
+        final = D(2027, 5, 23)
+        master, slave = at(final, final)
+        cup((master, slave), B_CUP, final, B, C)
+        loop.play(slave, B_CUP, 1, 0)
+        syncfake.put_agenda(master, 0, layout.AGENDA_KIND_STOP, D(2027, 6, 1))
+        self.assertEqual(turns.next_stop(bytes(slave)), end)
+        self.assertEqual(move(master, slave),
+                         giro.Move("master", "", False, None, D(2027, 6, 1), "season_end"))
+        syncfake.put_agenda(slave, 0, layout.AGENDA_KIND_STOP, D(2027, 6, 10))
+        self.assertEqual(move(master, slave),                      # a stop before 30/06: allowed
+                         giro.Move("slave", "cup_day", True, None, D(2027, 6, 1)))
+        last = D(2027, 6, 1)
+        master, slave = at(last, last, {B_LEAGUE[-1]: last})
+        syncfake.put_agenda(master, 0, layout.AGENDA_KIND_STOP, D(2027, 6, 5))
+        self.assertEqual(move(master, slave),
+                         giro.Move("master", "", False, last, D(2027, 6, 5), "season_end"))
 
 
 class EdgeTest(unittest.TestCase):
