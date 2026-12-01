@@ -3016,7 +3016,7 @@ class FakeSync:
         return self.result
     def set_config(self, cfg): self.calls.append(("set_config", cfg))
     def forget(self): self.calls.append(("forget",))
-    def restored(self): self.calls.append(("restored",))
+    def restored(self, version=None): self.calls.append(("restored", version))
     def names(self): return [c[0] for c in self.calls if c[0] != "view"]
 
 
@@ -3092,6 +3092,7 @@ class SyncWindowTest(unittest.TestCase):
         with mock.patch("tkinter.messagebox.showinfo"):
             a._run_restore(7)
         self.assertEqual(sync.names(), ["restored"])
+        self.assertIn(("restored", 7), sync.calls)               # the copy restored (ruling F4)
         sync.calls.clear()
         a = self.make(monitor.Status(monitor.NO_GAME), store=PanelStore(7, KeyError(7)), sync=sync)
         with mock.patch("tkinter.messagebox.showerror"):
@@ -3101,7 +3102,7 @@ class SyncWindowTest(unittest.TestCase):
     def test_controller_errors_are_logged(self):
         class Broken(FakeSync):
             def forget(self): raise OSError("disco")
-            def restored(self): raise OSError("disco")
+            def restored(self, version=None): raise OSError("disco")
         a = self.register_app()
         a.sync = Broken()
         with mock.patch("tkinter.messagebox.askyesno", return_value=True), \

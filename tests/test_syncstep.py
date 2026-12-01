@@ -832,7 +832,8 @@ class NascitaTest(SyncStepCase):
         self.assertEqual(self.run_cmd(["verifica"]), 0)
         self.assertEqual(self.out, [syncstep.ZERO_DIFF, synctext.VERIFIED, synctext.birth_done(NAMES)])
         self.assertEqual(self.pair_now(), pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1),
-                                                    b_digest=overlay.club_digest(reloaded, B)))
+                                                    b_digest=overlay.club_digest(reloaded, B),
+                                                    born_version=VERSION))   # ruling F4
         self.assertIsNone(self.written.load(sha(want_m)))
         # born: nascita refuses, esegui now works on the pair
         self.out.clear()

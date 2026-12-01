@@ -1,3 +1,4 @@
+import dataclasses
 import datetime
 import json
 import os
@@ -75,6 +76,38 @@ class PairFileTests(unittest.TestCase):
         r = pair.after_restore(_full())
         self.assertEqual(r, pair.Pair(a=3, b=7, born=True, born_on=datetime.date(2027, 3, 4),
                                       birth_stage="slave_done"))
+
+    def test_born_version_round_trip_and_old_files(self):
+        p = pair.Pair(a=3, b=7, birth_stage="slave_done", born_version=41)
+        pair.save(p, self.path)
+        self.assertEqual(pair.load(self.path), p)
+        with open(self.path, encoding="utf-8") as f:
+            d = json.load(f)
+        del d["born_version"]                         # a file of before this field
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+        self.assertEqual(pair.load(self.path), dataclasses.replace(p, born_version=None))
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(dict(d, born_version="41"), f)
+        self.assertEqual(pair.load(self.path), pair.Pair())  # a bad type: .rotto
+
+    def test_after_restore_of_a_pair_not_born_forgets_its_birth_stage(self):
+        half = pair.Pair(a=3, b=7, birth_stage="slave_done", born_version=41,
+                         pending=pair.Pending("master", "birth_master", "00", 2, 42, None))
+        self.assertEqual(pair.after_restore(half), pair.Pair(a=3, b=7, born_version=41))
+        self.assertEqual(pair.after_restore(half, 50), pair.Pair(a=3, b=7, born_version=41))
+
+    def test_after_restore_to_the_copy_before_the_birth_forgets_the_pair(self):
+        born = dataclasses.replace(_full(), born_version=41)
+        for version in (41, 40, 1):
+            with self.subTest(version=version):
+                self.assertEqual(pair.after_restore(born, version), pair.Pair())
+        kept = pair.Pair(a=3, b=7, born=True, born_on=datetime.date(2027, 3, 4),
+                         birth_stage="slave_done", born_version=41)
+        self.assertEqual(pair.after_restore(born, 42), kept)
+        # a number unknown on either side: as before
+        self.assertEqual(pair.after_restore(born), kept)
+        self.assertEqual(pair.after_restore(_full(), 1), pair.after_restore(_full()))
 
     def test_forget_gives_empty_pair(self):
         self.assertEqual(pair.forget(_full()), pair.Pair())

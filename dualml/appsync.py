@@ -66,6 +66,20 @@ def pending_digest(step: steps.Step, b: int | None) -> str | None:
     return step.b_digest
 
 
+def pending_pair(p: pair.Pair, role: str, step: steps.Step, sha: str, dump: int,
+                 version: int | None) -> pair.Pair:
+    """`p` with the `Pending` of `step`'s write into `role`'s world (the
+    written block's `sha`, the predump `dump`, the backup `version` made before
+    it). The slave's birth write, which starts a birth, also stores `version`
+    as `born_version` (ruling F4: a restore of that copy or an older one
+    forgets the pair)."""
+    new = dataclasses.replace(p, pending=pair.Pending(role, step.recipe, sha, dump, version,
+                                                      pending_digest(step, p.b)))
+    if step.recipe == BIRTH_SLAVE:
+        new = dataclasses.replace(new, born_version=version)
+    return new
+
+
 class _ReadFailed(Exception):
     """The loaded block or a photograph could not be read now: a stop that is
     not cached."""
@@ -188,10 +202,10 @@ class SyncController:
         self._settle = self._birth_written = None
         self._set_pair(pair.forget(self.pair))
 
-    def restored(self) -> None:
-        """A restore of the save files succeeded."""
+    def restored(self, version: int | None = None) -> None:
+        """A restore of backup `version` (None: not known) succeeded."""
         self._settle = self._birth_written = None
-        self._set_pair(pair.after_restore(self.pair))
+        self._set_pair(pair.after_restore(self.pair, version))
 
     # -- read side -------------------------------------------------------------
     def _world(self, role: str) -> config.World:
@@ -512,8 +526,7 @@ class SyncController:
         is written (a failure here refuses the write: nothing may say a write
         is pending that never started). Raises what the stores raise."""
         sha = self.written.save(step.block)
-        new = dataclasses.replace(self.pair, pending=pair.Pending(
-            role, step.recipe, sha, dump, version, pending_digest(step, self.pair.b)))
+        new = pending_pair(self.pair, role, step, sha, dump, version)
         pair.save(new, self.pair_path)
         self.pair, self._key = new, None
 

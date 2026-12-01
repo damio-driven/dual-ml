@@ -37,6 +37,9 @@ class Pair:
     pending: Pending | None = None
     blocked: str = ""                # a stop that survives a restart
     blocked_detail: str = ""
+    # the backup version made right before the slave's birth write: save files of
+    # that version or older predate the birth (None: not known)
+    born_version: int | None = None
 
 
 def forget(p: Pair) -> Pair:
@@ -44,10 +47,16 @@ def forget(p: Pair) -> Pair:
     return Pair()
 
 
-def after_restore(p: Pair) -> Pair:
-    """A save was restored: keep the clubs and the birth, drop what described the
-    state of the worlds."""
-    return Pair(a=p.a, b=p.b, born=p.born, born_on=p.born_on, birth_stage=p.birth_stage)
+def after_restore(p: Pair, version: int | None = None) -> Pair:
+    """Backup `version` was restored (None: not known). When the files restored
+    predate the birth (`version` <= `born_version`, both known): nothing about
+    the pair holds. Otherwise keep the clubs, the birth and `born_version`,
+    drop what described the state of the worlds; a pair not born also starts
+    its birth again (the restored files may not hold the slave's birth)."""
+    if version is not None and p.born_version is not None and version <= p.born_version:
+        return Pair()
+    return Pair(a=p.a, b=p.b, born=p.born, born_on=p.born_on,
+                birth_stage=p.birth_stage if p.born else "", born_version=p.born_version)
 
 
 def _is_int(v) -> bool:
@@ -92,7 +101,8 @@ def _pair_from_dict(d) -> Pair:
                 born_on=None if born_on is None else datetime.date.fromisoformat(born_on),
                 birth_stage=stage, b_digest=_opt(d, "b_digest", _str),
                 pending=None if pending is None else _pending_from_dict(pending),
-                blocked=blocked, blocked_detail=detail)
+                blocked=blocked, blocked_detail=detail,
+                born_version=_opt(d, "born_version", _is_int))
 
 
 def load(path: str) -> Pair:
@@ -120,6 +130,7 @@ def save(p: Pair, path: str) -> None:
         "birth_stage": p.birth_stage, "b_digest": p.b_digest,
         "pending": None if p.pending is None else dataclasses.asdict(p.pending),
         "blocked": p.blocked, "blocked_detail": p.blocked_detail,
+        "born_version": p.born_version,
     }
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".dualml-", suffix=".tmp")
     try:

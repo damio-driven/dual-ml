@@ -395,6 +395,15 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual((c.pair, pair.load(self.pair_path)), (pair.Pair(), pair.Pair()))
         self.assertIsNone(c.view(NO_GAME, CURRENT))
 
+    def test_restored_passes_the_version(self):
+        self.born(born_version=20)
+        c = self.make()
+        c.restored(21)
+        self.assertTrue(pair.load(self.pair_path).born)
+        c.restored(20)                                  # the files before the birth
+        self.assertEqual((c.pair, pair.load(self.pair_path)), (pair.Pair(), pair.Pair()))
+        self.assertIsNone(c.view(NO_GAME, CURRENT))
+
     def test_set_config_renames_the_clubs(self):
         self.born()
         c = self.make(FakeMonitor(bytes(syncfake.blank_block())))
@@ -1116,7 +1125,7 @@ class BirthTest(ControllerTest):
         self.assertEqual(self.game.memory[BASE], want)
         p = pair.load(self.pair_path)
         self.assertEqual(p.pending, pair.Pending("slave", "birth_slave", sha(want), 1, 12, None))
-        self.assertEqual((p.born, p.birth_stage), (False, ""))
+        self.assertEqual((p.born, p.birth_stage, p.born_version), (False, "", 12))
         self.assertEqual(self.written.load(sha(want)), want)
         # never a second write over the unverified one
         self.assertEqual(c.do_write(st, frozenset(), CURRENT),
@@ -1138,6 +1147,7 @@ class BirthTest(ControllerTest):
         self.assertEqual(self.game.memory[BASE], want_m)
         self.assertEqual(pair.load(self.pair_path).pending,
                          pair.Pending("master", "birth_master", sha(want_m), 2, 12, None))
+        self.assertEqual(pair.load(self.pair_path).born_version, 12)   # the slave's, kept
 
     def test_a_failed_birth_write_keeps_its_pending_and_blocks(self):
         c = self.ctl()
@@ -1467,6 +1477,20 @@ class GoldenStaleDigestTest(unittest.TestCase):
                 # and the view of the slave just written agrees with the turn rule
                 view = c.view(loaded("slave"), CURRENT)
                 self.assertEqual(view.blocked, "")
+
+
+class PendingPairTest(unittest.TestCase):
+    def test_the_slave_birth_write_stores_the_copy_before_the_birth(self):
+        block = bytes(syncfake.blank_block())
+        old = pair.Pair(a=A, b=B, born_version=3)
+        for recipe, version, want in ((appsync.BIRTH_SLAVE, 9, 9), (appsync.BIRTH_SLAVE, None, None),
+                                      (appsync.BIRTH_MASTER, 9, 3), (steps.RETURN_B, 9, 3)):
+            with self.subTest(recipe=recipe, version=version):
+                step = steps.Step(recipe, block, gate.verdict([]), b_digest="d")
+                got = appsync.pending_pair(old, "slave", step, "s" * 64, 4, version)
+                self.assertEqual(got.born_version, want)
+                self.assertEqual(got.pending, pair.Pending("slave", recipe, "s" * 64, 4, version,
+                                                           appsync.pending_digest(step, B)))
 
 
 class PendingDigestTest(unittest.TestCase):
