@@ -30,14 +30,14 @@ so the monitor is polled before the step is built and again before the write).
 """
 import dataclasses
 import hashlib
-import json
 import os
 import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import backups, blockmap, config, monitor, pair, predump, restoredump, snapshots, synctext
+from . import (appsync, backups, blockmap, config, monitor, pair, predump, restoredump, snapshots,
+               synctext)
 from . import syncwrite
 from .sync import SyncError, bmatches, clubs, gate, giro, layout as L, steps, transplant, verify
 
@@ -86,6 +86,10 @@ PHOTO_DONE = "Fotografia della %s salvata: %s al %s."
 PROVA = ("PROVA DI ACCETTAZIONE (--prova-passi-6-7): i risultati di %s tenuti dalla slave non "
          "fermano la scrittura. Solo su copie di prova, mai sulla carriera vera.")
 PROVA_SLAVE_ONLY = "--prova-passi-6-7 vale solo con la slave caricata."
+# a finding `--prova-passi-6-7` lets through (% the match numbers): a note, not a stop text
+PROVA_KEPT = "partite n. %s: resta il risultato della slave (prova di accettazione)."
+# after WRITE_LOST: the command line never writes again by itself (% the command)
+RUN_AGAIN = "Per rifare la scrittura: python -m dualml.syncstep %s"
 START_FAILED = "Impossibile avviare: %s"
 
 YES_FLAG = "--si"
@@ -183,33 +187,9 @@ def _club(names: synctext.Names, role: str) -> str:
     return names.a if role == "master" else names.b
 
 
-# The format of `pair.blocked_detail` is owned by `appsync.encode_detail` /
-# `appsync.decode_detail` (Task 11); these two local copies are byte-compatible with
-# them and are replaced by those functions once both live in one checkout.
-
-def blocked_detail(data: tuple = (), version: int | None = None) -> str:
-    """`pair.blocked_detail` for `synctext.blocked`'s `data` and `version`:
-    JSON {"data": [...], "version": n or null}."""
-    return json.dumps({"data": list(data), "version": version})
-
-
-def blocked_data(detail: str) -> tuple[tuple, int | None]:
-    """(data, version) of a `pair.blocked_detail`. A detail that is not
-    `blocked_detail`'s shape is the data itself (empty: no data)."""
-    try:
-        d = json.loads(detail)
-        data, version = d["data"], d.get("version")
-        if not isinstance(data, list):
-            raise TypeError("data must be a list")
-        if version is not None and (not isinstance(version, int) or isinstance(version, bool)):
-            raise TypeError("version must be an int")
-        return tuple(data), version
-    except (ValueError, TypeError, KeyError, AttributeError):
-        return ((detail,) if detail else ()), None
-
-
 def _blocked_text(p: pair.Pair, names: synctext.Names) -> str:
-    data, version = blocked_data(p.blocked_detail)
+    # the format of `pair.blocked_detail` is owned by appsync (one for the window and here)
+    data, version = appsync.decode_detail(p.blocked_detail)
     return synctext.blocked(p.blocked, names, data, version=version)
 
 
@@ -355,13 +335,22 @@ def _step(role: str, live: bytes, photo: bytes, p: pair.Pair, prova: bool) -> st
     return steps.slave_step(photo, live, p.a, p.b, p.b_digest)
 
 
-def _step_lines(role: str, live: bytes, step: steps.Step, names: synctext.Names) -> list[str]:
+def _finding_text(f: gate.Finding, names: synctext.Names, prova: bool) -> str:
+    """The text of a finding line; with `prova` a stop the test lets through (now a
+    note) names its matches instead of the product's stop text."""
+    if prova and f.kind == gate.NOTE and f.code in _PROVA_CODES[:2]:
+        return PROVA_KEPT % ", ".join(str(x) for x in f.data)
+    return synctext.finding(f, names) or "-"
+
+
+def _step_lines(role: str, live: bytes, step: steps.Step, names: synctext.Names,
+                prova: bool = False) -> list[str]:
     if step.block is None:
         lines = [STEP_NOTHING % (role, step.recipe)]
     else:
         ranges = verify.diff_ranges(live, step.block)
         lines = [STEP_LINE % (role, step.recipe, len(ranges), sum(hi - lo for lo, hi in ranges))]
-    return lines + [FINDING_LINE % (KINDS[f.kind], f.code, synctext.finding(f, names) or "-")
+    return lines + [FINDING_LINE % (KINDS[f.kind], f.code, _finding_text(f, names, prova))
                     for f in step.verdict.findings]
 
 
@@ -444,7 +433,7 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
     except Exception as e:
         say(synctext.blocked("unreadable", names, (str(e),)))
         return 1
-    for line in _step_lines(role, live, step, names):
+    for line in _step_lines(role, live, step, names, prova):
         say(line)
     # a stop's recipe is not reliable: only the verdict decides
     if step.verdict.kind == gate.STOP:
@@ -484,7 +473,7 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
             pair.save(dataclasses.replace(p, pending=pair.Pending(
                 role, step.recipe, sha, got.dump, got.version, step.b_digest)), env.pair_path)
         except Exception as e:
-            say(STORE_FAILED % (e, slot))
+            _store_failed(env, p, slot, e, say)
             return 1
         say(synctext.safety_done(got.dump, got.version))
         say(SAVE_NOW % slot)
@@ -494,8 +483,20 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
     say(synctext.write_refusal(got.code, got.detail, slot))
     if got.code == "write_failed":
         _save_pair(dataclasses.replace(p, blocked="write_failed",
-                                       blocked_detail=blocked_detail((slot,))), env, say)
+                                       blocked_detail=appsync.encode_detail((slot,))), env, say)
     return 1
+
+
+def _store_failed(env: Env, p: pair.Pair, slot: int, error: Exception, say) -> None:
+    """Written, but the block or the pending could not be stored: nothing would
+    find the write after this, so the pair is blocked `write_failed` when the pair
+    file can still be written (silently not otherwise: the text says it all)."""
+    try:
+        pair.save(dataclasses.replace(p, blocked="write_failed",
+                                      blocked_detail=appsync.encode_detail((slot,))), env.pair_path)
+    except Exception:
+        pass
+    say(STORE_FAILED % (error, slot))
 
 
 def _nothing(env: Env, p: pair.Pair, step: steps.Step, say) -> int:
@@ -540,6 +541,7 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
             return 1
         env.written.clear()
         say(synctext.WRITE_LOST)
+        say(RUN_AGAIN % "esegui")
         return 1
     if state == "verified":
         sha = _slot_sha(env.cfg, role)
@@ -563,7 +565,7 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         say(DIFF_LINE % (_region(lo), lo, hi, hi - lo))
     n = len(ranges)
     _save_pair(dataclasses.replace(p, blocked="reload_differs",
-                                   blocked_detail=blocked_detail((n,), pend.version)), env, say)
+                                   blocked_detail=appsync.encode_detail((n,), pend.version)), env, say)
     say(synctext.blocked("reload_differs", names, (n,), version=pend.version))
     return 1
 

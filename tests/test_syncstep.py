@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from dualml import blockmap, config, menustate, monitor, pair, predump, restoredump, snapshots
-from dualml import syncstep, synctext
+from dualml import appsync, syncstep, synctext
 from dualml.sync import SyncError, gate, giro, layout, overlay, steps, transplant, verify
 from tests import test_sync_loop as loop
 from tests import test_sync_steps as ts
@@ -199,13 +199,14 @@ class UsageTest(SyncStepCase):
 
 
 class BlockedDetailTest(unittest.TestCase):
-    """The JSON of `pair.blocked_detail`, byte-compatible with `appsync.encode_detail`."""
+    """The JSON of `pair.blocked_detail`: the command line uses `appsync.encode_detail`
+    / `appsync.decode_detail` (no copy of its own)."""
 
     def test_exact_json_of_reload_differs_and_write_failed(self):
-        self.assertEqual(syncstep.blocked_detail((4,), 12), '{"data": [4], "version": 12}')
-        self.assertEqual(syncstep.blocked_detail((SLAVE_SLOT,)), '{"data": [8], "version": null}')
-        self.assertEqual(syncstep.blocked_data('{"data": [4], "version": 12}'), ((4,), 12))
-        self.assertEqual(syncstep.blocked_data('{"data": [8], "version": null}'), ((8,), None))
+        self.assertEqual(appsync.encode_detail((4,), 12), '{"data": [4], "version": 12}')
+        self.assertEqual(appsync.encode_detail((SLAVE_SLOT,)), '{"data": [8], "version": null}')
+        self.assertEqual(appsync.decode_detail('{"data": [4], "version": 12}'), ((4,), 12))
+        self.assertEqual(appsync.decode_detail('{"data": [8], "version": null}'), ((8,), None))
 
     def test_a_detail_of_another_shape_is_the_data_itself(self):
         for detail, want in (("", ((), None)), ("non json", (("non json",), None)),
@@ -213,7 +214,11 @@ class BlockedDetailTest(unittest.TestCase):
                              ('{"data": [1], "version": true}',
                               (('{"data": [1], "version": true}',), None))):
             with self.subTest(detail=detail):
-                self.assertEqual(syncstep.blocked_data(detail), want)
+                self.assertEqual(appsync.decode_detail(detail), want)
+
+    def test_no_local_copy_of_the_format(self):
+        self.assertFalse(hasattr(syncstep, "blocked_detail"))
+        self.assertFalse(hasattr(syncstep, "blocked_data"))
 
 
 class StatoTest(SyncStepCase):
@@ -402,8 +407,8 @@ class EseguiTest(SyncStepCase):
         self.assertEqual(self.out[-1], synctext.blocked("no_snapshot", NAMES, ("A", MASTER_SLOT)))
 
     def test_blocked_pair_refuses(self):
-        cases = {"reload_differs": syncstep.blocked_detail((4,), 9),
-                 "write_failed": syncstep.blocked_detail((SLAVE_SLOT,)),
+        cases = {"reload_differs": appsync.encode_detail((4,), 9),
+                 "write_failed": appsync.encode_detail((SLAVE_SLOT,)),
                  "birth_differs": "", "qualcosa": "non json"}
         for code, detail in cases.items():
             with self.subTest(code=code):
@@ -416,7 +421,7 @@ class EseguiTest(SyncStepCase):
                 self.assertEqual(len(self.out), 1)
                 self.assert_no_write()
         self.assertEqual(self.out, [synctext.blocked("qualcosa", NAMES)])
-        self.set_pair(blocked="reload_differs", blocked_detail=syncstep.blocked_detail((4,), 9))
+        self.set_pair(blocked="reload_differs", blocked_detail=appsync.encode_detail((4,), 9))
         self.out.clear()
         self.run_cmd(["esegui", "--si"])
         self.assertEqual(self.out, [synctext.blocked("reload_differs", NAMES, (4,), version=9)])
@@ -482,6 +487,28 @@ class EseguiTest(SyncStepCase):
         self.assertEqual(p.blocked_detail, '{"data": [8], "version": null}')
         self.assertEqual(len(self.game.writes), 1)              # no second attempt
 
+    def test_store_failure_after_the_write_blocks_the_pair(self):
+        # ruling P16: the written block cannot be stored: the pair is blocked
+        self.slave_env()
+        with mock.patch.object(self.written, "save", side_effect=OSError("disco pieno")):
+            self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(len(self.game.writes), 1)
+        self.assertEqual(self.out[-1], syncstep.STORE_FAILED % ("disco pieno", SLAVE_SLOT))
+        p = self.pair_now()
+        self.assertEqual((p.blocked, p.blocked_detail, p.pending),
+                         ("write_failed", '{"data": [8], "version": null}', None))
+        # the pair file cannot be written either: the text only, the pair as it was
+        self.log.clear()
+        self.out.clear()
+        self.slave_env()
+        before = self.pair_now()
+        with mock.patch.object(pair, "save", side_effect=OSError("sola lettura")):
+            self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(len(self.game.writes), 1)
+        self.assertEqual(self.out[-1], syncstep.STORE_FAILED % ("sola lettura", SLAVE_SLOT))
+        self.assertFalse([line for line in self.out if line.startswith("Non riesco a scrivere")])
+        self.assertEqual(self.pair_now(), before)
+
 
 class ProvaTest(SyncStepCase):
     def prova_env(self, digest=True, **kw):
@@ -504,9 +531,13 @@ class ProvaTest(SyncStepCase):
             self.assertNotIn("accept_ai_played", call.kwargs)
             self.assertNotIn("allow_deadline_jump", call.kwargs)
         self.assertEqual(self.out[0], syncstep.PROVA % "B")
-        for f in (gate.Finding("result_not_returned", gate.STOP, (loop.B_MATCH,)),
-                  gate.Finding("master_played_b", gate.STOP, (loop.B_MATCH,))):
-            self.assert_said(syncstep.FINDING_LINE % ("nota", f.code, synctext.finding(f, NAMES)))
+        # ruling P16: the findings let through are a neutral note naming the matches,
+        # not the product texts that say "nessuna scrittura" / "Non salvare"
+        for code in ("result_not_returned", "master_played_b"):
+            self.assert_said(syncstep.FINDING_LINE % ("nota", code, syncstep.PROVA_KEPT % loop.B_MATCH))
+        self.assertIn(str(loop.B_MATCH), syncstep.PROVA_KEPT % loop.B_MATCH)
+        self.assertFalse([line for line in self.out
+                          if "nessuna scrittura" in line or "Non salvare" in line])
         self.assertFalse(any("outside_overlay" in line for line in self.out))
         self.assertEqual(self.game.memory[BASE], bytes(r.block))   # steps 6-7 written
         self.assertEqual(self.pair_now().pending.written_sha256, sha(bytes(r.block)))
@@ -604,7 +635,10 @@ class VerificaTest(SyncStepCase):
         live = ts.noisy(self.before, self.noise)
         self.verify_env(live)
         self.assertEqual(self.run_cmd(["verifica"]), 1)
-        self.assertEqual(self.out, [synctext.WRITE_LOST])
+        # ruling P16: the command line does not redo the write: it says how
+        self.assertEqual(self.out, [synctext.WRITE_LOST, syncstep.RUN_AGAIN % "esegui"])
+        self.assertIn("python -m dualml.syncstep esegui", syncstep.RUN_AGAIN % "esegui")
+        self.assertEqual(self.game.writes, [])
         p = self.pair_now()
         self.assertEqual((p.pending, p.b_digest, p.blocked), (None, "old", ""))
         self.assertIsNone(self.written.load(self.pending.written_sha256))
