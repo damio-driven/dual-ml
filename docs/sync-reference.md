@@ -47,6 +47,8 @@ Consolidated from the exploration of 29/11-01/12/2026 (stages 1-9, stage 10 = Se
 
 Field table in §2.1. Locating a player by id: scan slots, `u32 P(s)+0 == id` (`trworld.py:id_index`). Validity of a record: `u32 +0 == u32 +4 != 0` [blockmap].
 
+> **Record boundary (stage 11, seen on screen):** the bytes `P(s)+0x14F…+0x17B` belong to player **s+1**, not s: his 25 ability values and his current age. Player s owns `P(s)−0x2D … P(s)+0x14E`. A copy of "player s" between worlds must take `P(s−1)+0x14F…+0x17B` and `P(s)+0x000…+0x14E`, and must not take `P(s)+0x14F…+0x17B` unless s+1 is copied too. Whole-area copies (transplants) are unaffected. Confidence: seen (check 1: 150/150 values, 6 players; §5: club-B return). Source: `stage-11 §1`, `§5`; `pggrow.py:own_abilities`, `cmd_bfix`.
+
 ### 1.3 Club records (`C(t)`)
 
 | Sub-range | Offset | Size | Holds | Conf | Source |
@@ -182,10 +184,10 @@ Older names for this table: "events/objectives series" (`re-notes §Club utente`
 | Table (row 0) | Stride × rows | Content | Rule on leave | Conf | Source |
 |---|---|---|---|---|---|
 | `0x1674E38` | `0x18` × 40 | short row (u32 `0x1E`/`0x22`…); original squad stored in reverse | fill | proven (written) | `stage-5 §2.4`; `dealwrite.py:TABLES` |
-| `0x1675168` | `0x2C` × 69 | training settings (inferred) | fill | proven (written) | same |
-| `0x16BF720` | `0x170` × 72 | ability/training values; rows 33-64 = 32 youth players | fill | proven (written) | same |
-| `0x16E8E58` | `0xC0` × 72 | growth curve; youth rows too | fill | proven (written) | same |
-| `0x16EE864` | `0x34` × 40 | u32 at row `+4` (`0x16EE868`): training points, +36…+144 in 19 days, multiples of 9 (inferred) | fill | proven (written) | `stage-4 §2`; `stage-5 §2.4` |
+| `0x1675168` | `0x2C` × 69 | player's statistics at the user club: u16 `+0x08` club matches, `+0x0A` appearances, `+0x0C` goals, `+0x0E` assists, `+0x10` rated appearances, `+0x12` rating sum × 10; `+0x14` previous season; `+0x20` total at the club | fill | measured (offline-2), appearances confirmed (stage 11: França +1 per match played) | `offline-2 §3.5`; `stage-11 §5.4` |
+| `0x16BF720` | `0x170` × **82** | user development row: `+0x08…+0x15` 14 tactical style values (screen pages 5/9 `Tattica offensiva` 8, 6/9 `Tattica difensiva` 6; `0x32` = 50, `0x14` = 20, `0x43` = 67); `+0x30…+0x69` 29 u16 **training-progress counters**, one per ability (map in §2.1), wrap 9999→0 = +1, 0→99xx = −1, small daily step + 400-2,100 per match played; `+0x164` cached overall (1st of the month; source of the history entries, not shown as the overall); position mastery (screen 9/9) and training style (`Impost. allenamento`) also follow the row (bytes not isolated); rows 33-64 youth | fill | seen (tactics, positions, training style on screen; counters 99/99 in dumps) | `stage-11 §4`, `§5` |
+| `0x16E8E58` | `0xC0` × **82** | history graph (screen 8/9 `Progressi giocatore`): `+0x08` age, entry i at `+0x09+i` = overall at age `10 + i/2`; one entry appended on 01/01 and 02/07 | fill | seen (check 3) | `stage-11 §3`; `offline-2 §3.3` |
+| `0x16EE864` | `0x34` × 40 | u16 at row `+0x08` = season training points (per-player quantum, reset 01/07); `0x16EE868` = row 0's id; no screen found | fill | measured; meaning inferred | `offline-2 §3.4` |
 | `0x1719B94` | `0x15FC` × 40 | career spells `(date, club, kind)`; empty row uses `0xFFFF`/`0xFFFFFFFF` markers | fill (copy of the table's empty last row) | proven (written) | `stage-5 §2.4`; `dealwrite.py:tables_remove` |
 | `0x17B5AB4` | `0x10` × 40 | status byte at `+0xC` (codes below) | status (row kept) | proven | `stage-5 §2.4` |
 | `0x181C1C0` | `0x18` × 40 | contracts row: `slot, id, 8 opaque bytes, date4 joined, 4 × 0`; NOT the contract end | fill | proven | `stage-5 §2.4`; `dealwrite.py:CONTRACTS` |
@@ -286,11 +288,16 @@ Change class (`offline-1 item 1`): `a` never changes; `b` world/time-driven (mat
 | `+0x134` | u32 | never changes (not even at the season change) | a | 0 | proven (measured) | `offline-1 item 1` |
 | `+0x138` | date4 | date joined (permanent move, free signing); unchanged by a loan | c | 0 | proven | [blockmap] `joined`; `stage-5 §2.1` |
 | `+0x13C` | date4 | loan end; `FF FF 00 00` = no loan | c | 0 | proven | `stage-3 B1`; `stage-5 §2.1` |
-| `+0x140`-`+0x14E` | 15 | – | a | 0 | – | `offline-1 item 1` |
-| `+0x14F`-`+0x167` | 25 | packed 7-bit values (current abilities, inferred); ~weekly + yearly; user players 2.3-3.8× more often | b, d | 1-3.6 / 3-7 / 0.1 / 0.1 % | inferred | `offline-1 item 1` |
-| `+0x168` | u8 | +1 for 26,474 players at 31/12 → 01/01; drops to 16 for 1,043 players at 02/07 (regenerated, inferred) | b yearly | 0 | seen once | `offline-1 item 1`; `stage-6a §1` |
+| `+0x140`-`+0x147` | 8 | – | a | 0 | – | `offline-1 item 1` |
+| `+0x148` | u8 | age at career start (own) | a | 0 | measured | `offline-2 §3.1` |
+| `+0x149` | u8 | overall at career start (own; not the screen overall) | a | 0 | measured / seen | `offline-2`; `stage-11 §2` |
+| `+0x14A`-`+0x14E` | 5 | – | a | 0 | – | `offline-1 item 1` |
+| `+0x14F` (bits 0-6) … `+0x167` | 25 × 7 bit | **the 25 abilities of player s+1** (screen values exactly): value 0 = bits 24-30 of u32 `+0x14C`, values 1-24 = bits 0-6/7-13/14-20/21-27 of u32 `+0x150`…`+0x164`. Index → screen: 0 Comportamento offensivo, 1 Comportamento difensivo, 2 Comportamento PT, 3 Dribbling, 4 Controllo palla, 5 Possesso stretto, 6 Finalizzazione, 7 Passaggio rasoterra, 8 Passaggio alto, 9 Colpo di testa, 10 Recupero palla, 11 Aggressività, 12 Calci piazzati, 13 Tiro a giro, 14-17 Presa / Respinta / Riflessi / Estensione PT, 18 Velocità, 19 Contatto fisico, 20 Controllo corpo, 21 Potenza di tiro, 22 Accelerazione, 23 Elevazione, 24 Resistenza. User players: ±1 when a `0x16BF720` counter wraps (counter → index: 1→0, 2→1, 3→2, 4→3, 5→4, 6→5, 7→6, 8→7, 9→8, 10→9, 11→10, 12→11, 13→12, 14→13, 15→14, 16→15, 17→16 (inferred), 18→17, 20→18, 21→19, 22→20, 23→21, 24→22, 25→23, 26→24); AI players: steps on 01/01 and 02/07 | b, d | – | seen (150/150 values), counters measured (99/99) | `stage-11 §1`, `§4` |
+| `+0x168` | u8 | **current age of player s+1** (screen "Età"); +1 at 01/01 | b yearly | 0 | seen (6/6) | `stage-11 §1`; `offline-1 item 1` |
 | `+0x169`-`+0x16D`, `+0x16F`-`+0x17B` | – | never; `+0x17A` differs between careers created on different days (7,083 players) | a | 0 | seen once | `offline-1 item 1`; `stage-7 §3` |
 | `+0x16E` | u8 | 4 changes | rare | 0 | – | `offline-1 item 1` |
+
+Note: counter 3 → index 2 and 17 → 16 follow from the order (both 0 for outfield players), not from a seen wrap.
 
 Not in the player record: shirt number (`C(t)+0x29A`), role and formation (`0x0CB7D84`, `T(t)+0x220`) (`offline-1 item 1`).
 
@@ -545,7 +552,7 @@ Live = master.
 1. Same league: C = `reorder(S, L, A)` (S's `L` back in master order); abort if any (matchday, position) pairing then differs from M.
 2. Matches (any date, any competition): for each B match played in S, at the same number in M with the same clubs, unless M already has it played with an identical body: flags `+0x07` = M's with bit `0x40` from S; `+0x1C`-`+0x253` from S. Report M's own AI result if it had one.
 3. C: if B's league was touched, recompute all stat slots of that competition from detail records (`reswrite.py:apply_table`). Cup slots `+0x300` are not recomputed by the tools.
-4. Only at the same date (`--no-players` otherwise): B's whole player records (slots where B is the club in M or S) + B's squad parts.
+4. Only at the same date (`--no-players` otherwise): B's player records (slots where B is the club in M or S), copy unit **`P(s−1)+0x14F…+0x17B` and `P(s)…P(s)+0x14E` from the slave; `P(s)+0x14F…+0x17B` stays the master's unless s+1 is also a club-B player** (`pggrow.py bfix` applies the difference after `lpsync clubb`; §1.2) + B's squad parts. Conf: seen on screen, 2 switches (`stage-11 §5.3`, `§5.4`). Without it, B's growth since the last transplant never reaches the master, the master's player after each B player is rolled back to the slave's copy, and the next transplant wipes B's growth in the slave (8 points of França's in 28 days).
 5. Outside region (M): computed current rows for B's league (`reswrite.py ext COMP`).
 6. Cup match, after M passed the round day (`cupfix`): for each B cup match played in S, for each later-round record of that competition in S holding one of its two clubs: if M's record is at the same array position and number and both M's array side (`+0x00` home / `+0x04` away) and M's detail side (`+0x14` / `+0x18`) are `0xFFFFFFFF`, write that club token to both.
 7. B's continental league-phase matches: recompute the `0x405` stat slot of every club that has one from the detail records (as step 3 for the league; inferred to be enough for slot clubs, not run); B's own row when B has no slot: open (`stage-10 §7`, §7 item 50).
@@ -589,15 +596,15 @@ Building blocks:
 - `club_remove(t, s, id)`: drop the entry from `C(t)+0x14C` (close up, append `(0xFFFF,0)`); drop the parallel u16 from `C(t)+0x29A` (append 0); `C(t)+0x426` −1.
 - `club_add(t, s, id)`: entry at index `count` (must be free); shirt = lowest number 1-99 not used by entries `0..count−1` (game: lowest free, inferred); count +1.
 - Remap a squad-index list from old to new squad list (`dlwrite.py:remap`): for each leaver index `k`, highest first: if `k` is in the XI and entry 11 ≠ `0xFF`, the XI place gets entry 11 and the bench shifts; else remove `k` and append `0xFF`; then every index > `k` −1; role bytes (list `+0x28`-`+0x2D`, `+0x31`): `= k` → list[0] (guess), `> k` → −1. Newcomers: if the index is absent, put it in the first `0xFF`. Applied to `T(A)`, `T(B)` and, for the user club, entry 731 (`0x0CB7D84`).
-- User tables, newcomer (`dealwrite.py:tables_add`): first free row in each of the 11 tables; body copied from a template player's row; contracts row = `slot, id, 8 × 0, current date, 4 × 0`; status row: key + status `C1` (buy) / `C2` (loan in).
+- User tables, newcomer (`dealwrite.py:tables_add`; stage 11 correction): first free row (82-row bound for `0x16BF720` / `0x16E8E58`); bodies of `0x16BF720`, `0x16E8E58`, `0x16EE864` from **his own rows in the world he leaves, read before the deal**; `0x1675168` zeros; `0x1674E38 +0x08 = 0x1E` (`pggrow.py rows`; seen once, `stage-11 §5.2`); the same for the master column of "Permanent B → A" (the slave's rows of the player). Earlier: first free row in each of the 11 tables, body copied from a template player's row; contracts row = `slot, id, 8 × 0, current date, 4 × 0`; status row: key + status `C1` (buy) / `C2` (loan in).
 - User tables, permanent leaver (`tables_remove`): fill rows reset; compact tables closed up; status `C3`.
 - User tables, loan out (`dlwrite.py:tables_loan_out`): fill rows KEPT; compact tables closed up; status row moved after the last used row (non-`C7`), status `C2`.
 - Budget: `i32 0x16ECC04 += yen // 12,500`.
 
 | Deal | Master (A user, B AI) | Slave (B user), after 4.d |
 |---|---|---|
-| Permanent A → B | P: `+0xFC` B, `+0x130` A, `+0x138` date, `+0x108` end, `+0x12C` wage, `+0x10C \|= 0x30`, `+0x117 \|= 0x40`, history pair `03 00 c0 02` cleared to `ff ff 00 00`; `club_remove(A)`, `club_add(B)`; remap `0x0CB7D84`, `T(A)`, `T(B)`; A's tables: permanent leaver; budget += fee | newcomer rows (template), status `C1`; remap `0x0CB7D84`; budget −= fee |
-| Permanent B → A | P: `+0xFC` A, `+0x130` B, `+0x138`, `+0x108`, `+0x12C`, `+0x10C \|= 0x30`, history pair appended in the first `0xFFFF` slot of `+0xC0`-`+0xFB`; `club_remove(B)`, `club_add(A)`; remap; A's tables: newcomer `C1`; budget −= fee | permanent leaver (`C3`); remap; budget += fee |
+| Permanent A → B | P: `+0xFC` B, `+0x130` A, `+0x138` date, `+0x108` end, `+0x12C` wage, `+0x10C \|= 0x30`, `+0x117 \|= 0x40`, history pair `03 00 c0 02` cleared to `ff ff 00 00`; `club_remove(A)`, `club_add(B)`; remap `0x0CB7D84`, `T(A)`, `T(B)`; A's tables: permanent leaver; budget += fee | newcomer rows (bodies from his own rows, see below), status `C1`; remap `0x0CB7D84`; budget −= fee |
+| Permanent B → A | P: `+0xFC` A, `+0x130` B, `+0x138`, `+0x108`, `+0x12C`, `+0x10C \|= 0x30`, history pair appended in the first `0xFFFF` slot of `+0xC0`-`+0xFB`; `club_remove(B)`, `club_add(A)`; remap; A's tables: newcomer `C1` (rows: the slave's rows of the player); budget −= fee | permanent leaver (`C3`); remap; budget += fee |
 | Exchange + cash | sale of A's player then buy of B's (newcomer takes the freed rows); budget −= cash paid by A | same mirrored; budget += cash |
 | Loan A → B | P: `+0xFC` B, `+0x130` A, `+0x13C` end, `+0x11A = 1`, `+0x10C \|= 0x30`, `+0x117 \|= 0x41`; contract, wage, joined unchanged; lists, shirts, counts; remap; A's tables: loan out; budget += loan fee; option price/wage kept by DualML only | newcomer with loan end: rows, status `C2`; remap; budget −= fee |
 | Loan B → A | as a buy, plus `+0x13C` end, `+0x11A = 1`, owner B at `+0x130`; joined, contract, wage unchanged; A's rows status `C2`; budget −= fee | leaver with owner B: loan-out rule; remap; budget += fee |
@@ -605,6 +612,8 @@ Building blocks:
 | Loan end | nothing: the game returns the player in both worlds (`+0xFC` ↔ `+0x130` swapped, `+0x13C` cleared, `+0x11A` 1 → 0). Slave side: rows removed, status kept `C2` at the end; master side: rows kept, `0x6C` copies re-added, status `C2` | nothing |
 | AI move on B (master) | 4.f step 4 at the same date; arrival/departure: 4.h | – |
 | After every transplant | – | outside rows for both leagues; scorer/assist rows if the screen must be right before the next matchday |
+
+With a template body the moved player shows the template's history graph, tactical style values, position mastery and training style, and his training progress restarts at the template's counters (seen, `stage-11 §5.2`).
 
 How `dlwrite.py:cmd_slave` derives B's user side: compare B's squad list in S (old) with M (new): leaver with loan end set and owner B → loan-out rule; other leaver → permanent leaver; newcomer → `C2` if loan end set and owner ≠ B, else `C1`; existing player whose loan end was cleared → `C2 → C1`; remap `0x0CB7D84`; budget += `--budget`.
 
@@ -615,6 +624,9 @@ Not written and not missed on any screen: signing history, ledger, `0x181EC58`/`
 
 | Question | Rule | Conf | Source |
 |---|---|---|---|
+| Ability values of a player | decode `P(s−1)+0x14C…+0x167` (§2.1), not `P(s)+…` | seen | `stage-11 §1` |
+| Overall shown | computed by the game from the abilities (and position): not `0x16BF720 +0x164`, not `+0x149` | seen (4 players with a template's cached 75) | `stage-11 §2` |
+| Does a user player grow? | only through counter wraps; counters move mainly on matches he plays (no appearance in 28 days = no growth) | measured (dumps), seen (screen) | `stage-11 §4`, `§5.3-5.4` |
 | Current date | date4 at `0x1642A34`; day of year u16 `0x1642A2C`, year u16 `0x1642A2E` | proven | [blockmap]; `stage-4 §1` |
 | User club | u32 `0x1642A3C`; `0xFFFFFFFF` = main-menu template | proven | [blockmap] |
 | Loaded block | consistent head + date + user token present in the club table | proven | [blockmap] `is_consistent` |
@@ -689,8 +701,8 @@ Open or unverified:
 31. AI sale or loan of a B player in the master: an AI sale happened once (Morucci to RCD Espanyol, `stage-10 §6`): record first, lists at a day change; not undone with the slave rule beyond removing him from the AI club's list (`pmdeal.py aiside`). The undo of a departure (4.h step 2) never run; the half-written state is item 51. AI loan of a B player: never happened.
 32. B's deal with an AI club, slave → master (counterpart club fix): **closed** for a buy, done once (`stage-10 §6`, `pmdeal.py aiside`, §4.f step 8). A sale of a B player to an AI club (append branch) not run.
 33. Pending negotiations across a switch: **closed** for three kinds (renewal, transfer offer to an AI club, incoming offer): they survive same-date and jump switches (11 days) and are answered afterwards (`stage-10 §5`, §5). The old cancelled renewal was a deadline-day jump with a hang (`stage-4`), not reproduced. Untested: a negotiation whose deadline falls inside the jumped days, a loan request, a pre-contract.
-34. Growth that travels with a player (design §8.17): candidates `+0x14F`-`+0x167`, tables `0x16BF720`, `0x16E8E58`; newcomer rows copied from a template (initial values unknown).
-35. All-time career statistics: location unknown.
+34. Growth that travels with a player (design §8.17): **answered** (stage 11): abilities are `P(s−1)+0x14F…` (record boundary §1.2); user rows carry graph, tactics, positions, training style and training progress; write set in `stage-11 §10`; the club-B return copy unit must change (§4.f).
+35. All-time career statistics: partly answered (stage 11 §6b): the game shows current-season statistics only (per competition + total); the user club's season block is `0x1675168`, which also stores the previous season and the total at the club (no screen found for those); no career (all clubs) store found.
 36. B's friendlies lost in a summer transplant (record #10277 seen once); keeping them untested.
 37. Calendar-year leagues and nations with other season dates as a user league: untested.
 38. History pair `03 00 c0 02`: meaning and per-club value unknown (seen for Roma only). Stage 10 reads the range as (u16 competition, u16 value) entries (§2.1, `stage-10 §3`).
@@ -709,10 +721,15 @@ Open or unverified:
 51. The master's AI selling a club-B player: the move is half-written at a stop (Morucci: record says the AI club, B's list still holds him; lists follow at a day change). A jump transplant took that record into the slave; a master restored from a dump of that moment listed him twice at the AI club after its own advance (inferred: the day change re-applied the move). How to copy B's records across that moment, and the undo of such a sale: open (`stage-10 §6`).
 52. A user-club cup tie decided on penalties: never returned to the master (penalties seen only for AI ties written from outside; the user ties went to extra time at most, `stage-10 §4`).
 53. Non-deterministic match simulation: the same file gave Venezia 4-0 / 0-1 Cagliari and Avellino 0-0 (2-1 aet) / 0-1 / 0-1 / 0-2 aet Roma (`stage-10 §4`). A restored file re-advanced does not reproduce the results seen before; where the randomness comes from is unknown.
+54. Byte offsets of the position mastery and of the training style inside the `0x16BF720` row: not isolated.
+55. The record boundary also affects every earlier field reading made on `+0x14F…+0x17B` (`+0x16E`, `+0x17A` belong to player s+1).
+56. Product code (read only, not run, not changed; `stage-11 §12`): `dualml\sync\clubs.py:82` builds club-B player ranges as `player_off(s) … player_off(s) + PLAYER_STRIDE`, and `dualml\sync\overlay.py:127` uses the same per-slot unit `P(s)…P(s)+0x17B`: both inherit the wrong boundary and need the §1.2 rule (and a test with a B player whose neighbour s−1 / s+1 is not a B player).
 
 ## 8. Addendum: player development (offline analysis 2, 30/11/2026)
 
-Source: `offline-2-report.md` in the spike folder, tool `tools\ogrow.py`. Measured on the dump series `dumps6` (349 dumps, one career through the season change) and `dumps8` (stage-8 deals). **Nothing here was checked on screen**: probe 7 of Session B confirms or corrects it. Until then these values may be read, never written from.
+Source: `offline-2-report.md` in the spike folder, tool `tools\ogrow.py`. Measured on the dump series `dumps6` (349 dumps, one career through the season change) and `dumps8` (stage-8 deals). **Nothing here was checked on screen** when written; stage 11 (01/12/2026) checked it: status below. Until each item is confirmed these values may be read, never written from.
+
+Stage 11 status of the corrections of `offline-2-report.md` §9: training points `+0x08` consistent, not re-checked on screen; `0x1675168` = club statistics **confirmed** (appearances counted per match played); more than 72 rows **confirmed, 82**; `0x16E8E58` = overall history **confirmed on screen** (graph); §2.1 `+0x148`/`+0x149` confirmed; "`+0x14C-+0x167`: 25 × 7-bit abilities" **corrected**: they are player s+1's (§1.2); `offline-1` merge rule (drop the 02/07 delta for B's abilities) consistent with stage 11 (club-B players grow by play in the slave), not exercised at 02/07.
 
 | Item | Location | Content | Status |
 |---|---|---|---|
