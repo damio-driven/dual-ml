@@ -1,0 +1,276 @@
+"""Italian texts of the sync: every sentence the user reads about it.
+
+Pure string functions over the machine codes of `sync.giro` (Move), `sync.gate`
+(Finding), `sync.birthcheck` (Refusal) and `syncwrite` (Outcome.code). Club names
+come only from `Names`. A code without a text never raises: it gives the
+"Sincronizzazione non possibile" sentence with the code as technical detail.
+Offsets and tokens never appear, except inside a "Dettaglio tecnico".
+"""
+import datetime
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+
+from dualml.sync import gate, giro
+
+UNKNOWN_CLUB = "club sconosciuto"
+UNKNOWN = "?"
+
+
+@dataclass(frozen=True)
+class Names:
+    """Club names of the pair (`a`, `b`) and of every club token (`clubs`)."""
+    a: str
+    b: str
+    clubs: dict[int, str] = field(default_factory=dict)
+
+    def club(self, token) -> str:
+        """The name of a club token, or "club sconosciuto"."""
+        try:
+            return self.clubs.get(token) or UNKNOWN_CLUB
+        except TypeError:           # an unhashable token
+            return UNKNOWN_CLUB
+
+
+# Progress and fixed messages (plain strings; `{x}` / `%d` slots are filled by the caller).
+TRANSPLANT_DONE = ("{b} ha ricevuto il mondo della master al {date}. "
+                   "Le classifiche a schermo si aggiornano alla prossima giornata.")
+SAFETY_DONE = "Prima della scrittura: dump n. %d e copia di sicurezza n. %d."
+SAFETY_DONE_DUMP_ONLY = "Prima della scrittura: dump n. %d."
+WRITING = "Scrivo nel gioco…"
+RELOADING = "Salvo e ricarico per controllare…"
+VERIFYING = "Controllo il mondo ricaricato…"
+VERIFIED = "Sincronizzazione completata e controllata."
+WRITE_LOST = "La scrittura di prima non era stata salvata: la rifaccio."
+SYNC_NEEDED = "Sincronizzazione necessaria prima di giocare: premi «Esegui passaggio»."
+BIRTH_BUTTON = "Fai nascere la coppia"
+BIRTH_HINT = ("Per far nascere la coppia carica la master (slot {slot}) e premi "
+              "«Fai nascere la coppia».")
+BIRTH_DONE = "Coppia nata: i due mondi sono uguali, tranne la parte di {b}."
+QUESTION_TAIL = " Passo lo stesso?"
+
+_RESTORE = "Non salvare: chiudi il gioco e ripristina l'ultima copia di sicurezza."
+
+
+def _date(d) -> str:
+    return d.strftime("%d/%m/%Y") if isinstance(d, datetime.date) else UNKNOWN
+
+
+def _at(data: tuple, i: int, default=UNKNOWN):
+    return data[i] if len(data) > i else default
+
+
+def _numbers(data: tuple) -> str:
+    return ", ".join(str(x) for x in data)
+
+
+def _error(detail) -> str:
+    return "Sincronizzazione non possibile: nessuna scrittura. Dettaglio tecnico: %s" % (detail,)
+
+
+def transplant_done(n: Names, date: datetime.date) -> str:
+    return TRANSPLANT_DONE.format(b=n.b, date=_date(date))
+
+
+def safety_done(dump: int, version: int | None = None) -> str:
+    """Dump number and, when the save files were copied now, the copy number."""
+    return SAFETY_DONE_DUMP_ONLY % dump if version is None else SAFETY_DONE % (dump, version)
+
+
+def birth_hint(slot: int) -> str:
+    return BIRTH_HINT.format(slot=slot)
+
+
+def birth_done(n: Names) -> str:
+    return BIRTH_DONE.format(b=n.b)
+
+
+def _club_arg(n: Names, value) -> str:
+    """A club given as a token (name looked up) or already as a name."""
+    return value if isinstance(value, str) else n.club(value)
+
+
+def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -> str:
+    """The sentence of a blocked state (`giro.Move.blocked`, `pair.blocked`).
+
+    `data` per code: `no_snapshot` (club token or name, slot); `reload_differs`
+    and `birth_differs` (number of unexpected differences,) with `version` the
+    copy to restore; `write_failed` (slot,); `unreadable` (detail,); `not_settled`
+    (club token or name,); the others carry nothing the text needs.
+    """
+    if code == "master_played_b":
+        return ("ATTENZIONE: la master ha superato una partita di %s senza il suo risultato "
+                "e il gioco l'ha simulata. %s" % (n.b, _RESTORE))
+    if code == "clash_in_slave":
+        return ("ATTENZIONE: lo scontro diretto è stato giocato nella slave, ma va giocato "
+                "nella master. %s" % _RESTORE)
+    if code == "season_end":
+        return "Fine stagione: il cambio di stagione non è ancora gestito. Non avanzare oltre."
+    if code == "b_fixture_conflict":
+        return ("Il calendario di %s è diverso nei due mondi e la master non può avanzare "
+                "senza superare una sua partita. Nessuna scrittura: serve un controllo." % n.b)
+    if code == "no_snapshot":
+        slot = _at(data, 1)
+        return ("Non ho la fotografia aggiornata di %s: carica lo slot %s e salvalo nello "
+                "stesso slot." % (_club_arg(n, _at(data, 0, UNKNOWN_CLUB)), slot))
+    if code in ("reload_differs", "birth_differs"):
+        copy = ("la copia n. %d" % version if version is not None
+                else "l'ultima copia di sicurezza")
+        if code == "reload_differs":
+            return ("ATTENZIONE: dopo il ricaricamento il mondo non è quello scritto (%s "
+                    "differenze impreviste). Non giocare: chiudi il gioco e ripristina %s."
+                    % (_at(data, 0), copy))
+        return ("ATTENZIONE: dopo la nascita i due mondi differiscono in %s punti imprevisti. "
+                "Non giocare: chiudi il gioco e ripristina %s." % (_at(data, 0), copy))
+    if code == "write_failed":
+        return ("Scrittura NON riuscita. Niente è stato salvato: esci dal gioco senza salvare "
+                "e ricarica lo slot %s." % _at(data, 0))
+    if code == "unreadable":
+        return ("I due mondi non si possono confrontare: nessun consiglio. "
+                "Dettaglio tecnico: %s" % _at(data, 0, ""))
+    if code == "not_settled":
+        return ("Il salvataggio di %s cambia ancora a ogni caricamento: nascita annullata, "
+                "nessuna scrittura." % _club_arg(n, _at(data, 0, UNKNOWN_CLUB)))
+    return _error(code)
+
+
+def reason(move: giro.Move, n: Names) -> str:
+    """The sentence for a turn-rule move: its blocked text, else its reason's."""
+    if move.blocked:
+        return blocked(move.blocked, n, move.data)
+    r = move.reason
+    if r == "b_match_first":
+        return "%s gioca il %s: prima la slave." % (n.b, _date(move.b_match))
+    if r == "master_catches_up":
+        if move.may_advance:
+            text = "Tocca alla master: avanza con %s." % n.a
+            if move.b_match is not None:
+                text += " %s gioca il %s." % (n.b, _date(move.b_match))
+            return text
+        return ("Non avanzare con %s: %s gioca il %s e quella partita non è ancora nella "
+                "master." % (n.a, n.b, _date(_at(move.data, 0, move.b_match))))
+    if r == "clash":
+        # Before the day the master's next stop is the clash itself (an unplayed match of
+        # A dated `b_match`); on the day the master's date is `b_match`, so its next stop
+        # lies after it. `Move` carries no master date: the stop tells the two apart.
+        if move.master_stop is not None and move.b_match is not None \
+                and move.master_stop > move.b_match:
+            return "Scontro diretto oggi: giocalo nella master."
+        return ("Scontro diretto il %s: si gioca nella master. Avanza con %s fino a quel "
+                "giorno." % (_date(move.b_match), n.a))
+    if r == "align_before_clash":
+        return ("Scontro diretto il %s: prima porto %s a quella data. Nella slave non "
+                "giocare: torna subito alla master." % (_date(move.b_match), n.b))
+    if r == "return_before_clash":
+        return "Scontro diretto oggi: prima porto nella master la rosa di %s." % n.b
+    if r == "boundary":
+        return ("Il %s la slave deve passarlo da sola: avanza con %s fino al giorno dopo."
+                % (_date(_at(move.data, 0, None)), n.b))
+    if r == "cup_day":
+        return ("%s ha appena giocato in coppa: avanza ancora di una fermata nella slave "
+                "prima di passare." % n.b)
+    if r == "b_fixture_unknown":
+        return ("La prossima partita di %s non è ancora nel calendario della master: avanza "
+                "con %s." % (n.b, n.a))
+    return _error(r or "reason")
+
+
+def finding(f: gate.Finding, n: Names) -> str:
+    """The line of one finding; "" for a finding that is not told."""
+    c, d = f.code, f.data
+    if c in ("master_played_b", "clash_in_slave"):
+        return blocked(c, n)
+    if c == "moved_player":
+        return ("Il giocatore n. %s risulta in due club diversi nei due mondi (%s nella "
+                "master, %s nella slave). Gli affari di %s con altri club e le cessioni "
+                "della IA non sono ancora gestiti: nessuna scrittura."
+                % (_at(d, 1), n.club(_at(d, 2, None)), n.club(_at(d, 3, None)), n.b))
+    if c in ("result_not_returned", "match_not_returned", "fixture_lost"):
+        return ("Una partita di %s (n. %s) non ha un posto nell'altro mondo: nessuna "
+                "scrittura." % (n.b, _numbers(d)))
+    if c in ("cup_not_placed", "cup_placement_lost"):
+        return ("Il passaggio del turno dopo la partita n. %s non si può scrivere nella "
+                "master (competizione non ancora gestita o dati diversi): nessuna scrittura."
+                % _numbers(d))
+    if c == "jump_across":
+        return ("Il salto di data attraverserebbe il %s: quel giorno la slave deve passarlo "
+                "da sola. Nessuna scrittura." % _date(_at(d, 0, None)))
+    if c == "b_not_returned":
+        return ("La rosa di %s non è ancora nella master a questa data: prima il ritorno "
+                "nella master." % n.b)
+    if c == "outside_overlay":
+        return ("Dopo il trapianto i due mondi differirebbero in %s punti imprevisti: "
+                "nessuna scrittura." % _at(d, 0))
+    if c == "sync_error":
+        return _error(_at(d, 0, ""))
+    if c == "jump":
+        return ("%s salterà %s giorni (dal %s al %s): in quei giorni non si allena, e una "
+                "trattativa aperta nella slave che scade in quei giorni può andare persa."
+                % (n.b, _at(d, 0), _date(_at(d, 1, None)), _date(_at(d, 2, None))))
+    if c == "friendly_lost":
+        return ("L'amichevole di %s del %s non può essere conservata da questa versione: "
+                "nella slave andrà persa." % (n.b, _date(_at(d, 1, None))))
+    if c == "match_returned":
+        return ("Portata nella master la partita di %s del %s: %s %s-%s %s."
+                % (n.b, _date(_at(d, 1, None)), n.club(_at(d, 2, None)), _at(d, 4),
+                   _at(d, 5), n.club(_at(d, 3, None))))
+    if c == "players_returned":
+        return "Rosa e contratti di %s aggiornati nella master." % n.b
+    if c == "cup_placed":
+        return "Scritto nella master il passaggio del turno di coppa."
+    if c == "jump_losses":
+        return ("Salto di %s giorni: %s non ha vissuto quei giorni (allenamento e recupero "
+                "non accreditati)." % (_at(d, 0), n.b))
+    if c in ("ai_touched_b", "b_kept"):
+        return "Per i giocatori di %s vale la versione della slave." % n.b
+    if c == "draw_replaced":
+        return "Il sorteggio di coppa della master sostituisce quello della slave."
+    if c in ("friendly_stays", "table_recomputed"):
+        return ""
+    return _error(c)
+
+
+def question(asks: Sequence[gate.Finding], n: Names) -> str:
+    """The asks joined by a space, then the closing question."""
+    lines = [t for t in (finding(f, n) for f in asks) if t]
+    return " ".join(lines) + QUESTION_TAIL
+
+
+def write_refusal(code: str, detail: str = "", slot: int = 0) -> str:
+    """The sentence of a refused or failed write (`syncwrite.Outcome.code`)."""
+    if code == "menu":
+        return "Il menu della Master League non è pronto: non scrivo nulla."
+    if code == "changed":
+        return "Il gioco è cambiato mentre preparavo la scrittura: non scrivo nulla."
+    if code == "no_world":
+        return "Nessuna Master League caricata, oppure più di una: non scrivo nulla."
+    if code == "safety":
+        return "Copia di sicurezza non riuscita (%s): non scrivo nulla." % detail
+    if code == "bad_block":
+        return "Blocco da scrivere non valido: non scrivo nulla."
+    if code == "write_failed":
+        return blocked("write_failed", Names("", ""), (slot,))
+    return _error(code)
+
+
+def refusal(r, n: Names) -> str:
+    """The sentence of a birth refusal (`birthcheck.Refusal`: `code`, `data`)."""
+    c, d = r.code, r.data
+    if c == "dates_differ":
+        return ("I due mondi non sono alla stessa data (%s e %s): la coppia nasce solo al "
+                "giorno zero." % (_date(_at(d, 0, None)), _date(_at(d, 1, None))))
+    if c == "not_day_zero":
+        return ("La coppia può nascere solo al giorno zero: %s ha già partite giocate o è "
+                "già avanzato. Crea due Master League nuove e salvale senza avanzare."
+                % n.club(_at(d, 0, None)))
+    if c == "different_setup":
+        return ("I due salvataggi non sono stati creati con le stesse impostazioni (club o "
+                "giocatori diversi).")
+    if c == "no_league":
+        return ("Il campionato di %s non è ancora gestito (campionati in due fasi o su anno "
+                "solare)." % n.club(_at(d, 0, None)))
+    if c == "members_differ":
+        return "Il campionato di %s ha squadre diverse nei due mondi." % n.club(_at(d, 0, None))
+    if c == "structure":
+        return ("Struttura del salvataggio non riconosciuta: la coppia non può nascere. "
+                "Dettaglio tecnico: %s" % _at(d, 0, ""))
+    return _error(c)
