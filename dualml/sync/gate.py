@@ -100,6 +100,7 @@ def check_return(master: bytes, slave: bytes, a: int, b: int, r: ReturnResult) -
     return): note `match_returned` (number, date, home token, away token, home
     goals, away goals). A skipped match's competition is read in the slave (a
     same-league reorder keeps the record heads).
+    May raise SyncError.
     """
     found = []
     source = bmatches.slave_world(master, slave, a, b)[0] if r.matches else b""
@@ -171,8 +172,10 @@ def check_loop(master: bytes, slave: bytes, a: int, b: int, r: LoopResult, keep_
     `keep_b` is the `keep_b_players` the loop ran with. `ai_played_b_matches` and
     `needs_timestate` are never set without the core's flags, which product code
     does not pass; they are classified all the same (fail closed). `recomputed`
-    happens only with `kept_b_matches`, a stop; `daycal_changed` and
-    `agenda_changed` are normal.
+    happens only with `kept_b_matches`, a stop; without them it is a stop
+    `sync_error`. Lost fixtures when club B has no league in the slave are all
+    `fixture_lost`. `daycal_changed` and `agenda_changed` are normal.
+    May raise SyncError.
     """
     found = []
     if r.ai_played_b_matches:
@@ -184,6 +187,10 @@ def check_loop(master: bytes, slave: bytes, a: int, b: int, r: LoopResult, keep_
         found += _check_jump(master, slave, r.days_jumped)
     if r.kept_b_matches:
         found.append(Finding("result_not_returned", STOP, r.kept_b_matches))
+    elif r.recomputed:
+        found.append(sync_error(SyncError(
+            "the loop recomputed competitions %s without keeping a result of club B"
+            % ", ".join("0x%X" % c for c in r.recomputed))))
     if r.replaced_master_results:
         found.append(Finding("master_played_b", STOP, tuple(o.number for o in r.replaced_master_results)))
     others = []
@@ -199,8 +206,10 @@ def check_loop(master: bytes, slave: bytes, a: int, b: int, r: LoopResult, keep_
     found += [Finding("friendly_lost", ASK, (d.number, d.date)) for d in fixtures if d.comp == L.FRIENDLY]
     fixtures = [d for d in fixtures if d.comp != L.FRIENDLY]
     league = matches.league_of(slave, b) if fixtures else None
-    lost = [d.number for d in fixtures if d.comp == league]
-    replaced = [d.number for d in fixtures if d.comp != league]    # the master's draw wins
+    # The master's draw wins outside B's league. Without a league for B no lost
+    # fixture can be told from a replaced draw: all are lost (fail closed).
+    lost = [d.number for d in fixtures if league is None or d.comp == league]
+    replaced = [d.number for d in fixtures if league is not None and d.comp != league]
     if replaced:
         found.append(Finding("draw_replaced", NOTE, tuple(replaced)))
     if lost:

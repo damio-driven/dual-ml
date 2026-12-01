@@ -4,7 +4,7 @@ import functools
 import struct
 import unittest
 
-from dualml.sync import SyncError, bmatches, clubs, gate, layout, overlay, returnb, transplant
+from dualml.sync import SyncError, bmatches, clubs, gate, layout, matches, overlay, returnb, transplant
 from tests import golden, syncfake
 from tests import test_sync_birth as diff
 from tests import test_sync_loop as loop
@@ -310,9 +310,12 @@ class LoopGateTest(unittest.TestCase):
                          [("result_not_returned", gate.STOP, (B_MATCH,)),
                           ("master_played_b", gate.STOP, (B_MATCH,))])
 
-    def test_loop_recomputed_alone_gives_no_finding(self):
+    def test_loop_recomputed_without_kept_results_is_a_sync_error(self):
+        # a stray recompute: the loop recomputes only after keeping B's results (fail closed)
         master, slave = pair()
-        self.assertEqual(self.check(master, slave, loop_result(master, recomputed=(LB,))), [])
+        found = self.check(master, slave, loop_result(master, recomputed=(LB,)))
+        self.assertEqual([(code, kind) for code, kind, _ in found], [("sync_error", gate.STOP)])
+        self.assertIn("0x52", found[0][2][0])
 
     def test_friendly_lost_on_loop_is_an_ask(self):
         master, slave = pair()
@@ -383,6 +386,19 @@ class LostFixtureTest(unittest.TestCase):
         r = loop_result(master)
         self.assertEqual(codes(gate.check_loop(bytes(master), bytes(slave), A, B, r, False)),
                          [("fixture_lost", gate.STOP, (B_MATCH, B_MATCH + 1))])
+
+    def test_lost_fixture_without_a_league_for_b_is_a_stop(self):
+        # B has no league in the slave: no lost fixture can be told a replaced draw
+        master, slave = pair()
+        for r in range(diff.ROUNDS):                          # the slave's LB matchdays freed
+            struct.pack_into("<I", slave, diff.md_off(diff.ROUNDS + r) + layout.MATCHDAY_COMP, 0)
+        self.assertIsNone(matches.league_of(bytes(slave), B))
+        struct.pack_into("<I", master, layout.detail_off(B_MATCH) + layout.DETAIL_HOME, C)
+        syncfake.put_detail(slave, 5473, CUP, 1, D(2026, 9, 1), B, E)
+        syncfake.put_detail(master, 5473, CUP, 1, D(2026, 9, 1), C, E)
+        r = loop_result(master)
+        self.assertEqual(codes(gate.check_loop(bytes(master), bytes(slave), A, B, r, False)),
+                         [("fixture_lost", gate.STOP, (B_MATCH, 5473))])
 
     def test_friendly_lost_from_a_lost_fixture(self):
         master, slave = pair()
