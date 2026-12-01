@@ -418,6 +418,26 @@ class MenuStatusTest(unittest.TestCase):
         m.close()
         self.assertIsNone(m._reader)
 
+    def test_monitor_loaded_base_and_pid(self):
+        m = self.monitor()
+        self.assertEqual((m.loaded_base(), m.pid()), (None, None))   # no poll yet
+        m.poll()
+        self.assertEqual((m.loaded_base(), m.pid()), (100, 4242))
+        proc = self.procs[4242]
+        with mock.patch.object(proc, "find_blocks", side_effect=AssertionError("search")), \
+                mock.patch.object(proc, "read_block", side_effect=AssertionError("read")):
+            self.assertEqual((m.loaded_base(), m.pid()), (100, 4242))   # cached, no read
+        bad = bytearray(self.good)
+        bad[0x1642A34:0x1642A38] = bytes([255] * 4)
+        proc.blocks[100] = bytes(bad)
+        self.assertEqual(m.poll().state, monitor.BAD_LAYOUT)
+        self.assertEqual((m.loaded_base(), m.pid()), (None, 4242))     # no loaded block
+        proc.blocks[100] = self.good
+        m.poll()
+        self.pid[0] = None
+        m.poll()                                          # game gone
+        self.assertEqual((m.loaded_base(), m.pid()), (None, None))
+
     def test_raising_reader_is_unknown_and_still_loaded(self):
         m = self.monitor(lambda proc: FakeReader(proc, boom=True))
         s = m.poll()

@@ -827,15 +827,24 @@ class MainTest(unittest.TestCase):
 
 
 class ImportIsolationTest(unittest.TestCase):
-    def test_window_does_not_import_the_writer(self):
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        code = ("import sys, dualml.app; "
-                "print(sorted(m for m in ('dualml.blockwrite', 'dualml.restoredump') "
-                "if m in sys.modules))")
-        got = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True,
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def test_window_does_not_import_restoredump(self):
+        code = "import sys, dualml.app; print('dualml.restoredump' in sys.modules)"
+        got = subprocess.run([sys.executable, "-c", code], cwd=self.ROOT, capture_output=True,
                              text=True, timeout=60)
         self.assertEqual(got.returncode, 0, got.stderr)
-        self.assertEqual(got.stdout.strip(), "[]")
+        self.assertEqual(got.stdout.strip(), "False")
+
+    def test_window_never_names_blockwrite(self):
+        # the window reaches the game's memory only through syncwrite.write_block;
+        # appsync.py is checked once it exists
+        for name in ("app.py", "appsync.py"):
+            path = os.path.join(self.ROOT, "dualml", name)
+            if name != "app.py" and not os.path.exists(path):
+                continue
+            with self.subTest(name), open(path, encoding="utf-8") as f:
+                self.assertNotRegex(f.read(), r"\bblockwrite\b")
 
 
 if __name__ == "__main__":

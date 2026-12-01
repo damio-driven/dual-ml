@@ -137,7 +137,7 @@ class WriteAccessIsolationTest(unittest.TestCase):
     def test_only_restoredump_imports_blockwrite(self):
         users = [n for n, src in self.sources()
                  if n != "blockwrite.py" and re.search(r"\bblockwrite\b", src)]
-        self.assertEqual(users, ["restoredump.py"])
+        self.assertEqual(users, ["restoredump.py", "syncwrite.py"])
 
     def test_write_access_appears_only_in_blockwrite(self):
         users = [n for n, src in self.sources()
