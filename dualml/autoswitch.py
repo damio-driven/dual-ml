@@ -83,6 +83,9 @@ class Switcher:
         # a LOAD start that saves anyway: the advice is LOAD -> target before and
         # after the save, so only the window's slot event (`saved`) proves it
         self._force_save = False
+        # a save-and-reload run: source and target are the loaded world, the advice
+        # never decides a phase (it only stops the run when it is in _BAD_ADVICE)
+        self._reload = False
         self._saved = False            # `saved` was True in some WAIT_SAVED tick of this run
         self._started = 0.0
         self._date = None              # date of the loaded world at start
@@ -139,6 +142,24 @@ class Switcher:
             self._target = advice.role
         self.phase = FOCUS
 
+    def can_start_reload(self, status) -> bool:
+        return (status.state == monitor.LOADED
+                and status.role in config.ROLES
+                and self.phase in (IDLE, DONE, FAILED))
+
+    def start_reload(self, now: float, status, require_ready: bool = True) -> None:
+        """Save the loaded world, exit to the menu and load the same slot again.
+        Leaves the save only once `saved` was given to tick (see tick)."""
+        if not self.can_start_reload(status):
+            raise ValueError("cannot start the reload run now")
+        self._reset()
+        self._require_ready = require_ready
+        self._reload = True
+        self._source = self._target = status.role
+        self._date = status.date
+        self._started = now
+        self.phase = FOCUS
+
     def stop(self, reason: str = "Fermato.") -> None:
         if self.running():
             self.phase = FAILED
@@ -174,6 +195,10 @@ class Switcher:
             return self._fail(MSG_STATE_CHANGED)
         if ph in _SAME_DATE and (status.date is None or status.date != self._date):
             return self._fail(MSG_STATE_CHANGED)   # a missing date counts as changed
+        if self._reload:
+            if advice.kind in _BAD_ADVICE:
+                return self._fail(_STOP + advice.text)
+            return None
         if ph in (FOCUS, SAVING) and self._force_save:
             ok = advice.kind == advisor.LOAD and advice.role == self._target
         elif ph in (FOCUS, SAVING) and not self._skip_save:
@@ -192,14 +217,14 @@ class Switcher:
              saved: bool = False) -> Tick:
         """One turn. `now` must come from a monotonic clock. `saved`: the window
         saw the slot event of the loaded world's save at the start date after
-        the last save key (used only by a forced save, and only when given in
-        WAIT_SAVED). Order of checks: rule 9, the
+        the last save key (used only by a forced save or a reload run, and only
+        when given in WAIT_SAVED). Order of checks: rule 9, the
         world and advice this phase expects, foreground / key_ok (rule 4),
         timing, key."""
         if not self.running():                    # rule 10
             msg, self._message = self._message, ""
             return Tick(message=msg)
-        if saved and self._force_save and self.phase == WAIT_SAVED:
+        if saved and (self._force_save or self._reload) and self.phase == WAIT_SAVED:
             # only after the last save key: an earlier slot event proves nothing
             # about this save, and is not carried over
             self._saved = True                    # latched for the rest of the run
@@ -229,6 +254,15 @@ class Switcher:
             if now - self._focus_since < FOCUS_WAIT - _EPS:
                 return Tick()
             self._begin_keys(EXITING if self._skip_save else SAVING)
+
+        elif self.phase == WAIT_SAVED and self._reload:       # rule 5, reload run
+            # only the slot event proves the save, whatever the advice says
+            if self._saved:
+                self._begin_keys(EXITING)
+            elif now - self._wait_since >= SAVE_TIMEOUT - _EPS:
+                return self._fail(MSG_SAVE_TIMEOUT)
+            else:
+                return Tick()
 
         elif self.phase == WAIT_SAVED and self._force_save:   # rule 5, forced save
             # the advice was LOAD -> target before the save too: it proves
