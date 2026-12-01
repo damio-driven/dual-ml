@@ -691,6 +691,19 @@ class VerificaTest(SyncStepCase):
     def verify_env(self, live, **kw):
         return self.env(live, "slave", predumps=self.dumps, **kw)
 
+    def test_verifica_refuses_a_blocked_pair_and_keeps_everything(self):
+        # after a failed write the pending stays with the block: a reload that
+        # happens to match must not clear either (only a restore does)
+        p = self.set_pair(b_digest="old", pending=self.pending, blocked="write_failed",
+                          blocked_detail=appsync.encode_detail((SLAVE_SLOT,)))
+        self.verify_env(ts.noisy(self.written_block, self.noise))
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out, [synctext.blocked("write_failed", NAMES, (SLAVE_SLOT,))])
+        self.assertEqual(self.pair_now(), p)
+        self.assertIsNotNone(self.written.load(self.pending.written_sha256))
+        self.assertIsNone(self.snaps.load("slave"))
+        self.assertEqual(self.game.writes, [])
+
     def test_verifica_verified_clears_pending_and_saves_the_photograph(self):
         live = ts.noisy(self.written_block, self.noise)
         self.assertEqual(steps.pending_state(self.written_block, self.before, live), "verified")

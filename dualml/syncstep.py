@@ -652,6 +652,9 @@ def _birth_verified(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes, 
 
 def _verifica(env: Env, flags, say, ask, clock) -> int:
     p = pair.load(env.pair_path)
+    if p.blocked:                                      # a failed write keeps its pending: only a restore clears it
+        say(_blocked_text(p, _names(env.cfg)))
+        return 1
     pend = p.pending
     if pend is None:
         say(NO_PENDING)
