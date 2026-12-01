@@ -262,12 +262,13 @@ REAL_STOPS = {
 
 
 def real_spike_dir() -> pathlib.Path | None:
-    """The spike folder: `DUALML_SPIKE` first, then its place under the repo root."""
+    """The spike folder: `DUALML_SPIKE` first, then its place under the repo root,
+    then under an ancestor (a worktree inside the main checkout)."""
     env = os.environ.get(SPIKE_ENV)
     for p in ((pathlib.Path(env),) if env else ()) + (REPO / SPIKE_REL,):
         if p.is_dir():
             return p
-    return None
+    return golden.spike_dir()
 
 
 def log_stops(log: pathlib.Path) -> list[D]:
