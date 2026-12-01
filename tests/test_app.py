@@ -3005,3 +3005,131 @@ class AutoLockTest(unittest.TestCase):
     def test_run_passes_the_lock_in_the_program_folder(self):
         import inspect
         self.assertIn('lock_path=os.path.join(app_dir, "auto.lock")', inspect.getsource(app._run))
+
+
+class FakeSync:
+    """The sync controller as the window sees it (Task 11, read side)."""
+    def __init__(self, view=None):
+        self.result, self.calls = view, []
+    def view(self, status, current):
+        self.calls.append(("view", status, dict(current)))
+        return self.result
+    def set_config(self, cfg): self.calls.append(("set_config", cfg))
+    def forget(self): self.calls.append(("forget",))
+    def restored(self): self.calls.append(("restored",))
+    def names(self): return [c[0] for c in self.calls if c[0] != "view"]
+
+
+class SyncWindowTest(unittest.TestCase):
+    """A born pair: the window shows whose turn it is and why."""
+    setUp = SwitchPanelTest.setUp
+    make = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+    register_app = SwitchPanelTest.register_app
+    INTER = SwitchPanelTest.INTER
+    REASON = "Tocca alla master: avanza con AS Roma. Frosinone gioca il 22/08/2026."
+
+    def reason_app(self, sync, **kw):
+        # by dates the slave would be next (behind); the view says the master
+        st = known((SHA_M, "master", D(2026, 8, 5)), (SHA_S, "slave", D(2026, 8, 1)))
+        return self.make(loaded("master", D(2026, 8, 5)), st,
+                         FakeTracker({"master": SHA_M, "slave": SHA_S}), sync=sync, **kw)
+
+    def test_window_shows_the_reason_and_logs_it_once(self):
+        notified = []
+        sync = FakeSync(advisor.SyncView(world="master", text=self.REASON))
+        a = self.reason_app(sync, notify=notified.append)
+        a.refresh(); a.refresh()
+        self.assertEqual(a.advice_var.get(), self.REASON)
+        self.assertEqual((a._advice.kind, a._advice.role), (advisor.PLAY, "master"))
+        self.assertEqual(self.logs(a).count("Consiglio:"), 1)
+        self.assertIn("Consiglio: " + self.REASON, self.logs(a))
+        self.assertEqual(sync.calls[-1], ("view", a._status, {"master": SHA_M, "slave": SHA_S}))
+        self.assertEqual(notified, [])
+        # a stop: its text, the loud kind, once
+        sync.result = advisor.SyncView(blocked="ATTENZIONE: fermo.")
+        a.refresh(); a.refresh()
+        self.assertEqual(a.advice_var.get(), "ATTENZIONE: fermo.")
+        self.assertEqual(notified, [advisor.BLOCKED])
+        sync.result = advisor.SyncView(world="master", text=self.REASON, step_needed=True)
+        a.refresh()
+        self.assertEqual(notified, [advisor.BLOCKED, advisor.SYNC])
+        self.assertEqual(self.logs(a).count("Consiglio:"), 3)
+
+    def test_registering_another_club_forgets_the_pair(self):
+        sync = FakeSync()
+        a = self.register_app()
+        a.sync = sync
+        with mock.patch("tkinter.messagebox.askyesno", return_value=False), \
+                mock.patch("dualml.config.save"):
+            a._register_world("master")
+        self.assertEqual(sync.names(), [])
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
+                mock.patch("dualml.config.save"):
+            a._register_world("master")
+        self.assertEqual(sync.names(), ["forget", "set_config"])
+        self.assertEqual([c for c in sync.calls if c[0] == "set_config"], [("set_config", a.cfg)])
+        # registering a world that had no club keeps the pair
+        sync.calls.clear()
+        a.cfg = config.default_config(".")
+        with mock.patch("dualml.config.save"):
+            a._register_world("slave")
+        self.assertEqual(sync.names(), ["set_config"])
+
+    def test_without_controller_nothing_changes(self):
+        plain = self.reason_app(None)
+        plain.refresh()
+        none_view = self.reason_app(FakeSync(None))
+        none_view.refresh()
+        self.assertEqual((plain._advice.kind, plain._advice.role), (advisor.LOAD, "slave"))
+        self.assertEqual(none_view._advice, plain._advice)
+        self.assertEqual(none_view.advice_var.get(), plain.advice_var.get())
+        self.assertIsNone(plain.sync)
+
+    def test_restore_tells_the_pair(self):
+        sync = FakeSync()
+        a = self.make(monitor.Status(monitor.NO_GAME), store=PanelStore(7), sync=sync)
+        with mock.patch("tkinter.messagebox.showinfo"):
+            a._run_restore(7)
+        self.assertEqual(sync.names(), ["restored"])
+        sync.calls.clear()
+        a = self.make(monitor.Status(monitor.NO_GAME), store=PanelStore(7, KeyError(7)), sync=sync)
+        with mock.patch("tkinter.messagebox.showerror"):
+            a._run_restore(7)
+        self.assertEqual(sync.names(), [])
+
+    def test_controller_errors_are_logged(self):
+        class Broken(FakeSync):
+            def forget(self): raise OSError("disco")
+            def restored(self): raise OSError("disco")
+        a = self.register_app()
+        a.sync = Broken()
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
+                mock.patch("dualml.config.save"):
+            a._register_world("master")
+        self.assertEqual(a.cfg.master.club_token, 0x99)
+        a.store = PanelStore(7)
+        with mock.patch("tkinter.messagebox.showinfo"):
+            a._run_restore(7)
+        self.assertEqual(self.logs(a).count("Impossibile aggiornare lo stato della coppia: disco"), 2)
+
+    def test_sync_kinds_notify_and_blocked_is_loud(self):
+        self.assertIn(advisor.SYNC, app.NOTIFY_KINDS)
+        self.assertIn(advisor.BLOCKED, app.NOTIFY_KINDS)
+        sound = mock.Mock(MB_ICONHAND="hand", MB_ICONASTERISK="asterisk")
+        with mock.patch.object(app, "winsound", sound):
+            app.default_notify(advisor.BLOCKED)
+            app.default_notify(advisor.SYNC)
+        self.assertEqual([c.args for c in sound.MessageBeep.call_args_list], [("hand",), ("asterisk",)])
+
+    def test_sync_backup_reason_has_a_text(self):
+        from dualml import syncwrite
+        self.assertEqual(app.REASON_TEXT[syncwrite.BACKUP_REASON], "prima della sincronizzazione")
+
+    def test_run_builds_the_controller(self):
+        import inspect
+        src = inspect.getsource(app._run)
+        for part in ('pair_path=os.path.join(app_dir, "coppia.json")',
+                     'pair.WrittenStore(os.path.join(app_dir, "sync"))',
+                     "game=syncwrite.MonitorGame(mon)", "sync=sync"):
+            self.assertIn(part, src)

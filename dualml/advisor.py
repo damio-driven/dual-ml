@@ -3,7 +3,7 @@ slot, or a warning. Pure function of the configuration and what is known."""
 import dataclasses
 import datetime
 
-from dualml import config, monitor, worldstate
+from dualml import config, monitor, synctext, worldstate
 
 UNREGISTERED = "registra"     # manca la registrazione di un mondo
 WRONG_SLOT = "slot_sbagliato"
@@ -16,6 +16,8 @@ LOAD = "carica"
 LEARN = "rileva"              # slot dal contenuto sconosciuto
 BLIND = "cieco"               # stato del gioco non leggibile
 OLD_SAVE = "vecchio"          # caricato un salvataggio più vecchio dello slot
+SYNC = "sincronizza"          # coppia nata: serve un passo di sincronizzazione
+BLOCKED = "fermo"             # coppia nata: giro fermo
 WAIT_COPY_PHRASE = "Non salvare ancora: attendi la copia di sicurezza."
 
 
@@ -25,6 +27,19 @@ class Advice:
     text: str
     role: str = ""
     recover: bool = False   # WRONG_SLOT only: recovering the slot loses nothing
+
+
+@dataclasses.dataclass(frozen=True)
+class SyncView:
+    """What a born pair says now (built by `appsync.SyncController.view`).
+
+    `world`: the world to be in; `text`: the Italian reason; `step_needed`: the
+    loaded world needs a sync step before it is played; `blocked`: the Italian
+    text of a stop (not empty: the loop is stopped)."""
+    world: str = ""
+    text: str = ""
+    step_needed: bool = False
+    blocked: str = ""
 
 
 def target_role(master_date: datetime.date, slave_date: datetime.date) -> str:
@@ -104,9 +119,32 @@ def _wrong_slot(cfg, state, current, r, x, status, protected) -> tuple[str, bool
                    "lo slot %d." % (w.slot, _club(other), w.slot, _club(other), other.slot, w.slot)), False
 
 
+def _advise_view(cfg: config.Config, sync: SyncView, lr: str, saved: bool,
+                 protected: bool) -> Advice:
+    """A world of the pair is loaded and readable: the view decides the target."""
+    if sync.blocked:
+        return Advice(BLOCKED, sync.blocked)
+    t = sync.world
+    if t == lr:
+        if sync.step_needed:
+            return Advice(SYNC, synctext.SYNC_NEEDED, lr)
+        return Advice(PLAY, sync.text, lr)
+    lw, tw = _world(cfg, lr), _world(cfg, t)
+    tail = " " + sync.text
+    if not saved:
+        return Advice(SAVE, "Passaggio a %s: salva nello slot %d." % (_club(tw), lw.slot) + tail, lr)
+    if not protected:
+        return Advice(WAIT_COPY, "Attendo la copia di sicurezza…" + tail, lr)
+    return Advice(LOAD, "Passaggio: torna al menu principale e carica lo slot %d%s."
+                  % (tw.slot, _paren(tw)) + tail, t)
+
+
 def advise(cfg: config.Config, state: worldstate.State,
            current: dict[str, str | None], status: monitor.Status | None,
-           protected: bool) -> Advice:
+           protected: bool, sync: SyncView | None = None) -> Advice:
+    """The advice. `sync` is the view of a born pair (None: not born): after the
+    registration, wrong-slot, foreign, wait and older-save answers, its stop wins
+    and its world replaces the date rule."""
     missing = [r for r in config.ROLES if _world(cfg, r).club_token is None]
     if len(missing) == 1:
         r = missing[0]
@@ -140,6 +178,8 @@ def advise(cfg: config.Config, state: worldstate.State,
                           % (_club(lw), status.date.strftime("%d/%m/%Y"), lw.slot,
                              own.date.strftime("%d/%m/%Y"), lw.slot, lw.slot), lr)
         saved = content[lr] == worldstate.Content(lr, status.date)
+        if sync is not None:
+            return _advise_view(cfg, sync, lr, saved, protected)
         if content[orr] is None:
             if not saved:
                 return Advice(SAVE, "Salva nello slot %d." % lw.slot, lr)
@@ -160,9 +200,15 @@ def advise(cfg: config.Config, state: worldstate.State,
         return Advice(LOAD, "Passaggio: torna al menu principale e carica lo slot %d%s."
                       % (ow.slot, _paren(ow)), orr)
 
+    if sync is not None and sync.blocked:
+        return Advice(BLOCKED, sync.blocked)
     if status is None or status.state not in (monitor.NO_GAME, monitor.NO_ML):
         return Advice(BLIND, "Stato del gioco non leggibile: nessun consiglio finché "
                       "non torna leggibile.")
+    if sync is not None:
+        w = _world(cfg, sync.world)
+        return Advice(LOAD, "Carica lo slot %d%s." % (w.slot, _paren(w)) + " " + sync.text,
+                      sync.world)
     for r in config.ROLES:
         if content[r] is None:
             return Advice(LEARN, "Slot %d non ancora rilevato: caricalo e salvalo "
