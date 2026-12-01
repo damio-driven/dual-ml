@@ -119,6 +119,26 @@ class DumpCaseTest(unittest.TestCase):
                 self.assertEqual((d1 - d0).days, days)
                 self.assertEqual(d1, bm.current_date(golden.load(c["master"])))
 
+    def test_slow_decorator_skips_only_with_the_switch(self):
+        ran = []
+
+        @golden.slow
+        def body():
+            ran.append(True)
+        for value, runs in ((None, True), ("skip", False), ("run", True)):
+            with self.subTest(DUALML_SLOW=value):
+                ran.clear()
+                env = {k: v for k, v in os.environ.items() if k != "DUALML_SLOW"}
+                if value is not None:
+                    env["DUALML_SLOW"] = value
+                with mock.patch.dict(os.environ, env, clear=True):
+                    if runs:
+                        body()
+                    else:
+                        with self.assertRaises(unittest.SkipTest):
+                            body()
+                self.assertEqual(ran, [True] if runs else [])
+
     def test_needs_decorator(self):
         ran = []
 

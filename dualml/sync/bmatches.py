@@ -163,7 +163,9 @@ def ai_played_b_matches(world: bytes, slave: bytes, a: int, b: int) -> tuple[int
 class CupSide:
     """A later-round record side that holds one of the clubs of B's cup match `match`."""
     match: int            # B's cup match, played in the slave
-    date: datetime.date | None   # its date in the slave
+    # round gate: the latest date among the slave's records of that competition between
+    # the same two clubs (a two-legged tie: the second leg); None when none is dated
+    date: datetime.date | None
     comp: int             # its competition
     matchday_off: int     # matchday of the later round
     record: int           # offset of the later-round record in the matchday array
@@ -180,13 +182,17 @@ def cup_sides(slave: bytes, b: int, league: int) -> list[CupSide]:
     number) order: in every matchday of that competition after the one holding the
     match (slave's array order), each record side holding one of the match's two
     clubs. The slave is the world that played the match, so its game placed the
-    winner (sec 1.6) once it went past the round day.
+    winner (sec 1.6) once it went past the round day. Each side carries the round
+    gate of its match (`CupSide.date`): a tie is decided only after its last leg.
     """
+    own = matches.club_details(slave, b)
     found = []
-    for x in matches.club_details(slave, b):
+    for x in own:
         if not x.played or x.comp == league:
             continue
         pair = {x.home, x.away}
+        gate = max((d.date for d in own if d.comp == x.comp and {d.home, d.away} == pair
+                    and d.date is not None), default=None)
         mds = matches.league_matchdays(slave, x.comp)
         holding = [i for i, md in enumerate(mds) if any(f.number == x.number for f in md.fixtures)]
         if not holding:
@@ -197,7 +203,7 @@ def cup_sides(slave: bytes, b: int, league: int) -> list[CupSide]:
                 for rec_side, det_side, club in ((L.RECORD_HOME, L.DETAIL_HOME, f.home),
                                                  (L.RECORD_AWAY, L.DETAIL_AWAY, f.away)):
                     if club in pair:
-                        found.append(CupSide(x.number, x.date, x.comp, md.off, rec, f.number,
+                        found.append(CupSide(x.number, gate, x.comp, md.off, rec, f.number,
                                              rec + rec_side, L.detail_off(f.number) + det_side, club))
     return found
 

@@ -102,6 +102,37 @@ class MatchesTest(unittest.TestCase):
         self.assertEqual(matches.league_of(block, X), 0x12)
         self.assertIsNone(matches.league_of(block, 0x777))
 
+    def test_league_of_two_leagues_raises(self):
+        block = syncfake.blank_block()
+        for i in range(38):
+            syncfake.put_matchday(block, md_off(i), 0x12, i, [(380 + i, X, Y)])
+        for i in range(layout.LEAGUE_MIN_RECORDS):
+            syncfake.put_matchday(block, md_off(40 + i), 0x13, i, [(900 + i, X, 0x777)])
+        with self.assertRaisesRegex(SyncError, "0x12.*0x13"):
+            matches.league_of(block, X)
+        self.assertEqual(matches.league_of(block, 0x777), 0x13)      # one league: no error
+
+    def test_club_details_puts_undated_last(self):
+        block = syncfake.blank_block()
+        syncfake.put_detail(block, 5, 0x59, 0, None, X, Y)                 # undrawn round
+        syncfake.put_detail(block, 390, 0x12, 1, D(2026, 9, 5), Y, X)
+        syncfake.put_detail(block, 380, 0x12, 0, D(2026, 8, 22), X, Y)
+        raw = layout.detail_off(5) + layout.DETAIL_DATE
+        self.assertEqual(bytes(block[raw:raw + layout.DATE4_SIZE]), bytes.fromhex("FFFF0000"))
+        found = matches.club_details(block, X)
+        self.assertEqual([d.number for d in found], [380, 390, 5])
+        self.assertIsNone(found[-1].date)
+
+    def test_next_unplayed_returns_undated_only_when_nothing_dated_is_left(self):
+        block = syncfake.blank_block()
+        syncfake.put_detail(block, 5, 0x59, 0, None, X, Y)
+        syncfake.put_detail(block, 390, 0x12, 1, D(2026, 9, 5), Y, X)
+        syncfake.put_detail(block, 380, 0x12, 0, D(2026, 8, 22), X, Y, played=True)
+        self.assertEqual(matches.next_unplayed(block, X).number, 390)
+        syncfake.set_detail_flags(block, 390, layout.FLAGS_PLAYED)
+        nxt = matches.next_unplayed(block, X)
+        self.assertEqual((nxt.number, nxt.date), (5, None))
+
     def test_inputs_not_mutated(self):
         block = syncfake.blank_block()
         syncfake.put_matchday(block, md_off(0), 0x12, 0, [(380, X, Y)])

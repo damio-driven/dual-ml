@@ -8,6 +8,7 @@ raises, `out` is as it was: checks run before any write, and
 the old bytes back before raising.
 """
 import datetime
+import hashlib
 import struct
 
 from dualml import blockmap
@@ -112,6 +113,55 @@ def keep_club_players(out: bytearray, source: bytes, other: bytes, club: int,
     return slots
 
 
+def club_record_differences(x: bytes, y: bytes, slots: list[int], ignore: tuple[tuple[int, int], ...],
+                            masks: tuple[tuple[int, int], ...] = ()) -> list[int]:
+    """Slots of `slots` whose player record differs between `x` and `y`, in the given order.
+
+    `ignore`: half-open ranges relative to the record start whose bytes are not
+    compared (e.g. `L.PLAYER_DAILY`, `L.PLAYER_TIME`); `masks`: (offset relative to
+    the record, bits) whose bits are not compared (e.g. `L.PLAYER_TIME_MASKS`).
+    """
+    check_size(x, "first block")
+    check_size(y, "second block")
+    keep = bytearray(b"\xff" * L.PLAYER_STRIDE)
+    for lo, hi in ignore:
+        keep[lo:hi] = bytes(hi - lo)
+    for off, bits in masks:
+        keep[off] &= ~bits & 0xFF
+    compared = int.from_bytes(keep, "little")
+    found = []
+    for slot in slots:
+        lo = L.player_off(slot)
+        a, b = x[lo:lo + L.PLAYER_STRIDE], y[lo:lo + L.PLAYER_STRIDE]
+        if a != b and (int.from_bytes(a, "little") ^ int.from_bytes(b, "little")) & compared:
+            found.append(slot)
+    return found
+
+
+def squad_parts_differ(x: bytes, y: bytes, club: int) -> bool:
+    """True when any range of SQUAD_PARTS_REL of `club`'s record differs between `x` and `y`."""
+    check_size(x, "first block")
+    check_size(y, "second block")
+    base = L.club_off(club)
+    return any(x[base + lo:base + hi] != y[base + lo:base + hi] for lo, hi in L.SQUAD_PARTS_REL)
+
+
+def club_digest(block: bytes, club: int) -> str:
+    """sha256 hex of `club` as this world has it: its squad parts (SQUAD_PARTS_REL, in
+    order), then the whole records of the slots whose club field is `club`, ascending,
+    each with the volatile byte +0x113 (sec 6) zeroed."""
+    check_size(block)
+    h = hashlib.sha256()
+    base = L.club_off(club)
+    for lo, hi in L.SQUAD_PARTS_REL:
+        h.update(block[base + lo:base + hi])
+    for slot in clubs.club_player_slots(block, block, club):
+        record = bytearray(block[L.player_off(slot):L.player_off(slot) + L.PLAYER_STRIDE])
+        record[L.PLAYER_FLAGS_REL] = 0
+        h.update(record)
+    return h.hexdigest()
+
+
 def club_player_differences(out: bytes, source: bytes, other: bytes, club: int) -> tuple[int, bool]:
     """(records that differ, squad parts differ) between `out` and `source` for `club`.
 
@@ -121,16 +171,9 @@ def club_player_differences(out: bytes, source: bytes, other: bytes, club: int) 
     """
     check_size(out, "output block")
     slots = clubs.club_player_slots(source, other, club)
-    flag = L.PLAYER_FLAGS_REL
-    records = 0
-    for slot in slots:
-        lo, hi = L.player_off(slot), L.player_off(slot) + L.PLAYER_STRIDE
-        x, y = out[lo:hi], source[lo:hi]
-        if x[:flag] != y[:flag] or x[flag + 1:] != y[flag + 1:]:
-            records += 1
-    base = L.club_off(club)
-    squad = any(out[base + lo:base + hi] != source[base + lo:base + hi] for lo, hi in L.SQUAD_PARTS_REL)
-    return records, squad
+    volatile = ((L.PLAYER_FLAGS_REL, L.PLAYER_FLAGS_REL + 1),)
+    records = len(club_record_differences(out, source, slots, volatile))
+    return records, squad_parts_differ(out, source, club)
 
 
 def rebuild_daycal(out: bytearray, club: int) -> int:

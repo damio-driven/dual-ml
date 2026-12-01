@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import check_size, layout as L
+from dualml.sync import SyncError, check_size, layout as L
 
 
 @dataclass(frozen=True)
@@ -87,7 +87,7 @@ def _detail_at(block: bytes, number: int) -> Detail | None:
         number=number,
         comp=struct.unpack_from("<H", block, off + L.DETAIL_COMP)[0],
         round=block[off + L.DETAIL_ROUND],
-        date=blockmap._date_at(block, off + L.DETAIL_DATE),
+        date=blockmap.date_at(block, off + L.DETAIL_DATE),
         home=struct.unpack_from("<I", block, off + L.DETAIL_HOME)[0],
         away=struct.unpack_from("<I", block, off + L.DETAIL_AWAY)[0],
         played=bool(flags & L.FLAG_PLAYED),
@@ -133,13 +133,18 @@ def next_unplayed(block: bytes, club: int) -> Detail | None:
 
 
 def league_of(block: bytes, club: int) -> int | None:
-    """Competition where `club` has at least LEAGUE_MIN_RECORDS matchday records."""
+    """Competition where `club` has at least LEAGUE_MIN_RECORDS matchday records.
+
+    None when no competition reaches it. Two or more competitions reaching it raise
+    SyncError: the league of the club is not one (sec 5 "League of a club").
+    """
     counts: dict[int, int] = {}
     for m in matchdays(block):
         for f in m.fixtures:
             if club in (f.home, f.away):
                 counts[m.comp] = counts.get(m.comp, 0) + 1
-    best = [c for c, n in counts.items() if n >= L.LEAGUE_MIN_RECORDS]
-    if not best:
-        return None
-    return max(best, key=lambda c: counts[c])
+    best = sorted(c for c, n in counts.items() if n >= L.LEAGUE_MIN_RECORDS)
+    if len(best) > 1:
+        raise SyncError("club 0x%X has %d records or more in %s: its league is not one"
+                        % (club, L.LEAGUE_MIN_RECORDS, ", ".join("0x%X" % c for c in best)))
+    return best[0] if best else None

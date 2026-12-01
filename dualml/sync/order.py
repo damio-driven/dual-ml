@@ -60,6 +60,9 @@ def league_ranges(block: bytes, comp: int) -> tuple[tuple[int, int], tuple[int, 
     numbers = sorted(f.number for md in mds for f in md.fixtures)
     if not numbers:
         raise SyncError("competition 0x%X has no match record" % comp)
+    if len(set(numbers)) != len(numbers):
+        raise SyncError("match numbers of competition 0x%X repeat (%d records, %d distinct)"
+                        % (comp, len(numbers), len(set(numbers))))
     if numbers[-1] - numbers[0] + 1 != len(numbers):
         raise SyncError("match numbers of competition 0x%X are not one run (%d records, %d to %d): "
                         "the detail range would hold other records" % (comp, len(numbers), numbers[0],

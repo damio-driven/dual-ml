@@ -63,6 +63,42 @@ class AfterReloadTest(unittest.TestCase):
         got = verify.unexpected_after_reload(self.base, changed(self.base, edits))
         self.assertEqual(got, [(lst - 2, lst)])
 
+    def test_diff_ranges_public(self):
+        x = bytes(10)
+        y = bytes([0, 1, 1, 0, 0, 0, 0, 0, 0, 9])
+        self.assertEqual(verify.diff_ranges(x, y), [(1, 3), (9, 10)])
+        self.assertEqual(verify.diff_ranges(x, x), [])
+        edits = [(L.POINTER[0], 1), (L.TAIL[0] + 4097, 2)]
+        self.assertEqual(verify.diff_ranges(self.base, changed(self.base, edits)),
+                         [(L.TAIL[0] + 4097, L.TAIL[0] + 4098), (L.POINTER[0], L.POINTER[0] + 1)])
+
+    def test_drop_reload_noise_one_sheet_list_yes_two_no(self):
+        flag = L.player_off(4) + L.PLAYER_FLAGS_REL
+        lst = L.sheet_off(39) + L.SHEET_LIST_REL
+        lst2 = L.sheet_off(40) + L.SHEET_LIST_REL
+        other = L.TAIL[0] + 8
+        one = [(L.POINTER[0], L.POINTER[0] + 3), (flag - 1, flag + 2), (lst, lst + 20), (other, other + 1)]
+        self.assertEqual(verify.drop_reload_noise(one), [(flag - 1, flag), (flag + 1, flag + 2),
+                                                         (other, other + 1)])
+        two = sorted(one + [(lst2 + 3, lst2 + 4)])
+        self.assertEqual(verify.drop_reload_noise(two), [(flag - 1, flag), (flag + 1, flag + 2),
+                                                         (lst, lst + 20), (lst2 + 3, lst2 + 4),
+                                                         (other, other + 1)])
+        self.assertEqual(verify.drop_reload_noise(two, max_sheet_lists=2),
+                         [(flag - 1, flag), (flag + 1, flag + 2), (other, other + 1)])
+        self.assertEqual(verify.drop_reload_noise(one, max_sheet_lists=0),
+                         [(flag - 1, flag), (flag + 1, flag + 2), (lst, lst + 20), (other, other + 1)])
+        self.assertEqual(verify.drop_reload_noise([]), [])
+
+    def test_drop_reload_noise_is_one_walk(self):
+        import time
+        n = 100000                                   # 1-byte ranges every 4 bytes of the sheets
+        ranges = [(L.SHEET_OFF + 4 * i, L.SHEET_OFF + 4 * i + 1) for i in range(n)]
+        t = time.perf_counter()
+        got = verify.drop_reload_noise(ranges)
+        self.assertLess(time.perf_counter() - t, 2.0)
+        self.assertEqual(got, ranges)                # many lists differ: none is excused
+
     def test_wrong_size_raises(self):
         with self.assertRaises(SyncError):
             verify.unexpected_after_reload(self.base[:-1], self.base)

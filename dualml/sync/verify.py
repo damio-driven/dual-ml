@@ -11,7 +11,7 @@ from dualml.sync import SyncError, check_size, clubs, layout as L, order
 Range = tuple[int, int]
 
 
-def _diff(x: bytes, y: bytes, chunk: int = 4096) -> list[Range]:
+def diff_ranges(x: bytes, y: bytes, chunk: int = 4096) -> list[Range]:
     """Half-open ranges where `x` and `y` differ, in order; equal chunks are skipped whole."""
     mx, my = memoryview(x), memoryview(y)
     out: list[Range] = []
@@ -92,14 +92,34 @@ def _sheet_lists(ranges: list[Range]) -> dict[int, list[Range]]:
     """Parts of `ranges` inside a club's team-sheet list area, by sheet entry index.
 
     Only the entries of the CLUB_COUNT clubs count; entry 731 (user formation) does not.
+    One walk over `ranges`: each range visits only the sheet entries it touches.
     """
     found: dict[int, list[Range]] = {}
-    for index in range(L.CLUB_COUNT):
-        start = L.SHEET_OFF + index * L.SHEET_STRIDE
-        part = _intersect(ranges, start + L.SHEET_LIST_REL, start + L.SHEET_STRIDE)
-        if part:
-            found[index] = part
+    for lo, hi in ranges:
+        first = max((lo - L.SHEET_OFF) // L.SHEET_STRIDE, 0)
+        last = min((hi - 1 - L.SHEET_OFF) // L.SHEET_STRIDE, L.CLUB_COUNT - 1)
+        for index in range(first, last + 1):
+            start = L.SHEET_OFF + index * L.SHEET_STRIDE
+            plo, phi = max(lo, start + L.SHEET_LIST_REL), min(hi, start + L.SHEET_STRIDE)
+            if plo < phi:
+                found.setdefault(index, []).append((plo, phi))
     return found
+
+
+def drop_reload_noise(ranges: list[Range], max_sheet_lists: int = 1) -> list[Range]:
+    """`ranges` without the differences sec 6 expects after a reload.
+
+    Left out: the live pointer; byte `+0x113` of any player record; the squad-index
+    list area of the team-sheet entries (`sheet_off + 0x220` to the entry end, which
+    also covers the role bytes) when at most `max_sheet_lists` entries differ there.
+    When more entries differ, none of their lists is left out.
+    """
+    rest = _subtract(_merge(ranges), [L.POINTER])
+    rest = _subtract(rest, _flag_bytes(rest))
+    lists = _sheet_lists(rest)
+    if len(lists) <= max_sheet_lists:
+        return _subtract(rest, [r for part in lists.values() for r in part])
+    return rest
 
 
 def club_player_ranges(block_a: bytes, block_b: bytes, club: int) -> list[Range]:
@@ -124,12 +144,7 @@ def unexpected_after_reload(written: bytes, reloaded: bytes,
     """
     check_size(written, "written block")
     check_size(reloaded, "reloaded block")
-    rest = _subtract(_diff(written, reloaded), [L.POINTER, *also_allowed])
-    rest = _subtract(rest, _flag_bytes(rest))
-    lists = _sheet_lists(rest)
-    if len(lists) <= 1:
-        return _subtract(rest, [r for part in lists.values() for r in part])
-    return rest
+    return drop_reload_noise(_subtract(diff_ranges(written, reloaded), also_allowed))
 
 
 def outside_overlay(master: bytes, slave: bytes, a: int, b: int,
@@ -162,4 +177,4 @@ def outside_overlay(master: bytes, slave: bytes, a: int, b: int,
         other = bytes(order.reorder(slave, same_league_comp, a))
         lo = order.list_off(master, same_league_comp)
         allowed.append((lo, lo + len(order.members(master, same_league_comp)) * L.ORDER_TOKEN))
-    return _subtract(_diff(master, other), allowed)
+    return _subtract(diff_ranges(master, other), allowed)

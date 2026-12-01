@@ -37,14 +37,14 @@ def _place_cup_winners(out: bytearray, slave: bytes, b: int, league: int) -> tup
     not_placed: list[int] = []
     for s in bmatches.cup_sides(slave, b, league):
         if s.date is None or s.date >= today:
-            continue                     # the master has not passed the round day yet
+            continue                     # the master has not passed the round gate yet
         x, y = matches.detail(slave, s.match), matches.detail(out, s.match)
         same = (y is not None and y.played and (y.home, y.away) == (x.home, x.away)
                 and bmatches.result_part(out, y) == bmatches.result_part(slave, x))
         got = bmatches.side_in(out, s) if same else None
         if got == (s.club, s.club):
             continue                     # already placed
-        if got == (L.NO_TOKEN, L.NO_TOKEN):
+        if s.comp in L.NATIONAL_CUPS and got == (L.NO_TOKEN, L.NO_TOKEN):
             struct.pack_into("<I", out, s.array_side, s.club)
             struct.pack_into("<I", out, s.detail_side, s.club)
             placed.append(s.match)
@@ -66,17 +66,21 @@ def place_cup_winners(master: bytes, slave: bytes, a: int, b: int
     Scan (`bmatches.cup_sides`): for each match of B played in the slave outside
     B's league, each later-round record side of that competition holding one of
     its two clubs in the slave. A side is considered only when the master's date
-    is after the match date (the master passed the round day). Then:
-    - placed (one entry per side written, the number of B's match): the master
-      holds B's match played with the same clubs and the same result part as the
-      slave, the master's record at the same array position has the same
-      competition and match number, and both its array side (home / away) and its
-      detail side (+0x14 / +0x18) are 0xFFFFFFFF; the slave's club is written to
-      both;
+    is after the round gate (`CupSide.date`: the latest date of the slave's records
+    of that competition between the same two clubs, so a two-legged tie waits for
+    its second leg). Then:
+    - placed (one entry per side written, the number of B's match): the
+      competition is a national cup (`L.NATIONAL_CUPS`, the only placement proven
+      on the game), the master holds B's match played with the same clubs and the
+      same result part as the slave, the master's record at the same array
+      position has the same competition and match number, and both its array side
+      (home / away) and its detail side (+0x14 / +0x18) are 0xFFFFFFFF; the
+      slave's club is written to both;
     - nothing to do: both sides already hold that club;
-    - not placed (distinct numbers of B's matches): anything else (B's match
-      missing, unplayed or with another result in the master; no record of that
-      number at that place; a side holding another value).
+    - not placed (distinct numbers of B's matches): anything else (any other
+      competition, supercups and European ties included; B's match missing,
+      unplayed or with another result in the master; no record of that number at
+      that place; a side holding another value).
     """
     overlay.check_pair(master, slave, a, b)
     league, _ = bmatches.league_case(master, slave, a, b)

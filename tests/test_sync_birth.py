@@ -97,6 +97,15 @@ class OrderTest(unittest.TestCase):
         with self.assertRaises(SyncError):
             transplant.birth_master(bytes(master), bytes(slave), A, B)
 
+    def test_league_ranges_rejects_repeated_number(self):
+        block = syncfake.blank_block()
+        for r, number in enumerate([1, 1, 3]):          # max - min + 1 == 3 records, yet #2 is missing
+            syncfake.put_matchday(block, md_off(r), LB, r, [(number, E, B)])
+        for number in (1, 3):
+            syncfake.put_detail(block, number, LB, 0, D(2026, 8, 22), E, B)
+        with self.assertRaisesRegex(SyncError, "repeat"):
+            order.league_ranges(bytes(block), LB)
+
     def test_list_off_finds_the_one_list(self):
         master, slave = pair()
         self.assertEqual(order.list_off(bytes(master), LB), LIST_B)

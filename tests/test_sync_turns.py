@@ -1,4 +1,7 @@
 import datetime
+import os
+import pathlib
+import re
 import unittest
 import zlib
 
@@ -81,6 +84,16 @@ class NextStopTest(unittest.TestCase):
         block = block_at(D(2026, 9, 10), A)
         with self.assertRaisesRegex(SyncError, "bytes, expected"):
             turns.next_stop(bytes(block) + b"\0")
+
+
+class CalendarDaysTest(unittest.TestCase):
+    def test_period_and_season_days(self):
+        for month, day in layout.PERIOD_LAST_DAYS + (layout.SEASON_LAST_DAY,):
+            following = D(2027, month, day) + datetime.timedelta(days=1)
+            self.assertEqual(following.day, 1)               # each is the last day of its month
+        self.assertLessEqual(set(layout.DEADLINE_DAYS), set(layout.PERIOD_LAST_DAYS))
+        self.assertIn((12, 31), layout.PERIOD_LAST_DAYS)
+        self.assertIn(layout.SEASON_LAST_DAY, layout.STOP_DAYS_THIS_YEAR)   # a fixed stop
 
 
 class CheckSizeTest(unittest.TestCase):
@@ -215,12 +228,99 @@ class GoldenStopsTest(unittest.TestCase):
         self.assertGreaterEqual(counts["exact"], EXACT_FLOOR[case_id])
 
     @golden.needs("stops_6a")
+    @golden.slow
     def test_golden_stops_6a_never_late(self):
         self.check("stops_6a")
 
     @golden.needs("stops_6b")
+    @golden.slow
     def test_golden_stops_6b_never_late(self):
         self.check("stops_6b")
+
+
+# --- Re-score against the real stops (sync-nucleo task-9 report, sec "Golden scores
+# measured"; same method as `tools\ofstop.py predict`, nothing imported from `tools`)
+
+SPIKE_ENV = "DUALML_SPIKE"                   # path of the exploration's spike folder
+SPIKE_REL = pathlib.Path(".superpowers", "spike", "2026-11-29-esplorazione-sync")
+REPO = pathlib.Path(__file__).resolve().parent.parent
+
+# Lines of a driver log that name a stop date (`ofstop.py:PATTERNS`); indented lines
+# (screenshots, keys) are not read
+STOP_DATE = r"(20\d\d-\d\d-\d\d)"
+STOP_PATTERNS = [re.compile(p) for p in (r"drive start .*date=" + STOP_DATE, r"from " + STOP_DATE,
+                                         r"match day " + STOP_DATE, r"done, date " + STOP_DATE,
+                                         r"submenu at " + STOP_DATE)]
+
+# (driver log, dump folder, last stop read, expected score): offline-1 item 5 and
+# sec 5 "Predictor score"; stage 6b is read up to 23/05/2027, as in the task-9 re-score
+REAL_STOPS = {
+    "6a": ("stage6", "dumps6", None, {"transitions": 87, "exact": 74, "early": 13, "late": 0, "no_dump": 0}),
+    "6b": ("stage6b", "dumps6b", D(2027, 5, 23),
+           {"transitions": 44, "exact": 43, "early": 1, "late": 0, "no_dump": 0}),
+}
+
+
+def real_spike_dir() -> pathlib.Path | None:
+    """The spike folder: `DUALML_SPIKE` first, then its place under the repo root."""
+    env = os.environ.get(SPIKE_ENV)
+    for p in ((pathlib.Path(env),) if env else ()) + (REPO / SPIKE_REL,):
+        if p.is_dir():
+            return p
+    return None
+
+
+def log_stops(log: pathlib.Path) -> list[D]:
+    found = set()
+    with open(log, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if line.startswith(" "):
+                continue
+            for p in STOP_PATTERNS:
+                m = p.search(line)
+                if m:
+                    found.add(D.fromisoformat(m.group(1)))
+    return sorted(found)
+
+
+def last_dumps(folder: pathlib.Path) -> dict[D, pathlib.Path]:
+    """Last dump of each date in the logger's `index.txt` (seq, wall time, date, kind, ...)."""
+    last = {}
+    with open(folder / "index.txt", encoding="utf-8") as f:
+        for line in f:
+            w = line.split()
+            if len(w) >= 6:
+                last[D.fromisoformat(w[2])] = folder / ("%s_%s_%s.bin.z" % (w[0], w[2].replace("-", ""), w[3]))
+    return last
+
+
+def real_score(spike: pathlib.Path, stage: str, dumps: str, upto: D | None) -> dict:
+    """Prediction at each logged stop against the next one: exact; early (the real stop
+    comes first: safe); late (the real stop comes after the prediction: unsafe)."""
+    stops = [s for s in log_stops(spike / stage / "drive_log.txt") if upto is None or s <= upto]
+    last = last_dumps(spike / dumps)
+    counts = {"transitions": len(stops) - 1, "exact": 0, "early": 0, "late": 0, "no_dump": 0}
+    for s0, s1 in zip(stops, stops[1:]):
+        if s0 not in last:
+            counts["no_dump"] += 1
+            continue
+        block = zlib.decompress(last[s0].read_bytes())
+        if blockmap.current_date(block) != s0:
+            raise AssertionError("%s: block date is not %s" % (last[s0].name, s0))
+        stop = turns.next_stop(block)
+        del block
+        counts["exact" if stop == s1 else "early" if s1 < stop else "late"] += 1
+    return counts
+
+
+class RealStopsTest(unittest.TestCase):
+    def test_next_stop_against_real_stops(self):
+        spike = real_spike_dir()
+        if spike is None:
+            self.skipTest("spike folder not found (set %s)" % SPIKE_ENV)
+        for run, (stage, dumps, upto, expected) in REAL_STOPS.items():
+            with self.subTest(run=run):
+                self.assertEqual(real_score(spike, stage, dumps, upto), expected)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ The sha256 in the manifest is the hash of the decompressed block.
 """
 import functools
 import json
+import os
 import pathlib
 import unittest
 import zlib
@@ -85,6 +86,17 @@ def unavailable() -> list[str]:
 def needs(case_id: str):
     """Decorator: skip the test unless the case is available."""
     return unittest.skipUnless(available(case_id), "golden case %s not available" % case_id)
+
+
+def slow(test):
+    """Decorator: skip the test when the environment has DUALML_SLOW=skip (the two
+    `stops_*` tests, about 70 s); by default it runs. Read at run time."""
+    @functools.wraps(test)
+    def run(*args, **kwargs):
+        if os.environ.get("DUALML_SLOW") == "skip":
+            raise unittest.SkipTest("DUALML_SLOW=skip: slow golden test skipped")
+        return test(*args, **kwargs)
+    return run
 
 
 def stop_files(case_id: str) -> list[tuple[pathlib.Path, str]]:

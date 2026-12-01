@@ -70,15 +70,19 @@ def put_matchday(block: bytearray, off: int, comp: int, round: int,
                      len(pairs) | ((round << 2) << 24))
 
 
-def put_detail(block: bytearray, number: int, comp: int, round: int, date: datetime.date,
+def put_detail(block: bytearray, number: int, comp: int, round: int, date: datetime.date | None,
                home: int, away: int, played: bool = False, goals: tuple[int, int] = (0, 0)) -> None:
+    """Write detail record `number`; `date` None writes the "no date" bytes FF FF 00 00."""
     off = L.detail_off(number)
     block[off:off + L.DETAIL_STRIDE] = bytes(L.DETAIL_STRIDE)
     struct.pack_into("<I", block, off + L.DETAIL_NUMBER, number)
     struct.pack_into("<H", block, off + L.DETAIL_COMP, comp)
     block[off + L.DETAIL_ROUND] = round
     block[off + L.DETAIL_FLAGS] = L.FLAGS_PLAYED if played else L.FLAGS_UNPLAYED
-    struct.pack_into("<HBB", block, off + L.DETAIL_DATE, date.year, date.month, date.day)
+    if date is None:
+        struct.pack_into("<HBB", block, off + L.DETAIL_DATE, 0xFFFF, 0, 0)
+    else:
+        struct.pack_into("<HBB", block, off + L.DETAIL_DATE, date.year, date.month, date.day)
     struct.pack_into("<I", block, off + L.DETAIL_HOME, home)
     struct.pack_into("<I", block, off + L.DETAIL_AWAY, away)
     block[off + L.DETAIL_HOME_GOALS] = goals[0]

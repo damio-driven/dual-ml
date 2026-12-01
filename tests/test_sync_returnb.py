@@ -94,9 +94,9 @@ class ReturnTest(unittest.TestCase):
     def test_return_reports_b_match_missing_in_master(self):
         master, slave = loop.loop_pair()
         friendly, other = 10277, 10278
-        syncfake.put_detail(slave, friendly, 0x67, 0, D(2026, 8, 5), B, E, played=True, goals=(3, 0))
-        syncfake.put_detail(slave, other, 0x67, 0, D(2026, 8, 6), E, B, played=True, goals=(1, 1))
-        syncfake.put_detail(master, other, 0x67, 0, D(2026, 8, 6), E, C)   # other clubs there
+        syncfake.put_detail(slave, friendly, layout.FRIENDLY, 0, D(2026, 8, 5), B, E, played=True, goals=(3, 0))
+        syncfake.put_detail(slave, other, layout.FRIENDLY, 0, D(2026, 8, 6), E, B, played=True, goals=(1, 1))
+        syncfake.put_detail(master, other, layout.FRIENDLY, 0, D(2026, 8, 6), E, C)   # other clubs there
         m0 = bytes(master)
         res = returnb.return_b(m0, bytes(slave), A, B)
         self.assertEqual(res.skipped, (friendly, other))
@@ -325,6 +325,76 @@ class CupPlacementTest(unittest.TestCase):
             struct.pack_into("<I", slave, rec, layout.NO_TOKEN)        # leave only #5480 in the slave
         res = transplant.loop_slave(bytes(placed), bytes(slave), A, B)
         self.assertEqual(res.lost_cup_placements, ())
+
+
+NEXT_ROUND = 5480
+
+
+def cup_tie(comp, legs, next_day, master_date, slave_date):
+    """(master, slave) with B's tie of `comp` and its next round.
+
+    `legs`: (number, date, home, away) of the tie, one matchday each. The next round,
+    #5480 on `next_day`: E - C in the slave (E won the tie there), (empty) - C in
+    the master.
+    """
+    master, slave = loop.loop_pair()
+    for block, winner, today in ((slave, E, slave_date), (master, layout.NO_TOKEN, master_date)):
+        syncfake.set_date(block, today)
+        for index, (number, when, home, away) in enumerate(legs):
+            syncfake.put_matchday(block, CUP_MD + index * layout.MATCHDAY_STRIDE, comp, index,
+                                  [(number, home, away)])
+            syncfake.put_detail(block, number, comp, index, when, home, away)
+        index = len(legs)
+        syncfake.put_matchday(block, CUP_MD + index * layout.MATCHDAY_STRIDE, comp, index,
+                              [(NEXT_ROUND, winner, C)])
+        syncfake.put_detail(block, NEXT_ROUND, comp, index, next_day, winner, C)
+    return master, slave
+
+
+def next_round_home(block, index):
+    rec = CUP_MD + layout.MATCHDAY_STRIDE * index + layout.MATCHDAY_RECORDS + layout.RECORD_HOME
+    return (struct.unpack_from("<I", block, rec)[0],
+            struct.unpack_from("<I", block, layout.detail_off(NEXT_ROUND) + layout.DETAIL_HOME)[0])
+
+
+class CupRuleTest(unittest.TestCase):
+    """The round gate of a two-legged tie and the national-cup scope (Plan decision 9)."""
+
+    def test_two_legged_tie_places_only_after_the_second_leg(self):
+        legs = ((5473, D(2027, 2, 10), B, E), (5474, D(2027, 2, 24), E, B))
+        for master_date, placed in ((D(2027, 2, 15), 0), (D(2027, 2, 25), 1)):
+            with self.subTest(master=master_date):
+                master, slave = cup_tie(CUP, legs, D(2027, 3, 10), master_date, D(2027, 2, 26))
+                play(slave, 5473, 1, 0, entry=0x11)
+                play(slave, 5474, 2, 0, entry=0x12)          # E goes through
+                play(master, 5473, 1, 0, entry=0x11)         # the first leg, returned before
+                m0 = bytes(master)
+                res = returnb.return_b(m0, bytes(slave), A, B)
+                self.assertEqual(res.matches, (5474,))
+                self.assertEqual((res.cup_placements, res.cup_not_placed), (placed, ()))
+                want = (E, E) if placed else (layout.NO_TOKEN, layout.NO_TOKEN)
+                self.assertEqual(next_round_home(res.block, 2), want)
+                self.assertEqual(next_round_home(m0, 2), (layout.NO_TOKEN, layout.NO_TOKEN))
+
+    def test_placement_outside_national_cups_is_not_written(self):
+        supercup = 0x59
+        self.assertNotIn(supercup, layout.NATIONAL_CUPS)
+        self.assertIn(CUP, layout.NATIONAL_CUPS)
+        legs = ((5473, D(2026, 9, 1), B, E),)
+        for comp, placed, not_placed in ((supercup, (), (5473,)), (CUP, (5473,), ())):
+            with self.subTest(comp=hex(comp)):
+                master, slave = cup_tie(comp, legs, D(2026, 9, 20), D(2026, 9, 10), D(2026, 9, 10))
+                for block in (master, slave):
+                    play(block, 5473, 0, 2, entry=0x11)
+                m0 = bytes(master)
+                out, got_placed, got_not_placed = returnb.place_cup_winners(m0, bytes(slave), A, B)
+                self.assertEqual((got_placed, got_not_placed), (placed, not_placed))
+                if comp == supercup:
+                    self.assertEqual(bytes(out), m0)
+                else:
+                    self.assertEqual(next_round_home(out, 1), (E, E))
+                res = returnb.return_b(m0, bytes(slave), A, B)
+                self.assertEqual((res.cup_placements, res.cup_not_placed), (len(placed), not_placed))
 
 
 class SameLeagueReturnTest(unittest.TestCase):

@@ -1,5 +1,6 @@
 """Structure of the sync package: module borders and layout names."""
 import ast
+import datetime
 import pathlib
 import re
 import unittest
@@ -8,8 +9,7 @@ from dualml import blockmap
 from dualml.sync import layout as L
 
 SYNC = pathlib.Path(__file__).resolve().parent.parent / "dualml" / "sync"
-# `blockmap.py` may not be edited by this plan, so its private date reader stays in use.
-ALLOWED_PRIVATE = {("blockmap", "_date_at")}
+ALLOWED_PRIVATE: set[tuple[str, str]] = set()
 
 
 def private_uses(source: str) -> list[tuple[str, str]]:
@@ -47,6 +47,49 @@ class ModuleBorderTest(unittest.TestCase):
                          [("dualml.sync.transplant", "_pairings")])
         self.assertEqual(private_uses("from dualml import blockmap\nblockmap._date_at(b, 0)\n"),
                          [("blockmap", "_date_at")])
+
+    def test_date_at_is_public_and_the_old_name_stays(self):
+        raw = bytes(4) + bytes.fromhex("EA070C1F") + bytes.fromhex("FFFF0000")   # 31/12/2026
+        self.assertEqual(blockmap.date_at(raw, 4), datetime.date(2026, 12, 31))
+        self.assertIsNone(blockmap.date_at(raw, 8))
+        self.assertIsNone(blockmap.date_at(raw, 10))
+        self.assertIs(blockmap._date_at, blockmap.date_at)
+
+
+def _inside(off: int, ranges) -> bool:
+    return any(lo <= off < hi for lo, hi in ranges)
+
+
+class PlayerClassesTest(unittest.TestCase):
+    """PLAYER_DAILY / PLAYER_TIME against the class column of sec 2.1."""
+
+    # class `a` and `c` fields that no comparison may leave out
+    KEPT = (0x00, 0x04, 0x08, 0xFC, 0x108, 0x10A, 0x110, 0x11A, 0x12C, 0x130, 0x134, 0x138, 0x13C, 0x17A)
+
+    def test_time_classes_leave_class_a_and_c_fields(self):
+        for off in self.KEPT:
+            with self.subTest(off=hex(off)):
+                self.assertFalse(_inside(off, L.PLAYER_TIME))
+                self.assertFalse(_inside(off, L.PLAYER_DAILY))
+        self.assertTrue(_inside(L.PLAYER_FLAGS_REL, L.PLAYER_TIME))
+        self.assertTrue(_inside(L.PLAYER_FLAGS_REL, L.PLAYER_DAILY))
+        self.assertEqual(L.PLAYER_TIME_MASKS, ((0x10C, 0xC0),))      # bits 0-5 (flags) still compared
+
+    def test_daily_bytes_are_time_bytes(self):
+        for lo, hi in L.PLAYER_DAILY:
+            for off in range(lo, hi):
+                self.assertTrue(_inside(off, L.PLAYER_TIME), hex(off))
+        for ranges in (L.PLAYER_DAILY, L.PLAYER_TIME):
+            self.assertEqual(list(ranges), sorted(ranges))
+            self.assertTrue(all(0 <= lo < hi <= L.PLAYER_STRIDE for lo, hi in ranges))
+
+
+class CompetitionCodesTest(unittest.TestCase):
+    def test_competition_codes(self):
+        self.assertIn(0x18, L.NATIONAL_CUPS)                 # Coppa Italia (golden cupfix case)
+        for league in (0x11, 0x12, 0x52):
+            self.assertNotIn(league, L.NATIONAL_CUPS)
+        self.assertNotIn(L.FRIENDLY, L.NATIONAL_CUPS)
 
 
 class LayoutTest(unittest.TestCase):

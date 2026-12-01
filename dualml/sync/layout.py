@@ -13,6 +13,24 @@ PLAYER_CLUB_FIELD = 0xFC          # u32 club token (proven)
 # u8 volatile at load, excused as a whole byte after a reload (sec 6): bits 6-7 per the
 # reference (proven), bits 3-5 seen changing instead after a date jump (175 players)
 PLAYER_FLAGS_REL = 0x113
+# Change classes of the player record, sec 2.1 (offline-1 item 1); half-open ranges
+# relative to the record. Read only: they choose which bytes a comparison leaves out,
+# never what is written.
+# Bytes that differ for club B between the two worlds at the same date: form +0x10E
+# (proven, measured), +0x113 (volatile, proven), condition +0x116 (inferred meaning,
+# measured dynamics). Measured on golden loop_same_date_diff_r3: 11 records, only these
+PLAYER_DAILY = ((0x10E, 0x10F), (0x113, 0x114), (0x116, 0x117))
+# Every class `b` / `d` field plus the per-competition counters +0xC0-+0xFB (proven
+# written, inferred meaning): +0x100 national team (inferred), +0x10D appearances high
+# byte and +0x10E-+0x10F (proven / inferred), +0x113, +0x116-+0x119 (inferred /
+# measured), +0x120-+0x125 (seen once / inferred), +0x14F-+0x168 abilities and the
+# yearly byte (inferred / seen once). Left: class `a` and `c` (club, contract end,
+# flags bits 0-5, +0x11A, wage, previous club, joined, loan end) and +0x16E (rare)
+PLAYER_TIME = ((0xC0, 0xFC), (0x100, 0x104), (0x10D, 0x110), (0x113, 0x114), (0x116, 0x11A),
+               (0x120, 0x126), (0x14F, 0x169))
+# (offset, bits not compared): appearances, bits 6-7 of +0x10C (proven); bits 0-5 are
+# the transfer / loan / release flags, class c, compared
+PLAYER_TIME_MASKS = ((0x10C, 0xC0),)
 
 # Club records, sec 1.3 (proven)
 CLUBS_OFF = 0xADF4CC
@@ -87,6 +105,11 @@ RECORD_PAIRING_REL = (0x00, 0x08)
 NO_TOKEN = 0xFFFFFFFF
 LEAGUE_MIN_RECORDS = 30           # a league: >= 30 records of the club (proven, lpsync.py)
 
+# Competition codes, sec 2.6. National cups (proven): the only competitions whose
+# next-round placement is written (Plan decision 9)
+NATIONAL_CUPS = frozenset({0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x35, 0x7A, 0x7B, 0x7C, 0x7D, 0x89, 0x8E})
+FRIENDLY = 0x67                   # friendly (#10277): seen once, read only
+
 # Competition membership / order lists, sec 1.4 (proven): a league's list is found by
 # scanning this area in 4-byte steps for its member set (lpsync.py:order_off)
 ORDER_SCAN = (0x0C13000, 0x0C36000)
@@ -146,6 +169,12 @@ STOP_DAYS_NEXT_YEAR = ((1, 1),)
 # window", inferred). A date jump out of one needs TIMESTATE (sec 1.9.5, sec 4.e:
 # hang without it, seen once)
 DEADLINE_DAYS = ((8, 31), (1, 31))
+# Last days of a period (month, day) that a world lives itself, never jumped: 31/12
+# (year change: +0x168 of every player, seen once), the transfer deadline days 31/01
+# and 31/08 (inferred, as DEADLINE_DAYS). Read only
+PERIOD_LAST_DAYS = ((12, 31), (1, 31), (8, 31))
+# Season end (sec 5 predictor, measured: a fixed stop); the season change is not synced
+SEASON_LAST_DAY = (6, 30)
 
 CLUB_INDEX_MASK = 0x3FFF
 

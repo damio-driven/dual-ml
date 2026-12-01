@@ -36,7 +36,7 @@ def _agenda_stops(block: bytes) -> list[datetime.date]:
             continue
         if struct.unpack_from("<H", block, off + L.AGENDA_DATE)[0] == L.AGENDA_EMPTY_YEAR:
             continue
-        date = blockmap._date_at(block, off + L.AGENDA_DATE)
+        date = blockmap.date_at(block, off + L.AGENDA_DATE)
         if date is not None:
             found.append(date)
     return found

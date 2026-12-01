@@ -53,7 +53,9 @@ def _cstr(buf: bytes, off: int, max_len: int) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def _date_at(buf: bytes, off: int) -> datetime.date | None:
+def date_at(buf: bytes, off: int) -> datetime.date | None:
+    """The date4 at `off` (u16 year, u8 month, u8 day); None out of the buffer, outside
+    the years 2000-2100, or not a valid date."""
     if off < 0 or off + 4 > len(buf):
         return None
     year, month, day = struct.unpack_from("<HBB", buf, off)
@@ -63,6 +65,9 @@ def _date_at(buf: bytes, off: int) -> datetime.date | None:
         return datetime.date(year, month, day)
     except ValueError:
         return None
+
+
+_date_at = date_at                    # old private name, kept as an alias
 
 
 def _printable_start(b: int) -> bool:
@@ -90,7 +95,7 @@ def is_unloaded(block: bytes) -> bool:
 
 
 def current_date(block: bytes) -> datetime.date | None:
-    return _date_at(block, _DATE_OFF)
+    return date_at(block, _DATE_OFF)
 
 
 def user_club_token(block: bytes) -> int:
@@ -128,8 +133,8 @@ def players(block: bytes) -> list[Player]:
             player_id=a,
             name=_cstr(block, off + _PLAYER_NAME_OFF, _PLAYER_NAME_MAX),
             club_token=struct.unpack_from("<I", block, off + _PLAYER_CLUB_OFF)[0],
-            contract_end=_date_at(block, off + _PLAYER_CONTRACT_OFF),
-            joined=_date_at(block, off + _PLAYER_JOINED_OFF),
+            contract_end=date_at(block, off + _PLAYER_CONTRACT_OFF),
+            joined=date_at(block, off + _PLAYER_JOINED_OFF),
         ))
         slot += 1
     return result

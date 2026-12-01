@@ -3,7 +3,7 @@ import struct
 import unittest
 
 from dualml import blockmap
-from dualml.sync import SyncError, layout, overlay
+from dualml.sync import SyncError, bmatches, clubs, layout, overlay
 from tests import golden, syncfake
 
 D = datetime.date
@@ -284,6 +284,108 @@ class KeepClubPlayersTest(unittest.TestCase):
             overlay.keep_club_players(bytearray(out[:-1]), bytes(source), bytes(source), B)
 
 
+class RecordClassesTest(unittest.TestCase):
+    """Club-B record comparisons by change class (sec 2.1) and the club digest."""
+
+    def records(self):
+        x, _ = pair()
+        for slot, pid in ((5, 77), (6, 78), (7, 79)):
+            syncfake.put_player(x, slot, pid, B)
+        syncfake.put_squad(x, B, [(5, 77), (6, 78), (7, 79)])
+        return x
+
+    def test_club_record_differences_ignores_ranges_and_masks(self):
+        x = self.records()
+        slots = [5, 6, 7]
+        y = bytearray(x)
+        y[layout.player_off(5) + 0x116] ^= 0x10                 # condition: a daily byte
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(y), slots, ()), [5])
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(y), slots, layout.PLAYER_DAILY), [])
+        y = bytearray(x)
+        y[layout.player_off(6) + 0x10C] ^= 0x40                 # one appearance: bit 6 of +0x10C
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(y), slots, layout.PLAYER_TIME), [6])
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(y), slots, layout.PLAYER_TIME,
+                                                         layout.PLAYER_TIME_MASKS), [])
+        y[layout.player_off(6) + 0x10C] ^= 0x10                 # a flag bit (0-5) of +0x10C: class c
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(y), slots, layout.PLAYER_TIME,
+                                                         layout.PLAYER_TIME_MASKS), [6])
+        y = bytearray(x)
+        y[layout.player_off(7) + 0x108] ^= 1                    # contract end: class c
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(y), slots, layout.PLAYER_TIME,
+                                                         layout.PLAYER_TIME_MASKS), [7])
+        self.assertEqual(overlay.club_record_differences(bytes(x), bytes(y), [5, 6], layout.PLAYER_TIME), [])
+        with self.assertRaises(SyncError):
+            overlay.club_record_differences(bytes(x), bytes(y[:-1]), slots, ())
+
+    def test_squad_parts_differ(self):
+        x = self.records()
+        y = bytearray(x)
+        self.assertFalse(overlay.squad_parts_differ(bytes(x), bytes(y), B))
+        y[layout.club_off(B) + layout.USER_MARKERS_REL[0][0]] ^= 1     # user markers are not squad parts
+        self.assertFalse(overlay.squad_parts_differ(bytes(x), bytes(y), B))
+        for lo, hi in layout.SQUAD_PARTS_REL:
+            with self.subTest(part=hex(lo)):
+                z = bytearray(x)
+                z[layout.club_off(B) + hi - 1] ^= 1
+                self.assertTrue(overlay.squad_parts_differ(bytes(x), bytes(z), B))
+                self.assertFalse(overlay.squad_parts_differ(bytes(x), bytes(z), A))
+
+    def test_club_digest_changes_with_a_contract_and_a_shirt_number_not_with_0x113(self):
+        x = self.records()
+        digest = overlay.club_digest(bytes(x), B)
+        self.assertRegex(digest, "^[0-9a-f]{64}$")
+        self.assertEqual(overlay.club_digest(bytearray(x), B), digest)
+        y = bytearray(x)
+        y[layout.player_off(6) + layout.PLAYER_FLAGS_REL] ^= 0xC0        # volatile at load
+        self.assertEqual(overlay.club_digest(bytes(y), B), digest)
+        y[layout.player_off(8) + 0x108] ^= 1                             # a player of another club
+        self.assertEqual(overlay.club_digest(bytes(y), B), digest)
+        contract = bytearray(x)
+        contract[layout.player_off(6) + 0x108] ^= 1
+        shirt = bytearray(x)
+        shirt[layout.club_off(B) + 0x29A] = 7
+        moved = bytearray(x)
+        syncfake.put_player(moved, 7, 79, C)                              # one player fewer at B
+        digests = {overlay.club_digest(bytes(b), B) for b in (contract, shirt, moved)}
+        self.assertEqual(len(digests), 3)
+        self.assertNotIn(digest, digests)
+        self.assertNotEqual(overlay.club_digest(bytes(x), A), digest)
+        with self.assertRaises(SyncError):
+            overlay.club_digest(bytes(x[:-1]), B)
+
+
+class GoldenRecordClassesTest(unittest.TestCase):
+    """Club B's records in the master's world and in the slave (golden loops)."""
+
+    def differences(self, case_id, ignore, masks=()):
+        c = golden.case(case_id)
+        master, slave = golden.load(c["master"]), golden.load(c["live_before"])
+        world = bmatches.master_world(master, slave, c["a"], c["b"])[0]
+        slots = clubs.club_player_slots(slave, world, c["b"])
+        self.assertGreater(len(slots), 0)
+        return overlay.club_record_differences(world, slave, slots, ignore, masks)
+
+    @golden.needs("loop_same_date_diff_r3")
+    def test_same_date_diff_league_differs_only_in_daily_bytes(self):
+        self.assertEqual(self.differences("loop_same_date_diff_r3", layout.PLAYER_DAILY), [])
+        # without the daily bytes left out: the 11 records of the loop's `b_records_differ`
+        volatile = ((layout.PLAYER_FLAGS_REL, layout.PLAYER_FLAGS_REL + 1),)
+        self.assertEqual(len(self.differences("loop_same_date_diff_r3", volatile)), 11)
+
+    @golden.needs("loop_same_date_same")
+    def test_same_date_same_league_differs_only_in_daily_bytes(self):
+        self.assertEqual(self.differences("loop_same_date_same", layout.PLAYER_DAILY), [])
+
+    @golden.needs("loop_jump_clash")
+    def test_jump_clash_differs_only_in_time_bytes(self):
+        self.assertEqual(self.differences("loop_jump_clash", layout.PLAYER_TIME, layout.PLAYER_TIME_MASKS), [])
+
+    @golden.needs("loop_jump_keep_b")
+    def test_jump_keep_b_differs_in_five_records(self):
+        found = self.differences("loop_jump_keep_b", layout.PLAYER_TIME, layout.PLAYER_TIME_MASKS)
+        self.assertEqual(len(found), 5)
+
+
 class RebuildDaycalTest(unittest.TestCase):
     def block(self):
         _, slave = pair()
@@ -339,6 +441,18 @@ class RebuildDaycalTest(unittest.TestCase):
         before = bytes(block)
         self.assertEqual(overlay.rebuild_daycal(block, B), 0)
         self.assertEqual(bytes(block), before)
+
+    def test_rebuild_daycal_never_writes_index_365(self):
+        block = self.block()
+        set_year(block, 2028)                                   # a leap year: 31/12 is day 365
+        off = layout.DAYCAL_OFF + 365 * layout.DAYCAL_ENTRY
+        block[off:off + layout.DAYCAL_ENTRY] = bytes(range(0x30, 0x40))   # the bytes after the table
+        syncfake.put_detail(block, 380, 0x12, 3, D(2028, 12, 31), B, C)
+        before = bytes(block)
+        self.assertEqual(day_index(D(2028, 12, 31)), 365)
+        overlay.rebuild_daycal(block, B)
+        self.assertEqual(bytes(block[off:off + layout.DAYCAL_ENTRY]), before[off:off + layout.DAYCAL_ENTRY])
+        self.assertEqual(bytes(block[off:]), before[off:])
 
     def test_rebuild_daycal_rejects_other_club_and_template(self):
         block = self.block()
