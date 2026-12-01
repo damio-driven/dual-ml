@@ -1,0 +1,212 @@
+"""Shared steps of the transplant recipes (reference sec 4.a, 4.c, 4.e).
+
+Each step works on whole blocks: the user overlay of a birth or loop transplant,
+the copy of one club's players, the date copy, the per-day calendar rebuild and
+the agenda fix. Functions taking `out` mutate only `out`. When one of them
+raises, `out` is as it was: checks run before any write, and
+`keep_club_players`, whose squad check can only run on the copied bytes, puts
+the old bytes back before raising.
+"""
+import datetime
+import struct
+
+from dualml import blockmap
+from dualml.sync import SyncError, check_size, clubs, layout as L, matches
+
+
+def _check_user_club(block: bytes, club: int) -> None:
+    """Raise unless `block` is a whole block whose user club is `club`."""
+    check_size(block, "block")
+    user = blockmap.user_club_token(block)
+    if user != club:
+        raise SyncError("club 0x%X is not the block's user club (0x%X)" % (club, user))
+    if club not in blockmap.clubs(block):
+        raise SyncError("user club 0x%X is not in the club records" % club)
+
+
+def _user_marker_ranges(club: int) -> list[tuple[int, int]]:
+    base = L.club_off(club)
+    return [(base + lo, base + hi) for lo, hi in L.USER_MARKERS_REL]
+
+
+def check_pair(master: bytes, slave: bytes, a: int, b: int) -> None:
+    """Raise SyncError unless `master` (user A) and `slave` (user B) form a pair."""
+    for what, block in (("master block", master), ("slave block", slave)):
+        check_size(block, what)
+        if not blockmap.is_consistent(block):
+            raise SyncError("%s is not a loaded career (main-menu template or damaged)" % what)
+    if a == b:
+        raise SyncError("clubs A and B are the same club 0x%X" % a)
+    for what, block, club in (("master", master, a), ("slave", slave, b)):
+        user = blockmap.user_club_token(block)
+        if user != club:
+            raise SyncError("the %s's user club is 0x%X, expected 0x%X" % (what, user, club))
+    for what, block in (("master", master), ("slave", slave)):
+        known = blockmap.clubs(block)
+        for club in (a, b):
+            if club not in known:
+                raise SyncError("club 0x%X is not in the %s's club records" % (club, what))
+
+
+def start_from_master(master: bytes, slave: bytes, a: int, b: int) -> bytearray:
+    """Sec 4.a steps 1-3: the master's block with the slave's user overlay.
+
+    From the slave: the tail, the user formation, the live pointer and the user
+    markers of A and B. The first bytes of the date unit, before the tail, stay the
+    master's (sec 1.9.1).
+    """
+    check_pair(master, slave, a, b)
+    out = bytearray(master)
+    for lo, hi in (L.TAIL, L.FORMATION, L.POINTER, *_user_marker_ranges(a), *_user_marker_ranges(b)):
+        out[lo:hi] = slave[lo:hi]
+    return out
+
+
+def copy_date(out: bytearray, master: bytes) -> None:
+    """The date unit (sec 1.9.1) from the master."""
+    check_size(out, "output block")
+    check_size(master, "master block")
+    lo, hi = L.DATE_UNIT
+    out[lo:hi] = master[lo:hi]
+
+
+def keep_club_players(out: bytearray, source: bytes, other: bytes, club: int,
+                      allow_moves: bool = False) -> list[int]:
+    """Sec 4.a step 6: `club`'s whole player records and squad parts from `source`.
+
+    The slots are those whose club field is `club` in `source` or in `other`. Each
+    slot must hold the same player id in `out` and `source`. Unless `allow_moves`,
+    each slot must also hold the same club field in `out` (before the copy) and in
+    `source`: a player that one world has at `club` and the other at another club
+    (a transfer made in one world only) would end in two squads or in none, and the
+    repair of the other club is not proven (sec 4.h, sec 7 item 32), so the copy
+    raises naming the slot, the player and the two clubs. `allow_moves=True` copies
+    such slots anyway (the caller has repaired the other club, or accepts it).
+    `out` is left as it was when any check fails, including the squad check after
+    the copy.
+    """
+    check_size(out, "output block")
+    clubs.squad(source, club)            # source size, club token and squad count
+    slots = clubs.club_player_slots(source, other, club)
+    for slot in slots:
+        have, want = clubs.player_id(out, slot), clubs.player_id(source, slot)
+        if have != want:
+            raise SyncError("slot %d holds player %d in the output block and %d in the source"
+                            % (slot, have, want))
+        if allow_moves:
+            continue
+        theirs, ours = clubs.player_club(source, slot), clubs.player_club(out, slot)
+        if theirs != ours:
+            raise SyncError("slot %d (player %d) is at club 0x%X in the source and 0x%X in the "
+                            "output block: a move between clubs is not copied" % (slot, want, theirs, ours))
+    ranges = clubs.player_ranges(club, slots)
+    saved = [(lo, bytes(out[lo:hi])) for lo, hi in ranges]
+    for lo, hi in ranges:
+        out[lo:hi] = source[lo:hi]
+    try:
+        clubs.check_squad(out, club)
+    except SyncError:
+        for lo, old in saved:
+            out[lo:lo + len(old)] = old
+        raise
+    return slots
+
+
+def club_player_differences(out: bytes, source: bytes, other: bytes, club: int) -> tuple[int, bool]:
+    """(records that differ, squad parts differ) between `out` and `source` for `club`.
+
+    The slots are those `keep_club_players` would copy (club field `club` in
+    `source` or in `other`); a record counts when any byte other than the volatile
+    +0x113 (sec 6) differs. Squad parts: the ranges of SQUAD_PARTS_REL.
+    """
+    check_size(out, "output block")
+    slots = clubs.club_player_slots(source, other, club)
+    flag = L.PLAYER_FLAGS_REL
+    records = 0
+    for slot in slots:
+        lo, hi = L.player_off(slot), L.player_off(slot) + L.PLAYER_STRIDE
+        x, y = out[lo:hi], source[lo:hi]
+        if x[:flag] != y[:flag] or x[flag + 1:] != y[flag + 1:]:
+            records += 1
+    base = L.club_off(club)
+    squad = any(out[base + lo:base + hi] != source[base + lo:base + hi] for lo, hi in L.SQUAD_PARTS_REL)
+    return records, squad
+
+
+def rebuild_daycal(out: bytearray, club: int) -> int:
+    """Sec 4.e rebuild of the user club's per-day calendar; returns entries changed.
+
+    1. `Y` = the year at YEAR_OFF.
+    2. Every detail record of `club`, played or not, dated in year `Y` or `Y + 1`
+       gives the entry at its day of year; in (date, number) order, so a later date
+       overwrites an earlier one at the same index.
+    3. Every other index keeps a non-empty placeholder (number 0xFFFF) and gets the
+       empty entry otherwise.
+    A day of year past the table (31 December of a leap year) is not written, as in
+    `tmtransplant.py:rebuild_daycal`.
+    """
+    _check_user_club(out, club)
+    year = struct.unpack_from("<H", out, L.YEAR_OFF)[0]
+    built: dict[int, bytes] = {}
+    for d in matches.club_details(out, club):
+        if d.date is None or d.date.year not in (year, year + 1):
+            continue
+        index = (d.date - datetime.date(d.date.year, 1, 1)).days
+        built[index] = struct.pack(L.DAYCAL_ENTRY_FORMAT, d.number, d.comp, d.round,
+                                   L.DAYCAL_MATCH_KIND, club)
+    changed = 0
+    for index in range(L.DAYCAL_COUNT):
+        off = L.DAYCAL_OFF + index * L.DAYCAL_ENTRY
+        current = bytes(out[off:off + L.DAYCAL_ENTRY])
+        entry = built.get(index)
+        if entry is None:
+            number = struct.unpack_from(L.DAYCAL_NUMBER_FORMAT, current)[0]
+            placeholder = current != L.DAYCAL_EMPTY and number == L.DAYCAL_PLACEHOLDER
+            entry = current if placeholder else L.DAYCAL_EMPTY
+        if entry != current:
+            out[off:off + L.DAYCAL_ENTRY] = entry
+            changed += 1
+    return changed
+
+
+def _detail_date(block: bytes, d: matches.Detail) -> bytes:
+    """Raw date4 of a detail record (compared as bytes, like the tools' date strings)."""
+    return bytes(block[d.off + L.DETAIL_DATE:d.off + L.DETAIL_DATE + L.DATE4_SIZE])
+
+
+def fix_agenda(out: bytearray, club: int) -> int:
+    """Sec 4.c step 6 (`slsync.py:fix_agenda`); returns entries changed.
+
+    For each agenda entry naming a match (kind not 0 or 0xFFFFFFFF, competition not
+    0xFFFF, number below the detail scan bound, as the tool): kept when its detail
+    record involves `club` on the entry date; else `club`'s single match on that
+    date (same competition, else any competition) gives the number and the
+    opponent; left as it is with 0 or 2+ such matches.
+    """
+    _check_user_club(out, club)
+    own = matches.club_details(out, club)
+    changed = 0
+    for index in range(L.AGENDA_COUNT):
+        off = L.AGENDA_OFF + index * L.AGENDA_ENTRY
+        kind = struct.unpack_from("<I", out, off + L.AGENDA_KIND)[0]
+        number = struct.unpack_from("<I", out, off + L.AGENDA_NUMBER)[0]
+        comp = struct.unpack_from("<I", out, off + L.AGENDA_COMP)[0]
+        if kind in L.AGENDA_NO_MATCH_KINDS or number >= L.DETAIL_SCAN_COUNT or comp == L.AGENDA_NO_COMP:
+            continue
+        date = bytes(out[off + L.AGENDA_DATE:off + L.AGENDA_DATE + L.DATE4_SIZE])
+        current = matches.detail(out, number)
+        if current is not None and club in (current.home, current.away) \
+                and _detail_date(out, current) == date:
+            continue
+        same_day = [d for d in own if _detail_date(out, d) == date]
+        hits = [d for d in same_day if d.comp == comp & L.AGENDA_COMP_MASK] or same_day
+        if len(hits) != 1:
+            continue
+        hit = hits[0]
+        opponent = hit.away if hit.home == club else hit.home
+        before = bytes(out[off:off + L.AGENDA_ENTRY])
+        struct.pack_into("<I", out, off + L.AGENDA_NUMBER, hit.number)
+        struct.pack_into("<I", out, off + L.AGENDA_OPPONENT, opponent)
+        if bytes(out[off:off + L.AGENDA_ENTRY]) != before:
+            changed += 1
+    return changed

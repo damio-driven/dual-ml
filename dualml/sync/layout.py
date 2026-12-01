@@ -1,0 +1,201 @@
+"""Block layout constants and offset formulas (docs/sync-reference.md).
+
+Offsets are relative to the block base. Status in comments is the confidence the
+reference gives: proven, seen once, inferred.
+"""
+
+# Player records, sec 1.1 (proven)
+PLAYERS_OFF = 0x40
+PLAYER_STRIDE = 0x17C
+PLAYER_COUNT = 26475
+PLAYER_ID = 0x00                  # u32 player id (proven)
+PLAYER_CLUB_FIELD = 0xFC          # u32 club token (proven)
+# u8 volatile at load, excused as a whole byte after a reload (sec 6): bits 6-7 per the
+# reference (proven), bits 3-5 seen changing instead after a date jump (175 players)
+PLAYER_FLAGS_REL = 0x113
+
+# Club records, sec 1.3 (proven)
+CLUBS_OFF = 0xADF4CC
+CLUB_STRIDE = 0x690
+CLUB_COUNT = 731
+CLUB_NAME_FIELD = 4               # NUL-ended, 46 bytes max (proven)
+SQUAD_LIST_REL = 0x14C            # 40 x (u32 slot, u32 id) (proven)
+SQUAD_MAX = 40
+SQUAD_ENTRY = 8
+SQUAD_FREE = (0xFFFF, 0)          # free entry (slot, id) (proven)
+SQUAD_COUNT_REL = 0x426           # u8, valid entries; the load reads only this many (proven)
+# Copy unit of a club-B copy, half-open ranges: squad list + user markers gap
+# excluded, shirt numbers and unknowns up to the stat slots, squad count (proven)
+SQUAD_PARTS_REL = ((0x14C, 0x28C), (0x294, 0x2EC), (0x426, 0x427))
+# Never copied: user markers (proven as overlay, meaning inferred)
+USER_MARKERS_REL = ((0x28C, 0x294), (0x41C, 0x420))
+# Stat slots, sec 1.3 / 2.2: league (proven), national cup (seen once), continental (seen once)
+STAT_SLOTS_REL = (0x2EC, 0x300, 0x314)
+STAT_SLOT_SIZE = 0x14
+STAT_NONE = 0xFFFF                # competition code of an unused slot
+STAT_HEAD_FORMAT = "<HBBBBBB"     # comp, points, played, won, drawn, lost, away wins (proven)
+STAT_GOALS_REL = 0x08             # 3 x u32: goals for, against, away goals for (proven)
+STAT_GOALS_FORMAT = "<III"
+STAT_POINTS_REL = 0x02            # first byte after the comp code; rewritten with the rest
+STAT_COUNTS_FORMAT = "<BBBBBB"    # at STAT_POINTS_REL: points, played, won, drawn, lost, away wins
+STAT_COUNT_MAX = 0xFF             # largest value of a u8 count
+POINTS_WIN = 3                    # computed rule, sec 2.2 (proven)
+POINTS_DRAW = 1
+
+# Detail records, sec 1.6 / 2.3 (proven)
+DETAIL_OFF = 0xE9FF18
+DETAIL_STRIDE = 0x254
+DETAIL_SCAN_COUNT = (0x1600000 - 0xE9FF18) // 0x254   # 12,975, scan bound of tmtime.py
+DETAIL_NUMBER = 0x00              # u32, valid when equal to the index (proven)
+DETAIL_COMP = 0x04                # u16 (proven)
+DETAIL_ROUND = 0x06               # u8 (proven)
+DETAIL_FLAGS = 0x07               # u8: 0x20 unplayed, 0x60 played (proven; 0x50 seen once)
+DETAIL_DATE = 0x08                # date4 (proven)
+DETAIL_HOME = 0x14                # u32 token (proven)
+DETAIL_AWAY = 0x18                # u32 token (proven)
+DETAIL_HOME_GOALS = 0x1C          # u8 (proven)
+DETAIL_AWAY_GOALS = 0x1F          # u8 (proven)
+FLAG_PLAYED = 0x40
+FLAGS_UNPLAYED = 0x20
+FLAGS_PLAYED = 0x60
+# Body of a detail record that a same-league reorder moves between two numbers:
+# from the flags to the end; the head (number, competition, round) stays (sec 4.c, proven)
+DETAIL_BODY_REL = (0x07, 0x254)
+# Result part of a detail record (copy unit, sec 2.3, proven): the played bit
+# FLAG_PLAYED of the flags plus these bytes (score and player entries to the end)
+DETAIL_RESULT_REL = (0x1C, 0x254)
+
+# Matchday array, sec 1.5 / 2.3 (proven)
+MATCHDAY_OFF = 0x0D65F74
+MATCHDAY_STRIDE = 0x208
+MATCHDAY_END = 0x0E63DF4          # end of the scan; inferred (sec 1.5, after the 02/07 rebuild)
+MATCHDAY_COMP = 0x00              # u32 header code; 0 or 0xFFFF = free slot
+MATCHDAY_FREE_CODES = (0, 0xFFFF)
+MATCHDAY_RECORDS = 0x04           # 16 records of 0x20
+MATCHDAY_RECORD_STRIDE = 0x20
+MATCHDAY_RECORD_COUNT = 16
+MATCHDAY_TRAILER = 0x204          # u32: low byte = matches, top byte >> 2 = round
+TRAILER_ROUND_BYTE_SHIFT = 24     # top byte of the trailer
+TRAILER_ROUND_SHIFT = 2           # round index = top byte >> 2
+RECORD_HOME = 0x00                # u32, 0xFFFFFFFF = not decided
+RECORD_AWAY = 0x04                # u32
+RECORD_NUMBER = 0x08              # u16 match number; then u16 0xFFFF, u16 competition,
+                                  # u16 (position << 6) | round (never read here)
+# Pairing of a match record (home, away) that a same-league reorder swaps; the
+# number, 0xFFFF, competition and (position << 6 | round) stay (sec 4.c, proven)
+RECORD_PAIRING_REL = (0x00, 0x08)
+NO_TOKEN = 0xFFFFFFFF
+LEAGUE_MIN_RECORDS = 30           # a league: >= 30 records of the club (proven, lpsync.py)
+
+# Competition membership / order lists, sec 1.4 (proven): a league's list is found by
+# scanning this area in 4-byte steps for its member set (lpsync.py:order_off)
+ORDER_SCAN = (0x0C13000, 0x0C36000)
+ORDER_TOKEN = 4                   # u32 token per list entry
+
+# Team sheets, sec 1.7 (proven)
+SHEET_OFF = 0x0C4CA1C
+SHEET_STRIDE = 0x258
+SHEET_LIST_REL = 0x220            # squad-index list of a team sheet, to the entry end (proven)
+
+# Copy ranges, sec 1.8 / 1.9 (proven)
+TAIL = (0x1642A30, 0x1880000)
+FORMATION = (0x0CB7000, 0x0CB8000)
+POINTER = (0x1877070, 0x1877078)
+DATE_UNIT = (0x1642A2C, 0x1642A38)
+
+# Date and user club, sec 1.9.1 (proven)
+DATE_OFF = 0x1642A34              # date4
+DATE4_SIZE = 4                    # date4 = u16 year, u8 month, u8 day (sec 0)
+YEAR_OFF = 0x1642A2E              # u16 year, the year `Y` of the day-calendar rebuild (sec 4.e)
+USER_CLUB_OFF = 0x1642A3C         # u32; 0xFFFFFFFF = main-menu template
+
+# Per-day calendar of the user club, sec 1.9.2 (proven)
+DAYCAL_OFF = 0x1642A40
+DAYCAL_ENTRY = 0x10
+DAYCAL_COUNT = 365
+DAYCAL_EMPTY = bytes.fromhex("FFFFFFFF" "37000000" "03000000" "FFFFFFFF")
+# Match entry: u16 number, u16 competition, u32 round, u32 2, u32 user token (proven)
+DAYCAL_ENTRY_FORMAT = "<HHIII"
+DAYCAL_MATCH_KIND = 2             # the constant u32 2 of a match entry (proven, meaning unknown)
+DAYCAL_NUMBER_FORMAT = "<H"
+DAYCAL_PLACEHOLDER = 0xFFFF       # number of a cup round not drawn yet; kept by rebuilds (proven)
+
+# Agenda, sec 1.9.4: 12 months x 16 entries of 0x20, August first (proven)
+AGENDA_OFF = 0x182157C
+AGENDA_ENTRY = 0x20
+AGENDA_COUNT = 12 * 16
+# u32 kind: 1, 4, 7 matches, 0x0E non-match stop, 0 with year 0xFFFF empty. Seen in 3
+# runs, kind meanings not settled (sec 7 item 39): read only as a filter, never written
+AGENDA_KIND = 0x00
+AGENDA_KIND_STOP = 0x0E           # non-match stop (seen in 3 runs)
+AGENDA_DATE = 0x04                # date4 (proven)
+AGENDA_EMPTY_YEAR = 0xFFFF        # year of an empty entry (seen in 3 runs)
+AGENDA_NUMBER = 0x08              # u32 match number (proven)
+AGENDA_COMP = 0x0C                # u32 competition (proven)
+AGENDA_OPPONENT = 0x18            # u32 opponent token (proven)
+AGENDA_EXTRA = 0x1C               # u32: for kind 0x0E, which stop (proven)
+AGENDA_NO_MATCH_KINDS = (0, 0xFFFFFFFF)   # entries the agenda fix skips (sec 4.c step 6)
+AGENDA_NO_COMP = 0xFFFF           # competition of a non-match entry, skipped (sec 4.c step 6)
+AGENDA_COMP_MASK = 0xFFFF         # the u32 competition compared with a detail's u16 one
+
+# Fixed stop dates of the next-stop predictor, sec 5 (measured): (month, day) of the
+# current calendar year, and of the next calendar year
+STOP_DAYS_THIS_YEAR = ((6, 30), (7, 1), (8, 27), (8, 31), (12, 31))
+STOP_DAYS_NEXT_YEAR = ((1, 1),)
+# Transfer deadline days (month, day): summer 31/08, winter 31/01 (sec 5 "Transfer
+# window", inferred). A date jump out of one needs TIMESTATE (sec 1.9.5, sec 4.e:
+# hang without it, seen once)
+DEADLINE_DAYS = ((8, 31), (1, 31))
+
+CLUB_INDEX_MASK = 0x3FFF
+
+
+def player_off(slot: int) -> int:
+    return PLAYERS_OFF + slot * PLAYER_STRIDE
+
+
+def club_off(token: int) -> int:
+    return CLUBS_OFF + (token & CLUB_INDEX_MASK) * CLUB_STRIDE
+
+
+def record_off(matchday_off: int, position: int) -> int:
+    """Offset of the match record at `position` of the matchday at `matchday_off`."""
+    return matchday_off + MATCHDAY_RECORDS + position * MATCHDAY_RECORD_STRIDE
+
+
+def detail_off(number: int) -> int:
+    return DETAIL_OFF + number * DETAIL_STRIDE
+
+
+def sheet_off(token: int) -> int:
+    return SHEET_OFF + (token & CLUB_INDEX_MASK) * SHEET_STRIDE
+
+
+# Outside region, sec 3 (not part of the block). Base changes at every load; the region is found by size, then checked by magic.
+REGION_SIZE = 0x3B0000            # exactly this size (proven); region of displayed tables
+REGION_MAGIC_OFF = 0x08           # u32 (seen once)
+REGION_MAGIC = 0x003AFFE0         # REGION_SIZE - 0x20 (seen once)
+TABLE_BLOCK_OFF = 0x4660          # block k at TABLE_BLOCK_OFF + k * stride (proven, 34 addresses)
+TABLE_BLOCK_STRIDE = 0x187C       # also the block size (proven)
+TABLE_BLOCK_COUNT = (REGION_SIZE - TABLE_BLOCK_OFF) // TABLE_BLOCK_STRIDE   # whole blocks; derived
+TABLE_HEADER_COMP = 0x00          # u16 match competition code (seen once)
+TABLE_HEADER_YEAR = 0x02          # u16 season year (seen once)
+# A valid table block (rule of the final-fix rulings): a plausible season year and
+# u32 1 at +0x08 (sec 3 "then u32 code, u32 1, u32 1", seen once). Measured on the one
+# snapshot (stage5 rs_open): 65 positions hold year 2026, but +0x08 is 1 in only 20 of
+# them (0-14, 16, 20, 60, 61, 64); 3 in 32, 2 in 3, 6 in 2, 0 in 8 (meaning unknown),
+# so the rule keeps those 20. A free block: header FFFF FFFF (seen, 535 positions of
+# that snapshot). Any other header (0 / 0 included) is no block (seen: 14 positions)
+TABLE_BLOCK_ONE = 0x08
+TABLE_BLOCK_ONE_VALUE = 1
+TABLE_YEARS = (2000, 2200)        # plausible season years, half-open (inferred)
+TABLE_HEADER_FREE = (0xFFFF, 0xFFFF)
+TABLE_ROWS_REL = 0x318            # current table (proven)
+PREV_ROWS_REL = 0x6DC             # previous table, after its row count (seen)
+SCORERS_REL = 0xAD8               # 40 rows (proven)
+ASSISTS_REL = 0xE04               # 40 rows (proven)
+SEASON_FIRST_MONTH = 7            # season year = year if month >= 7 else year - 1 (inferred)
+
+
+def table_block_off(index: int) -> int:
+    return TABLE_BLOCK_OFF + index * TABLE_BLOCK_STRIDE

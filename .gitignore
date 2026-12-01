@@ -8,3 +8,4 @@ stato.json
 snapshots/
 predump/
 auto.lock
+tests/golden_data/*.bin.z
