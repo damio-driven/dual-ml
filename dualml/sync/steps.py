@@ -1,0 +1,158 @@
+"""The sync step a loaded world needs: which recipe, the block to write, its verdict.
+
+Whole blocks in, a `Step` out. Inputs are never mutated. Every SyncError of a
+recipe or of a check becomes a stop `sync_error` with no block. A pending write
+found after a restart is classified by `pending_state`.
+"""
+import dataclasses
+from dataclasses import dataclass
+
+from dualml import blockmap
+from dualml.sync import (SyncError, bmatches, clubs, gate, layout as L, overlay, returnb, transplant,
+                         turns, verify)
+
+NONE, RETURN_B, PLACE_CUP, LOOP_SLAVE = "none", "return_b", "place_cup", "loop_slave"
+
+
+@dataclass(frozen=True)
+class Step:
+    """What a loaded world needs now.
+
+    `recipe` is one of "none", "return_b", "place_cup", "loop_slave". `block` is
+    the block to write: None when the recipe is "none", the verdict is a stop, or
+    the block equals the live one. `b_digest` (master step only): club B as the
+    master now holds it, given at the same date when the verdict is not a stop.
+    `keep_b`: the `keep_b_players` the loop ran with.
+    """
+    recipe: str
+    block: bytes | None
+    verdict: gate.Verdict
+    b_digest: str | None = None
+    keep_b: bool = False
+
+
+def _stop(recipe: str, findings: list[gate.Finding]) -> Step:
+    return Step(recipe, None, gate.verdict(findings))
+
+
+def _step(recipe: str, block: bytes, live: bytes, findings: list[gate.Finding], **fields) -> Step:
+    """The recipe's block with its verdict; no block on a stop or when it equals `live`."""
+    verdict = gate.verdict(findings)
+    out = None if verdict.kind == gate.STOP or block == live else bytes(block)
+    return Step(recipe, out, verdict, **fields)
+
+
+def _merged(first: returnb.ReturnResult, second: returnb.ReturnResult) -> returnb.ReturnResult:
+    """F14: `second` ran on `first`'s block. Matches, placements and the master's own
+    results replaced are added, recomputed competitions joined; the rest (skipped,
+    cup sides not placed) is the second's, the state of the final block."""
+    return dataclasses.replace(
+        second,
+        matches=first.matches + second.matches,
+        overwritten=first.overwritten + second.overwritten,
+        recomputed=tuple(dict.fromkeys(first.recomputed + second.recomputed)),
+        cup_placements=first.cup_placements + second.cup_placements)
+
+
+def master_step(master: bytes, slave: bytes, a: int, b: int) -> Step:
+    """The step of the master (`master` = the live block, `slave` = the other world).
+
+    A club-B slot whose club differs between the worlds stops before any recipe.
+    Master later than the slave: only the cup winners (`place_cup_winners`; R19,
+    `return_b` refuses there). Otherwise `return_b`, run once more on its own block
+    when it placed a cup side and skipped a match (F14); at the same date the step
+    gives club B's digest unless it stops.
+    """
+    recipe = NONE
+    try:
+        overlay.check_pair(master, slave, a, b)
+        moved = gate.moved_players(master, slave, b)
+        if moved:
+            return _stop(NONE, moved)
+        dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
+        if dm > ds:
+            recipe = PLACE_CUP
+            block, placed, not_placed = returnb.place_cup_winners(master, slave, a, b)
+            return _step(recipe, block, master, gate.check_place(placed, not_placed))
+        recipe = RETURN_B
+        r = returnb.return_b(master, slave, a, b)
+        if r.cup_placements > 0 and r.skipped:
+            r = _merged(r, returnb.return_b(bytes(r.block), slave, a, b))
+        findings = gate.check_return(master, slave, a, b, r)
+        stop = gate.verdict(findings).kind == gate.STOP
+        digest = overlay.club_digest(slave, b) if dm == ds and not stop else None
+        return _step(recipe, r.block, master, findings, b_digest=digest)
+    except SyncError as e:
+        return _stop(recipe, [gate.sync_error(e)])
+
+
+def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None) -> Step:
+    """The step of the slave (`slave` = the live block, `master` = the other world).
+
+    `b_digest`: club B's digest the last master step gave. The slave ahead of the
+    master receives nothing. Before the loop: B's matches the master's AI played
+    (design sec 5.4) and club-B slots whose club differs stop. At the same date the
+    master must hold club B as the slave has it (the digest), else stop. On a jump
+    club B's records come from the slave (`keep_b`) when the master never got them,
+    or when the master's AI changed more than the time bytes (design sec 5.1).
+    After the loop the two worlds may differ only in the user overlay, plus club
+    B's records with `keep_b` (note 9).
+    """
+    recipe = NONE
+    try:
+        overlay.check_pair(master, slave, a, b)
+        dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
+        if dm < ds:
+            return Step(NONE, None, gate.verdict([]))
+        recipe = LOOP_SLAVE
+        passed = turns.master_passed_b_match(master, slave, a, b)
+        if passed:
+            return _stop(recipe, [gate.Finding("master_played_b", gate.STOP, passed)])
+        moved = gate.moved_players(master, slave, b)
+        if moved:
+            return _stop(recipe, moved)
+        returned = b_digest is not None and b_digest == overlay.club_digest(slave, b)
+        notes = []
+        if dm == ds:
+            keep_b = False
+            if not returned:
+                return _stop(recipe, [gate.Finding("b_not_returned", gate.STOP)])
+        else:
+            keep_b = not returned
+            if returned:
+                world = bmatches.master_world(master, slave, a, b)[0]
+                slots = clubs.club_player_slots(slave, master, b)
+                differ = overlay.club_record_differences(world, slave, slots, L.PLAYER_TIME,
+                                                         L.PLAYER_TIME_MASKS)
+                if differ or overlay.squad_parts_differ(world, slave, b):
+                    keep_b = True
+                    notes.append(gate.Finding("ai_touched_b", gate.NOTE, (len(differ),)))
+        r = transplant.loop_slave(master, slave, a, b, keep_b_players=keep_b)
+        findings = notes + gate.check_loop(master, slave, a, b, r, keep_b)
+        league, same = bmatches.league_case(master, slave, a, b)
+        allowed = verify.club_player_ranges(master, slave, b) if keep_b else ()
+        outside = verify.outside_overlay(master, bytes(r.block), a, b, league if same else None,
+                                         also_allowed=allowed)
+        if outside:
+            findings.append(gate.Finding("outside_overlay", gate.STOP, (len(outside),)))
+        return _step(recipe, r.block, slave, findings, keep_b=keep_b)
+    except SyncError as e:
+        return _stop(recipe, [gate.sync_error(e)])
+
+
+def pending_state(written: bytes, before: bytes, live: bytes) -> str:
+    """A write whose reload check has not run yet, against the loaded block `live`.
+
+    "not_reloaded": `live` is the written block byte for byte (not saved and
+    reloaded yet); "verified": the reload differs from the written block only as
+    sec 6 expects; "lost": it differs from the block before the write only as sec 6
+    expects (the write was never saved); "differs": anything else. Checked in this
+    order. Raises SyncError for a block that is not whole.
+    """
+    if live == written:
+        return "not_reloaded"
+    if not verify.unexpected_after_reload(written, live):
+        return "verified"
+    if not verify.unexpected_after_reload(before, live):
+        return "lost"
+    return "differs"
