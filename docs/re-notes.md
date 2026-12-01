@@ -2181,3 +2181,44 @@ Spike stage 11 (01/12 19:07 → 21:05), report `.superpowers\spike\2026-11-29-es
 
 - The game's own sale (deadline day, `Accetta termini`) moved Arena to US Cremonese at once: user rows wiped, the 25 values kept. 4 months unchanged, then on 01/01 +15 (15 values +1), a step added to his current values that fits the AI players of his age (17: mean +13, range +5…+21); not a reset towards day zero.
 - `Prestazioni club → Risultati giocatori` and `Database → club → Statistiche giocatori` show the current season only (total + one page per competition). The user club's total is the season block of `0x1675168` (appearances `+0x0A`, goals `+0x0C`, assists `+0x0E`, rating = `+0x12` / `+0x10`); its previous-season (`+0x14`) and total-at-club (`+0x20`) blocks are not shown on any screen found. No career statistics across clubs found.
+
+## Sync exploration — session B, second run: product return unit, season-change snapshots, AI sale of a club-B player (01-02/12/2026)
+
+Spike stage 12 (01/12 22:07 → 02/12 ~01:30), report `.superpowers\spike\2026-11-29-esplorazione-sync\stage-12-report.md`. Pre-flight passed (session `Attivo`, desktop screenshot deleted at once). Five game starts with `FL 2027 start.exe` and a real click on `Ignora` (the first one, then four restarts after four crashes, below); closed with `WM_CLOSE` from the main menu. Protected slots identical at the end (sha256).
+
+### Club-B return with the product unit
+
+- `dualml.sync.overlay.keep_club_players` of branch `sync-integrazione` (unit `clubs.player_ranges`: `P(s−1)+0x14F…+0x17B` and `P(s)…P(s)+0x14E`), fed with a slave and a master dump at the same date and written by the spike writer, gave the master **exactly** the block of `lpsync clubb` + `pggrow bfix` (0 differing bytes, four times). On screen the B players showed the slave's values and the Roma player after a B player (Mora, slot 1192) kept his own grown values. Transplant afterwards: 0 differing bytes in the player-record area between the worlds.
+
+### An empty cup side crashes the game
+
+- A tie whose next-round record has an empty side (`FFFFFFFF` in the array and in detail `+0x14`/`+0x18`) on its own match day makes the game crash while it processes that day (APPCRASH `c0000005`, `FL_2027.exe+0x1333485`). Pair B: Coppa Italia #5497 (10/01/2027) `(empty) - Bologna`, empty since club B's **lost** tie of 17/10 (#5483 Atalanta 5-2 Benevento) was written into the master from outside without the placement; the transplants carried the hole into the slave. 4 crashes out of 4 (slave after a transplant, the same file reloaded, with the day calendar repaired, and the slave's own untransplanted state); writing Atalanta into the empty side (`tools\pxcup.py fill`) removed it. The placement of B's cup ties (`slsync.py cupfix`) is therefore needed for lost ties too, and before the round's day, in both worlds.
+- `pxcup.py holes` lists unplayed records with one empty side; future knock-out rounds (European play-offs, South-American cups) also have one side empty until their draw, normally.
+
+### The per-day calendar is per season
+
+- After 01/01 the user club's calendar `0x1642A40` keeps the entries of the first half of the season (August-December of the year before) at their day-of-year index. The rule "matches dated in the season 01/07 Y … 30/06 Y+1, index = day of year of the match's own date" reproduces the game's calendar exactly (0 differences at 26/12 and 03/01; the master differs only in `+0x08` = 0/1 for the two legs of a two-legged tie, 2 otherwise). The years-Y/Y+1 rule of `tmtransplant.py` and of `dualml.sync.overlay.rebuild_daycal` wiped 18 entries (22/08 … 30/12) at a transplant on 03/01; no effect was seen in the five months played afterwards (`tools\pxcal.py`).
+
+### Outside region at the season change
+
+- Block header `+0x00`…`+0x13`: u16 code, u16 season year, u32 code (or `0xFFFF`), **u32 kind** (1 = table: leagues, league phases, groups; 3 = knock-out; 2, 4, 5, 6, 0 other), u32 1 (0 for `0x0403`…), **date4 of the last rebuild** (`FF FF 00 00` = never).
+- Directory `+0x10`: 100 entries of `0xB4`, each a directory id and **two season slots** (`0x58`: id, season year, up to 20 block indices).
+- `Stagione successiva` (30/06 → 01/07), master and slave alike: the old season's blocks stay (rows, scorers, assists unchanged; date stamp 01/07); one new block per competition is appended (k 126-185 here; Serie A 2027 = k 128, Serie BKT = k 129) with the new members and empty rows (rank `FFFFFFFF`); the directory's second season slot gets the new block. The first matchday fills the new blocks; the new European league phases appear at the draw day (27/08). From 01/07 the screen shows the new season (all 0) and `Classifica gol` / `assist` are greyed until the first matchday.
+- In pair B the master and the slave had **the same header at every position** (127 at 30/06, 187 at 01/07 after each world's own change) and an identical directory; the contents differ (each world's own tables).
+- `standings._valid` (u32 `+0x08` == 1) is the block **kind**: it rejects displayed tables of other kinds (Danish/Scottish 12-row tables kind 6, `0x33`/`0x77` kind 5, `0x09` kind 2, the new CL league phase kind 0).
+
+### The master's AI sells a club-B player
+
+- At the 17/01 stop the master's AI sold Giugliano (Benevento) to Heart of Midlothian: record and both squad lists changed together, in one batch with other AI moves, a few seconds **after** the date change (the logger's still dump 4 s after the date had none of it). `dlwrite.py undo` (departure branch, first run) put him back in Benevento's list and out of Hearts', at the same date as the slave; Hearts played three matches without him and did not buy him again.
+
+### Driving
+
+- Window shots: `GetWindowRect` includes the invisible border that shows the window behind; the stage-12 scripts keep that geometry (OCR coordinates unchanged) and paint black what lies outside `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)`.
+- After a game start the main-menu cursor is on the first entry: press "down" to `Campionato Master` before loading (`rl.ps1 -FromMain` did not, and entered the friendly's controller screen).
+- `Database → Info Competizione`: the cursors of the country list, the competition list and the competition popup are remembered; from 01/07 `Partita di precampionato` disappears from the country list. Reliable path: "up" × 15 (no wrap), country by OCR, popup index checked with the selector (flag 2) of `pmmenu.py`; greyed entries are skipped by the cursor. Esc from a table screen goes back to the competition list.
+- Board cut-scenes (01/01, 01/07) last over 30 s; a submenu holding only `Avanti` with the cursor on it was not recognised by `drive.ps1` twice (June): Enter by hand after reading the selector.
+- A user club last in its league is sacked on 28/06 (Benevento, 7 points): `Stagione successiva` then asks to choose a new club first (`Ufficio allenatore → Carriera di allenatore → Offerte allenatore → Accetta`, then "In questo modo sarai confermato come allenatore della squadra …" `Sì`).
+
+### New tools
+
+`tools\pxret.py` (product return unit from the worktree, cross-check with clubb + bfix, owners of differing bytes), `tools\pxsnap.py` (block + outside-region snapshots; blocks, cmp, dir), `tools\pxsale.py` (club-B squad watch), `tools\pxcal.py` (per-day calendar rules and repair), `tools\pxcup.py` (cup holes, fill), `tools\pxsheet.py` (team-sheet lists past the squad count; diagnostic, no finding).
