@@ -2260,3 +2260,32 @@ Spike stage 13 (02/12 01:01 → 03:37), report `.superpowers\spike\2026-11-29-es
 ### New tools
 
 `tools\pqcross.py` (product unit vs clubb + bfix for a same-league pair), `tools\pqloan.py` (same-league transplant with club B's user side), `tools\pqsale.py` (club-B watch with the masked slot), `tools\pqundo.py` (undo of the master AI's moves on B, masked slot, records left to the product unit), `tools\pqssn.py` (season-change transplant when B's new league is not A's), `tools\pqtab.py` (prediction of the proposed table-copy rule between two region snapshots).
+
+## Sync exploration — session B, fourth run: table blocks written on the game, the 28/06 sacking, deadline day at different hours (02/12/2026)
+
+Spike stage 14 (02/12 03:45 → 04:36), report `.superpowers\spike\2026-11-29-esplorazione-sync\stage-14-report.md`. Pre-flight passed (session `Attivo`, desktop screenshot deleted at once). Two game starts with `FL 2027 start.exe` and a real click on `Ignora`; closed with `WM_CLOSE` from the main menu; no crash. Protected slots identical at the end (sha256).
+
+### Table blocks written on the game
+
+- The outside region's table blocks can be written while the game sits on the Master League menu: `Database → Info Competizione` and the menu's table panel show the written rows at once, and the region is byte-identical after save + reload. Master: Serie A 2026 (k 1) with two clubs' tokens exchanged in the club slots, current rows and previous rows (12 bytes). Slave: 111 blocks copied from the master of the same date by the rule "same position, same (code, year), listed in the slave's directory" (COPY 111, SAME 13, nothing else): the slave then showed the master's table and scorers.
+- At the season end (23/06) the block's 40 club slots `+0x014` are in rank order, not user club first.
+- The slave's stat slots of the other clubs keep their own values under the copied rows (the game rebuilds rows from them at the next matchday: stage 10).
+- The region past the used table positions (k 600-605, `+0x39A970`…) holds other records (dates, player ids, the user club's token) that differ between the two worlds; not table blocks.
+
+### The 28/06 sacking
+
+- A user club last in its league was sacked on 28/06 even after its displayed table row, its league stat slot (`C(t)+0x2EC`) and its 38 league match records (tokens exchanged with the 10th club) all said 10th-11th: twice. `Ufficio allenatore → Carriera di allenatore → Risultati e rosa` (the coach's season record: club, "Serie A TIM 20°", "Coppa Italia: Eliminazione al secondo turno", the squad with "Prestito" marks) kept 20° through the three writes and a save + reload: the season result is stored somewhere else (not found in the block or the region). The news after the sacking speaks of "gli obiettivi che ci siamo prefissati".
+
+### Deadline day at different hours
+
+- Hours to the window close: tail byte `0x1795DCC` (`0x0C` on the 31/01 morning row, −1 per `Salta 1 ora`; the hour screen "La finestra mercato si chiuderà tra N ora/e" shows it and waits for `Conferma`). A same-date transplant without `--timestate` keeps the slave's value: slave 11 / master 9 → slave still 11, its next hour 10.
+- The master's AI moved two players into club B (a loan and a buy) between 28/01 and 31/01; `tools\pqundo.py` put them back at the slave's date.
+
+### Driving
+
+- With the coach not sacked, `right` × 3 from `Avanzamento` reaches `Ufficio allenatore` (submenu: `Messaggi`, `Carriera di allenatore`, budget report, favourite players); `Carriera di allenatore` is a 2 × 2 grid (`Palmares vittorie`, `Miei giocatori preferiti`, `Risultati e rosa`, `Offerte allenatore`). With the coach sacked, `Gestione squadra` / `Info sulla mia squadra` are greyed and skipped by the cursor.
+- Deadline-day submenu: `Salta 1 ora` (first, cursor on it) and `Avanti`.
+
+### New tools
+
+`tools\prtab.py` (table blocks of the outside region: `swap` two clubs in one block plus their stat slots, `copy` master → slave by the proposed rule writing only COPY blocks, `slots`, `show`; test careers only, never the region header or directory), `tools\prdet.py` (two clubs' identities exchanged in one league's match records; test careers only), `tools\prtime.py` (time state of several worlds side by side).
