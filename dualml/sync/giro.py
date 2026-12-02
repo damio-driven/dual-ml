@@ -10,7 +10,8 @@ import datetime
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import SyncError, bmatches, cups, layout as L, matches, overlay, standings, turns
+from dualml.sync import (SyncError, bmatches, cups, layout as L, matches, overlay, returnb, standings,
+                         turns)
 
 
 @dataclass(frozen=True)
@@ -95,9 +96,12 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
     2. A match of B against A played in the slave, unplayed in the master's world:
        blocked `clash_in_slave`, data = the numbers.
     2b. A cup record with one empty side the game would process before the world's
-       next stop (`cups.holes(master, stop, b)`: B's matches were written into the
-       master from outside; then `cups.holes(slave, turns.next_stop(slave))`; stage
-       12 sec 3.1: the game closes that day):
+       next stop (`cups.holes(placed, stop, b)`: B's matches were written into the
+       master from outside; `placed` is the master's block with the cup sides
+       `returnb.place_cup_winners` fills, as the master's step would write them,
+       the live master block when that raises SyncError; then
+       `cups.holes(slave, turns.next_stop(slave))`; stage 12 sec 3.1: the game
+       closes that day):
        blocked `cup_hole`, data = (the numbers, the earliest date, the world).
     3. Either date or `stop` on or after 30/06 of the season of the earlier date:
        blocked `season_end` (Plan decision 5).
@@ -165,8 +169,12 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
     clashes = _clashes_played_in_slave(world, slave, a, b)
     if clashes:
         return move("master", "", False, "clash_in_slave", clashes)
-    # 2b
-    for where, block, until, outside in (("master", master, stop, b),
+    # 2b: the master's check runs on the block its step would leave (I3)
+    try:
+        placed = bytes(returnb.place_cup_winners(master, slave, a, b)[0])
+    except SyncError:
+        placed = master                       # fail closed: the live master block
+    for where, block, until, outside in (("master", placed, stop, b),
                                          ("slave", slave, turns.next_stop(slave), None)):
         found = cups.holes(block, until, outside)
         if found:

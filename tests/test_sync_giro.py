@@ -2,8 +2,9 @@
 import datetime
 import struct
 import unittest
+from unittest import mock
 
-from dualml.sync import SyncError, giro, layout, overlay, turns
+from dualml.sync import SyncError, cups, gate, giro, layout, overlay, returnb, steps, turns
 from tests import golden, syncfake
 from tests import test_sync_birth as diff
 from tests import test_sync_cups as cupsdata
@@ -52,6 +53,22 @@ def cup(blocks, number, date, home, away):
 
 def move(master, slave, digest=None):
     return giro.next_move(bytes(master), bytes(slave), A, B, digest)
+
+
+def returned_tie_pair(dm):
+    """(master at `dm`, slave at 02/09/2026): B's tie #5473 B 0-2 E on 02/09 played in the
+    slave and returned into the master; the next round's B_CUP on 04/09 has its home side
+    E in the slave, empty in the master (the master's game never places a winner written
+    from outside)."""
+    master, slave = at(dm, D(2026, 9, 2))
+    md = diff.md_off(2 * diff.ROUNDS)
+    for block, home in ((slave, E), (master, layout.NO_TOKEN)):
+        syncfake.put_matchday(block, md, CUP, 46, [(TIE, B, E)])
+        syncfake.put_detail(block, TIE, CUP, 46, D(2026, 9, 2), B, E)
+        loop.play(block, TIE, 0, 2, entry=0x11)
+        syncfake.put_matchday(block, md + layout.MATCHDAY_STRIDE, CUP, 47, [(B_CUP, home, C)])
+        syncfake.put_detail(block, B_CUP, CUP, 47, D(2026, 9, 4), home, C)
+    return master, slave
 
 
 class WrongWorldTest(unittest.TestCase):
@@ -381,6 +398,34 @@ class CupHoleTest(unittest.TestCase):
                 self.assertEqual(m.blocked, blocked)
                 if blocked:
                     self.assertEqual((m.may_advance, m.data), (False, ((B_CUP,), next_day, "master")))
+
+    def test_a_master_hole_the_placement_fills_does_not_block(self):
+        # I3: the master past the round gate (02/09) with the returned tie's side still
+        # empty: the master's step places E, so row 2b checks the block it would write
+        master, slave = returned_tie_pair(D(2026, 9, 3))
+        self.assertTrue(cups.holes(bytes(master), turns.next_stop(bytes(master)), B))
+        m = move(master, slave)
+        self.assertNotEqual(m.blocked, "cup_hole")
+        step = steps.master_step(bytes(master), bytes(slave), A, B)
+        self.assertEqual((step.recipe, step.verdict.kind), ("place_cup", gate.GO))
+        self.assertEqual([f.code for f in step.verdict.findings], ["cup_placed"])
+        home = layout.detail_off(B_CUP) + layout.DETAIL_HOME
+        self.assertEqual(struct.unpack_from("<I", step.block, home)[0], E)
+        # not past the gate: the placement waits, the hole blocks
+        master, slave = returned_tie_pair(D(2026, 9, 2))
+        self.assertEqual(move(master, slave).blocked, "cup_hole")
+        # the placement cannot be computed: the live master block decides (fail closed)
+        master, slave = returned_tie_pair(D(2026, 9, 3))
+        with mock.patch.object(returnb, "place_cup_winners", side_effect=SyncError("x")):
+            self.assertEqual(move(master, slave).blocked, "cup_hole")
+
+    def test_a_master_hole_the_placement_does_not_fill_still_blocks(self):
+        master, slave = self.hole_pair("master")
+        syncfake.set_date(master, D(2026, 9, 3))
+        with mock.patch.object(returnb, "place_cup_winners", wraps=returnb.place_cup_winners) as placed:
+            m = move(master, slave)
+        self.assertEqual(placed.call_count, 1)
+        self.assertEqual((m.blocked, m.data), ("cup_hole", ((cupsdata.HOLE,), D(2026, 9, 4), "master")))
 
     def test_slave_hole_blocks_the_slave(self):
         master, slave = self.hole_pair("slave")

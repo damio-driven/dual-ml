@@ -1130,6 +1130,18 @@ class WriteSideTest(ControllerTest):
         self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
         self.assertEqual(pair.load(self.pair_path).pending.version, 7)
 
+    # -- I3: the master's cup-hole check after the placement it would make ----------------
+    def test_a_hole_the_masters_step_fills_lets_the_step_write_the_placement(self):
+        master, slave = (bytes(x) for x in giro_t.returned_tie_pair(D(2026, 9, 3)))
+        self.born()
+        c = self.ctl(master, "master", slave)
+        view = c.view(self.status(), CURRENT)
+        self.assertEqual((view.blocked, view.step_needed), ("", True))
+        step = steps.master_step(master, slave, A, B)
+        self.assertEqual(step.recipe, "place_cup")
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
+        self.assertEqual(self.game.memory[BASE], step.block)
+
     # -- ruling R11: AI moves seen by the slave's step at an equal date --------------------
     def test_ai_moves_seen_by_the_slave_step_block_the_slave(self):
         master, slave, base = aimoves_t.ai_world()
