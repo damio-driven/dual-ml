@@ -2,15 +2,19 @@
 the store of the last written block awaiting verification."""
 import dataclasses
 import datetime
+import hashlib
 import json
 import os
+import re
 import tempfile
 
 from dualml import snapshots
 
 BIRTH_STAGES = ("", "slave_done")
 WRITTEN_NAME = "scritto.bin.z"
-BASE_NAME = "base.bin.z"         # the base: the world the slave last received (`base_store`)
+BASE_NAME = "base.bin.z"         # the one base of a pair file of before R10 (`BaseStore`)
+_BASE_PREFIX, _BASE_SUFFIX = "base-", ".bin.z"   # a base: the world the slave last received
+_SHA_RE = re.compile(r"[0-9a-f]{64}")
 DIGEST_UNIT = 2                  # the digest of `overlay.club_digest` as of 2851dc3
 
 
@@ -49,6 +53,13 @@ class Pair:
     # "loop_slave" or "birth_slave", kept in `base_store` (None: no base, e.g. a pair
     # born before it existed); the master's AI moves on club B are told against it
     base_sha256: str | None = None
+    # ruling R10: the bases a restore may need, (version, sha256) by rising version:
+    # `version` is the newest backup made before the write that produced the base,
+    # so the files of a backup V belong to the base with the greatest version < V.
+    # A sha256 of None marks versions whose base was dropped (`after_restore`): a
+    # restore landing there finds no base. Files of before R10: () (their base,
+    # with no version, holds until a restore).
+    bases: tuple[tuple[int, str | None], ...] = ()
 
 
 def forget(p: Pair) -> Pair:
@@ -56,16 +67,60 @@ def forget(p: Pair) -> Pair:
     return Pair()
 
 
-def after_restore(p: Pair, version: int | None = None) -> Pair:
+def _base_below(bases, version: int) -> str | None:
+    """The sha256 of the entry with the greatest version < `version` (None: none, or a
+    dropped one)."""
+    below = [sha for v, sha in bases if v < version]
+    return below[-1] if below else None
+
+
+def with_base(p: Pair, sha: str, version: int | None, listed=None) -> Pair:
+    """`p` with the base `sha`, produced by a write made after backup `version` (the
+    newest one then), as its current base. Entries of `version` or later are replaced.
+    `version` None (no backup at all): the base is current but no restore can tell
+    which base its files hold, so every entry goes (fail closed). `listed`: the
+    numbers of the backups that still exist (None: not known, nothing pruned); only
+    the entries some listed backup needs (the one with the greatest version below
+    it) and the new one are kept."""
+    if version is None:
+        return dataclasses.replace(p, base_sha256=sha, bases=())
+    bases = tuple(e for e in p.bases if e[0] < version) + ((version, sha),)
+    if listed is not None:
+        keep = {len(bases) - 1}
+        for number in listed:
+            below = [i for i, e in enumerate(bases) if e[0] < number]
+            if below:
+                keep.add(below[-1])
+        bases = tuple(e for i, e in enumerate(bases) if i in keep)
+    return dataclasses.replace(p, base_sha256=sha, bases=bases)
+
+
+def after_restore(p: Pair, version: int | None = None, newest: int | None = None) -> Pair:
     """Backup `version` was restored (None: not known). When the files restored
     predate the birth (`version` <= `born_version`, both known): nothing about
     the pair holds. Otherwise keep the clubs, the birth and `born_version`,
     drop what described the state of the worlds; a pair not born also starts
-    its birth again (the restored files may not hold the slave's birth)."""
+    its birth again (the restored files may not hold the slave's birth).
+
+    The base (ruling R10): the entry with the greatest version < `version`;
+    `version` None or no such entry: no base. Entries of `version` or later are
+    dropped, and one entry of None at the first of their versions marks the
+    backups of the world left behind (`version` < V <= `newest`, `newest` the
+    newest backup after the restore, its "prima del ripristino" copy included):
+    a later restore of one of them finds no base. The current base then holds
+    for the backups made after `newest` (an entry at `newest`)."""
     if version is not None and p.born_version is not None and version <= p.born_version:
         return Pair()
+    base, bases = None, ()
+    if version is not None:
+        base = _base_below(p.bases, version)
+        later = [v for v, _sha in p.bases if v >= version]
+        bases = tuple(e for e in p.bases if e[0] < version) + (((later[0], None),) if later else ())
+        if newest is not None and newest >= version:
+            bases = tuple(e for e in bases if e[0] < newest) + ((newest, base),)
     return Pair(a=p.a, b=p.b, born=p.born, born_on=p.born_on,
-                birth_stage=p.birth_stage if p.born else "", born_version=p.born_version)
+                birth_stage=p.birth_stage if p.born else "", born_version=p.born_version,
+                base_sha256=base, bases=bases)
 
 
 def _is_int(v) -> bool:
@@ -93,6 +148,24 @@ def _pending_from_dict(d) -> Pending:
                    _opt(d, "version", _is_int), _opt(d, "b_digest", _str))
 
 
+def _bases_from(raw) -> tuple[tuple[int, str | None], ...]:
+    """The `bases` entries of a pair file: [[version, sha256 or null], ...] by strictly
+    rising version; anything else raises TypeError (the file becomes .rotto)."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise TypeError("bases must be a list")
+    out = []
+    for e in raw:
+        if not (isinstance(e, list) and len(e) == 2 and _is_int(e[0])
+                and (e[1] is None or _str(e[1]))):
+            raise TypeError("bad base entry")
+        if out and e[0] <= out[-1][0]:
+            raise TypeError("base versions must rise")
+        out.append((e[0], e[1]))
+    return tuple(out)
+
+
 def _pair_from_dict(d) -> Pair:
     if not isinstance(d, dict):
         raise TypeError("pair must be an object")
@@ -118,7 +191,8 @@ def _pair_from_dict(d) -> Pair:
                 pending=pend,
                 blocked=blocked, blocked_detail=detail,
                 born_version=_opt(d, "born_version", _is_int),
-                base_sha256=_opt(d, "base_sha256", _str))
+                base_sha256=_opt(d, "base_sha256", _str),
+                bases=_bases_from(d.get("bases")))
 
 
 def load(path: str) -> Pair:
@@ -166,6 +240,7 @@ def save(p: Pair, path: str) -> None:
         "blocked": p.blocked, "blocked_detail": p.blocked_detail,
         "born_version": p.born_version, "digest_unit": p.digest_unit,
         "base_sha256": p.base_sha256,
+        "bases": [[v, sha] for v, sha in p.bases],
     }
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".dualml-", suffix=".tmp")
     try:
@@ -184,7 +259,7 @@ def save(p: Pair, path: str) -> None:
 
 class WrittenStore:
     """The last block written into a world, kept (one at a time) until it is
-    verified after a reload; with `name` = BASE_NAME, the base (`base_store`)."""
+    verified after a reload; one base of `BaseStore` with its own `name`."""
 
     def __init__(self, root: str, name: str = WRITTEN_NAME):
         self.root = root
@@ -215,8 +290,52 @@ class WrittenStore:
             pass
 
 
-def base_store(written) -> WrittenStore | None:
-    """The store of the base, in the folder of the store `written` (BASE_NAME); None
-    when `written` has no folder (a store in memory): then no base is kept."""
+class BaseStore:
+    """The bases (ruling R10): one `WrittenStore` per base, `base-<sha256>.bin.z`; the
+    pair file holds the hashes (`Pair.bases`) and every load checks one. The one base
+    of a pair file of before R10 is read from BASE_NAME."""
+
+    def __init__(self, root: str):
+        self.root = root
+
+    @staticmethod
+    def _name(sha256: str) -> str:
+        return "%s%s%s" % (_BASE_PREFIX, sha256, _BASE_SUFFIX)
+
+    def save(self, block: bytes) -> str:
+        sha = hashlib.sha256(block).hexdigest()
+        return WrittenStore(self.root, self._name(sha)).save(block)
+
+    def load(self, sha256: str) -> bytes | None:
+        """The base of this hash, None unless a file holds it intact."""
+        if not isinstance(sha256, str) or not _SHA_RE.fullmatch(sha256):
+            return None
+        found = WrittenStore(self.root, self._name(sha256)).load(sha256)
+        if found is None:
+            found = WrittenStore(self.root, BASE_NAME).load(sha256)
+        return found
+
+    def prune(self, keep) -> None:
+        """Best effort: remove the base files whose hash is not in `keep`, and the
+        BASE_NAME file once every kept base has its own file."""
+        try:
+            entries = os.listdir(self.root)
+        except OSError:
+            return
+        own = {e[len(_BASE_PREFIX):-len(_BASE_SUFFIX)] for e in entries
+               if e.startswith(_BASE_PREFIX) and e.endswith(_BASE_SUFFIX)}
+        doomed = [self._name(sha) for sha in own if sha not in keep]
+        if BASE_NAME in entries and all(sha in own for sha in keep):
+            doomed.append(BASE_NAME)
+        for name in doomed:
+            try:
+                os.remove(os.path.join(self.root, name))
+            except OSError:
+                pass
+
+
+def base_store(written) -> BaseStore | None:
+    """The store of the bases, in the folder of the store `written`; None when
+    `written` has no folder (a store in memory): then no base is kept."""
     root = getattr(written, "root", None)
-    return WrittenStore(root, BASE_NAME) if isinstance(root, str) else None
+    return BaseStore(root) if isinstance(root, str) else None

@@ -166,6 +166,154 @@ class PairFileTests(unittest.TestCase):
         self.assertEqual(pair.forget(_full()), pair.Pair())
 
 
+S1, S2, S3, S4 = "11" * 32, "22" * 32, "33" * 32, "44" * 32
+
+
+class BaseFollowsRestoreTests(unittest.TestCase):
+    """Ruling R10: every base records the backup version made before its write; a
+    restore makes current the base with the greatest version below the copy restored."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "coppia.json")
+
+    def three(self):
+        p = pair.Pair(a=3, b=7, born=True)
+        for sha, version in ((S1, 10), (S2, 20), (S3, 30)):
+            p = pair.with_base(p, sha, version)
+        return p
+
+    def test_with_base_records_the_version_and_makes_it_current(self):
+        p = self.three()
+        self.assertEqual((p.base_sha256, p.bases), (S3, ((10, S1), (20, S2), (30, S3))))
+        # a base with no backup version: current, but no restore can find a base any more
+        self.assertEqual(pair.with_base(p, S4, None), dataclasses.replace(p, base_sha256=S4, bases=()))
+
+    def test_restore_of_the_last_copy_gives_the_base_before_it(self):
+        p = self.three()
+        # the copy made before the last transplant, or any later one before the next
+        for version, want in ((30, S2), (25, S2), (21, S2), (20, S1), (11, S1), (31, S3), (99, S3)):
+            with self.subTest(version=version):
+                self.assertEqual(pair.after_restore(p, version).base_sha256, want)
+        r = pair.after_restore(p, 30)
+        self.assertEqual(r.bases, ((10, S1), (20, S2), (30, None)))   # S3 dropped from the pair
+        self.assertEqual(pair.after_restore(p, 20).bases, ((10, S1), (20, None)))
+
+    def test_restore_older_than_every_base_or_unknown_gives_no_base(self):
+        p = self.three()
+        for version in (10, 3, None):
+            with self.subTest(version=version):
+                r = pair.after_restore(p, version)
+                self.assertIsNone(r.base_sha256)
+                self.assertEqual(pair.after_restore(r, 99).base_sha256, None)
+
+    def test_a_copy_of_the_abandoned_future_gives_no_base(self):
+        # restored 20 while 30 was the base: 21..40 (40 the "prima del ripristino" copy)
+        # belong to the world left behind; its bases S2 and S3 are gone, so they give none
+        p = pair.after_restore(self.three(), 20, newest=40)
+        self.assertEqual((p.base_sha256, p.bases), (S1, ((10, S1), (20, None), (40, S1))))
+        for version, want in ((20, S1), (25, None), (31, None), (40, None), (41, S1)):
+            with self.subTest(version=version):
+                self.assertEqual(pair.after_restore(p, version).base_sha256, want)
+        # with no base dropped the restored world and the one left behind share S3
+        p = pair.after_restore(self.three(), 35, newest=40)
+        self.assertEqual(p.bases, ((10, S1), (20, S2), (30, S3), (40, S3)))
+        self.assertEqual([pair.after_restore(p, v).base_sha256 for v in (35, 38, 40, 41)],
+                         [S3, S3, S3, S3])
+        # a new base after the restore
+        p = pair.with_base(pair.after_restore(self.three(), 20, newest=40), S4, 45)
+        self.assertEqual([pair.after_restore(p, v).base_sha256 for v in (41, 45, 46)], [S1, S1, S4])
+
+    def test_bases_no_backup_can_need_are_pruned(self):
+        p = self.three()
+        # backups 10..30 rotated away: 31..35 listed, all after the base of version 30
+        q = pair.with_base(p, S4, 40, listed=[45, 40, 35, 31])
+        self.assertEqual(q.bases, ((30, S3), (40, S4)))
+        # every listed version keeps the base with the greatest version below it
+        q = pair.with_base(p, S4, 40, listed=[40, 22, 21, 15])
+        self.assertEqual(q.bases, ((10, S1), (20, S2), (30, S3), (40, S4)))
+        q = pair.with_base(p, S4, 40, listed=[41, 40, 15])
+        self.assertEqual(q.bases, ((10, S1), (30, S3), (40, S4)))
+        for listed in ([41, 40, 15], [41, 40, 35, 31]):
+            q = pair.with_base(p, S4, 40, listed=listed)
+            for v in listed:
+                self.assertEqual(pair.after_restore(q, v).base_sha256,
+                                 pair.after_restore(pair.with_base(p, S4, 40), v).base_sha256)
+        # no listing (it could not be read): nothing is pruned
+        self.assertEqual(len(pair.with_base(p, S4, 40).bases), 4)
+
+    def test_bases_round_trip_and_a_malformed_entry_is_rotto(self):
+        p = pair.after_restore(self.three(), 20, newest=40)
+        pair.save(p, self.path)
+        self.assertEqual(pair.load(self.path), p)
+        with open(self.path, encoding="utf-8") as f:
+            raw = json.load(f)
+        self.assertEqual(raw["bases"], [[10, S1], [20, None], [40, S1]])
+        for bad in ("x", [[10]], [["10", S1]], [[10, 5]], [[True, S1]], [[20, S1], [10, S2]],
+                    [[10, S1], [10, S2]], [10, S1], [{"version": 10}]):
+            with self.subTest(bad=bad):
+                with open(self.path, "w", encoding="utf-8") as f:
+                    json.dump(dict(raw, bases=bad), f)
+                self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
+                os.remove(self.path + ".rotto")
+
+    def test_an_old_pair_file_keeps_its_base_until_a_restore(self):
+        p = pair.Pair(a=3, b=7, born=True, base_sha256=S1)
+        pair.save(p, self.path)
+        with open(self.path, encoding="utf-8") as f:
+            raw = json.load(f)
+        del raw["bases"]                              # a file of before the versions
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        old = pair.load(self.path)
+        self.assertEqual((old.base_sha256, old.bases), (S1, ()))
+        for version in (None, 5, 500):
+            with self.subTest(version=version):
+                self.assertIsNone(pair.after_restore(old, version).base_sha256)
+
+
+class BaseStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.written = pair.WrittenStore(self.tmp.name)
+
+    def block(self, n):
+        return bytes([n]) * blockmap.SIZE
+
+    def test_one_file_per_base_next_to_the_written_block(self):
+        base = pair.base_store(self.written)
+        one, two = base.save(self.block(1)), base.save(self.block(2))
+        self.written.save(self.block(3))
+        self.assertEqual(sorted(os.listdir(self.tmp.name)),
+                         sorted(["base-%s.bin.z" % one, "base-%s.bin.z" % two, "scritto.bin.z"]))
+        self.assertEqual((base.load(one), base.load(two)), (self.block(1), self.block(2)))
+        self.written.clear()                          # clearing the written block keeps the bases
+        self.assertEqual(base.load(one), self.block(1))
+        self.assertIsNone(base.load("0" * 64))
+        self.assertIsNone(base.load("../scritto"))   # never a path out of a hash
+        self.assertIsNone(pair.base_store(object()))     # a store with no folder: no base
+
+    def test_prune_keeps_the_bases_named(self):
+        base = pair.base_store(self.written)
+        one, two = base.save(self.block(1)), base.save(self.block(2))
+        self.written.save(self.block(3))
+        base.prune({two})
+        self.assertEqual(sorted(os.listdir(self.tmp.name)), sorted(["base-%s.bin.z" % two, "scritto.bin.z"]))
+        self.assertIsNone(base.load(one))
+
+    def test_the_base_of_an_old_pair_file_is_read_from_its_one_file(self):
+        sha = pair.WrittenStore(self.tmp.name, pair.BASE_NAME).save(self.block(4))
+        base = pair.base_store(self.written)
+        self.assertEqual(base.load(sha), self.block(4))
+        base.prune({sha})                             # still the base: kept
+        self.assertEqual(base.load(sha), self.block(4))
+        new = base.save(self.block(5))
+        base.prune({new})
+        self.assertEqual(os.listdir(self.tmp.name), ["base-%s.bin.z" % new])
+
+
 class WrittenStoreTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -184,18 +332,6 @@ class WrittenStoreTests(unittest.TestCase):
         self.store.clear()
         self.assertIsNone(self.store.load(sha2))
         self.store.clear()
-
-    def test_base_store_is_a_named_file_next_to_the_written_block(self):
-        base = pair.base_store(self.store)
-        self.assertEqual((base.root, base.name), (self.tmp.name, "base.bin.z"))
-        sha = base.save(b"" * blockmap.SIZE)
-        written = self.store.save(b"" * blockmap.SIZE)
-        self.assertEqual(sorted(os.listdir(self.tmp.name)), ["base.bin.z", "scritto.bin.z"])
-        self.assertEqual(base.load(sha), b"" * blockmap.SIZE)
-        self.store.clear()                        # clearing the written block keeps the base
-        self.assertIsNone(self.store.load(written))
-        self.assertEqual(base.load(sha), b"" * blockmap.SIZE)
-        self.assertIsNone(pair.base_store(object()))     # a store with no folder: no base
 
     def test_written_store_wrong_hash_is_none(self):
         self.store.save(b"\x02" * blockmap.SIZE)

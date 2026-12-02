@@ -215,14 +215,14 @@ def _base(env: Env, p: pair.Pair) -> bytes | None:
     return store.load(p.base_sha256)
 
 
-def _new_base(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes) -> str | None:
-    """`base_sha256` once `pend` is verified: a slave write of "loop_slave" or
-    "birth_slave" makes its written block the base (saved next to the written block,
-    may raise OSError); any other write keeps the pair's."""
+def _new_base(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes) -> pair.Pair:
+    """`p` once `pend` is verified: a slave write of "loop_slave" or "birth_slave"
+    makes its written block the base, recorded with the pending's backup version
+    (ruling R10; saved next to the written block, may raise OSError); any other
+    write keeps the pair's."""
     if pend.recipe not in (steps.LOOP_SLAVE, appsync.BIRTH_SLAVE):
-        return p.base_sha256
-    store = pair.base_store(env.written)
-    return store.save(written) if store is not None else None
+        return p
+    return appsync.with_new_base(p, pair.base_store(env.written), written, pend.version, env.backups)
 
 
 def _club(names: synctext.Names, role: str) -> str:
@@ -523,6 +523,8 @@ def _write(env: Env, p: pair.Pair, role: str, live: bytes, step: steps.Step,
 
     def record(dump: int, version: int | None) -> None:
         sha = env.written.save(step.block)
+        if version is None:                            # no new copy: the newest holds the files
+            version = appsync.newest_backup(env.backups)
         new = appsync.pending_pair(p, role, step, sha, dump, version)
         pair.save(new, env.pair_path)
         recorded.append(new)
@@ -626,12 +628,22 @@ def _nascita(env: Env, flags, say, ask, clock) -> int:
 def _birth_nothing(env: Env, p: pair.Pair, role: str, live: bytes, slave: bytes,
                    names: synctext.Names, say) -> int:
     """The world already holds its birth block: the slave is born as its check
-    would have left it; the master's live block goes to the check of the pair."""
+    would have left it, its live block (the birth block) the base with the newest
+    backup now as its version (I1); the master's live block goes to the check of
+    the pair."""
     say(NOTHING)
     a, b = env.cfg.master.club_token, env.cfg.slave.club_token
     if role == "slave":
-        if not _save_pair(dataclasses.replace(p, a=a, b=b, birth_stage="slave_done"), env, say):
+        store = pair.base_store(env.written)
+        try:
+            new = appsync.with_new_base(dataclasses.replace(p, a=a, b=b, birth_stage="slave_done"),
+                                        store, live, appsync.newest_backup(env.backups), env.backups)
+        except (OSError, ValueError) as e:
+            say(FILE_FAILED % e)
             return 1
+        if not _save_pair(new, env, say):
+            return 1
+        appsync.prune_bases(new, store)
         say(NASCITA_MASTER % env.cfg.master.slot)
         return 0
     return _born_check(env, p, live, slave, None, names, say)
@@ -671,15 +683,16 @@ def _birth_verified(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes, 
     rest = dataclasses.replace(p, pending=None)
     if pend.role == "slave":
         try:
-            rest = dataclasses.replace(rest, base_sha256=_new_base(env, p, pend, written))
+            rest = _new_base(env, dataclasses.replace(rest, a=env.cfg.master.club_token,
+                                                      b=env.cfg.slave.club_token,
+                                                      birth_stage="slave_done"), pend, written)
         except (OSError, ValueError) as e:
             say(FILE_FAILED % e)
             return 1
-        if not _save_pair(dataclasses.replace(rest, a=env.cfg.master.club_token,
-                                              b=env.cfg.slave.club_token,
-                                              birth_stage="slave_done"), env, say):
+        if not _save_pair(rest, env, say):
             return 1
         env.written.clear()
+        appsync.prune_bases(rest, pair.base_store(env.written))
         say(ZERO_DIFF)
         say(synctext.VERIFIED)
         say(NASCITA_MASTER % env.cfg.master.slot)
@@ -738,14 +751,14 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
             return 1
         digest = pend.b_digest if pend.b_digest is not None else p.b_digest
         try:
-            base = _new_base(env, p, pend, written)
+            new = _new_base(env, dataclasses.replace(p, pending=None, b_digest=digest), pend, written)
         except (OSError, ValueError) as e:
             say(FILE_FAILED % e)
             return 1
-        if not _save_pair(dataclasses.replace(p, pending=None, b_digest=digest, base_sha256=base),
-                          env, say):
+        if not _save_pair(new, env, say):
             return 1
         env.written.clear()
+        appsync.prune_bases(new, pair.base_store(env.written))
         say(ZERO_DIFF)
         say(synctext.VERIFIED)
         return 0

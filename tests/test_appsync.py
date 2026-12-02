@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -13,6 +14,7 @@ from dualml import (advisor, appsync, blockmap, config, monitor, pair, predump, 
                     synctext, worldstate)
 from dualml.sync import SyncError, birthcheck, gate, giro, layout, overlay, steps, transplant
 from tests import golden, syncfake
+from tests import test_sync_aimoves as aimoves_t
 from tests import test_sync_birth as birth_t
 from tests import test_syncstep as sstep
 from tests import test_sync_giro as giro_t
@@ -1048,6 +1050,86 @@ class WriteSideTest(ControllerTest):
         self.assertEqual(fresh.do_verify(self.status(), CURRENT)[0], "ok")
         self.assertIsNone(pair.load(self.pair_path).pending)
 
+    # -- ruling R10: the base follows a restore --------------------------------------------
+    def listing(self, *numbers):
+        """The backups the store lists now (newest first)."""
+        self.backups.list = lambda: [types.SimpleNamespace(number=n) for n in numbers]
+
+    def transplant_verified(self, previous):
+        """A verified slave transplant (its copy n. 12) over a pair whose base was
+        `previous` (copy n. 5); the controller."""
+        c = self.pending_ready(stp.noisy(self.written_block, self.noise))
+        prev = pair.base_store(self.written).save(previous)
+        self.born(b_digest="old", pending=self.pending, base_sha256=prev, bases=((5, prev),))
+        c = self.controller()
+        self.assertEqual(c.do_verify(self.status(), CURRENT)[0], "ok")
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.base_sha256, p.bases),
+                         (sha(self.written_block), ((5, prev), (12, sha(self.written_block)))))
+        return c
+
+    def test_a_restore_of_the_last_copy_undoes_the_ai_moves_against_the_base_before(self):
+        master, slave, previous = aimoves_t.ai_world()
+        c = self.transplant_verified(previous)
+        c.restored(12)                                # the copy made before the transplant
+        self.assertEqual(pair.load(self.pair_path).base_sha256, sha(previous))
+        # the master's AI moved B's players: undone, not `ai_move_no_base`
+        c = self.ctl(master, "master", slave)
+        result, lines = c.do_write(self.status(), frozenset(), CURRENT)
+        self.assertEqual(result, "ok")
+        self.assertIn(synctext.finding(gate.Finding("ai_undone", gate.NOTE, (88, "arrival", B, stp.C)),
+                                       c._names(master)), lines)
+        undone = steps.master_step(master, slave, A, B, previous)
+        self.assertEqual(self.game.memory[BASE], undone.block)
+
+    def test_a_restore_older_than_every_base_or_unknown_stops_ai_move_no_base(self):
+        master, slave, previous = aimoves_t.ai_world()
+        for version in (5, 2, None):
+            with self.subTest(version=version):
+                c = self.transplant_verified(previous)
+                c.restored(version)
+                self.assertIsNone(pair.load(self.pair_path).base_sha256)
+                c = self.ctl(master, "master", slave)
+                stop = synctext.finding(gate.Finding("ai_move_no_base", gate.STOP, (2,)),
+                                        block_names(master))
+                self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("failed", [stop]))
+                self.assertEqual(self.game.writes, [])
+
+    def test_a_restore_two_transplants_back_gives_the_base_before_that(self):
+        master, slave, previous = aimoves_t.ai_world()
+        c = self.transplant_verified(previous)
+        older = pair.base_store(self.written).save(master)
+        p = pair.load(self.pair_path)
+        self.born(b_digest="old", base_sha256=p.base_sha256, bases=((3, older),) + p.bases)
+        c = self.controller()
+        self.listing(14, 13, 12, 5, 4)
+        c.restored(5)
+        p = pair.load(self.pair_path)
+        # 6..14 are copies of the world left behind; 14 the newest after the restore
+        self.assertEqual((p.base_sha256, p.bases), (older, ((3, older), (5, None), (14, older))))
+        self.assertEqual(c._base(), master)
+
+    def test_storing_a_base_prunes_the_bases_no_copy_needs(self):
+        master, slave, previous = aimoves_t.ai_world()
+        c = self.pending_ready(stp.noisy(self.written_block, self.noise))
+        prev = pair.base_store(self.written).save(previous)
+        self.born(b_digest="old", pending=self.pending, base_sha256=prev, bases=((5, prev),))
+        c = self.controller()
+        self.listing(13)                              # copies 1..12 rotated away
+        self.assertEqual(c.do_verify(self.status(), CURRENT)[0], "ok")
+        p = pair.load(self.pair_path)
+        self.assertEqual(p.bases, ((12, sha(self.written_block)),))
+        self.assertEqual(os.listdir(os.path.join(self.dir, "sync")),
+                         ["base-%s.bin.z" % sha(self.written_block)])
+
+    def test_a_write_with_no_new_copy_records_the_newest_copy(self):
+        # the save files already had their copy (n. 7): the base's version is that copy
+        c = self.slave_ready()
+        self.backups.none = True
+        self.listing(7, 6)
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
+        self.assertEqual(pair.load(self.pair_path).pending.version, 7)
+
 
 # -- birth of the pair (Task 14) -----------------------------------------------------
 
@@ -1235,6 +1317,21 @@ class BirthTest(ControllerTest):
         self.assertEqual(pair.load(self.pair_path).pending,
                          pair.Pending("master", "birth_master", sha(want_m), 2, 12, None))
         self.assertEqual(pair.load(self.pair_path).born_version, 12)   # the slave's, kept
+
+    def test_a_slave_birth_with_nothing_to_write_stores_the_base(self):
+        # I1: the live slave already holds its birth block: it is the base, with the
+        # version of the newest copy at that moment
+        born = bytes(transplant.birth_slave(self.master, self.slave, A, B))
+        c = self.ctl()
+        self.photo("master", self.master)
+        self.backups.list = lambda: [types.SimpleNamespace(number=n) for n in (9, 8)]
+        st = self.load(c, "slave", born)
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT), ("nothing", []))
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.a, p.b, p.birth_stage, p.base_sha256, p.bases),
+                         (A, B, "slave_done", sha(born), ((9, sha(born)),)))
+        self.assertEqual(pair.base_store(self.written).load(sha(born)), born)
+        self.assert_no_write()
 
     def test_a_failed_birth_write_keeps_its_pending_and_blocks(self):
         c = self.ctl()

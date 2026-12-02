@@ -66,6 +66,46 @@ def pending_digest(step: steps.Step, b: int | None) -> str | None:
     return step.b_digest
 
 
+def backup_numbers(store) -> list[int] | None:
+    """The numbers of the backup versions `store` lists (`backups.BackupStore.list`,
+    newest first); None when they cannot be read."""
+    try:
+        return [v.number for v in store.list()]
+    except Exception:
+        return None
+
+
+def newest_backup(store) -> int | None:
+    """The newest backup version `store` lists, None when none or not readable.
+    Taken right before a write (`syncwrite.write_block`'s `before_write`), it is
+    the copy the files held before it, also when the write made no new copy
+    (the files were already saved): ruling R10's version of a base."""
+    numbers = backup_numbers(store)
+    return max(numbers) if numbers else None
+
+
+def with_new_base(p: pair.Pair, store, block: bytes, version: int | None, backups) -> pair.Pair:
+    """`p` with `block` as its base (ruling R10), saved in the base store `store`
+    (which may raise; None: no base is kept, the pair then has none), recorded with
+    backup `version`; the entries no listed backup needs are dropped."""
+    if store is None:
+        return dataclasses.replace(p, base_sha256=None, bases=())
+    return pair.with_base(p, store.save(block), version, backup_numbers(backups))
+
+
+def prune_bases(p: pair.Pair, store) -> None:
+    """Best effort, once `p` is on disk: the base files `p` no longer names go."""
+    if store is None:
+        return
+    keep = {sha for _v, sha in p.bases if sha is not None}
+    if p.base_sha256 is not None:
+        keep.add(p.base_sha256)
+    try:
+        store.prune(keep)
+    except Exception:
+        pass
+
+
 def pending_pair(p: pair.Pair, role: str, step: steps.Step, sha: str, dump: int,
                  version: int | None) -> pair.Pair:
     """`p` with the `Pending` of `step`'s write into `role`'s world (the
@@ -244,9 +284,10 @@ class SyncController:
         self.broken, self.notice = False, ""
 
     def restored(self, version: int | None = None) -> None:
-        """A restore of backup `version` (None: not known) succeeded."""
+        """A restore of backup `version` (None: not known) succeeded. The base
+        follows it (`pair.after_restore`, with the newest backup listed now)."""
         self._settle = self._birth_written = None
-        self._set_pair(pair.after_restore(self.pair, version))
+        self._set_pair(pair.after_restore(self.pair, version, newest_backup(self.backups)))
         self.broken, self.notice = False, ""
 
     # -- read side -------------------------------------------------------------
@@ -268,13 +309,14 @@ class SyncController:
             return None
         return self.base.load(sha)
 
-    def _new_base(self, pend: pair.Pending, written: bytes) -> str | None:
-        """`base_sha256` once `pend` is verified: a slave write of recipe "loop_slave"
-        or "birth_slave" makes its written block the base (saved in the base store,
-        which may raise); any other write keeps the pair's."""
+    def _new_base(self, p: pair.Pair, pend: pair.Pending, written: bytes) -> pair.Pair:
+        """`p` once `pend` is verified: a slave write of recipe "loop_slave" or
+        "birth_slave" makes its written block the base, recorded with the pending's
+        backup version (saved in the base store, which may raise); any other write
+        keeps the pair's."""
         if pend.recipe not in (steps.LOOP_SLAVE, BIRTH_SLAVE):
-            return self.pair.base_sha256
-        return self.base.save(written) if self.base is not None else None
+            return p
+        return with_new_base(p, self.base, written, pend.version, self.backups)
 
     def _unreadable(self, detail: str) -> advisor.SyncView:
         return advisor.SyncView(blocked=synctext.blocked("unreadable", self._names(), (detail,)))
@@ -588,8 +630,12 @@ class SyncController:
         """The intent record of a write: the block to write, then the pair with
         its `Pending`, on disk. The pair in memory changes only once its file
         is written (a failure here refuses the write: nothing may say a write
-        is pending that never started). Raises what the stores raise."""
+        is pending that never started). A write that made no new copy (the files
+        were already saved) records the newest copy (`newest_backup`). Raises what
+        the stores raise."""
         sha = self.written.save(step.block)
+        if version is None:
+            version = newest_backup(self.backups)
         new = pending_pair(self.pair, role, step, sha, dump, version)
         pair.save(new, self.pair_path)
         self.pair, self._key = new, None
@@ -652,15 +698,19 @@ class SyncController:
     def _birth_nothing(self, role: str, live: bytes) -> tuple[str, list[str]]:
         """The world already holds its birth block: the master's is kept for
         `do_born` (no copy was made before it); the slave is born as its check
-        would have left it."""
+        would have left it, its live block (the birth block) the base, with the
+        newest backup now as its version (I1)."""
         if role == "master":
             self._birth_written = (live, None)
             return NOTHING, []
         a, b = self._tokens()
         try:
-            self._set_pair(dataclasses.replace(self.pair, a=a, b=b, birth_stage="slave_done"))
+            self._set_pair(with_new_base(
+                dataclasses.replace(self.pair, a=a, b=b, birth_stage="slave_done"),
+                self.base, live, newest_backup(self.backups), self.backups))
         except Exception as e:
             return FAILED, [self._error(str(e) or type(e).__name__)]
+        prune_bases(self.pair, self.base)
         return NOTHING, []
 
     def birth_preflight(self, status, current: dict[str, str | None]) -> Preflight:
@@ -847,10 +897,10 @@ class SyncController:
                     return self._birth_verified(role, live, date, sha, written, pend)
                 self.snaps.save(role, live, date, sha)
                 digest = pend.b_digest if pend.b_digest is not None else p.b_digest
-                base = self._new_base(pend, written)
-                self._set_pair(dataclasses.replace(p, pending=None, b_digest=digest,
-                                                   base_sha256=base))
+                self._set_pair(self._new_base(dataclasses.replace(p, pending=None, b_digest=digest),
+                                              pend, written))
                 self.written.clear()
+                prune_bases(self.pair, self.base)
                 if pend.recipe == steps.LOOP_SLAVE:
                     return OK, [synctext.transplant_done(names, date)]
                 return OK, [synctext.VERIFIED]
@@ -869,10 +919,11 @@ class SyncController:
             return FAILED, [self._error("a world of the pair is not registered")]
         self.snaps.save(role, live, date, sha)
         if role == "slave":
-            base = self._new_base(pend, written)
-            self._set_pair(dataclasses.replace(self.pair, pending=None, a=a, b=b,
-                                               birth_stage="slave_done", base_sha256=base))
+            self._set_pair(self._new_base(dataclasses.replace(self.pair, pending=None, a=a, b=b,
+                                                              birth_stage="slave_done"),
+                                          pend, written))
             self.written.clear()
+            prune_bases(self.pair, self.base)
         else:
             self._set_pair(dataclasses.replace(self.pair, pending=None))
             self._birth_written = (written, pend.version)

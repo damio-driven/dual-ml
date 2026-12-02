@@ -4,6 +4,7 @@ import datetime
 import hashlib
 import os
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -11,6 +12,7 @@ from dualml import blockmap, config, menustate, monitor, pair, predump, restored
 from dualml import appsync, instance, syncstep, synctext
 from dualml.sync import SyncError, birthcheck, gate, giro, layout, overlay, steps, transplant, verify
 from tests import syncfake
+from tests import test_sync_aimoves as aimoves_t
 from tests import test_sync_birth as birth_t
 from tests import test_sync_loop as loop
 from tests import test_sync_steps as ts
@@ -309,6 +311,14 @@ class EseguiTest(SyncStepCase):
         self.set_pair(b_digest=overlay.club_digest(slave, B))
         self.expected = bytes(transplant.loop_slave(master, slave, A, B).block)
         return self.env(slave, "slave", master, **kw)
+
+    def test_a_write_with_no_new_copy_records_the_newest_copy(self):
+        # ruling R10: the save files already had their copy (n. 7): the pending's version
+        self.slave_env()
+        self.backups.none = True
+        self.backups.list = lambda: [types.SimpleNamespace(number=n) for n in (7, 6)]
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+        self.assertEqual(self.pair_now().pending.version, 7)
 
     def test_esegui_stop_exits_1_without_a_write(self):
         master, slave = slave_go()
@@ -741,6 +751,53 @@ class VerificaTest(SyncStepCase):
         self.assertEqual(self.run_cmd(["verifica"]), 0)
         self.assertEqual(self.pair_now().base_sha256, "77" * 32)
 
+    # -- ruling R10: the base follows a restore --------------------------------------------
+    def transplant_verified(self, previous):
+        """`verifica` of the slave transplant (copy VERSION) over a pair whose base was
+        `previous` (copy 5)."""
+        prev = pair.base_store(self.written).save(previous)
+        self.set_pair(b_digest="old", pending=self.pending, base_sha256=prev, bases=((5, prev),))
+        self.verify_env(ts.noisy(self.written_block, self.noise))
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual(self.pair_now().bases, ((5, prev), (VERSION, sha(self.written_block))))
+        self.out.clear()
+        return prev
+
+    def test_a_restore_of_the_last_copy_undoes_the_ai_moves_against_the_base_before(self):
+        master, slave, previous = aimoves_t.ai_world()
+        prev = self.transplant_verified(previous)
+        # the window restored the copy made before the transplant
+        pair.save(pair.after_restore(self.pair_now(), VERSION), self.pair_path)
+        self.assertEqual(self.pair_now().base_sha256, prev)
+        self.env(master, "master", slave)
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+        self.assertEqual(self.game.memory[BASE], steps.master_step(master, slave, A, B, previous).block)
+        self.assertTrue(any("(ai_undone)" in line for line in self.out))
+
+    def test_a_restore_older_than_every_base_or_unknown_stops_ai_move_no_base(self):
+        master, slave, previous = aimoves_t.ai_world()
+        self.transplant_verified(previous)
+        verified = self.pair_now()
+        for version in (5, 2, None):
+            with self.subTest(version=version):
+                pair.save(pair.after_restore(verified, version), self.pair_path)
+                self.assertIsNone(self.pair_now().base_sha256)
+                self.out.clear()
+                self.env(master, "master", slave)
+                self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+                self.assertTrue(any("(ai_move_no_base)" in line for line in self.out))
+                self.assert_no_write()
+
+    def test_storing_a_base_prunes_the_bases_no_copy_needs(self):
+        prev = pair.base_store(self.written).save(aimoves_t.ai_world()[2])
+        self.set_pair(b_digest="old", pending=self.pending, base_sha256=prev, bases=((5, prev),))
+        self.verify_env(ts.noisy(self.written_block, self.noise))
+        self.backups.list = lambda: [types.SimpleNamespace(number=13)]   # 1..12 rotated away
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual(self.pair_now().bases, ((VERSION, sha(self.written_block)),))
+        self.assertEqual(os.listdir(os.path.join(self.root, "sync")),
+                         ["base-%s.bin.z" % sha(self.written_block)])
+
     def test_verifica_keeps_the_digest_when_the_step_had_none(self):
         self.set_pair(b_digest="old", pending=dataclasses.replace(self.pending, b_digest=None))
         self.verify_env(ts.noisy(self.written_block, self.noise))
@@ -912,12 +969,27 @@ class NascitaTest(SyncStepCase):
         self.assertEqual(self.pair_now(), pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1),
                                                     b_digest=overlay.club_digest(reloaded, B),
                                                     born_version=VERSION,   # ruling F4
-                                                    base_sha256=sha(want)))
+                                                    base_sha256=sha(want),
+                                                    bases=((VERSION, sha(want)),)))   # ruling R10
         self.assertIsNone(self.written.load(sha(want_m)))
         # born: nascita refuses, esegui now works on the pair
         self.out.clear()
         self.assertEqual(self.run_cmd(["nascita", "--si"]), 1)
         self.assertEqual(self.out, [synctext.BIRTH_ALREADY])
+
+    def test_a_slave_birth_with_nothing_to_write_stores_the_base(self):
+        # I1: the live slave already holds its birth block: it is the base, with the
+        # version of the newest copy at that moment
+        born = bytes(transplant.birth_slave(self.master, self.slave, A, B))
+        self.env(born, "slave", self.master, predumps=self.dumps)
+        self.backups.list = lambda: [types.SimpleNamespace(number=n) for n in (9, 8)]
+        self.assertEqual(self.run_cmd(["nascita", "--si"]), 0)
+        self.assert_said(syncstep.NOTHING)
+        p = self.pair_now()
+        self.assertEqual((p.a, p.b, p.birth_stage, p.base_sha256, p.bases),
+                         (A, B, "slave_done", sha(born), ((9, sha(born)),)))
+        self.assertEqual(pair.base_store(self.written).load(sha(born)), born)
+        self.assertEqual((self.game.writes, self.backups.created, self.dumps.list()), ([], [], []))
 
     def test_nascita_refuses(self):
         # the master first: the slave is born first
