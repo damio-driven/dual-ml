@@ -12,7 +12,7 @@ import hashlib
 import struct
 
 from dualml import blockmap
-from dualml.sync import SyncError, check_size, clubs, layout as L, matches
+from dualml.sync import SyncError, check_size, clubs, layout as L, matches, standings
 
 
 def _check_user_club(block: bytes, club: int) -> None:
@@ -184,20 +184,28 @@ def club_player_differences(out: bytes, source: bytes, other: bytes, club: int) 
 def rebuild_daycal(out: bytearray, club: int) -> int:
     """Sec 4.e rebuild of the user club's per-day calendar; returns entries changed.
 
-    1. `Y` = the year at YEAR_OFF.
-    2. Every detail record of `club`, played or not, dated in year `Y` or `Y + 1`
-       gives the entry at its day of year; in (date, number) order, so a later date
-       overwrites an earlier one at the same index.
+    The season rule of sec 1.9.2 "Index rule across 01/01":
+    1. Season year `Y` = `standings.season_year` of the block's current date
+       (DATE_OFF); the block must be dated.
+    2. Every detail record of `club`, played or not, dated 01/07/Y .. 30/06/Y+1
+       gives the entry at the day of year of its own date; in (date, number) order,
+       so a later one overwrites an earlier one at the same index (30/06 of a leap
+       Y+1 and 01/07/Y share index 181: 30/06 wins).
     3. Every other index keeps a non-empty placeholder (number 0xFFFF) and gets the
        empty entry otherwise.
     A day of year past the table (31 December of a leap year) is not written, as in
     `tmtransplant.py:rebuild_daycal`.
     """
     _check_user_club(out, club)
-    year = struct.unpack_from("<H", out, L.YEAR_OFF)[0]
+    today = blockmap.current_date(out)
+    if today is None:
+        raise SyncError("the block has no valid current date")
+    year = standings.season_year(today)
+    first, end = datetime.date(year, L.SEASON_FIRST_MONTH, 1), datetime.date(year + 1, L.SEASON_FIRST_MONTH, 1)
     built: dict[int, bytes] = {}
-    for d in matches.club_details(out, club):
-        if d.date is None or d.date.year not in (year, year + 1):
+    for d in sorted((d for d in matches.club_details(out, club) if d.date is not None),
+                    key=lambda d: (d.date, d.number)):
+        if not first <= d.date < end:
             continue
         index = (d.date - datetime.date(d.date.year, 1, 1)).days
         built[index] = struct.pack(L.DAYCAL_ENTRY_FORMAT, d.number, d.comp, d.round,

@@ -144,7 +144,7 @@ DATE_UNIT = (0x1642A2C, 0x1642A38)
 # Date and user club, sec 1.9.1 (proven)
 DATE_OFF = 0x1642A34              # date4
 DATE4_SIZE = 4                    # date4 = u16 year, u8 month, u8 day (sec 0)
-YEAR_OFF = 0x1642A2E              # u16 year, the year `Y` of the day-calendar rebuild (sec 4.e)
+YEAR_OFF = 0x1642A2E              # u16 year; no longer the rebuild's `Y` (that is the season of DATE_OFF, sec 1.9.2)
 USER_CLUB_OFF = 0x1642A3C         # u32; 0xFFFFFFFF = main-menu template
 
 # Per-day calendar of the user club, sec 1.9.2 (proven)

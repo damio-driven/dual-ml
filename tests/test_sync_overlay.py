@@ -54,10 +54,6 @@ def day_index(date):
     return (date - D(date.year, 1, 1)).days
 
 
-def set_year(block, year):
-    struct.pack_into("<H", block, layout.YEAR_OFF, year)
-
-
 def match_entry(number, comp, round, club):
     return struct.pack(layout.DAYCAL_ENTRY_FORMAT, number, comp, round, layout.DAYCAL_MATCH_KIND, club)
 
@@ -537,7 +533,7 @@ class RebuildDaycalTest(unittest.TestCase):
     def block(self):
         _, slave = pair()
         empty_daycal(slave)
-        set_year(slave, 2026)
+        syncfake.set_date(slave, D(2026, 8, 1))
         return slave
 
     def test_rebuild_daycal_empty_entry_bytes(self):
@@ -572,12 +568,9 @@ class RebuildDaycalTest(unittest.TestCase):
 
     def test_rebuild_daycal_later_date_wins_same_index(self):
         block = self.block()
-        syncfake.put_detail(block, 400, 0x12, 1, D(2027, 9, 1), B, C)
-        syncfake.put_detail(block, 390, 0x12, 2, D(2026, 9, 1), C, B)
         syncfake.put_detail(block, 5430, 0x59, 3, D(2026, 10, 4), B, C)
         syncfake.put_detail(block, 5429, 0x59, 4, D(2026, 10, 4), C, B)
         overlay.rebuild_daycal(block, B)
-        self.assertEqual(daycal_entry(block, day_index(D(2026, 9, 1))), match_entry(400, 0x12, 1, B))
         # same date: the higher number is later in (date, number) order
         self.assertEqual(daycal_entry(block, day_index(D(2026, 10, 4))), match_entry(5430, 0x59, 3, B))
 
@@ -591,7 +584,7 @@ class RebuildDaycalTest(unittest.TestCase):
 
     def test_rebuild_daycal_never_writes_index_365(self):
         block = self.block()
-        set_year(block, 2028)                                   # a leap year: 31/12 is day 365
+        syncfake.set_date(block, D(2028, 8, 1))                 # season 2028: 31/12/2028 is day 365
         off = layout.DAYCAL_OFF + 365 * layout.DAYCAL_ENTRY
         block[off:off + layout.DAYCAL_ENTRY] = bytes(range(0x30, 0x40))   # the bytes after the table
         syncfake.put_detail(block, 380, 0x12, 3, D(2028, 12, 31), B, C)
@@ -611,6 +604,68 @@ class RebuildDaycalTest(unittest.TestCase):
             overlay.rebuild_daycal(block, 0xFFFFFFFF)
         with self.assertRaises(SyncError):
             overlay.rebuild_daycal(bytearray(before[:-1]), B)
+
+
+class RebuildDaycalSeasonTest(unittest.TestCase):
+    def block(self, today):
+        _, slave = pair()
+        empty_daycal(slave)
+        syncfake.set_date(slave, today)
+        return slave
+
+    def test_rebuild_daycal_keeps_august_to_december_after_01_01(self):
+        block = self.block(D(2027, 1, 3))
+        syncfake.put_detail(block, 380, 0x12, 1, D(2026, 8, 22), B, C, played=True)
+        syncfake.put_detail(block, 381, 0x12, 2, D(2026, 10, 17), C, B, played=True)
+        self.assertEqual(overlay.rebuild_daycal(block, B), 2)
+        self.assertEqual(day_index(D(2026, 8, 22)), 233)
+        self.assertEqual(day_index(D(2026, 10, 17)), 289)
+        self.assertEqual(daycal_entry(block, 233), match_entry(380, 0x12, 1, B))
+        self.assertEqual(daycal_entry(block, 289), match_entry(381, 0x12, 2, B))
+
+    def test_rebuild_daycal_drops_last_season(self):
+        block = self.block(D(2027, 1, 3))
+        syncfake.put_detail(block, 380, 0x12, 1, D(2026, 5, 15), B, C, played=True)
+        set_daycal_entry(block, 134, match_entry(380, 0x12, 1, B))
+        self.assertEqual(day_index(D(2026, 5, 15)), 134)
+        self.assertEqual(overlay.rebuild_daycal(block, B), 1)
+        self.assertEqual(daycal_entry(block, 134), layout.DAYCAL_EMPTY)
+
+    def test_leap_year_index_181_goes_to_30_06(self):
+        block = self.block(D(2027, 9, 1))
+        syncfake.put_detail(block, 380, 0x12, 1, D(2027, 7, 1), B, C)
+        syncfake.put_detail(block, 381, 0x12, 2, D(2028, 6, 30), C, B)
+        overlay.rebuild_daycal(block, B)
+        self.assertEqual(day_index(D(2027, 7, 1)), 181)
+        self.assertEqual(day_index(D(2028, 6, 30)), 181)
+        self.assertEqual(daycal_entry(block, 181), match_entry(381, 0x12, 2, B))
+
+    def test_rebuild_daycal_rejects_undated_block(self):
+        block = self.block(D(2027, 1, 3))
+        block[layout.DATE_OFF:layout.DATE_OFF + 4] = bytes(4)
+        with self.assertRaises(SyncError):
+            overlay.rebuild_daycal(block, B)
+
+
+class RealSeasonDaycalTest(unittest.TestCase):
+    """The season rule changes nothing on three real slaves (spike, read only); the years
+    rule changed 18, 20 and 20 entries there."""
+
+    CASES = (("dumps12", "s18_0103.bin.z", 0x0422013B),             # Benevento, 03/01
+             ("dumps14", "s18_0131_synced_calfix.bin.z", 0x00500016),  # Cagliari, 31/01
+             ("dumps13", "s18_0623.bin.z", 0x00500016))             # Cagliari, 23/06
+
+    def test_rebuild_daycal_changes_nothing_on_real_slaves(self):
+        spike = real_spike_dir()
+        paths = [(spike / d / n, club) for d, n, club in self.CASES] if spike else []
+        if not paths or not all(p.is_file() for p, _ in paths):
+            self.skipTest("slave dumps not available")
+        for path, club in paths:
+            with self.subTest(dump=path.name):
+                block = zlib.decompress(path.read_bytes())
+                out = bytearray(block)
+                self.assertEqual(overlay.rebuild_daycal(out, club), 0)
+                self.assertEqual(bytes(out), block)
 
 
 class FixAgendaTest(unittest.TestCase):
