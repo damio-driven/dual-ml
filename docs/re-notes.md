@@ -2289,3 +2289,13 @@ Spike stage 14 (02/12 03:45 → 04:36), report `.superpowers\spike\2026-11-29-es
 ### New tools
 
 `tools\prtab.py` (table blocks of the outside region: `swap` two clubs in one block plus their stat slots, `copy` master → slave by the proposed rule writing only COPY blocks, `slots`, `show`; test careers only, never the region header or directory), `tools\prdet.py` (two clubs' identities exchanged in one league's match records; test careers only), `tools\prtime.py` (time state of several worlds side by side).
+
+## The coach's season record (offline analysis 3, 02/12/2026)
+
+Dumps only (`dumps12`, `dumps13`, `dumps14`); nothing written on the game. Report: `.superpowers\spike\2026-11-29-esplorazione-sync\offline-3-report.md`; tool `tools\psrank.py` (`show`, `plan`; read-only).
+
+- **Season record at `0x17B59F4`** (tail, kept by every transplant): date4 season start (01/08/2026), date4 season end (30/06/2027), u32 user club token; from `0x17B5A00` 15 result entries of `0xC` bytes, empty = `ffffffff ffff0000 00000000`. Entry: u32 outside-region directory id of the competition (Coppa Italia `0x10`, EL `0x03`, Serie A `0x0A`, Serie BKT `0x45`), u16 competition code, u8 flag (`0x01` seen once, Roma champion), **u8 result: league = `0x0C` + rank** (1st `0x0D`, 3rd `0x0F`, 4th `0x10`, 20th `0x20`), cups other codes (`0x29` for Cagliari's "Eliminazione al secondo turno"), u32 0. Seen in 5 worlds, rank = the table computed from the detail records each time (Roma 1st, 3rd, 4th; Cagliari 20th; Benevento 20th in Serie BKT).
+- Entries are appended when a competition ends: Coppa Italia on 17/05, EL on 23/05, the league on the first day after the last matchday (24/05/2027, both worlds of pair 13). Unchanged at 28/06 and by the season change (01/07: the record stays as it was, no new season record seen yet).
+- The stage-14 writes (table block, stat slot, match records) did not touch it, which matches "Risultati e rosa" still showing "Serie A TIM 20°"; that the screen and the 28/06 evaluation read this byte is inferred, not seen.
+- **Club-spell record at `0x17B5794`**: u32 streak counters, u16 + u16 counters, u32 club token (`0x17B579C`), date4 start, date4 end (`ffff0000` = open; set to 30/06 when the coach changed club), u32 matches, u16 wins, u16 losses (inferred). On the sacking (28/06) the game sets bit 7 of byte `0x17B579B` (seen in both sacked slaves, pair 12 and pair 13, and in both stage-14 sackings).
+- Searched and not found: a stored board objective or trust gauge (no tail field keyed by the league's directory id or competition besides this record).
