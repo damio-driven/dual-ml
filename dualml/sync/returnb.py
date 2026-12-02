@@ -113,8 +113,8 @@ def return_b(master: bytes, slave: bytes, a: int, b: int) -> ReturnResult:
     3. When step 2 touched B's league `L`: every club's stat slot of `L`
        recomputed from the detail records. No other competition (cup or
        continental slots) is recomputed.
-    4. Only when the two blocks are at the same date: B's whole player records
-       and squad parts from the slave (`players_copied`).
+    4. Only when the two blocks are at the same date: B's player records (the bytes each
+       player owns, record boundary) and squad parts from the slave (`players_copied`).
     6. Cup winners the master did not place (`place_cup_winners`); sides it
        could not place are listed in `cup_not_placed`.
     Step 5 (outside region) is not done here.

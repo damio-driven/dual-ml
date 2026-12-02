@@ -1,9 +1,13 @@
 import datetime
+import pathlib
 import struct
 import unittest
+import zlib
 
+from dualml import blockmap
 from dualml.sync import SyncError, clubs, layout
 from tests import golden, syncfake
+from tests.test_sync_turns import real_spike_dir
 
 D = datetime.date
 X, Y = 0x001F4023, 0x00500016
@@ -85,6 +89,16 @@ class SquadTest(unittest.TestCase):
         with self.assertRaises(SyncError):
             clubs.computed_table(b"\0" * 100, 0x12)
 
+    def test_squad_masks_the_high_word(self):
+        # sec 1.3, stage 13 sec 5: the slot is the low u16 of the entry's first u32
+        block = syncfake.blank_block()
+        syncfake.put_club(block, X, "X")
+        syncfake.put_player(block, 22191, 133191, X)
+        syncfake.put_squad(block, X, [(0xE6FC56AF, 133191)])
+        self.assertEqual(clubs.squad(block, X), [(22191, 133191)])
+        clubs.check_squad(block, X)
+        self.assertEqual(clubs.squad_words(block, X), [(0xE6FC56AF, 133191)])
+
     def test_club_player_slots_union_of_both_blocks(self):
         a, b = syncfake.blank_block(), syncfake.blank_block()
         syncfake.put_player(a, 5, 77, X)
@@ -92,6 +106,33 @@ class SquadTest(unittest.TestCase):
         syncfake.put_player(b, 5, 77, Y)
         syncfake.put_player(b, 9, 79, X)
         self.assertEqual(clubs.club_player_slots(bytes(a), bytes(b), X), [5, 9])
+
+
+class SquadSourceTest(unittest.TestCase):
+    def test_only_clubs_reads_squad_lists(self):
+        root = pathlib.Path(__file__).resolve().parent.parent / "dualml"
+        found = sorted(p.relative_to(root).as_posix() for p in root.rglob("*.py")
+                       if "SQUAD_LIST_REL" in p.read_text(encoding="utf-8"))
+        self.assertEqual(found, ["sync/clubs.py", "sync/layout.py"])
+
+
+class RealSquadTest(unittest.TestCase):
+    def test_masked_squad_of_a_real_club(self):
+        spike = real_spike_dir()
+        if spike is None:
+            self.skipTest("spike folder not found")
+        block = zlib.decompress((spike / "dumps13" / "U1_undo_pre.bin.z").read_bytes())
+        found = clubs.squad(block, Y)
+        self.assertEqual(len(found), 32)
+        self.assertIn((22191, 133191), found)
+        clubs.check_squad(block, Y)
+        high = 0
+        for token in blockmap.clubs(block):
+            base = layout.club_off(token)
+            if block[base + layout.SQUAD_COUNT_REL] > layout.SQUAD_MAX:
+                continue
+            high += sum(1 for word, _ in clubs.squad_words(block, token) if word >> 16)
+        self.assertEqual(high, 638)
 
 
 class TableTest(unittest.TestCase):

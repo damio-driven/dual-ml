@@ -49,6 +49,7 @@ CLUB_NAME_FIELD = 4               # NUL-ended, 46 bytes max (proven)
 SQUAD_LIST_REL = 0x14C            # 40 x (u32 slot, u32 id) (proven)
 SQUAD_MAX = 40
 SQUAD_ENTRY = 8
+SQUAD_SLOT_MASK = 0xFFFF         # the slot is the low u16 of the entry's first u32; high word seen non-zero for 638 entries (sec 1.3, stage 13 sec 5) (proven)
 SQUAD_FREE = (0xFFFF, 0)          # free entry (slot, id) (proven)
 SQUAD_COUNT_REL = 0x426           # u8, valid entries; the load reads only this many (proven)
 # Copy unit of a club-B copy, half-open ranges: squad list + user markers gap

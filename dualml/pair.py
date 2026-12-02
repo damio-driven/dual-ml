@@ -10,6 +10,7 @@ from dualml import snapshots
 
 BIRTH_STAGES = ("", "slave_done")
 WRITTEN_NAME = "scritto.bin.z"
+DIGEST_UNIT = 2                  # the digest of `overlay.club_digest` as of 2851dc3
 
 
 @dataclasses.dataclass(frozen=True)
@@ -40,6 +41,9 @@ class Pair:
     # the backup version made right before the slave's birth write: save files of
     # that version or older predate the birth (None: not known)
     born_version: int | None = None
+    # the unit of `b_digest`: files written before 2851dc3 hold no `digest_unit` and
+    # their digests are stale by construction (ruling F5); `_pair_from_dict` drops them
+    digest_unit: int = DIGEST_UNIT
 
 
 def forget(p: Pair) -> Pair:
@@ -97,10 +101,16 @@ def _pair_from_dict(d) -> Pair:
         raise TypeError("bad blocked")
     born_on = _opt(d, "born_on", _str)
     pending = d.get("pending")
+    digest = _opt(d, "b_digest", _str)
+    pend = None if pending is None else _pending_from_dict(pending)
+    if d.get("digest_unit") != DIGEST_UNIT:      # written before 2851dc3: stale digests
+        digest = None
+        if pend is not None:
+            pend = dataclasses.replace(pend, b_digest=None)
     return Pair(a=_opt(d, "a", _is_int), b=_opt(d, "b", _is_int), born=born,
                 born_on=None if born_on is None else datetime.date.fromisoformat(born_on),
-                birth_stage=stage, b_digest=_opt(d, "b_digest", _str),
-                pending=None if pending is None else _pending_from_dict(pending),
+                birth_stage=stage, b_digest=digest,
+                pending=pend,
                 blocked=blocked, blocked_detail=detail,
                 born_version=_opt(d, "born_version", _is_int))
 
@@ -115,17 +125,28 @@ def load_checked(path: str) -> tuple[Pair, bool]:
     """`load`, and whether the file was there but unreadable or malformed (set
     aside as <path>.rotto): the caller then knows the empty Pair stands for a
     state that is not known."""
+    p, broken, _reset = load_full(path)
+    return p, broken
+
+
+def load_full(path: str) -> tuple[Pair, bool, bool]:
+    """`load_checked`, and whether a stored `b_digest` was dropped because the file
+    has no `digest_unit` (the caller tells the user the squad check is redone)."""
     if not os.path.exists(path):
-        return Pair(), False
+        return Pair(), False, False
     try:
         with open(path, "r", encoding="utf-8-sig") as f:
-            return _pair_from_dict(json.load(f)), False
+            raw = json.load(f)
+        p = _pair_from_dict(raw)
+        reset = (isinstance(raw, dict) and raw.get("digest_unit") != DIGEST_UNIT
+                 and raw.get("b_digest") is not None)
+        return p, False, reset
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         try:
             os.replace(path, path + ".rotto")
         except OSError:
             pass
-        return Pair(), True
+        return Pair(), True, False
 
 
 def save(p: Pair, path: str) -> None:
@@ -137,7 +158,7 @@ def save(p: Pair, path: str) -> None:
         "birth_stage": p.birth_stage, "b_digest": p.b_digest,
         "pending": None if p.pending is None else dataclasses.asdict(p.pending),
         "blocked": p.blocked, "blocked_detail": p.blocked_detail,
-        "born_version": p.born_version,
+        "born_version": p.born_version, "digest_unit": p.digest_unit,
     }
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".dualml-", suffix=".tmp")
     try:

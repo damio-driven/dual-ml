@@ -3,6 +3,7 @@ stages of a click (write side) (appsync)."""
 import dataclasses
 import datetime
 import hashlib
+import json
 import os
 import tempfile
 import unittest
@@ -423,6 +424,21 @@ class ControllerTest(unittest.TestCase):
         self.assertFalse(c.broken)
         # a good file or none: nothing to tell
         self.assertEqual((self.make().broken, self.make().notice), (False, ""))
+
+    def test_window_logs_the_digest_reset_once(self):
+        # an old pair file: the digest is dropped and the notice is set for the window's one log
+        self.born(b_digest="ab" * 32)
+        with open(self.pair_path, encoding="utf-8") as f:
+            raw = json.load(f)
+        del raw["digest_unit"]
+        with open(self.pair_path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        c = self.make()
+        self.assertIsNone(c.pair.b_digest)
+        self.assertFalse(c.broken)
+        self.assertEqual(c.notice, synctext.DIGEST_RESET.format(b=c.cfg.slave.club_name))
+        pair.save(c.pair, self.pair_path)                 # the next save marks the unit
+        self.assertEqual(self.make().notice, "")
 
     def test_set_config_renames_the_clubs(self):
         self.born()

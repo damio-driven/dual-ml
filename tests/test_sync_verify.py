@@ -257,6 +257,32 @@ class AlsoAllowedTest(unittest.TestCase):
         self.assertEqual(verify.unexpected_after_reload(master, slave, also_allowed=allowed), [(nxt, nxt + 1)])
 
 
+class SplitByOwnerTest(unittest.TestCase):
+    def test_split_by_owner_cuts_at_0x14F(self):
+        p9 = L.player_off(9)
+        self.assertEqual(verify.split_by_owner([(p9 + 0x14C, p9 + 0x152)]),
+                         [(p9 + 0x14C, p9 + 0x14F), (p9 + 0x14F, p9 + 0x152)])
+
+    def test_a_range_inside_one_owner_stays_whole(self):
+        p9 = L.player_off(9)
+        self.assertEqual(verify.split_by_owner([(p9 + 0x10, p9 + 0x14F), (5, 9)]),
+                         [(p9 + 0x10, p9 + 0x14F), (5, 9)])
+
+    def test_cuts_at_the_player_area_ends_and_given_borders(self):
+        end = L.player_off(L.PLAYER_COUNT)
+        self.assertEqual(verify.split_by_owner([(L.PLAYERS_OFF - 2, L.PLAYERS_OFF + 2), (end - 2, end + 2)]),
+                         [(L.PLAYERS_OFF - 2, L.PLAYERS_OFF), (L.PLAYERS_OFF, L.PLAYERS_OFF + 2),
+                          (end - 2, end), (end, end + 2)])
+        self.assertEqual(verify.split_by_owner([(10, 20)], [15, 10, 99]), [(10, 15), (15, 20)])
+
+    def test_a_long_range_is_cut_at_every_record_boundary(self):
+        p3, p6 = L.player_off(3), L.player_off(6)
+        cut = verify.split_by_owner([(p3, p6)])
+        self.assertEqual([lo for lo, _ in cut],
+                         [p3] + [L.player_off(s) + 0x14F for s in (3, 4, 5)])
+        self.assertEqual(cut[-1][1], p6)
+
+
 class GoldenVerifyTest(unittest.TestCase):
     def test_reloads_show_only_expected_differences(self):
         for c in golden.cases("block"):

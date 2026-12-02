@@ -41,13 +41,20 @@ def _count(block: bytes, club: int) -> int:
     return count
 
 
-def squad(block: bytes, club: int) -> list[tuple[int, int]]:
-    """(slot, id) of the first `count` squad entries of `club`."""
+def squad_words(block: bytes, club: int) -> list[tuple[int, int]]:
+    """(raw first u32, id) of the first `count` squad entries of `club`: the game's
+    word, high word included, for writers that copy entries."""
     check_size(block)
     _check_club(club)
     base = L.club_off(club) + L.SQUAD_LIST_REL
     return [struct.unpack_from("<II", block, base + i * L.SQUAD_ENTRY)
             for i in range(_count(block, club))]
+
+
+def squad(block: bytes, club: int) -> list[tuple[int, int]]:
+    """(slot, id) of the first `count` squad entries of `club`; the slot is the low
+    u16 of the entry's first u32 (`L.SQUAD_SLOT_MASK`)."""
+    return [(word & L.SQUAD_SLOT_MASK, pid) for word, pid in squad_words(block, club)]
 
 
 def check_squad(block: bytes, club: int) -> None:

@@ -333,6 +333,11 @@ class TextTest(unittest.TestCase):
         self.assertEqual(T.PAIR_SAVE_FAILED % "disco",
                          "Impossibile aggiornare lo stato della coppia: disco")
 
+    def test_digest_reset_message(self):
+        self.assertEqual(T.DIGEST_RESET.format(b="Roma"),
+                         "Il controllo della rosa di Roma va rifatto dopo l'aggiornamento: alla "
+                         "prossima visita alla master DualML la riporta di nuovo.")
+
     def test_broken_pair_file_message(self):
         self.assertEqual(T.PAIR_BROKEN,
                          "Il file della coppia (coppia.json) era rovinato ed è stato messo da parte "

@@ -73,6 +73,31 @@ class PairFileTests(unittest.TestCase):
         self.assertTrue(os.path.exists(self.path + ".rotto"))
         self.assertEqual(pair.load_checked(self.path), (pair.Pair(), False))     # set aside once
 
+    def test_old_pair_file_drops_the_digest(self):
+        # no `digest_unit`: written before 2851dc3, the digests are stale by construction
+        p = _full()
+        pair.save(p, self.path)
+        with open(self.path, encoding="utf-8") as f:
+            raw = json.load(f)
+        del raw["digest_unit"]
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        loaded, broken, reset = pair.load_full(self.path)
+        self.assertEqual((broken, reset), (False, True))
+        self.assertIsNone(loaded.b_digest)
+        self.assertIsNone(loaded.pending.b_digest)
+        self.assertEqual(dataclasses.replace(loaded, b_digest=p.b_digest, pending=p.pending), p)
+        pair.save(loaded, self.path)
+        with open(self.path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["digest_unit"], 2)
+        self.assertEqual(pair.load_full(self.path), (loaded, False, False))
+        self.assertEqual((pair.DIGEST_UNIT, loaded.digest_unit), (2, 2))
+
+    def test_old_pair_file_without_a_digest_resets_nothing(self):
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump({"a": 1, "b": 2, "born": True}, f)
+        self.assertEqual(pair.load_full(self.path)[1:], (False, False))
+
     def test_file_of_a_newer_version_with_unknown_keys_loads(self):
         p = _full()
         pair.save(p, self.path)

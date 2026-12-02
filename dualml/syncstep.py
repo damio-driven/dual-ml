@@ -713,7 +713,8 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         say(synctext.VERIFIED)
         return 0
     ranges = check.unexpected
-    for lo, hi in ranges:
+    borders = [edge for lo, hi, _name, _stride in _REGIONS for edge in (lo, hi)]
+    for lo, hi in verify.split_by_owner(ranges, borders):
         say(DIFF_LINE % (_region(lo), lo, hi, hi - lo))
     n = len(ranges)
     _save_pair(dataclasses.replace(p, blocked="reload_differs",

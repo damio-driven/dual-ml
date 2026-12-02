@@ -736,6 +736,15 @@ class VerificaTest(SyncStepCase):
                                         syncstep.DIFF_LINE % ("record giocatore n. 6", p5 + 0x150, p5 + 0x151, 1),
                                         syncstep.DIFF_LINE % (syncstep.REGION_NO_PLAYER, tail, tail + 1, 1)])
 
+    def test_verifica_names_each_piece_by_its_owner(self):
+        # one range across P(9)+0x14E/+0x14F: two owners, two lines
+        p9 = layout.player_off(9)
+        live = ts.noisy(self.written_block, self.noise + [p9 + 0x14E, p9 + 0x14F])
+        self.verify_env(live)
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out[:2], [syncstep.DIFF_LINE % ("record giocatore n. 9", p9 + 0x14E, p9 + 0x14F, 1),
+                                        syncstep.DIFF_LINE % ("record giocatore n. 10", p9 + 0x14F, p9 + 0x150, 1)])
+
     def test_verifica_differs_blocks_the_pair_and_lists_ranges(self):
         player = layout.player_off(5) + 0x30
         club = layout.club_off(C) + 0x40

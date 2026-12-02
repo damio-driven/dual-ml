@@ -212,8 +212,10 @@ class SyncController:
         # M6: a broken coppia.json is no silent "not born": `notice` is the line the
         # window logs once, and `broken` holds every switch until a restore or a
         # new registration (the pair it described is not known)
-        self.pair, self.broken = pair.load_checked(pair_path)
+        self.pair, self.broken, reset = pair.load_full(pair_path)
         self.notice = synctext.PAIR_BROKEN if self.broken else ""
+        if reset:                  # an old pair file: its squad digest was dropped
+            self.notice = synctext.DIGEST_RESET.format(b=self._names().b)
         self._key = None
         self._view: advisor.SyncView | None = None
         # birth: (role, block) read at the start of a settle; (the master's

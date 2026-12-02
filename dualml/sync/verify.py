@@ -71,6 +71,34 @@ def _intersect(ranges: list[Range], lo: int, hi: int) -> list[Range]:
     return [(max(a, lo), min(b, hi)) for a, b in ranges if a < hi and b > lo]
 
 
+def split_by_owner(ranges: list[Range], cuts: Iterable[int] = ()) -> list[Range]:
+    """`ranges` cut wherever the owner of the bytes changes, so that each piece has one owner.
+
+    A player record is the bytes its player owns (`L.player_owner`, stage 11), so inside
+    the player area a cut falls at the area's two ends and at P(s)+0x14F of every slot.
+    `cuts`: further offsets to cut at (the caller's region borders). Pieces keep order;
+    an empty piece is never made.
+    """
+    points = set(cuts)
+    end = L.player_off(L.PLAYER_COUNT)
+    points.update((L.PLAYERS_OFF, end))
+    out: list[Range] = []
+    for lo, hi in ranges:
+        mine = sorted(p for p in points if lo < p < hi)
+        first = max(-(-(lo - L.PLAYERS_OFF - L.PLAYER_NEXT_REL) // L.PLAYER_STRIDE), 0)
+        off = L.PLAYERS_OFF + first * L.PLAYER_STRIDE + L.PLAYER_NEXT_REL
+        while off < min(hi, end):
+            if off > lo:
+                mine.append(off)
+            off += L.PLAYER_STRIDE
+        cur = lo
+        for p in sorted(set(mine)):
+            out.append((cur, p))
+            cur = p
+        out.append((cur, hi))
+    return out
+
+
 def _flag_bytes(ranges: list[Range]) -> list[Range]:
     """The `+0x113` byte of every player record inside `ranges`.
 

@@ -74,6 +74,9 @@ PAIR_SAVE_FAILED = "Impossibile aggiornare lo stato della coppia: %s"
 PAIR_BROKEN = ("Il file della coppia (coppia.json) era rovinato ed è stato messo da parte come "
                "coppia.json.rotto: lo stato della coppia non è noto. Nessun passaggio finché non "
                "ripristini una copia di sicurezza (a gioco chiuso) o registri un altro club.")
+# a pair file written before the digest unit changed: its squad digest was dropped; logged once
+DIGEST_RESET = ("Il controllo della rosa di {b} va rifatto dopo l'aggiornamento: alla prossima "
+                "visita alla master DualML la riporta di nuovo.")
 
 _RESTORE = "Non salvare: chiudi il gioco e ripristina l'ultima copia di sicurezza."
 
