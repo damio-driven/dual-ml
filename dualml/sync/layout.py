@@ -270,16 +270,20 @@ TABLE_BLOCK_STRIDE = 0x187C       # also the block size (proven)
 TABLE_BLOCK_COUNT = (REGION_SIZE - TABLE_BLOCK_OFF) // TABLE_BLOCK_STRIDE   # whole blocks; derived
 TABLE_HEADER_COMP = 0x00          # u16 match competition code (seen once)
 TABLE_HEADER_YEAR = 0x02          # u16 season year (seen once)
-# A valid table block (rule of the final-fix rulings): a plausible season year and
-# u32 1 at +0x08 (sec 3 "then u32 code, u32 1, u32 1", seen once). Measured on the one
-# snapshot (stage5 rs_open): 65 positions hold year 2026, but +0x08 is 1 in only 20 of
-# them (0-14, 16, 20, 60, 61, 64); 3 in 32, 2 in 3, 6 in 2, 0 in 8 (meaning unknown),
-# so the rule keeps those 20. A free block: header FFFF FFFF (seen, 535 positions of
-# that snapshot). Any other header (0 / 0 included) is no block (seen: 14 positions)
-TABLE_BLOCK_ONE = 0x08
-TABLE_BLOCK_ONE_VALUE = 1
 TABLE_YEARS = (2000, 2200)        # plausible season years, half-open (inferred)
-TABLE_HEADER_FREE = (0xFFFF, 0xFFFF)
+TABLE_BLOCKS_WRITABLE = 600       # blocks k >= 600 hold other records (seen once, sec 3); a bound on writes only
+# Directory in front of the blocks (sec 3; seen, 5 master snapshots and a pair; read only): 100 entries of
+# 0xB4 bytes from +0x10, each a u32 id and 2 season slots of 0x58 bytes: u32 id (0xFFFF = free), u32 season
+# year, 20 u32 block indices (0xFFFFFFFF ends the list)
+REGION_DIR_OFF = 0x10
+REGION_DIR_ENTRY = 0xB4
+REGION_DIR_COUNT = 100
+REGION_DIR_SEASONS = 2
+REGION_DIR_SEASON = 0x58          # size of a season slot; the first starts at entry +0x04
+REGION_DIR_SEASON_YEAR = 0x04     # u32 within a season slot
+REGION_DIR_SEASON_BLOCKS = 0x08   # first of the u32 block indices within a season slot
+REGION_DIR_SEASON_BLOCK_COUNT = 20
+REGION_DIR_FREE_ID = 0xFFFF
 TABLE_ROWS_REL = 0x318            # current table (proven)
 PREV_ROWS_REL = 0x6DC             # previous table, after its row count (seen)
 SCORERS_REL = 0xAD8               # 40 rows (proven)
