@@ -45,9 +45,10 @@ def club_remove(out: bytearray, club: int, player: int) -> int:
 def club_add(out: bytearray, club: int, slot: int, player: int, shirt: int | None = None) -> int:
     """Append `(slot, player)` to the squad list of `club`; mutates `out`.
 
-    The entry at index `count` must be SQUAD_FREE, else SyncError. Its shirt is `shirt`
-    or the lowest of 1..SHIRT_MAX not used by entries 0..count-1; the count rises by 1.
-    Returns the shirt.
+    The entry at index `count` must be SQUAD_FREE, else SyncError. Its shirt is the lowest
+    (when `shirt` is None or 0) of 1..SHIRT_MAX not used by entries 0..count-1; a `shirt` of
+    1..SHIRT_MAX is written as given, anything else raises SyncError before any write;
+    the count rises by 1. Returns the shirt.
     """
     check_size(out)
     count = clubs.squad_count(out, club)
@@ -57,13 +58,13 @@ def club_add(out: bytearray, club: int, slot: int, player: int, shirt: int | Non
     if (word & L.SQUAD_SLOT_MASK, pid) != L.SQUAD_FREE:
         raise SyncError("club 0x%X: squad entry %d is not free" % (club, count))
     shirts = _shirts(out, club)
-    if shirt is None:
+    if shirt is not None and not 0 <= shirt <= L.SHIRT_MAX:
+        raise SyncError("shirt number %d is outside 1..%d" % (shirt, L.SHIRT_MAX))
+    if not shirt:
         used = set(shirts[:count])
         shirt = next((n for n in range(1, L.SHIRT_MAX + 1) if n not in used), None)
         if shirt is None:
             raise SyncError("club 0x%X has no free shirt number" % club)
-    elif not 0 <= shirt <= 0xFFFF:
-        raise SyncError("shirt number %d does not fit a u16" % shirt)
     struct.pack_into("<II", out, clubs.squad_list_off(club) + count * L.SQUAD_ENTRY, slot, player)
     struct.pack_into("<H", out, L.club_off(club) + L.SHIRTS_REL + 2 * count, shirt)
     out[L.club_off(club) + L.SQUAD_COUNT_REL] = count + 1
@@ -125,6 +126,10 @@ def remap(out: bytearray, list_off: int, old: list[tuple[int, int]],
     the kept entries are a prefix of `new`, every newcomer index absent from the list goes
     in the first 0xFF place; otherwise False is returned, newcomers not placed (the
     leavers stay removed). Entries compare by player id.
+
+    False: the list in `out` no longer matches `new` (leavers removed, kept indices in the
+    old order, newcomers not placed). A caller must not write that block: it raises
+    SyncError (or stops) on False.
     """
     check_size(out)
     if not 0 <= list_off <= len(out) - L.SQUAD_MAX:

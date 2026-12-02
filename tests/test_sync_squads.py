@@ -68,6 +68,22 @@ class ClubEditTest(unittest.TestCase):
         self.assertEqual(bytes(block), before)
 
 
+class ShirtArgumentTest(unittest.TestCase):
+    def test_club_add_shirt_zero_takes_the_lowest_free(self):
+        block = club_block([(5, 50), (6, 60)], [1, 3])
+        self.assertEqual(squads.club_add(block, X, 8, 80, shirt=0), 2)
+        self.assertEqual(shirts_of(block)[2], 2)
+
+    def test_club_add_shirt_out_of_range_raises(self):
+        for bad in (-1, 100, 70000):
+            block = club_block([(5, 50)])
+            before = bytes(block)
+            with self.assertRaises(SyncError):
+                squads.club_add(block, X, 8, 80, shirt=bad)
+            self.assertEqual(bytes(block), before)
+        self.assertEqual(squads.club_add(club_block([(5, 50)]), X, 8, 80, shirt=99), 99)
+
+
 def put_list(block, off, values):
     block[off:off + 40] = bytes(values) + bytes([layout.LIST_EMPTY]) * (40 - len(values))
 
@@ -133,6 +149,18 @@ class RemapTest(unittest.TestCase):
         new = [old[1], old[0]] + old[2:] + [(40, 900)]
         self.assertFalse(squads.remap(self.block, self.off, old, new))
         self.assertEqual(bytes(self.block), before)
+
+    def test_remap_leaver_and_reorder_returns_false_with_the_leaver_removed(self):
+        put_list(self.block, self.off, list(range(15)))
+        put_roles(self.block, self.off, [13, 12, 14, 2, 0xFF, 5], 13)
+        old = players(15)
+        kept = old[:12] + old[13:]            # index 12 leaves ...
+        new = [kept[1], kept[0]] + kept[2:] + [(40, 900)]   # ... and the kept order changes
+        self.assertFalse(squads.remap(self.block, self.off, old, new))
+        # the leaver is removed, the newcomer (index 14) is not placed, kept indices stay in the old order
+        self.assertEqual(get_list(self.block, self.off)[:15],
+                         list(range(12)) + [12, 13, layout.LIST_EMPTY])
+        self.assertEqual(get_roles(self.block, self.off), ([12, 0, 13, 2, 0xFF, 5], 12))
 
     def test_remap_compares_by_player_id(self):
         put_list(self.block, self.off, list(range(12)))
