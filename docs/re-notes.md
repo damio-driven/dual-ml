@@ -2222,3 +2222,41 @@ Spike stage 12 (01/12 22:07 → 02/12 ~01:30), report `.superpowers\spike\2026-1
 ### New tools
 
 `tools\pxret.py` (product return unit from the worktree, cross-check with clubb + bfix, owners of differing bytes), `tools\pxsnap.py` (block + outside-region snapshots; blocks, cmp, dir), `tools\pxsale.py` (club-B squad watch), `tools\pxcal.py` (per-day calendar rules and repair), `tools\pxcup.py` (cup holes, fill), `tools\pxsheet.py` (team-sheet lists past the squad count; diagnostic, no finding).
+
+## Sync exploration — session B, third run: same-league pair through the season change, a loan ending 30/06 (02/12/2026)
+
+Spike stage 13 (02/12 01:01 → 03:37), report `.superpowers\spike\2026-11-29-esplorazione-sync\stage-13-report.md`. Pre-flight passed (session `Attivo`, desktop screenshot deleted at once). Two game starts with `FL 2027 start.exe` and a real click on `Ignora` (the second after one crash); closed with `WM_CLOSE` from the main menu. Protected slots identical at the end (sha256).
+
+### Same-league pair over a season
+
+- Roma (master) / Cagliari (slave), 24/10/2026 → 23/06/2027: 9 cycles with `slsync.py clubb --no-players`, the master stepped one stop at a time, the product's club-B return unit (`keep_club_players` from the `sync-integrazione` worktree) at every same date, `slsync.py loop-slave`. Player records 0 bytes different between the worlds after every transplant; the product block = `clubb + bfix` (3 of 3, `tools\pqcross.py`, which puts the slave's league back A-first first).
+- Head-to-head (md25, 01/02/2027): the slave stopped before it, the master played it and stopped at 04/02, the slave got a 3-day jump.
+- Every same-date transplant after 01/01 wiped 20-21 entries of the slave's per-day calendar (years rule); `pxcal.py restore` from the slave's own pre-transplant dump put them back each time.
+- The next season's pre-season friendly of the user club (#10277, comp `0x67`, dated 29/06) is created by each world between February and March; the transplant replaces the slave's with the master's.
+
+### Season end
+
+- A user club last in its league is sacked on 28/06 also in a same-league pair (Cagliari 15 points): "Hai lasciato la tua posizione di allenatore…". With the coach sacked, `Gestione squadra` and `Info sulla mia squadra` are greyed and the tab count changes (`save.ps1`'s "right × 5" lands on `Messaggi`).
+- Master `Stagione successiva`: job offer refused, window dialog, Promozioni/Retrocessioni, "È ora in corso la stagione 2027 - 2028", board question; the new Serie A 2027 block at k 128 and Serie BKT 2027 at k 129 again. Relegated Cagliari is record 0 of every Serie BKT 2027-28 matchday in the master's own draw.
+- Season-change transplant into the slave's 23/06 save (T3) with B in another league: `tools\pqssn.py` (ssntransplant + B first in its new league's order list). Loads and plays the new md1. The slave shows its own 2026-27 tables, the menu panel is empty, and at md1 the game re-ranks the OLD 2026-27 block. The slave's own summer allocates other 2027 blocks (4-club pre-season groups `0x042C`…`0x102C`) at k 126-129, where the master has Serie A / Serie BKT 2027: a copy of the tables by position cannot work after a skipped change (`tools\pqtab.py`).
+- Agreements made in the slave's own world (a free move agreed in February, free-transfer warnings accepted in April-May) stay in its tail across the season-change transplant and are executed on the first day after it (four Cagliari players left on 11/07 to clubs the master's world never agreed).
+
+### Loan between the two clubs
+
+- Roma → Cagliari, end 30/06/2027, written at 03/01 (`dlwrite.py sell --loan-end` in the master; `tools\pqloan.py` = slsync transplant + dlwrite's user side, then `pggrow.py rows`); seen in both worlds, played 5 matches for Cagliari. At 30/06 → 01/07 the master's game returned him to Roma (owner's status row stays C2, rows kept). The slave's own 30/06 was not reached (sacked); after T3 its tail kept his borrower rows.
+
+### Formats
+
+- **Squad list entry** `C(t)+0x14C`: (u32, u32 id) and the **slot is the low u16** of the first u32; the high u16 is often non-zero (638 entries in one world; e.g. `0xE6FC56AF` = slot 22191 after an AI buy). `ogrow.squad`, `pxsale.py` and `dlwrite.py squad` read the whole u32; `tools\pqsale.py` and `tools\pqundo.py` mask it.
+- The master's AI in January: a buy and a loan in for club B at one day change, a sale at the next; record and both lists written together at each day change.
+
+### Driving
+
+- Dialogs about user players are now read, not answered by default: the release-clause / free-transfer / renewal dialogs and any question mentioning offers, contracts, loans, transfers or the job stop `drive.ps1`. The free-transfer warning "Uno dei tuoi giocatori sta per partire a titolo gratuito" cannot be refused (`Indietro` blocks the advance; the player's screen only offers `Accetta termini`). Offers awaiting a reply are refused in `Trattative → La mia squadra → player → Fine trattative → "Annullare trattative?" Sì` ("Le trattative sono state sospese"). At the deadline, pending renewal requests: refusing one ("Non rinnovare") makes the player leave at the season end; `Sì` on the advance dialog accepts the proposed terms.
+- One crash (`c0000409`, `ucrtbase.dll +0xa527e`) on the first match day after a jump transplant whose written block had been saved but not reloaded; the reloaded file passed. Since then: save and reload the slave after every transplant before advancing.
+- `Database → Informazioni squadra` opens a league carousel: the selected league is the large item (OCR y 275-315 in a 1100-wide shot); "up" walks it.
+- `Select-Object -First N` on a script's output stops the script.
+
+### New tools
+
+`tools\pqcross.py` (product unit vs clubb + bfix for a same-league pair), `tools\pqloan.py` (same-league transplant with club B's user side), `tools\pqsale.py` (club-B watch with the masked slot), `tools\pqundo.py` (undo of the master AI's moves on B, masked slot, records left to the product unit), `tools\pqssn.py` (season-change transplant when B's new league is not A's), `tools\pqtab.py` (prediction of the proposed table-copy rule between two region snapshots).
