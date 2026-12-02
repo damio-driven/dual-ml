@@ -243,7 +243,7 @@ Kind `0x0E` extras: `0x16` national-team call-ups (21/08, 22/09, 30/10, 16/03, 2
 | `0x17894C2`-`0x17894C3` | date range | 0 | same |
 | `0x1789518` | window flag | 1 | same |
 | `0x1795D50` | window flag | 1 | same |
-| `0x1795DCC` | hours left to window close (0x0A seen on deadline day) | 0 | same |
+| `0x1795DCC` | hours left to window close (0x0A seen on deadline day); deadline day 31/01/2027: `0x0C` at the morning row, −1 at each `Salta 1 ora` (screen 'si chiuderà tra N ora/e' = the value); `0x1789518` 1 → 0 at the first hour. A same-date transplant (`loop-slave`, no `--timestate`) keeps the slave's value (slave 11, master 9 → slave 11, next hour 10; stage 14 §3) | 0 | same; `stage-14 §3` |
 | `0x182447D`-`0x182447E` | date range; differs between worlds at the same date (`080a`/`090b` slave vs `0b0a`/`0c0b` master) | – | `stage-6b §5` |
 | `0x1872AB7`-`0x1872ABF` | season-end period record (01/05-23/05/2027), cleared `ff…` at the season change | – | `stage-6b §5` |
 
@@ -324,6 +324,7 @@ Not in the player record: shirt number (`C(t)+0x29A`), role and formation (`0x0C
 - An extra-time win counts as a win (3 pts) in the cup slot: Roma, 0-2 after extra time, had 3 pts, 1 played, 1 won, 2-0 (seen once, `stage-10 §4`).
 - Matches written from outside are not counted in the slot: cup `+0x300` (Roma's tie in another world: `0x18` slot all zeros) and EL `0x405` (seen, `stage-10 §4`, `§7`).
 - At most 3 slots per club (`+0x2EC`, `+0x300`, `+0x314`). Roma (Serie A, Coppa Italia, `0x1402` = the CL qualifier tie lost in August) and AZ Alkmaar (`0x15`, `0x1B`, `0x5A`) had no `0x405` slot in the EL league phase; 24 of 36 EL clubs had one (seen once, `stage-10 §7`). That a club with three taken slots gets none for a later competition is inferred.
+- The board's end-of-season evaluation (28/06) does not read it: with Cagliari's slot rewritten to 10th-place values (and the displayed table and the match records too) the coach was still sacked (seen twice, `stage-14 §1.3`).
 
 ### 2.3 Match records
 
@@ -433,11 +434,13 @@ Outside-region directory ids are not competition codes (`0x11 → 0x09`, `0x12 �
 | Directory `+0x10` | 100 entries of `0xB4`, all used: u32 directory id; 2 season slots of `0x58`: u32 id, u32 season year, 20 × u32 block index (`FFFFFFFF`-ended); free slot = id `0xFFFF`, year `FFFFFFFF`. At the season change the free slot gets the new season's block; the old season's slot stays | seen (5 master snapshots; master and slave of pair B identical at 30/06 and 01/07) | `stage-12 §2`, `§3.4` |
 | Table block `k` | `+0x4660 + k × 0x187C` | proven (34 addresses, 5 sessions) | `offline-1 item 3` |
 | Block `+0x000`-`+0x013` | u16 code, u16 season year; u32 code (`0xFFFF` for `0x0403`, `0x0409`…); **u32 kind** (1 = table: leagues, league phases, groups; 3 = knock-out cup, supercup, qualifier tie; 2 = `0x02`/`0x03`/`0x05`/`0x08`/`0x09`/`0x0F`; 4 = new `0x67`/`0x87`/`0x88`; 5 = `0x33`/`0x77`; 6 = `0x85`/`0x8D`; 0 = `0x0403`/2027 when created); u32 1 (0 for `0x0403`…); date4 of the last rebuild (`FF FF 00 00` = never) | seen | `stage-12 §2` |
-| Block `+0x014` | 40 club slots × 16 bytes: token, `ffffffff`, 0, `0x2B`; user club first in its league | seen once | same |
+| Block `+0x014` | 40 club slots × 16 bytes: token, `ffffffff`, 0, `0x2B`; user club first in its league at the season start; **in rank order** at the season end (Serie A 2026, 23/06/2027, both worlds) | seen | `stage-12 §2`; `stage-14 §1.1` |
 | Block `+0x318` | current table, one row per club | proven | same |
 | Block `+0x6DC` | previous table (arrows), preceded by its row count; exists from matchday 2 | seen | `offline-1 item 3`; `stage-2 §2` |
 | Block `+0xAD8` | scorers, 40 rows | proven | `stage-8 §5`; `stage-9 §2` |
 | Block `+0xE04` | assists, 40 rows | proven | same |
+| Written on the game | whole table blocks (`tools\prtab.py`): 1 block in a master (12 bytes: two clubs' identities exchanged), 111 blocks master → slave by the copy rule (120,241 bytes); shown at once by `Database → Info Competizione` and the menu panel, byte-identical after save + reload in both worlds | seen | `stage-14 §1.1`, `§1.2`, `§5` |
+| Region tail k ≥ 600 | `+0x39A970`…`+0x3A2EDD` hold other records (dates, player ids, the user club's token; news / events, inferred); 676 bytes differ between the two worlds of a pair after every table block was copied; not table blocks, never written | seen once (dump) | `stage-14 §1.4` |
 | Blocks at 31/08/2026 | 0 PL, 1 Serie A, 2 LaLiga, 3 Ligue 1, 4 Eredivisie, 5 Portugal, 6 Bundesliga, 7 Championship, 8 LaLiga 2, 9 Ligue 2, 10 Serie BKT, 11 Belgium, 12 Russia, 13 Greece, 14 Turkey, 15-18 Scotland, 19-23 Denmark, 24-47 allocated empty, 60-61 pre-season groups | seen once | same |
 | Known offsets | Serie A table `+0x61F4`, previous `+0x65B8`, scorers `+0x69B4`, assists `+0x6CE0`; PL table `+0x4978`; Serie BKT `+0x13E50`, scorers `+0x14610`, assists `+0x1493C`; season-2 Serie A in a slave after its own change `+0xC8778` (block 128) | proven | `stage-2 §2`; `stage-7 §2`, `§4`; `stage-8 §5`; `stage-9 §2` |
 | Rule to find a league's block | season year Y = year if month ≥ 7 else year − 1; the block whose header = (competition code, Y); if two, the higher k | inferred (never seen on a season-2 master block) | `offline-1 item 3` |
@@ -451,7 +454,7 @@ Outside-region directory ids are not competition codes (`0x11 → 0x09`, `0x12 �
 | Season change (`Stagione successiva`, 30/06 → 01/07), master and slave alike | old-season blocks kept unchanged (only `+0x10` = 01/07); one new block per competition appended after the last used position, new members, rank `FFFFFFFF`, 0 points (k 126-185; Serie A 2027 = k 128, Serie BKT k 129 in three careers: stage-6 master, pair-B master, pair-B slave); first stop: nothing; first matchday: the new blocks filled; new European league phases at the 27/08 draw | seen | `stage-12 §2`, `§3.4` |
 | Positions in a pair | pair B master and slave: same header at every position (127 at 30/06, 187 at 01/07 after each world's own change), identical directory; contents differ (each world's own tables) | seen once | `stage-12 §3.4` |
 | Screens after the change | from 01/07 `Database → Info Competizione` shows the new season block (all 0, rank "-"); `Classifica gol` / `assist` / `Titoli individuali` / `Migliore squadra` greyed until the first matchday; `Partita di precampionato` leaves the country list | seen | `stage-12 §2` |
-| Rule to copy a block master → slave | position k when the master's header is in use, the slave's k has the same (code, year) or is free, and the year is a season in the slave's directory; never by the kind field | proposed; holds for T1 (stage 12); fails by position after T2/T3 (stage 13 §2.6) | `stage-12 §3.5`; `stage-13 §2.6` |
+| Rule to copy a block master → slave | position k when the master's header is in use, the slave's k has the same (code, year) or is free, and the year is a season in the slave's directory; never by the kind field | proposed; holds for T1 positions (stage 12) and was **written once on the game** (same-date pair at 23/06: COPY 111 written and kept, SAME 13, 0 COPY+DIR, 0 SKIP; stage 14 §5); fails by position after T2/T3 (stage 13 §2.6); after a matchday on top of a copy: not seen | `stage-12 §3.5`; `stage-13 §2.6`; `stage-14 §5` |
 
 Known (slave), after the rows above:
 - T1 (slave did its own season change, then transplant): the displayed Serie A is a new block 128 (year 2027) with the slave's own members; after the transplant the game only re-ranks it with all values 0; writing computed rows at block `+0x318` fixed it and the game kept it (seen once, `stage-7 §4`).
@@ -530,7 +533,7 @@ Precondition: B's matches and B's player records + squad parts already written i
 8. C: per-day calendar for B (§4.e rule); same league: agenda fix (4.c step 6).
 9. Outside region (S): for both users' leagues write the current table rows (proven: computed rows, `reswrite.py ext COMP`); scorers and assists rows copied from M's region (`dlrank.py write`, proven `stage-8 §5`, `stage-9 §2`). Offline proposal: copy each whole block `+0x000`-`+0x187B` from M byte for byte (inferred; run once for one block, the EL league phase k 64 from another world: shown at once, kept across save + reload, then rebuilt by the game from its own stats at the next EL matchday, `stage-10 §7`).
 
-Verified (proven): pair B 4 rounds, Brentford 1, same-league 5 transplants, stage-8 rounds; worlds diff after reload = user overlay (~20,000-21,700 bytes) + load bytes (§6); B's matches never replayed; tables equal on screen; scorer list right after `dlrank write` and after the next matchday (`stage-7 §2`; `stage-9 §2`; `stage-8 §3`, `§5`). Mismatches left: tie order, arrows (previous run not written), strip venue of cup matches. Stage 13: same-league pair Roma / Cagliari 24/10/2026 → 23/06/2027, 9 cycles (7 same-date transplants, one 3-day jump after the head-to-head), product return unit at every return (`keep_club_players`, 9 of 9; `= clubb + bfix` 3 of 3 via `pqcross.py`); worlds after reload: player records 0 bytes, detail records 0 after reorder (`stage-13 §1`).
+Verified (proven): pair B 4 rounds, Brentford 1, same-league 5 transplants, stage-8 rounds; worlds diff after reload = user overlay (~20,000-21,700 bytes) + load bytes (§6); B's matches never replayed; tables equal on screen; scorer list right after `dlrank write` and after the next matchday (`stage-7 §2`; `stage-9 §2`; `stage-8 §3`, `§5`). Mismatches left: tie order, arrows (previous run not written), strip venue of cup matches. Stage 13: same-league pair Roma / Cagliari 24/10/2026 → 23/06/2027, 9 cycles (7 same-date transplants, one 3-day jump after the head-to-head), product return unit at every return (`keep_club_players`, 9 of 9; `= clubb + bfix` 3 of 3 via `pqcross.py`); worlds after reload: player records 0 bytes, detail records 0 after reorder (`stage-13 §1`). Stage 14: same date, different hours on deadline day (slave 11 hours left, master 9): transplant loads, the slave keeps its own hour and its hourly stops.
 
 ### 4.e Loop transplant with date jump
 
@@ -658,7 +661,7 @@ Not written and not missed on any screen: signing history, ledger, `0x181EC58`/`
 | Which outside block a screen shows | the directory slot whose season year = the season of today (`year if month ≥ 7 else year − 1`); the new season's block from 01/07 | seen (master) | `stage-12 §2` |
 | When AI transfers are written | in one batch at a stop, a few seconds after the date is written (record and both squad lists together); a block read right at the date change can predate it | seen once | `stage-12 §4` |
 | Dialogs about user players | Free-transfer warning ("Uno dei tuoi giocatori sta per partire a titolo gratuito"): `Indietro` blocks the advance, the player's screen offers only `Accetta termini` (forced); offers awaiting reply: `Fine trattative` → `Sì` refuses them; renewal requests pending at the deadline: refusing one ("Non rinnovare") makes the player leave at season end, `Sì` on the advance dialog accepts the proposed terms | seen | `stage-13 §6` |
-| Sacking | a user club last in its league is sacked on 28/06 also in a same-league pair (Cagliari 15 pts) | seen (2 pairs) | `stage-12 §3.4`, `stage-13 §2.1` |
+| Sacking | a user club last in its league is sacked on 28/06 also in a same-league pair (Cagliari 15 pts); rewriting the displayed table, the stat slot and the league's match records to 10th-11th place did **not** prevent it (twice); `Ufficio allenatore → Carriera di allenatore → Risultati e rosa` keeps 'Serie A TIM 20°' through those writes: the season result is stored elsewhere (not found) | seen (2 pairs; 2 write attempts) | `stage-12 §3.4`, `stage-13 §2.1`, `stage-14 §1.3` |
 
 ## 6. Expected differences after a write + save + reload
 
@@ -739,10 +742,12 @@ Open or unverified:
 57. `standings._valid` (u32 `+0x08` == 1) tests the block kind, not validity: it rejects displayed tables of kind 2, 5, 6 and the new CL league phase (kind 0) (`stage-12 §2`).
 58. Cup holes: `pxcup.py holes` lists every unplayed record with an empty side; most are future draws; only a hole whose feeder ties are played (or whose day has come) is a fault.
 59. The product's `overlay.rebuild_daycal` uses the years-Y/Y+1 rule; the game's calendar is per season (`stage-12 §3.2`).
-60. A user club last in its league is sacked on 28/06 (pair B, 7 points): the pair then cannot do its season change (`stage-12 §3.4`). Seen again in a same-league pair (stage 13).
+60. A user club last in its league is sacked on 28/06 (pair B, 7 points): the pair then cannot do its season change (`stage-12 §3.4`). Seen again in a same-league pair (stage 13). Stage 14: not avoidable by table, stat-slot or match-record writes.
 61. Slave's pending agreements (accepted free moves, sales) survive a season-change transplant in the tail and are executed against the master's world on the first day (stage 13 §2.5): cancel or mirror them.
 62. Crash `c0000409` `ucrtbase.dll +0xa527e` on the first match day after a jump transplant without reload; not reproduced (stage 13 §6).
 63. Squad-list slot = low u16 (stage 13 §5); every tool that reads squad lists must mask it.
+64. Where the user club's season result (`Risultati e rosa`) and the board's objective are stored (stage 14 §1.4).
+65. Table copy: after a matchday played on top of it, and at the season change (stage 14 §5: not seen).
 
 ## 8. Addendum: player development (offline analysis 2, 30/11/2026)
 
