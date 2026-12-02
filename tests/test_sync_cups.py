@@ -4,7 +4,7 @@ import struct
 import unittest
 import zlib
 
-from dualml.sync import cups, layout, matches
+from dualml.sync import cups, layout, matches, turns
 from tests import syncfake
 from tests import test_sync_turns as real
 
@@ -14,7 +14,7 @@ F1, F2, F3, F4 = 0x00100011, 0x00100012, 0x00100013, 0x00100014
 FIRST = 6000                          # feeders #6000, #6001; the record they feed #6002
 HOLE = FIRST + 2
 ROUND = 47                            # round of the feeders; the fed record is in ROUND + 1
-FEED_DAY, DAY = D(2027, 1, 1), D(2027, 1, 10)
+FEED_DAY, DAY, SECOND_DAY = D(2027, 1, 1), D(2027, 1, 10), D(2027, 1, 17)
 
 
 def set_position(block, md, index, position, round):
@@ -24,16 +24,19 @@ def set_position(block, md, index, position, round):
 
 
 def bracket(block, md=None, played=(True, True), feeders=True, home=layout.NO_TOKEN,
-            detail_away=F3, comp=CUP, feed_day=FEED_DAY, day=DAY):
+            detail_away=F3, comp=CUP, feed_day=FEED_DAY, day=DAY, seeded=False):
     """Round ROUND at `md`: #6000 F1 - F2 and #6001 F3 - F4 on `feed_day`, at slot
     positions 4 and 5 (array indexes 0 and 1); `played` per feeder (F1 and F3 win).
     Round ROUND + 1 in the next matchday slot: #6002 `home` - F3 on `day`, slot
     position 2 (array index 0), fed by positions 4 and 5. `feeders` False leaves round
-    ROUND out. `detail_away`: the away side of #6002's detail record."""
+    ROUND out. `detail_away`: the away side of #6002's detail record. `seeded`: round
+    ROUND holds only #6000 (position 4, the one feeder of #6002's empty side), played
+    as `played[0]`."""
     md = layout.MATCHDAY_OFF if md is None else md
     if feeders:
-        syncfake.put_matchday(block, md, comp, ROUND, [(FIRST, F1, F2), (FIRST + 1, F3, F4)])
-        for index, (number, h, a) in enumerate(((FIRST, F1, F2), (FIRST + 1, F3, F4))):
+        ties = ((FIRST, F1, F2),) if seeded else ((FIRST, F1, F2), (FIRST + 1, F3, F4))
+        syncfake.put_matchday(block, md, comp, ROUND, list(ties))
+        for index, (number, h, a) in enumerate(ties):
             set_position(block, md, index, 4 + index, ROUND)
             syncfake.put_detail(block, number, comp, ROUND, feed_day, h, a,
                                 played=played[index], goals=(2, 0))
@@ -71,10 +74,44 @@ class HolesTest(unittest.TestCase):
 
     def test_holes_without_feeders_is_a_hole(self):
         self.assertEqual(cups.holes(world(feeders=False), DAY), [cups.Hole(HOLE, CUP, DAY, "home")])
-        # feeders at other positions (record 2 is fed by 4 and 5): not found
-        block = bytearray(world())
-        set_position(block, layout.MATCHDAY_OFF, 1, 7, ROUND)
+        # neither feeder position exists (record 2 is fed by 4 and 5), the ties unplayed
+        block = bytearray(world(played=(False, False)))
+        set_position(block, layout.MATCHDAY_OFF, 0, 8, ROUND)
+        set_position(block, layout.MATCHDAY_OFF, 1, 9, ROUND)
         self.assertEqual(cups.holes(bytes(block), DAY), [cups.Hole(HOLE, CUP, DAY, "home")])
+
+    def test_seeded_round_waits_for_its_single_feeder(self):
+        self.assertEqual(cups.holes(world(seeded=True, played=(False,)), DAY), [])
+
+    def test_seeded_round_with_its_feeder_played_is_a_hole(self):
+        self.assertEqual(cups.holes(world(seeded=True, played=(True,)), DAY),
+                         [cups.Hole(HOLE, CUP, DAY, "home")])
+        self.assertEqual(cups.holes(world(today=FEED_DAY, seeded=True, played=(True,)), DAY), [])
+
+    def second_leg(self, first_home=layout.NO_TOKEN, second=(F3, layout.NO_TOKEN), **kw):
+        """`world` plus #6003, the second leg of #6002 (a detail record only, flags 0x10,
+        on SECOND_DAY, same round), sides `second`; #6002's home is `first_home`."""
+        block = bytearray(world(home=first_home, **kw))
+        syncfake.put_detail(block, HOLE + 1, CUP, ROUND + 1, SECOND_DAY, *second)
+        syncfake.set_detail_flags(block, HOLE + 1, 0x10)
+        return bytes(block)
+
+    def test_second_leg_takes_the_feeders_of_its_first_leg(self):
+        leg = cups.Hole(HOLE + 1, CUP, SECOND_DAY, "away")
+        self.assertEqual(cups.holes(self.second_leg(), SECOND_DAY),
+                         [cups.Hole(HOLE, CUP, DAY, "home"), leg])
+        self.assertEqual(cups.holes(self.second_leg(played=(True, False)), SECOND_DAY), [])
+        # the first leg placed, the second leg's side still empty
+        self.assertEqual(cups.holes(self.second_leg(first_home=F1), SECOND_DAY), [leg])
+        self.assertEqual(cups.holes(self.second_leg(first_home=F1, today=FEED_DAY), SECOND_DAY), [])
+
+    def test_second_leg_without_a_first_leg_is_a_hole(self):
+        # its filled club F4 is on no first leg's opposite side
+        block = self.second_leg(second=(F4, layout.NO_TOKEN), played=(True, False))
+        self.assertEqual(cups.holes(block, SECOND_DAY), [cups.Hole(HOLE + 1, CUP, SECOND_DAY, "away")])
+        # F3 on the same side as in the first leg: not its second leg either
+        block = self.second_leg(second=(layout.NO_TOKEN, F3), played=(True, False))
+        self.assertEqual(cups.holes(block, SECOND_DAY), [cups.Hole(HOLE + 1, CUP, SECOND_DAY, "home")])
 
     def test_holes_are_in_date_and_number_order(self):
         block = syncfake.blank_block()
@@ -111,6 +148,15 @@ class RealHolesTest(unittest.TestCase):
                 self.assertEqual(cups.holes(load_spike(world_name + "_pre"), D(2027, 1, 10)),
                                  [cups.Hole(5497, 0x18, D(2027, 1, 10), "home")])
                 self.assertEqual(cups.holes(load_spike(world_name + "_written"), D(2027, 1, 10)), [])
+
+    def test_the_june_play_off_waits_for_its_feeders(self):
+        # BKT promotion play-off 0x55 (master, 13/06/2027): round 46 at positions 1, 2 (seeded
+        # round 52), second legs #10386 / #10388 with no array record; the game passed
+        # 15/06 and 18/06 without closing
+        for name in ("m17_0630w_20270613_2", "0447_20270613_t"):
+            with self.subTest(block=name):
+                block = load_spike(name)
+                self.assertEqual(cups.holes(block, turns.next_stop(block)), [])
 
 
 if __name__ == "__main__":

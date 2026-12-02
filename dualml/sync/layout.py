@@ -117,7 +117,10 @@ RECORD_SLOT = 0x0E                # u16 (position << 6) | round (proven, sec 2.3
 RECORD_POSITION_SHIFT = 6         # position of the record in its round = RECORD_SLOT >> 6 (proven)
 # Bracket order: ties 2k and 2k+1 of a round (positions) feed record k of the next (seen,
 # stage 12 sec 3.1: 5479/5480 -> 5495, 5481/5482 -> 5496, 5483/5484 -> 5497, 5485/5486 -> 5498).
-# Read only: it finds a record's feeders, never what is written
+# In a seeded round only one of the two exists (seen: Coppa Italia round 46 at positions
+# 1, 6, 9..., play-off 0x55 round 46 at 1, 2): the seed is placed at the draw, the other
+# side waits for its one feeder. A second leg has no array record and takes its first
+# leg's feeders. Read only: it finds a record's feeders, never what is written
 BRACKET_FEED = 2
 # Pairing of a match record (home, away) that a same-league reorder swaps; the
 # number, 0xFFFF, competition and (position << 6 | round) stay (sec 4.c, proven)
