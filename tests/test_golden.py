@@ -13,8 +13,26 @@ REQUIRED = [
     "loop_same_date_diff_r3", "loop_same_date_same", "loop_jump_keep_b", "loop_jump_clash",
     "return_league_diff_r3", "return_league_same", "return_cup_with_cupfix",
     "stops_6a", "stops_6b",
+    "undo_ai_jan_s13", "undo_ai_jan_s14",
+    "deal_s8_d1", "deal_s8_d2", "deal_s8_d3", "deal_s8_d4", "deal_s8_d5",
+    "deal_s11_franca", "deal_s13_loan",
+    "deal_s8_slave", "deal_s11_rows",
+    "tables_copy_s14", "tables_skip_s13",
+    "season_t3_s13",
 ]
 DUMP_CASES = [c for c in REQUIRED if not c.startswith("stops_")]
+BLOCK_KINDS = ("block", "undo", "deal_master", "deal_slave", "season")
+COMMON_KEYS = {"id", "kind", "source", "tool", "sha256"}
+KIND_KEYS = {
+    "undo": {"live_before", "written", "slave", "base", "a", "b", "same_league"},
+    "deal_master": {"live_before", "written", "slave", "a", "b", "deal", "template"},
+    "deal_slave": {"live_before", "written", "master", "a", "b", "rows_from", "template"},
+    "region": {"master", "live_before", "written", "reloaded", "verdicts"},
+    "season": {"master", "live_before", "written", "reloaded", "a", "b"},
+}
+DEAL_KEYS = {"kind", "player", "fee", "wage", "contract_end", "loan_end", "other_player",
+             "other_wage", "other_contract_end"}
+REGION_SIZE = 0x3B0000
 ROLES = ("master", "slave", "live_before", "written", "reloaded")
 
 
@@ -27,9 +45,33 @@ class ManifestTest(unittest.TestCase):
                 "reloaded", "a", "b", "same_league", "sha256"}
         for c in golden.cases():
             with self.subTest(c["id"]):
-                self.assertLessEqual(keys, set(c))
-                self.assertIsInstance(c["same_league"], bool)
-                self.assertNotEqual(c["a"], c["b"])
+                kind = c.get("kind", "block")
+                if kind == "block":
+                    self.assertLessEqual(keys, set(c))
+                    self.assertIsInstance(c["same_league"], bool)
+                    self.assertNotEqual(c["a"], c["b"])
+                    continue
+                self.assertLessEqual(COMMON_KEYS | KIND_KEYS[kind], set(c))
+                if "a" in KIND_KEYS[kind]:
+                    self.assertNotEqual(c["a"], c["b"])
+                if kind == "undo":
+                    self.assertIsInstance(c["same_league"], bool)
+                if kind == "deal_master":
+                    self.assertEqual(set(c["deal"]), DEAL_KEYS)
+                if kind == "deal_slave":
+                    self.assertTrue(c["rows_from"])
+                if kind == "region":
+                    self.assertTrue(c["verdicts"])
+
+    def test_cases_of_a_kind(self):
+        self.assertEqual([c["id"] for c in golden.cases("region")],
+                         ["tables_copy_s14", "tables_skip_s13"])
+        self.assertEqual([c["id"] for c in golden.cases("undo")],
+                         ["undo_ai_jan_s13", "undo_ai_jan_s14"])
+        self.assertEqual(len(golden.cases("block")), 14)
+        self.assertEqual([c["id"] for c in golden.cases("season")], ["season_t3_s13"])
+        self.assertEqual(golden.cases(None), golden.cases())
+        self.assertEqual(golden.cases("no-such-kind"), [])
 
     def test_unknown_case(self):
         with self.assertRaises(KeyError):
@@ -56,8 +98,10 @@ class ManifestTest(unittest.TestCase):
 
 
 class DumpCaseTest(unittest.TestCase):
-    def cases(self):
+    def cases(self, kinds=BLOCK_KINDS):
         for cid in DUMP_CASES:
+            if golden.case(cid).get("kind", "block") not in kinds:
+                continue
             with self.subTest(cid):
                 if not golden.available(cid):
                     self.skipTest("%s not available" % cid)
@@ -65,15 +109,26 @@ class DumpCaseTest(unittest.TestCase):
 
     def test_files_load_with_the_recorded_hash_and_are_consistent(self):
         for c in self.cases():
-            self.assertEqual(len(c["sha256"]), len({c[r] for r in ROLES + ("after_clubb",) if c.get(r)}))
+            if c.get("kind", "block") == "block":
+                self.assertEqual(len(c["sha256"]),
+                                 len({c[r] for r in ROLES + ("after_clubb",) if c.get(r)}))
             for name, digest in c["sha256"].items():
                 blk = golden.load(name)
                 self.assertEqual(len(blk), bm.SIZE, name)
                 self.assertEqual(hashlib.sha256(blk).hexdigest(), digest, name)
                 self.assertTrue(bm.is_consistent(blk), name)
 
+    def test_region_files_have_the_region_size_and_magic(self):
+        for c in self.cases(("region",)):
+            self.assertEqual(len(c["sha256"]), len({c[r] for r in ROLES if c.get(r)}))
+            for name, digest in c["sha256"].items():
+                blk = golden.load(name)
+                self.assertEqual(len(blk), REGION_SIZE, name)
+                self.assertEqual(hashlib.sha256(blk).hexdigest(), digest, name)
+                self.assertEqual(int.from_bytes(blk[8:12], "little"), 0x003AFFE0, name)
+
     def test_user_club_of_every_file_follows_its_world(self):
-        for c in self.cases():
+        for c in self.cases(("block",)):
             if c["target"] == "slave":
                 # master is the input, the slave is written
                 self.assertIsNotNone(c["master"])
@@ -90,7 +145,7 @@ class DumpCaseTest(unittest.TestCase):
             self.assertEqual(bm.user_club_token(golden.load(c[other_role])), c[other])
 
     def test_a_write_changes_the_block_and_never_goes_back_in_time(self):
-        for c in self.cases():
+        for c in self.cases(("block",)):
             before, written = golden.load(c["live_before"]), golden.load(c["written"])
             self.assertNotEqual(before, written)
             self.assertGreaterEqual(bm.current_date(written), bm.current_date(before))

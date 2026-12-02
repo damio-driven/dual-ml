@@ -259,7 +259,7 @@ class AlsoAllowedTest(unittest.TestCase):
 
 class GoldenVerifyTest(unittest.TestCase):
     def test_reloads_show_only_expected_differences(self):
-        for c in golden.cases():
+        for c in golden.cases("block"):
             if not c.get("reloaded") or not golden.available(c["id"]):
                 continue
             with self.subTest(c["id"]):

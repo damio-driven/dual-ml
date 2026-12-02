@@ -3800,6 +3800,341 @@
      "date": "2027-08-27"
     }
    ]
+  },
+  {
+   "id": "undo_ai_jan_s13",
+   "kind": "undo",
+   "source": "stage-13 report section 1 (AI-move undo, 01/02)",
+   "tool": "pqundo.py s18_0201 m17_0201_np_written",
+   "live_before": "s13_U1_undo_pre",
+   "written": "s13_U1_undo_written",
+   "slave": "s13_s18_0201",
+   "base": "s13_m17_0201_np_written",
+   "a": 2048035,
+   "b": 5242902,
+   "same_league": true,
+   "sha256": {
+    "s13_U1_undo_pre": "416f35759c595854d43cac6015b17c5c06171a7ac09108c44dd63e5e735b5ce2",
+    "s13_U1_undo_written": "676ca9345f505cb4382e04633de605701ebede7df925ad1c550be94232fec553",
+    "s13_s18_0201": "2b3a19bf98132a49de7fabe361d3184121bff99a49c9afe323635d62d553de9d",
+    "s13_m17_0201_np_written": "312a356afdcce65596ddd09fe6e19f1b1a6224aa354207cd5220fa67b8fe6215"
+   }
+  },
+  {
+   "id": "undo_ai_jan_s14",
+   "kind": "undo",
+   "source": "stage-14 report section 3 (return at the same date, 31/01)",
+   "tool": "pqundo.py s18_0131_h1 m17_0131_load",
+   "live_before": "s14_m17_0131_undo_pre",
+   "written": "s14_m17_0131_undo_written",
+   "slave": "s14_s18_0131_h1",
+   "base": "s14_m17_0131_load",
+   "a": 2048035,
+   "b": 5242902,
+   "same_league": true,
+   "sha256": {
+    "s14_m17_0131_undo_pre": "a85f1fb4ed7b0bfda71ce8d1a3923b3c937ca00866d93944504d522f5ad1fa9e",
+    "s14_m17_0131_undo_written": "1221a6e864198e8d21ffa5e1c5edee99938313a06859e3a48934b648ce371b44",
+    "s14_s18_0131_h1": "d457b5784c9a4e98afe51a18c09623c4f05d42322efd0da50a8663b6a9a6bf7a",
+    "s14_m17_0131_load": "9b876809a91ce5c3bb17f02fcab372fade5a877ecf4c887d1de240e086d49d16"
+   }
+  },
+  {
+   "id": "deal_s8_d1",
+   "kind": "deal_master",
+   "source": "stage-8 report sections 2 and 2.1",
+   "tool": "dlwrite.py sell 139830 0422013b --fee 600000000 --wage 75000000 --end 31/08/2029",
+   "live_before": "s8_D1_pre",
+   "written": "s8_D1_written",
+   "slave": "s8_S_load",
+   "a": 2048035,
+   "b": 69337403,
+   "deal": {
+    "kind": "sale_ab",
+    "player": 139830,
+    "fee": 600000000,
+    "wage": 75000000,
+    "contract_end": "2029-08-31",
+    "loan_end": null,
+    "other_player": null,
+    "other_wage": null,
+    "other_contract_end": null
+   },
+   "template": null,
+   "sha256": {
+    "s8_S_load": "04553a4ee0941f9df727349b8f6df9455e972f385ba33890d5605f6147b09208",
+    "s8_D1_pre": "fc7cfd487000e6b65c411004bd79a7e6eb7a4439d41f8d9240f37f999711ffb5",
+    "s8_D1_written": "67f4bb0762eafd643f02db73863c43ea49dd0e8e8294903e1a3c0b814c342b21"
+   }
+  },
+  {
+   "id": "deal_s8_d2",
+   "kind": "deal_master",
+   "source": "stage-8 report sections 2 and 2.1",
+   "tool": "dlwrite.py buy 41011 --fee 250000000 --wage 150000000 --end 31/08/2028 --template 106671",
+   "live_before": "s8_D2_pre",
+   "written": "s8_D2_written",
+   "slave": "s8_S_load",
+   "a": 2048035,
+   "b": 69337403,
+   "deal": {
+    "kind": "sale_ba",
+    "player": 41011,
+    "fee": 250000000,
+    "wage": 150000000,
+    "contract_end": "2028-08-31",
+    "loan_end": null,
+    "other_player": null,
+    "other_wage": null,
+    "other_contract_end": null
+   },
+   "template": 106671,
+   "sha256": {
+    "s8_S_load": "04553a4ee0941f9df727349b8f6df9455e972f385ba33890d5605f6147b09208",
+    "s8_D2_pre": "67f4bb0762eafd643f02db73863c43ea49dd0e8e8294903e1a3c0b814c342b21",
+    "s8_D2_written": "c3a92f2102fa6119802e4b885694d94c2a7dfa90a88534e7efd208252882e358"
+   }
+  },
+  {
+   "id": "deal_s8_d3",
+   "kind": "deal_master",
+   "source": "stage-8 report sections 2 and 2.1",
+   "tool": "dlwrite.py swap 184019 179091 --fee 100000000 --wage 60000000 --end 31/08/2030 --out-wage 50000000 --out-end 31/08/2029 --template 106671",
+   "live_before": "s8_D3_pre",
+   "written": "s8_D3_written",
+   "slave": "s8_S_load",
+   "a": 2048035,
+   "b": 69337403,
+   "deal": {
+    "kind": "exchange",
+    "player": 184019,
+    "fee": 100000000,
+    "wage": 60000000,
+    "contract_end": "2030-08-31",
+    "loan_end": null,
+    "other_player": 179091,
+    "other_wage": 50000000,
+    "other_contract_end": "2029-08-31"
+   },
+   "template": 106671,
+   "sha256": {
+    "s8_S_load": "04553a4ee0941f9df727349b8f6df9455e972f385ba33890d5605f6147b09208",
+    "s8_D3_pre": "c3a92f2102fa6119802e4b885694d94c2a7dfa90a88534e7efd208252882e358",
+    "s8_D3_written": "bcbc196760c9b8b84de51f1221334a5f9686e0699c490c20f12e9f439faf719b"
+   }
+  },
+  {
+   "id": "deal_s8_d4",
+   "kind": "deal_master",
+   "source": "stage-8 report sections 2 and 2.1",
+   "tool": "dlwrite.py sell 160615 0422013b --loan-end 30/06/2027 --fee 50000000",
+   "live_before": "s8_D4_pre",
+   "written": "s8_D4_written",
+   "slave": "s8_S_load",
+   "a": 2048035,
+   "b": 69337403,
+   "deal": {
+    "kind": "loan_ab",
+    "player": 160615,
+    "fee": 50000000,
+    "wage": null,
+    "contract_end": null,
+    "loan_end": "2027-06-30",
+    "other_player": null,
+    "other_wage": null,
+    "other_contract_end": null
+   },
+   "template": null,
+   "sha256": {
+    "s8_S_load": "04553a4ee0941f9df727349b8f6df9455e972f385ba33890d5605f6147b09208",
+    "s8_D4_pre": "bcbc196760c9b8b84de51f1221334a5f9686e0699c490c20f12e9f439faf719b",
+    "s8_D4_written": "3bd933d6ee3949ba45b694b86829c9e173f2a98b5538e4e5d05dbc3b0b2b0a99"
+   }
+  },
+  {
+   "id": "deal_s8_d5",
+   "kind": "deal_master",
+   "source": "stage-8 report sections 2 and 2.1",
+   "tool": "dlwrite.py buy 112461 --loan-end 30/06/2027 --fee 30000000 --template 106671",
+   "live_before": "s8_D5_pre",
+   "written": "s8_D5_written",
+   "slave": "s8_S_load",
+   "a": 2048035,
+   "b": 69337403,
+   "deal": {
+    "kind": "loan_ba",
+    "player": 112461,
+    "fee": 30000000,
+    "wage": null,
+    "contract_end": null,
+    "loan_end": "2027-06-30",
+    "other_player": null,
+    "other_wage": null,
+    "other_contract_end": null
+   },
+   "template": 106671,
+   "sha256": {
+    "s8_S_load": "04553a4ee0941f9df727349b8f6df9455e972f385ba33890d5605f6147b09208",
+    "s8_D5_pre": "3bd933d6ee3949ba45b694b86829c9e173f2a98b5538e4e5d05dbc3b0b2b0a99",
+    "s8_D5_written": "849d7c51ce4e01b5e702b7f2eedb4537e935f3c003303884cde71a860c8212ac"
+   }
+  },
+  {
+   "id": "deal_s11_franca",
+   "kind": "deal_master",
+   "source": "stage-11 report (deal of 26/09)",
+   "tool": "dlwrite.py sell 151794 0422013b --fee 500000000 --wage 80000000 --end 31/08/2030",
+   "live_before": "s11_D1_franca_pre",
+   "written": "s11_D1_franca_written",
+   "slave": null,
+   "a": 2048035,
+   "b": 69337403,
+   "deal": {
+    "kind": "sale_ab",
+    "player": 151794,
+    "fee": 500000000,
+    "wage": 80000000,
+    "contract_end": "2030-08-31",
+    "loan_end": null,
+    "other_player": null,
+    "other_wage": null,
+    "other_contract_end": null
+   },
+   "template": null,
+   "sha256": {
+    "s11_D1_franca_pre": "042f6be688280332cc226483d1b59a8d85c703d3cc6022b86612266ed0d17249",
+    "s11_D1_franca_written": "0112988c2cf9ad8c4e80ff95cf980ddeaad11637f81d3bdf0c3776b354393274"
+   }
+  },
+  {
+   "id": "deal_s13_loan",
+   "kind": "deal_master",
+   "source": "stage-13 report section 4 (loan of 03/01)",
+   "tool": "dlwrite.py sell 160615 00500016 --loan-end 30/06/2027 --fee 20000000",
+   "live_before": "s13_L1_loan_m_pre",
+   "written": "s13_L1_loan_m_written",
+   "slave": null,
+   "a": 2048035,
+   "b": 5242902,
+   "deal": {
+    "kind": "loan_ab",
+    "player": 160615,
+    "fee": 20000000,
+    "wage": null,
+    "contract_end": null,
+    "loan_end": "2027-06-30",
+    "other_player": null,
+    "other_wage": null,
+    "other_contract_end": null
+   },
+   "template": null,
+   "sha256": {
+    "s13_L1_loan_m_pre": "da6f4a6c91b113e001077ae8a8a961beec4f12b085ac990d6155780a89823d6b",
+    "s13_L1_loan_m_written": "be7b76ea24db9925effec615cf15d19af8264ff631c02bb7bf8d9c15a79cf319"
+   }
+  },
+  {
+   "id": "deal_s8_slave",
+   "kind": "deal_slave",
+   "source": "stage-8 report section 2.2",
+   "tool": "dlwrite.py slave dumps8\\M_deals_reload.bin.z --budget -270000000 --template 131142",
+   "live_before": "s8_S1_pre",
+   "written": "s8_S1_written",
+   "master": "s8_M_deals_reload",
+   "a": 2048035,
+   "b": 69337403,
+   "rows_from": {
+    "139830": "s8_D1_pre",
+    "179091": "s8_D3_pre",
+    "160615": "s8_D4_pre"
+   },
+   "template": 131142,
+   "sha256": {
+    "s8_M_deals_reload": "76a7526ccdc96b4e0cad9c2c90422e5ee21b08711de26ef4e9375ac52255b5d4",
+    "s8_S1_pre": "04553a4ee0941f9df727349b8f6df9455e972f385ba33890d5605f6147b09208",
+    "s8_S1_written": "b1198ea5d28070b556b6664916767fee1ceec9ed3b7c9903ddfb40245fb5a339",
+    "s8_D1_pre": "fc7cfd487000e6b65c411004bd79a7e6eb7a4439d41f8d9240f37f999711ffb5",
+    "s8_D3_pre": "c3a92f2102fa6119802e4b885694d94c2a7dfa90a88534e7efd208252882e358",
+    "s8_D4_pre": "bcbc196760c9b8b84de51f1221334a5f9686e0699c490c20f12e9f439faf719b"
+   }
+  },
+  {
+   "id": "deal_s11_rows",
+   "kind": "deal_slave",
+   "source": "stage-11 report (rows of the deal of 26/09)",
+   "tool": "pggrow.py rows dumps11\\D1_franca_pre 151794",
+   "live_before": "s11_S2_rows_pre",
+   "written": "s11_S2_rows_written",
+   "master": null,
+   "a": 2048035,
+   "b": 69337403,
+   "rows_from": {
+    "151794": "s11_D1_franca_pre"
+   },
+   "template": null,
+   "sha256": {
+    "s11_S2_rows_pre": "94d02c2b35861892735cacb8d75583ca42676b8fa0307b9423429125ae5604fd",
+    "s11_S2_rows_written": "172b0df5eb06ef66442a1b2ae4a595c832bf00ac2879f95b9f4f649f1c92eb09",
+    "s11_D1_franca_pre": "042f6be688280332cc226483d1b59a8d85c703d3cc6022b86612266ed0d17249"
+   }
+  },
+  {
+   "id": "tables_copy_s14",
+   "kind": "region",
+   "source": "stage-14 report section 1.2",
+   "tool": "prtab.py copy M_A1_reload_region S_A2_pre --write",
+   "master": "s14_M_A1_reload_region",
+   "live_before": "s14_S_A2_pre_region",
+   "written": "s14_S_A2_written_region",
+   "reloaded": "s14_S_A2_reload_region",
+   "verdicts": {
+    "copy": 111,
+    "same": 13
+   },
+   "sha256": {
+    "s14_M_A1_reload_region": "171dae4bf2f1d38e4e75acee7b9c47a672ece1ee7e9491bfb6765fc63e967e0c",
+    "s14_S_A2_pre_region": "26e227ac54a84d1f912c23f46cc4ed511e5cf2a2009100f5b7af4462170248eb",
+    "s14_S_A2_written_region": "4b2721fb2417f94b13a86fbb2b66c624ed36ea6be3b1b73369644040351474a3",
+    "s14_S_A2_reload_region": "4b2721fb2417f94b13a86fbb2b66c624ed36ea6be3b1b73369644040351474a3"
+   }
+  },
+  {
+   "id": "tables_skip_s13",
+   "kind": "region",
+   "source": "stage-13 report section 2.6",
+   "tool": "pqtab.py predict",
+   "master": "s13_M_md1_region",
+   "live_before": "s13_S_md1_region",
+   "written": null,
+   "reloaded": null,
+   "verdicts": {
+    "copy": 118,
+    "copy_dir": 62,
+    "same": 6,
+    "skip": 24
+   },
+   "sha256": {
+    "s13_M_md1_region": "a9eee4b83fe0ad4b40423ab9f20633905e2006b6696faca3c4c6ef20dbde2d89",
+    "s13_S_md1_region": "b80f4ed2c14f84e120dd02b73600780c835028516d2832f45b903850517fe41b"
+   }
+  },
+  {
+   "id": "season_t3_s13",
+   "kind": "season",
+   "source": "stage-13 report section 2.3",
+   "tool": "pqssn.py m3_0710_first --timestate",
+   "master": "s13_m3_0710_first",
+   "live_before": "s13_T3_pre",
+   "written": "s13_T3_written",
+   "reloaded": "s13_s18_0710_T3_reload",
+   "a": 2048035,
+   "b": 5242902,
+   "sha256": {
+    "s13_m3_0710_first": "3deaf084b44f0678c35da346e186045afd05ca17c9c961e1fc1c055a2acc8524",
+    "s13_T3_pre": "80c31629c2bea0551445cb4d0bd3c239a8af7d0528248b1c4524c473a98999e2",
+    "s13_T3_written": "3424fc803657d4067baba5b4d781e0ffa3ec94459cab8db755c6d6c8f56dd8df",
+    "s13_s18_0710_T3_reload": "1969851281081059ca20314e937a928f23a17d64bac90e4d838a414e72bb77d0"
+   }
   }
  ]
 }

@@ -10,7 +10,9 @@ git-ignored, so a case is skipped where its files are absent. The two `stops_*`
 cases copy no dump: they list the dump files of one career, in file order, read in
 place from the spike folder (see `spike_dir`).
 
-The sha256 in the manifest is the hash of the decompressed block.
+The sha256 in the manifest is the hash of the decompressed file. Besides the "block"
+cases above (no `kind` field), the manifest has cases of the later features, each with a
+`kind` (see `cases`); their files are whole blocks too, except the "region" kind.
 """
 import functools
 import json
@@ -29,9 +31,14 @@ def _manifest():
         return json.load(f)
 
 
-def cases() -> list[dict]:
-    """Every manifest entry, in manifest order."""
-    return list(_manifest()["cases"])
+def cases(kind: str | None = None) -> list[dict]:
+    """The manifest entries of `kind`, in manifest order (None: every entry).
+
+    An entry without a `kind` field is a "block" case. The other kinds are "undo",
+    "deal_master", "deal_slave", "region" (tables-region dumps of `0x3B0000` bytes) and
+    "season"; see the manifest for the fields of each.
+    """
+    return [c for c in _manifest()["cases"] if kind is None or c.get("kind", "block") == kind]
 
 
 def case(case_id: str) -> dict:
