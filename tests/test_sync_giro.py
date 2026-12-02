@@ -16,6 +16,7 @@ A_LEAGUE = range(380, 380 + diff.ROUNDS)      # A - C, weekly from 22/08/2026
 B_LEAGUE = range(3684, 3684 + diff.ROUNDS)    # B - E, the same dates
 CLASH = 5473                                  # B - A in the cup
 B_CUP = 5480                                  # B - C in the cup
+TIE = 5473                                    # B - E in the cup (a lost tie)
 
 
 def at(dm, ds, dates=None, played_before=None):
@@ -362,6 +363,24 @@ class CupHoleTest(unittest.TestCase):
                          ("master", False, "cup_hole", ((cupsdata.HOLE,), D(2026, 9, 4), "master")))
         master, slave = self.hole_pair("master", day=D(2026, 9, 6))      # after the next stop
         self.assertEqual(move(master, slave).blocked, "")
+
+    def test_master_hole_after_a_returned_lost_tie_blocks_the_master(self):
+        # R4: B's tie #5473 B 0-2 E on 02/09, played in the slave and returned into the
+        # master at 02/09; the master's game never places E (written from outside)
+        for next_day, blocked in ((D(2026, 9, 4), "cup_hole"), (D(2026, 9, 6), "")):
+            with self.subTest(next_round=next_day):
+                master, slave = at(D(2026, 9, 2), D(2026, 9, 2))
+                md = diff.md_off(2 * diff.ROUNDS)
+                for block, home in ((slave, E), (master, layout.NO_TOKEN)):
+                    syncfake.put_matchday(block, md, CUP, 46, [(TIE, B, E)])
+                    syncfake.put_detail(block, TIE, CUP, 46, D(2026, 9, 2), B, E)
+                    loop.play(block, TIE, 0, 2, entry=0x11)
+                    syncfake.put_matchday(block, md + layout.MATCHDAY_STRIDE, CUP, 47, [(B_CUP, home, C)])
+                    syncfake.put_detail(block, B_CUP, CUP, 47, next_day, home, C)
+                m = move(master, slave)
+                self.assertEqual(m.blocked, blocked)
+                if blocked:
+                    self.assertEqual((m.may_advance, m.data), (False, ((B_CUP,), next_day, "master")))
 
     def test_slave_hole_blocks_the_slave(self):
         master, slave = self.hole_pair("slave")

@@ -42,11 +42,13 @@ def _step(recipe: str, block: bytes, live: bytes, findings: list[gate.Finding], 
     return Step(recipe, out, verdict, **fields)
 
 
-def _cup_hole(block: bytes, world: str) -> list[gate.Finding]:
+def _cup_hole(block: bytes, world: str, outside_club: int | None = None) -> list[gate.Finding]:
     """The hole check on the block about to be returned (stage 12 sec 3.1): a cup record
     with one empty side the game would process before the block's next stop is a stop
-    `cup_hole`, data = (the numbers, the earliest date, `world`)."""
-    found = cups.holes(block, turns.next_stop(block))
+    `cup_hole`, data = (the numbers, the earliest date, `world`). `outside_club`: the
+    club whose matches were written into `block` from the other world (`cups.holes`):
+    club B for the master's block, None for the slave's."""
+    found = cups.holes(block, turns.next_stop(block), outside_club)
     return [gate.Finding("cup_hole", gate.STOP, cups.hole_data(found, world))] if found else []
 
 
@@ -83,12 +85,12 @@ def master_step(master: bytes, slave: bytes, a: int, b: int) -> Step:
             recipe = PLACE_CUP
             block, placed, not_placed = returnb.place_cup_winners(master, slave, a, b)
             return _step(recipe, block, master,
-                         gate.check_place(placed, not_placed) + _cup_hole(block, "master"))
+                         gate.check_place(placed, not_placed) + _cup_hole(block, "master", b))
         recipe = RETURN_B
         r = returnb.return_b(master, slave, a, b)
         if r.cup_placements > 0 and r.skipped:
             r = _merged(r, returnb.return_b(bytes(r.block), slave, a, b))
-        findings = gate.check_return(master, slave, a, b, r) + _cup_hole(r.block, "master")
+        findings = gate.check_return(master, slave, a, b, r) + _cup_hole(r.block, "master", b)
         stop = gate.verdict(findings).kind == gate.STOP
         digest = overlay.club_digest(slave, b) if dm == ds and not stop else None
         return _step(recipe, r.block, master, findings, b_digest=digest)

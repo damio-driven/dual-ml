@@ -307,6 +307,25 @@ class CupHoleStepTest(unittest.TestCase):
                                        ("cup_hole", gate.STOP, ((cupsdata.HOLE,), D(2026, 8, 26), "master"))])
 
 
+    def test_return_of_a_lost_tie_with_the_next_round_before_the_next_stop_is_a_stop(self):
+        # R4: B loses #5473 to E on the master's date; the placement waits for the round
+        # gate, and the master's game never places a winner written from outside
+        master, slave = dated(D(2026, 8, 25), D(2026, 8, 25))
+        with_b_players(master, slave)
+        for block, home in ((slave, E), (master, layout.NO_TOKEN)):
+            syncfake.put_matchday(block, ret.CUP_MD, CUP, 46, [(5473, B, E)])
+            syncfake.put_detail(block, 5473, CUP, 46, D(2026, 8, 25), B, E)
+            syncfake.put_matchday(block, ret.CUP_MD + layout.MATCHDAY_STRIDE, CUP, 47, [(NEXT, home, C)])
+            syncfake.put_detail(block, NEXT, CUP, 47, D(2026, 8, 26), home, C)
+        loop.play(slave, 5473, 0, 2, entry=0x11)
+        step = steps.master_step(bytes(master), bytes(slave), A, B)
+        self.assertEqual((step.recipe, step.block, step.verdict.kind, step.b_digest),
+                         ("return_b", None, gate.STOP, None))
+        self.assertEqual(codes(step), [("match_returned", gate.NOTE, (5473, D(2026, 8, 25), B, E, 0, 2)),
+                                       ("players_returned", gate.NOTE, ()),
+                                       ("cup_hole", gate.STOP, ((NEXT,), D(2026, 8, 26), "master"))])
+
+
 class SyncErrorTest(unittest.TestCase):
     def test_sync_error_becomes_a_stop_with_no_block(self):
         master, slave = dated(D(2026, 9, 3), D(2026, 8, 31))   # a jump out of deadline day

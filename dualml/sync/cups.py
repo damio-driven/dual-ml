@@ -52,16 +52,20 @@ def _feeders(mds: list[matches.Matchday], place: Place) -> list[matches.Fixture]
     return found or None
 
 
-def _decided(block: bytes, feeders: list[matches.Fixture] | None, today: datetime.date) -> bool:
-    """True when the game would already have filled the record's sides: every feeder
-    is played and dated strictly before `today`. No feeders, a feeder with no detail
-    record or played with no date count as decided (fail closed)."""
+def _decided(block: bytes, feeders: list[matches.Fixture] | None, today: datetime.date,
+             outside_club: int | None) -> bool:
+    """True when the record's sides should already be filled: every feeder is decided.
+    A feeder is decided when it is played and dated strictly before `today` (the game
+    placed its winner), or when it is played with `outside_club` on a side, whatever
+    its date: written from outside, the game never places its winner (sec 1.6). No
+    feeders, a feeder with no detail record or played with no date count as decided
+    (fail closed)."""
     if feeders is None:
         return True
     details = [matches.detail(block, g.number) for g in feeders]
     if any(d is None or (d.played and d.date is None) for d in details):
         return True
-    return all(d.played and d.date < today for d in details)
+    return all(d.played and (d.date < today or outside_club in (d.home, d.away)) for d in details)
 
 
 def _first_leg(d: matches.Detail, side: str, at: dict[int, list[Place]]) -> Place | None:
@@ -77,11 +81,14 @@ def _first_leg(d: matches.Detail, side: str, at: dict[int, list[Place]]) -> Plac
     return found[0] if len(found) == 1 else None
 
 
-def holes(block: bytes, until: datetime.date) -> list[Hole]:
+def holes(block: bytes, until: datetime.date, outside_club: int | None = None) -> list[Hole]:
     """Unplayed records with exactly one side NO_TOKEN, in the array record or in the
-    detail record, dated on or before `until`, that the game would have filled
+    detail record, dated on or before `until`, whose sides should already be filled
     (`_decided`): every feeder that exists is played and dated strictly before the
-    block's date. A league draw is complete, so only knock-out records qualify.
+    block's date, or played with `outside_club` on a side (any date: a match of that
+    club written into this block from the other world, whose winner the game never
+    places, sec 1.6). The master's block passes club B; the slave's passes nothing.
+    A league draw is complete, so only knock-out records qualify.
 
     The detail records are scanned; the array record of the same number gives the
     round and the slot position, hence the feeders (`_feeders`: the fixtures at
@@ -121,7 +128,7 @@ def holes(block: bytes, until: datetime.date) -> list[Hole]:
         else:
             place = _first_leg(d, side, at)
         feeders = _feeders(by_comp[place[0].comp], place) if place is not None else None
-        if _decided(block, feeders, today):
+        if _decided(block, feeders, today, outside_club):
             found.append(Hole(d.number, d.comp, d.date, side))
     return sorted(found, key=lambda h: (h.date, h.number))
 

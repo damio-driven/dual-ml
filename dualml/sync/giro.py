@@ -95,8 +95,9 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
     2. A match of B against A played in the slave, unplayed in the master's world:
        blocked `clash_in_slave`, data = the numbers.
     2b. A cup record with one empty side the game would process before the world's
-       next stop (`cups.holes(master, stop)`, then `cups.holes(slave,
-       turns.next_stop(slave))`; stage 12 sec 3.1: the game closes that day):
+       next stop (`cups.holes(master, stop, b)`: B's matches were written into the
+       master from outside; then `cups.holes(slave, turns.next_stop(slave))`; stage
+       12 sec 3.1: the game closes that day):
        blocked `cup_hole`, data = (the numbers, the earliest date, the world).
     3. Either date or `stop` on or after 30/06 of the season of the earlier date:
        blocked `season_end` (Plan decision 5).
@@ -165,8 +166,9 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
     if clashes:
         return move("master", "", False, "clash_in_slave", clashes)
     # 2b
-    for where, block, until in (("master", master, stop), ("slave", slave, turns.next_stop(slave))):
-        found = cups.holes(block, until)
+    for where, block, until, outside in (("master", master, stop, b),
+                                         ("slave", slave, turns.next_stop(slave), None)):
+        found = cups.holes(block, until, outside)
         if found:
             return move("master", "", False, "cup_hole", cups.hole_data(found, where))
     # 3

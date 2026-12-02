@@ -88,6 +88,25 @@ class HolesTest(unittest.TestCase):
                          [cups.Hole(HOLE, CUP, DAY, "home")])
         self.assertEqual(cups.holes(world(today=FEED_DAY, seeded=True, played=(True,)), DAY), [])
 
+    def test_outside_feeder_played_today_is_a_hole(self):
+        # F1's tie #6000 was written from outside on the block's date: never placed by the game
+        block = world(today=FEED_DAY, seeded=True, played=(True,))
+        self.assertEqual(cups.holes(block, DAY, outside_club=F1), [cups.Hole(HOLE, CUP, DAY, "home")])
+        self.assertEqual(cups.holes(block, DAY), [])
+
+    def test_outside_feeder_played_after_today_is_a_hole(self):
+        block = world(today=FEED_DAY - datetime.timedelta(days=2), seeded=True, played=(True,))
+        self.assertEqual(cups.holes(block, DAY, outside_club=F2), [cups.Hole(HOLE, CUP, DAY, "home")])
+        self.assertEqual(cups.holes(block, DAY), [])
+
+    def test_outside_club_does_not_touch_other_feeders(self):
+        other = 0x0422013B                                        # on no feeder
+        self.assertEqual(cups.holes(world(today=FEED_DAY), DAY, outside_club=other), [])
+        # one feeder written from outside, the other played today by the game: it waits
+        self.assertEqual(cups.holes(world(today=FEED_DAY), DAY, outside_club=F1), [])
+        # an outside club on an unplayed feeder: still a future draw
+        self.assertEqual(cups.holes(world(seeded=True, played=(False,)), DAY, outside_club=F1), [])
+
     def second_leg(self, first_home=layout.NO_TOKEN, second=(F3, layout.NO_TOKEN), **kw):
         """`world` plus #6003, the second leg of #6002 (a detail record only, flags 0x10,
         on SECOND_DAY, same round), sides `second`; #6002's home is `first_home`."""
