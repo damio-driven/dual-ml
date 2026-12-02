@@ -52,6 +52,8 @@ SQUAD_ENTRY = 8
 SQUAD_SLOT_MASK = 0xFFFF         # the slot is the low u16 of the entry's first u32; high word seen non-zero for 638 entries (sec 1.3, stage 13 sec 5) (proven)
 SQUAD_FREE = (0xFFFF, 0)          # free entry (slot, id) (proven)
 SQUAD_COUNT_REL = 0x426           # u8, valid entries; the load reads only this many (proven)
+SHIRTS_REL = 0x29A                # 40 x u16 shirt numbers, parallel to the squad list (proven, sec 1.3); 0 = none
+SHIRT_MAX = 99                    # highest shirt number given to a newcomer (the game gave the lowest free one)
 # Copy unit of a club-B copy, half-open ranges: squad list + user markers gap
 # excluded, shirt numbers and unknowns up to the stat slots, squad count (proven)
 SQUAD_PARTS_REL = ((0x14C, 0x28C), (0x294, 0x2EC), (0x426, 0x427))
@@ -142,6 +144,14 @@ ORDER_TOKEN = 4                   # u32 token per list entry
 SHEET_OFF = 0x0C4CA1C
 SHEET_STRIDE = 0x258
 SHEET_LIST_REL = 0x220            # squad-index list of a team sheet, to the entry end (proven)
+SHEET_INDEX = 0x00                # u32 = club token & CLUB_INDEX_MASK, the entry's own index (proven)
+USER_SHEET = 731                  # entry 731, one past the last club = the user formation (proven)
+# Role bytes of a sheet (captain, takers), half-open ranges relative to the sheet entry: the
+# 0x28..0x2D and 0x31 bytes after the list (inferred, sec 1.7). Written only as the recipe of
+# sec 4.h / 4.i did on the game (run four times), never on their own
+SHEET_ROLES_REL = ((0x248, 0x24E), (0x251, 0x252))
+XI = 11                           # the first 11 list entries are the starting XI (sec 1.7)
+LIST_EMPTY = 0xFF                 # empty place of a squad-index list (proven)
 
 # Copy ranges, sec 1.8 / 1.9 (proven)
 TAIL = (0x1642A30, 0x1880000)

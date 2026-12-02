@@ -41,6 +41,18 @@ def _count(block: bytes, club: int) -> int:
     return count
 
 
+def squad_count(block: bytes, club: int) -> int:
+    """The squad count byte of `club` (SyncError above SQUAD_MAX), for writers."""
+    _check_club(club)
+    return _count(block, club)
+
+
+def squad_list_off(club: int) -> int:
+    """Absolute offset of the 40-entry squad list of `club`, for writers of entries."""
+    _check_club(club)
+    return L.club_off(club) + L.SQUAD_LIST_REL
+
+
 def squad_words(block: bytes, club: int) -> list[tuple[int, int]]:
     """(raw first u32, id) of the first `count` squad entries of `club`: the game's
     word, high word included, for writers that copy entries."""
