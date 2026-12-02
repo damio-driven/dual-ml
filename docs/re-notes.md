@@ -2299,3 +2299,13 @@ Dumps only (`dumps12`, `dumps13`, `dumps14`); nothing written on the game. Repor
 - The stage-14 writes (table block, stat slot, match records) did not touch it, which matches "Risultati e rosa" still showing "Serie A TIM 20°"; that the screen and the 28/06 evaluation read this byte is inferred, not seen.
 - **Club-spell record at `0x17B5794`**: u32 streak counters, u16 + u16 counters, u32 club token (`0x17B579C`), date4 start, date4 end (`ffff0000` = open; set to 30/06 when the coach changed club), u32 matches, u16 wins, u16 losses (inferred). On the sacking (28/06) the game sets bit 7 of byte `0x17B579B` (seen in both sacked slaves, pair 12 and pair 13, and in both stage-14 sackings).
 - Searched and not found: a stored board objective or trust gauge (no tail field keyed by the league's directory id or competition besides this record).
+
+
+## Sync exploration — session B, fifth run: the season record on the live slave; the write not run (02/12/2026)
+
+Full report: `.superpowers\spike\2026-11-29-esplorazione-sync\stage-15-report.md`.
+
+- Live slave Cagliari of 23/06/2027 (`save_prove14\s18_0623_A2`): `+0x17B59FC` = `16005000`, `+0x17B5A00` = `10000000 18000029 00000000` (Coppa Italia), `+0x17B5A0C` = `0a000000 12000020 00000000` (Serie A, rank 20), as offline analysis 3 says. `Ufficio allenatore → Carriera di allenatore → Risultati e rosa` shows "Serie A TIM 20°" at the same time, while the menu table shows Cagliari 10th (copied table). The one-byte write test (`0x20` → `0x16`) did not run: the session's permission system refused the memory write. Whether the screen and the 28/06 decision read the byte is still open.
+- Path to the screen: from the row, `Ufficio allenatore` (3 × right, Enter) → `Messaggi` is first, `Carriera di allenatore` second (down, Enter) → a 2 × 2 grid: `Palmares vittorie`, `Miei giocatori preferiti`, `Risultati e rosa` (down, Enter), `Offerte allenatore`. Two Esc go back to the row, with the cursor on `Ufficio allenatore`.
+- Driving: at a fresh game start, after `ACCEDERE` → Enter, the main-menu cursor is on the **first** item, not on `Campionato Master`. Enter there opens the match mode; the next keys end on the controller-assignment screen ("Casa / Trasferta"), and one Esc goes back. The stage driver `rl.ps1 -FromMain` does not send the "down" (it calls `load.ps1` without `-FromMain`), so send one "down" by hand first and check the screen. An Esc on the main menu does nothing.
+- Tool: `tools\ptrank.py` (`check` prints the season record, the entries and the club-spell record of the live block; `set OFF OLD NEW … --pre FILE --write` writes bytes of the live block only when they equal OLD, saves the whole block first, reads back).
