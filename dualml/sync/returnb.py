@@ -64,11 +64,11 @@ def place_cup_winners(master: bytes, slave: bytes, a: int, b: int
     only fills an empty side.
 
     Scan (`bmatches.cup_sides`): for each match of B played in the slave outside
-    B's league, each later-round record side of that competition holding one of
-    its two clubs in the slave. A side is considered only when the master's date
-    is after the round gate (`CupSide.date`: the latest date of the slave's records
-    of that competition between the same two clubs, so a two-legged tie waits for
-    its second leg). Then:
+    B's league, each record side of the round its tie feeds holding one of its two
+    clubs in the slave (deeper rounds never: the slave's own simulation). A side is
+    considered only when the master's date is after the round gate (`CupSide.date`:
+    the latest date of the slave's records of that competition between the same two
+    clubs, so a two-legged tie waits for its second leg). Then:
     - placed (one entry per side written, the number of B's match): the
       competition is a national cup (`L.NATIONAL_CUPS`, the only placement proven
       on the game), the master holds B's match played with the same clubs and the

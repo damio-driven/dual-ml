@@ -161,14 +161,15 @@ def ai_played_b_matches(world: bytes, slave: bytes, a: int, b: int) -> tuple[int
 
 @dataclass(frozen=True)
 class CupSide:
-    """A later-round record side that holds one of the clubs of B's cup match `match`."""
+    """A record side of the round B's cup tie feeds that holds one of the clubs of B's
+    cup match `match`."""
     match: int            # B's cup match, played in the slave
     # round gate: the latest date among the slave's records of that competition between
     # the same two clubs (a two-legged tie: the second leg); None when none is dated
     date: datetime.date | None
     comp: int             # its competition
-    matchday_off: int     # matchday of the later round
-    record: int           # offset of the later-round record in the matchday array
+    matchday_off: int     # matchday of the feeding round
+    record: int           # offset of the feeding-round record in the matchday array
     number: int           # its match number
     array_side: int       # offset of the side in the matchday array (home or away token)
     detail_side: int      # offset of the side in the detail record of `number`
@@ -179,11 +180,16 @@ def cup_sides(slave: bytes, b: int, league: int) -> list[CupSide]:
     """Sec 4.f step 6 scan (`slsync.py:cmd_cupfix`), read in the slave only.
 
     For each match of B played in the slave outside B's league `league`, in (date,
-    number) order: in every matchday of that competition after the one holding the
-    match (slave's array order), each record side holding one of the match's two
-    clubs. The slave is the world that played the match, so its game placed the
-    winner (sec 1.6) once it went past the round day. Each side carries the round
-    gate of its match (`CupSide.date`): a tie is decided only after its last leg.
+    number) order: in every matchday of that competition in the round the tie feeds,
+    each record side holding one of the match's two clubs. The tie's legs are the
+    slave's records of that competition between the same two clubs; the feeding
+    round is the smallest `Matchday.round` greater than the largest round among the
+    matchdays holding a leg (no matchday holding a leg, or no greater round: no
+    side). Deeper rounds are never taken: the slave filled them from its own
+    simulation of AI ties, which the master decides itself. The slave is the world
+    that played the match, so its game placed the winner (sec 1.6) once it went past
+    the round day. Each side carries the round gate of its match (`CupSide.date`): a
+    tie is decided only after its last leg.
     """
     own = matches.club_details(slave, b)
     found = []
@@ -191,13 +197,20 @@ def cup_sides(slave: bytes, b: int, league: int) -> list[CupSide]:
         if not x.played or x.comp == league:
             continue
         pair = {x.home, x.away}
-        gate = max((d.date for d in own if d.comp == x.comp and {d.home, d.away} == pair
-                    and d.date is not None), default=None)
+        legs = [d for d in own if d.comp == x.comp and {d.home, d.away} == pair]
+        gate = max((d.date for d in legs if d.date is not None), default=None)
+        numbers = {d.number for d in legs}
         mds = matches.league_matchdays(slave, x.comp)
-        holding = [i for i, md in enumerate(mds) if any(f.number == x.number for f in md.fixtures)]
-        if not holding:
+        leg_rounds = [md.round for md in mds if any(f.number in numbers for f in md.fixtures)]
+        if not leg_rounds:
             continue
-        for md in mds[holding[0] + 1:]:
+        later = [md.round for md in mds if md.round > max(leg_rounds)]
+        if not later:
+            continue
+        feeding = min(later)
+        for md in mds:
+            if md.round != feeding:
+                continue
             for f in md.fixtures:
                 rec = L.record_off(md.off, f.position)
                 for rec_side, det_side, club in ((L.RECORD_HOME, L.DETAIL_HOME, f.home),

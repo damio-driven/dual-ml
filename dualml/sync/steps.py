@@ -8,8 +8,8 @@ import dataclasses
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import (SyncError, bmatches, clubs, gate, layout as L, overlay, returnb, transplant,
-                         turns, verify)
+from dualml.sync import (SyncError, bmatches, clubs, cups, gate, layout as L, overlay, returnb,
+                         transplant, turns, verify)
 
 NONE, RETURN_B, PLACE_CUP, LOOP_SLAVE = "none", "return_b", "place_cup", "loop_slave"
 
@@ -42,6 +42,14 @@ def _step(recipe: str, block: bytes, live: bytes, findings: list[gate.Finding], 
     return Step(recipe, out, verdict, **fields)
 
 
+def _cup_hole(block: bytes, world: str) -> list[gate.Finding]:
+    """The hole check on the block about to be returned (stage 12 sec 3.1): a cup record
+    with one empty side the game would process before the block's next stop is a stop
+    `cup_hole`, data = (the numbers, the earliest date, `world`)."""
+    found = cups.holes(block, turns.next_stop(block))
+    return [gate.Finding("cup_hole", gate.STOP, cups.hole_data(found, world))] if found else []
+
+
 def _merged(first: returnb.ReturnResult, second: returnb.ReturnResult) -> returnb.ReturnResult:
     """F14: `second` ran on `first`'s block. Matches, placements and the master's own
     results replaced are added, recomputed competitions joined; the rest (skipped,
@@ -61,7 +69,8 @@ def master_step(master: bytes, slave: bytes, a: int, b: int) -> Step:
     Master later than the slave: only the cup winners (`place_cup_winners`; R19,
     `return_b` refuses there). Otherwise `return_b`, run once more on its own block
     when it placed a cup side and skipped a match (F14); at the same date the step
-    gives club B's digest unless it stops.
+    gives club B's digest unless it stops. The recipe's block holding a cup hole
+    (`_cup_hole`) is a stop.
     """
     recipe = NONE
     try:
@@ -73,12 +82,13 @@ def master_step(master: bytes, slave: bytes, a: int, b: int) -> Step:
         if dm > ds:
             recipe = PLACE_CUP
             block, placed, not_placed = returnb.place_cup_winners(master, slave, a, b)
-            return _step(recipe, block, master, gate.check_place(placed, not_placed))
+            return _step(recipe, block, master,
+                         gate.check_place(placed, not_placed) + _cup_hole(block, "master"))
         recipe = RETURN_B
         r = returnb.return_b(master, slave, a, b)
         if r.cup_placements > 0 and r.skipped:
             r = _merged(r, returnb.return_b(bytes(r.block), slave, a, b))
-        findings = gate.check_return(master, slave, a, b, r)
+        findings = gate.check_return(master, slave, a, b, r) + _cup_hole(r.block, "master")
         stop = gate.verdict(findings).kind == gate.STOP
         digest = overlay.club_digest(slave, b) if dm == ds and not stop else None
         return _step(recipe, r.block, master, findings, b_digest=digest)
@@ -96,7 +106,8 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
     club B's records come from the slave (`keep_b`) when the master never got them,
     or when the master's AI changed more than the time bytes (design sec 5.1).
     After the loop the two worlds may differ only in the user overlay, plus club
-    B's records with `keep_b` (note 9).
+    B's records with `keep_b` (note 9). The loop's block holding a cup hole
+    (`_cup_hole`) is a stop.
     """
     recipe = NONE
     try:
@@ -135,6 +146,7 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
                                          also_allowed=allowed)
         if outside:
             findings.append(gate.Finding("outside_overlay", gate.STOP, (len(outside),)))
+        findings += _cup_hole(r.block, "slave")
         return _step(recipe, r.block, slave, findings, keep_b=keep_b)
     except SyncError as e:
         return _stop(recipe, [gate.sync_error(e)])

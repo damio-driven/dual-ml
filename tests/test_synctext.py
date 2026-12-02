@@ -34,6 +34,7 @@ GATE = {
     "b_not_returned": (gate.STOP, ()),
     "ai_touched_b": (gate.NOTE, (2,)),
     "outside_overlay": (gate.STOP, (4,)),
+    "cup_hole": (gate.STOP, ((5497, 5498), D(2027, 1, 10), "slave")),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -80,6 +81,9 @@ class TextTest(unittest.TestCase):
         for code in ("master_played_b", "clash_in_slave", "season_end", "b_fixture_conflict"):
             m = move("", may=False, blocked=code, data=(5,))
             self.assertEqual(T.reason(m, N), T.blocked(code, N), code)
+        hole = ((5497,), D(2027, 1, 10), "master")
+        self.assertEqual(T.reason(move("", may=False, blocked="cup_hole", data=hole), N),
+                         T.blocked("cup_hole", N, hole))
         for code, data in (("no_snapshot", (B_TOK, 2)), ("reload_differs", (3,)),
                            ("write_failed", (2,)), ("unreadable", ("x",)),
                            ("not_settled", (A_TOK,)), ("birth_differs", (3,))):
@@ -143,6 +147,11 @@ class TextTest(unittest.TestCase):
             "Il calendario di Benevento è diverso nei due mondi e la master non può avanzare "
             "senza superare una sua partita. Nessuna scrittura: serve un controllo.")
         self.assertEqual(
+            T.blocked("cup_hole", N, ((5497,), D(2027, 1, 10), "master")),
+            "ATTENZIONE: la partita di coppa n. 5497 del 10/01/2027 ha un posto vuoto nella "
+            "master: il gioco si chiuderebbe quel giorno. Non avanzare: nessuna scrittura, "
+            "serve un controllo.")
+        self.assertEqual(
             T.blocked("no_snapshot", N, (B_TOK, 2)),
             "Non ho la fotografia aggiornata di Benevento: carica lo slot 2 e salvalo nello "
             "stesso slot.")
@@ -169,7 +178,7 @@ class TextTest(unittest.TestCase):
 
     def test_missing_data_does_not_raise(self):
         for code in ("no_snapshot", "reload_differs", "write_failed", "unreadable",
-                     "not_settled", "birth_differs", "b_fixture_conflict"):
+                     "not_settled", "birth_differs", "b_fixture_conflict", "cup_hole"):
             self.assertTrue(T.blocked(code, N))
         for code in GATE:
             self.assertTrue(T.finding(gate.Finding(code, gate.NOTE), N) is not None)
@@ -231,6 +240,12 @@ class TextTest(unittest.TestCase):
         self.assertEqual(f("b_kept"), f("ai_touched_b"))
         self.assertEqual(f("draw_replaced"),
                          "Il sorteggio di coppa della master sostituisce quello della slave.")
+        self.assertEqual(
+            f("cup_hole"),
+            "ATTENZIONE: la partita di coppa n. 5497, 5498 del 10/01/2027 ha un posto vuoto "
+            "nella slave: il gioco si chiuderebbe quel giorno. Non avanzare: nessuna "
+            "scrittura, serve un controllo.")
+        self.assertEqual(f("cup_hole"), T.blocked("cup_hole", N, GATE["cup_hole"][1]))
         self.assertEqual(f("master_played_b"), T.blocked("master_played_b", N))
         self.assertEqual(f("clash_in_slave"), T.blocked("clash_in_slave", N))
 

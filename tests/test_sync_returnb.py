@@ -3,7 +3,7 @@ import datetime
 import struct
 import unittest
 
-from dualml.sync import SyncError, clubs, layout, overlay, returnb, transplant
+from dualml.sync import SyncError, bmatches, clubs, layout, overlay, returnb, transplant
 from tests import golden, syncfake
 from tests import test_sync_birth as diff
 from tests import test_sync_loop as loop
@@ -395,6 +395,95 @@ class CupRuleTest(unittest.TestCase):
                     self.assertEqual(next_round_home(out, 1), (E, E))
                 res = returnb.return_b(m0, bytes(slave), A, B)
                 self.assertEqual((res.cup_placements, res.cup_not_placed), (len(placed), not_placed))
+
+
+DEEPER = 5490
+F = 0x00300007                       # an AI club of the deeper round
+
+
+def lost_tie(deeper_home=None, master_date=D(2026, 9, 10)):
+    """(master, slave): B's national-cup tie #5473 B 2-5 E (01/09/2026, round 46),
+    played in both worlds; the slave at 25/10/2026.
+
+    Round 47, #5480 on 20/09: E - C in the slave (its game placed E, then played
+    it), (empty) - C in the master. With `deeper_home`, round 48, #5490 on 10/10:
+    E - F in the slave (placed by the slave's own simulation of #5480),
+    `deeper_home` - F in the master.
+    """
+    master, slave = loop.loop_pair()
+    n = layout.NO_TOKEN
+    rounds = [(46, 5473, D(2026, 9, 1), (B, E), (B, E)), (47, NEXT_ROUND, D(2026, 9, 20), (E, C), (n, C))]
+    if deeper_home is not None:
+        rounds.append((48, DEEPER, D(2026, 10, 10), (E, F), (deeper_home, F)))
+    for block, which, today in ((slave, 0, D(2026, 10, 25)), (master, 1, master_date)):
+        syncfake.set_date(block, today)
+        for index, (round, number, when, *pairs) in enumerate(rounds):
+            home, away = pairs[which]
+            syncfake.put_matchday(block, CUP_MD + index * layout.MATCHDAY_STRIDE, CUP, round,
+                                  [(number, home, away)])
+            syncfake.put_detail(block, number, CUP, round, when, home, away)
+        play(block, 5473, 2, 5, entry=0x11)
+    play(slave, NEXT_ROUND, 1, 0, entry=0x12)
+    return master, slave
+
+
+def sides_of(block, index, number):
+    """(array home, detail home) of the one record of the cup matchday at `index`."""
+    rec = CUP_MD + index * layout.MATCHDAY_STRIDE + layout.MATCHDAY_RECORDS + layout.RECORD_HOME
+    return (struct.unpack_from("<I", block, rec)[0],
+            struct.unpack_from("<I", block, layout.detail_off(number) + layout.DETAIL_HOME)[0])
+
+
+class FeedingRoundTest(unittest.TestCase):
+    """Only the round a tie feeds is placed; deeper rounds are the slave's own simulation."""
+
+    def test_lost_tie_places_the_winner(self):
+        master, slave = lost_tie()
+        m0 = bytes(master)
+        out, placed, not_placed = returnb.place_cup_winners(m0, bytes(slave), A, B)
+        self.assertEqual((placed, not_placed), ((5473,), ()))
+        self.assertEqual(sides_of(out, 1, NEXT_ROUND), (E, E))
+
+    def test_deeper_round_side_is_never_written(self):
+        # Review Focus 4: the slave's E in round 48 comes from its own simulation of #5480
+        master, slave = lost_tie(deeper_home=layout.NO_TOKEN)
+        m0 = bytes(master)
+        out, placed, not_placed = returnb.place_cup_winners(m0, bytes(slave), A, B)
+        self.assertEqual((placed, not_placed), ((5473,), ()))
+        self.assertEqual(sides_of(out, 1, NEXT_ROUND), (E, E))
+        self.assertEqual(sides_of(out, 2, DEEPER), (layout.NO_TOKEN, layout.NO_TOKEN))
+        self.assertEqual(syncfake.diff_ranges(bytes(out), m0), [
+            (CUP_MD + layout.MATCHDAY_STRIDE + layout.MATCHDAY_RECORDS,
+             CUP_MD + layout.MATCHDAY_STRIDE + layout.MATCHDAY_RECORDS + 4),
+            (layout.detail_off(NEXT_ROUND) + layout.DETAIL_HOME,
+             layout.detail_off(NEXT_ROUND) + layout.DETAIL_HOME + 4)])
+        self.assertEqual(bmatches.lost_placements(bytes(slave), m0, B, LB), (5473,))
+        self.assertEqual(bmatches.lost_placements(bytes(slave), bytes(out), B, LB), ())
+
+    def test_deeper_round_decided_otherwise_is_no_stop(self):
+        master, slave = lost_tie(deeper_home=C)                  # the master's C won #5480
+        out, placed, not_placed = returnb.place_cup_winners(bytes(master), bytes(slave), A, B)
+        self.assertEqual((placed, not_placed), ((5473,), ()))
+        self.assertEqual(sides_of(out, 2, DEEPER), (C, C))
+        res = returnb.return_b(bytes(master), bytes(slave), A, B)
+        self.assertEqual((res.cup_placements, res.cup_not_placed), (1, ()))
+
+    def test_two_legged_tie_feeds_the_round_after_the_second_leg(self):
+        _, slave = loop.loop_pair()
+        syncfake.set_date(slave, D(2026, 11, 1))
+        rounds = ((47, 5473, D(2026, 9, 1), B, E), (48, 5474, D(2026, 9, 15), E, B),
+                  (49, NEXT_ROUND, D(2026, 10, 1), E, C), (50, DEEPER, D(2026, 10, 20), E, F))
+        for index, (round, number, when, home, away) in enumerate(rounds):
+            syncfake.put_matchday(slave, CUP_MD + index * layout.MATCHDAY_STRIDE, CUP, round,
+                                  [(number, home, away)])
+            syncfake.put_detail(slave, number, CUP, round, when, home, away)
+        for number in (5473, 5474, NEXT_ROUND, DEEPER):
+            play(slave, number, 1, 0)
+        sides = bmatches.cup_sides(bytes(slave), B, LB)
+        self.assertEqual(sorted((s.match, s.number, s.club) for s in sides),
+                         [(5473, NEXT_ROUND, E), (5474, NEXT_ROUND, E)])
+        self.assertEqual({s.matchday_off for s in sides}, {CUP_MD + 2 * layout.MATCHDAY_STRIDE})
+        self.assertEqual({s.date for s in sides}, {D(2026, 9, 15)})
 
 
 class SameLeagueReturnTest(unittest.TestCase):

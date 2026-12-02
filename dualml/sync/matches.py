@@ -16,6 +16,7 @@ class Fixture:
     number: int
     home: int
     away: int
+    slot_position: int = 0   # position in its round (RECORD_SLOT >> RECORD_POSITION_SHIFT)
 
 
 @dataclass(frozen=True)
@@ -49,7 +50,8 @@ def _read_matchday(block: bytes, off: int, comp: int) -> Matchday:
         if home == L.NO_TOKEN and away == L.NO_TOKEN:
             continue
         number = struct.unpack_from("<H", block, rec + L.RECORD_NUMBER)[0]
-        fixtures.append(Fixture(comp, off, pos, number, home, away))
+        slot = struct.unpack_from("<H", block, rec + L.RECORD_SLOT)[0]
+        fixtures.append(Fixture(comp, off, pos, number, home, away, slot >> L.RECORD_POSITION_SHIFT))
     trailer = struct.unpack_from("<I", block, off + L.MATCHDAY_TRAILER)[0]
     return Matchday(off, comp, (trailer >> L.TRAILER_ROUND_BYTE_SHIFT) >> L.TRAILER_ROUND_SHIFT, tuple(fixtures))
 

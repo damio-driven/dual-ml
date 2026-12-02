@@ -7,6 +7,7 @@ from unittest import mock
 from dualml.sync import clubs, gate, layout, overlay, returnb, steps, transplant, verify
 from tests import golden, syncfake
 from tests import test_sync_birth as diff
+from tests import test_sync_cups as cupsdata
 from tests import test_sync_loop as loop
 from tests import test_sync_returnb as ret
 
@@ -46,13 +47,17 @@ def record(block, slot):
 
 def lone_cup_pair():
     """`test_sync_returnb.cup_pair` with the master two days ahead and only the
-    placement of #5480 left: the slave's other later-round sides of B's tie emptied."""
+    placement of #5480 left: the slave's other later-round sides of B's tie emptied.
+    The master's earlier-round #5470 gets E as the slave has it: with its home side
+    empty on 25/08 it is a cup hole, a stop of its own (`CupHoleStepTest`)."""
     master, slave = ret.cup_pair()
     syncfake.set_date(master, D(2026, 9, 12))
     for number, side in ((5481, layout.RECORD_AWAY), (5482, layout.RECORD_HOME), (5483, layout.RECORD_HOME)):
         rec = ret.CUP_MD + 2 * layout.MATCHDAY_STRIDE + layout.MATCHDAY_RECORDS \
             + (number - 5480) * layout.MATCHDAY_RECORD_STRIDE + side
         struct.pack_into("<I", slave, rec, layout.NO_TOKEN)
+    struct.pack_into("<I", master, ret.CUP_MD + layout.MATCHDAY_RECORDS + layout.RECORD_HOME, E)
+    struct.pack_into("<I", master, layout.detail_off(5470) + layout.DETAIL_HOME, E)
     return master, slave
 
 
@@ -273,6 +278,33 @@ class SlaveStepTest(unittest.TestCase):
         self.assertEqual((step.block, step.verdict.kind), (None, gate.STOP))
         self.assertEqual([f[0] for f in codes(step)], ["result_not_returned", "outside_overlay"])
         self.assertGreater(codes(step)[-1][2][0], 0)
+
+
+class CupHoleStepTest(unittest.TestCase):
+    """Review Focus 4: a block to write that holds a cup record with one empty side on a
+    day the game will process before its next stop is a stop."""
+
+    def hole_pair(self):
+        """Both at 25/08 (next stops 27/08); in the master an AI tie #6002 on 26/08 with
+        its home side empty, its feeders played on 20/08."""
+        master, slave = dated(D(2026, 8, 25), D(2026, 8, 25))
+        with_b_players(master, slave)
+        cupsdata.bracket(master, md=ret.CUP_MD, feed_day=D(2026, 8, 20), day=D(2026, 8, 26))
+        return master, slave
+
+    def test_transplant_carrying_a_hole_is_a_stop(self):
+        master, slave = self.hole_pair()
+        step = steps.slave_step(bytes(master), bytes(slave), A, B, overlay.club_digest(bytes(slave), B))
+        self.assertEqual((step.recipe, step.block, step.verdict.kind), ("loop_slave", None, gate.STOP))
+        self.assertEqual(codes(step), [("cup_hole", gate.STOP, ((cupsdata.HOLE,), D(2026, 8, 26), "slave"))])
+
+    def test_return_carrying_a_hole_is_a_stop(self):
+        master, slave = self.hole_pair()
+        step = steps.master_step(bytes(master), bytes(slave), A, B)
+        self.assertEqual((step.recipe, step.block, step.verdict.kind, step.b_digest),
+                         ("return_b", None, gate.STOP, None))
+        self.assertEqual(codes(step), [("players_returned", gate.NOTE, ()),
+                                       ("cup_hole", gate.STOP, ((cupsdata.HOLE,), D(2026, 8, 26), "master"))])
 
 
 class SyncErrorTest(unittest.TestCase):

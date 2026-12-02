@@ -1,0 +1,117 @@
+"""Cup records with one empty side the game would process (cups.holes)."""
+import datetime
+import struct
+import unittest
+import zlib
+
+from dualml.sync import cups, layout, matches
+from tests import syncfake
+from tests import test_sync_turns as real
+
+D = datetime.date
+CUP = 0x18
+F1, F2, F3, F4 = 0x00100011, 0x00100012, 0x00100013, 0x00100014
+FIRST = 6000                          # feeders #6000, #6001; the record they feed #6002
+HOLE = FIRST + 2
+ROUND = 47                            # round of the feeders; the fed record is in ROUND + 1
+FEED_DAY, DAY = D(2027, 1, 1), D(2027, 1, 10)
+
+
+def set_position(block, md, index, position, round):
+    """Slot field (position << 6 | round) of the array record at `index` of matchday `md`."""
+    struct.pack_into("<H", block, layout.record_off(md, index) + layout.RECORD_SLOT,
+                     (position << layout.RECORD_POSITION_SHIFT) | round)
+
+
+def bracket(block, md=None, played=(True, True), feeders=True, home=layout.NO_TOKEN,
+            detail_away=F3, comp=CUP, feed_day=FEED_DAY, day=DAY):
+    """Round ROUND at `md`: #6000 F1 - F2 and #6001 F3 - F4 on `feed_day`, at slot
+    positions 4 and 5 (array indexes 0 and 1); `played` per feeder (F1 and F3 win).
+    Round ROUND + 1 in the next matchday slot: #6002 `home` - F3 on `day`, slot
+    position 2 (array index 0), fed by positions 4 and 5. `feeders` False leaves round
+    ROUND out. `detail_away`: the away side of #6002's detail record."""
+    md = layout.MATCHDAY_OFF if md is None else md
+    if feeders:
+        syncfake.put_matchday(block, md, comp, ROUND, [(FIRST, F1, F2), (FIRST + 1, F3, F4)])
+        for index, (number, h, a) in enumerate(((FIRST, F1, F2), (FIRST + 1, F3, F4))):
+            set_position(block, md, index, 4 + index, ROUND)
+            syncfake.put_detail(block, number, comp, ROUND, feed_day, h, a,
+                                played=played[index], goals=(2, 0))
+    nxt = md + layout.MATCHDAY_STRIDE
+    syncfake.put_matchday(block, nxt, comp, ROUND + 1, [(HOLE, home, F3)])
+    set_position(block, nxt, 0, 2, ROUND + 1)
+    syncfake.put_detail(block, HOLE, comp, ROUND + 1, day, home, detail_away)
+
+
+def world(today=D(2027, 1, 3), **kw):
+    block = syncfake.blank_block()
+    syncfake.set_date(block, today)
+    bracket(block, **kw)
+    return bytes(block)
+
+
+class HolesTest(unittest.TestCase):
+    def test_holes_finds_an_unplaced_side_with_played_feeders(self):
+        block = world()
+        self.assertEqual(cups.holes(block, DAY), [cups.Hole(HOLE, CUP, DAY, "home")])
+        # the array complete, the detail record's away side empty
+        block = world(home=F1, detail_away=layout.NO_TOKEN)
+        self.assertEqual(cups.holes(block, DAY), [cups.Hole(HOLE, CUP, DAY, "away")])
+        # both sides placed: no hole
+        self.assertEqual(cups.holes(world(home=F1), DAY), [])
+
+    def test_holes_ignores_a_future_draw(self):
+        self.assertEqual(cups.holes(world(played=(True, False)), DAY), [])
+
+    def test_holes_ignores_a_side_the_game_places_tomorrow(self):
+        self.assertEqual(cups.holes(world(today=FEED_DAY), DAY), [])     # feeders played today
+
+    def test_holes_ignores_records_after_until(self):
+        self.assertEqual(cups.holes(world(), DAY - datetime.timedelta(days=1)), [])
+
+    def test_holes_without_feeders_is_a_hole(self):
+        self.assertEqual(cups.holes(world(feeders=False), DAY), [cups.Hole(HOLE, CUP, DAY, "home")])
+        # feeders at other positions (record 2 is fed by 4 and 5): not found
+        block = bytearray(world())
+        set_position(block, layout.MATCHDAY_OFF, 1, 7, ROUND)
+        self.assertEqual(cups.holes(bytes(block), DAY), [cups.Hole(HOLE, CUP, DAY, "home")])
+
+    def test_holes_are_in_date_and_number_order(self):
+        block = syncfake.blank_block()
+        syncfake.set_date(block, D(2027, 1, 3))
+        bracket(block)
+        later = layout.MATCHDAY_OFF + 2 * layout.MATCHDAY_STRIDE
+        syncfake.put_matchday(block, later, 0x19, 3, [(5000, layout.NO_TOKEN, F2)])
+        syncfake.put_detail(block, 5000, 0x19, 3, D(2027, 1, 9), layout.NO_TOKEN, F2)
+        self.assertEqual(cups.holes(bytes(block), DAY),
+                         [cups.Hole(5000, 0x19, D(2027, 1, 9), "home"), cups.Hole(HOLE, CUP, DAY, "home")])
+
+    def test_slot_position_is_read_from_the_record(self):
+        block = world()
+        rounds = {md.round: [(f.number, f.position, f.slot_position) for f in md.fixtures]
+                  for md in matches.league_matchdays(block, CUP)}
+        self.assertEqual(rounds, {ROUND: [(FIRST, 0, 4), (FIRST + 1, 1, 5)], ROUND + 1: [(HOLE, 0, 2)]})
+
+
+def load_spike(name):
+    spike = real.real_spike_dir()
+    if spike is None:
+        raise unittest.SkipTest("spike folder not found (set %s)" % real.SPIKE_ENV)
+    with open(spike / "dumps12" / (name + ".bin.z"), "rb") as f:
+        return zlib.decompress(f.read())
+
+
+class RealHolesTest(unittest.TestCase):
+    """Stage 12 sec 3.1: Coppa Italia #5497 of 10/01/2027 with its home side empty in
+    both worlds, then filled (`pxcup.py fill 5497 home`). Spike dumps, read only."""
+
+    def test_the_stage_12_hole_and_its_fill(self):
+        for world_name in ("C2_cupfill_s", "C3_cupfill_m"):
+            with self.subTest(world=world_name):
+                self.assertEqual(cups.holes(load_spike(world_name + "_pre"), D(2027, 1, 10)),
+                                 [cups.Hole(5497, 0x18, D(2027, 1, 10), "home")])
+                self.assertEqual(cups.holes(load_spike(world_name + "_written"), D(2027, 1, 10)), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

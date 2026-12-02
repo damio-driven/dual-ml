@@ -10,7 +10,7 @@ import datetime
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import SyncError, bmatches, layout as L, matches, overlay, standings, turns
+from dualml.sync import SyncError, bmatches, cups, layout as L, matches, overlay, standings, turns
 
 
 @dataclass(frozen=True)
@@ -94,6 +94,10 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
        `master_played_b`, data = the numbers (design sec 5.4).
     2. A match of B against A played in the slave, unplayed in the master's world:
        blocked `clash_in_slave`, data = the numbers.
+    2b. A cup record with one empty side the game would process before the world's
+       next stop (`cups.holes(master, stop)`, then `cups.holes(slave,
+       turns.next_stop(slave))`; stage 12 sec 3.1: the game closes that day):
+       blocked `cup_hole`, data = (the numbers, the earliest date, the world).
     3. Either date or `stop` on or after 30/06 of the season of the earlier date:
        blocked `season_end` (Plan decision 5).
     4. `eff` not against A, and the master's world has no record of its number with
@@ -121,7 +125,7 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
        unplayed match in the master's block or `stop` is strictly before it (note
        4, F17), else data = (the date of that match,).
 
-    Rows 1-3 give world "master" and an empty reason: no world is to be played.
+    Rows 1-3 (2b included) give world "master" and an empty reason: no world is to be played.
     Plan decision 4's alternative row ("same date -> slave, `slave_leads`",
     between 8 and 9) is not implemented.
     """
@@ -160,6 +164,11 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
     clashes = _clashes_played_in_slave(world, slave, a, b)
     if clashes:
         return move("master", "", False, "clash_in_slave", clashes)
+    # 2b
+    for where, block, until in (("master", master, stop), ("slave", slave, turns.next_stop(slave))):
+        found = cups.holes(block, until)
+        if found:
+            return move("master", "", False, "cup_hole", cups.hole_data(found, where))
     # 3
     if dm >= end or ds >= end or stop >= end:
         return move("master", "", False, "season_end")

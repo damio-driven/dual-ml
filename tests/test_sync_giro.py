@@ -6,6 +6,7 @@ import unittest
 from dualml.sync import SyncError, giro, layout, overlay, turns
 from tests import golden, syncfake
 from tests import test_sync_birth as diff
+from tests import test_sync_cups as cupsdata
 from tests import test_sync_loop as loop
 
 D = datetime.date
@@ -339,6 +340,35 @@ class SeasonEndTest(unittest.TestCase):
         loop.play(slave, B_CUP, 1, 0)                            # played: cup_day would reach 30/06
         self.assertEqual(move(master, slave),
                          giro.Move("master", "", False, None, D(2027, 6, 1), "season_end"))
+
+
+class CupHoleTest(unittest.TestCase):
+    """Review Focus 4: a cup record with one empty side on a day the game will process
+    before its next stop, in either world: the loop never lets that world advance."""
+
+    def hole_pair(self, where, day=D(2026, 9, 4)):
+        """Both at 02/09 (both next stops 05/09); in `where` an AI tie #6002 on `day`
+        with its home side empty, its feeders played on 01/09."""
+        master, slave = at(D(2026, 9, 2), D(2026, 9, 2))
+        cupsdata.bracket({"master": master, "slave": slave}[where], md=diff.md_off(2 * diff.ROUNDS),
+                         feed_day=D(2026, 9, 1), day=day)
+        return master, slave
+
+    def test_master_hole_blocks_the_master(self):
+        master, slave = self.hole_pair("master")
+        self.assertEqual(turns.next_stop(bytes(master)), D(2026, 9, 5))
+        m = move(master, slave)
+        self.assertEqual((m.world, m.may_advance, m.blocked, m.data),
+                         ("master", False, "cup_hole", ((cupsdata.HOLE,), D(2026, 9, 4), "master")))
+        master, slave = self.hole_pair("master", day=D(2026, 9, 6))      # after the next stop
+        self.assertEqual(move(master, slave).blocked, "")
+
+    def test_slave_hole_blocks_the_slave(self):
+        master, slave = self.hole_pair("slave")
+        self.assertEqual(turns.next_stop(bytes(slave)), D(2026, 9, 5))
+        m = move(master, slave)
+        self.assertEqual((m.world, m.may_advance, m.blocked, m.data),
+                         ("master", False, "cup_hole", ((cupsdata.HOLE,), D(2026, 9, 4), "slave")))
 
 
 class EdgeTest(unittest.TestCase):

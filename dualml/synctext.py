@@ -125,7 +125,8 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
     `data` per code: `no_snapshot` (club token or name, slot); `reload_differs`
     and `birth_differs` (number of unexpected differences,) with `version` the
     copy to restore; `write_failed` (slot,); `unreadable` (detail,); `not_settled`
-    (club token or name,); the others carry nothing the text needs.
+    (club token or name,); `cup_hole` (numbers, date, world "master" / "slave");
+    the others carry nothing the text needs.
     """
     if code == "master_played_b":
         return ("ATTENZIONE: la master ha superato una partita di %s senza il suo risultato "
@@ -138,6 +139,12 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
     if code == "b_fixture_conflict":
         return ("Il calendario di %s è diverso nei due mondi e la master non può avanzare "
                 "senza superare una sua partita. Nessuna scrittura: serve un controllo." % n.b)
+    if code == "cup_hole":
+        numbers = _at(data, 0, None)
+        return ("ATTENZIONE: la partita di coppa n. %s del %s ha un posto vuoto nella %s: il "
+                "gioco si chiuderebbe quel giorno. Non avanzare: nessuna scrittura, serve un "
+                "controllo." % (_numbers(numbers) if isinstance(numbers, tuple) else UNKNOWN,
+                                _date(_at(data, 1, None)), _at(data, 2)))
     if code == "no_snapshot":
         slot = _at(data, 1)
         return ("Non ho la fotografia aggiornata di %s: carica lo slot %s e salvalo nello "
@@ -209,6 +216,8 @@ def finding(f: gate.Finding, n: Names) -> str:
     c, d = f.code, f.data
     if c in ("master_played_b", "clash_in_slave"):
         return blocked(c, n)
+    if c == "cup_hole":
+        return blocked(c, n, d)
     if c == "moved_player":
         return ("Il giocatore n. %s risulta in due club diversi nei due mondi (%s nella "
                 "master, %s nella slave). Gli affari di %s con altri club e le cessioni "
