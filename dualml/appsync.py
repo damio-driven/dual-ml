@@ -283,11 +283,13 @@ class SyncController:
         self._set_pair(pair.forget(self.pair))
         self.broken, self.notice = False, ""
 
-    def restored(self, version: int | None = None) -> None:
-        """A restore of backup `version` (None: not known) succeeded. The base
-        follows it (`pair.after_restore`, with the newest backup listed now)."""
+    def restored(self, version: int | None = None, partial: bool = False) -> None:
+        """A restore of backup `version` (None: not known) succeeded; `partial`: only
+        one slot was restored («Recupera slot»). The base follows it
+        (`pair.after_restore`, with the newest backup listed now)."""
         self._settle = self._birth_written = None
-        self._set_pair(pair.after_restore(self.pair, version, newest_backup(self.backups)))
+        self._set_pair(pair.after_restore(self.pair, version, newest_backup(self.backups),
+                                          partial=partial))
         self.broken, self.notice = False, ""
 
     # -- read side -------------------------------------------------------------

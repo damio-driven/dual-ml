@@ -233,8 +233,16 @@ class BaseFollowsRestoreTests(unittest.TestCase):
         # every listed version keeps the base with the greatest version below it
         q = pair.with_base(p, S4, 40, listed=[40, 22, 21, 15])
         self.assertEqual(q.bases, ((10, S1), (20, S2), (30, S3), (40, S4)))
+        # R16: only a prefix goes (below the entry the oldest listed copy needs): a
+        # listing that misses a middle copy (its meta.json locked a moment) keeps its base
         q = pair.with_base(p, S4, 40, listed=[41, 40, 15])
-        self.assertEqual(q.bases, ((10, S1), (30, S3), (40, S4)))
+        self.assertEqual(q.bases, ((10, S1), (20, S2), (30, S3), (40, S4)))
+        self.assertEqual(pair.after_restore(q, 25).base_sha256, S2)    # copy 25 readable again
+        q = pair.with_base(p, S4, 40, listed=[41, 40, 35, 21])
+        self.assertEqual(q.bases, ((20, S2), (30, S3), (40, S4)))
+        # markers are kept from that entry up
+        r = pair.with_base(pair.after_restore(p, 20, newest=40), S4, 45, listed=[45, 41, 25])
+        self.assertEqual(r.bases, ((20, None), (40, S1), (45, S4)))
         for listed in ([41, 40, 15], [41, 40, 35, 31]):
             q = pair.with_base(p, S4, 40, listed=listed)
             for v in listed:
@@ -242,6 +250,17 @@ class BaseFollowsRestoreTests(unittest.TestCase):
                                  pair.after_restore(pair.with_base(p, S4, 40), v).base_sha256)
         # no listing (it could not be read): nothing is pruned
         self.assertEqual(len(pair.with_base(p, S4, 40).bases), 4)
+
+    def test_a_one_slot_restore_never_guesses_the_base(self):
+        # R16: a one-slot restore that drops a base: no base (markers kept)
+        p = self.three()
+        r = pair.after_restore(p, 30, newest=40, partial=True)
+        self.assertEqual((r.base_sha256, r.bases), (None, ((10, S1), (20, S2), (30, None), (40, None))))
+        self.assertIsNone(pair.after_restore(p, 30, partial=True).base_sha256)
+        # nothing dropped (a copy after the last transplant): the base stays
+        r = pair.after_restore(p, 35, newest=40, partial=True)
+        self.assertEqual(r, pair.after_restore(p, 35, newest=40))
+        self.assertEqual(r.base_sha256, S3)
 
     def test_bases_round_trip_and_a_malformed_entry_is_rotto(self):
         p = pair.after_restore(self.three(), 20, newest=40)

@@ -1109,6 +1109,35 @@ class WriteSideTest(ControllerTest):
         self.assertEqual((p.base_sha256, p.bases), (older, ((3, older), (5, None), (14, older))))
         self.assertEqual(c._base(), master)
 
+    def test_a_one_slot_restore_of_a_copy_older_than_the_transplant_gives_no_base(self):
+        # R16: «Recupera slot» of copy 12 (before the transplant): the other world was not
+        # restored, its base is not known; the next AI move stops
+        master, slave, previous = aimoves_t.ai_world()
+        c = self.transplant_verified(previous)
+        self.listing(14, 13, 12)
+        c.restored(12, partial=True)
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.base_sha256, p.bases[-2:]), (None, ((12, None), (14, None))))
+        c = self.ctl(master, "master", slave)
+        stop = synctext.finding(gate.Finding("ai_move_no_base", gate.STOP, (2,)), c._names(master))
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("failed", [stop]))
+        self.assertEqual(self.game.writes, [])
+
+    def test_a_one_slot_restore_of_the_latest_copy_keeps_the_base(self):
+        # R16: a failed write (its copy 14 made after the transplant), then «Recupera slot»
+        # of copy 14: no base dropped, the base stays
+        master, slave, previous = aimoves_t.ai_world()
+        c = self.transplant_verified(previous)
+        self.listing(15, 14, 13, 12)
+        c.restored(14, partial=True)
+        p = pair.load(self.pair_path)
+        self.assertEqual(p.base_sha256, sha(self.written_block))
+        self.assertEqual(c._base(), self.written_block)
+        # a full restore of copy 12 is unchanged: the base before it
+        c = self.transplant_verified(previous)
+        c.restored(12)
+        self.assertEqual(c._base(), previous)
+
     def test_storing_a_base_prunes_the_bases_no_copy_needs(self):
         master, slave, previous = aimoves_t.ai_world()
         c = self.pending_ready(stp.noisy(self.written_block, self.noise))

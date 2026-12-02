@@ -1669,7 +1669,8 @@ class App(tk.Tk):
                 self.log("Errore nel segnare i salvataggi come gestiti: %s" % e)
             if self.sync is not None:
                 try:
-                    self.sync.restored(number)     # ruling F4: the copy restored
+                    # ruling F4: the copy restored; R16: one slot only never keeps a guessed base
+                    self.sync.restored(number, partial=only is not None)
                 except Exception as e:
                     self.log(PAIR_SAVE_FAILED % e)
             self.log(msg)

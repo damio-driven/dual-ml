@@ -79,23 +79,23 @@ def with_base(p: Pair, sha: str, version: int | None, listed=None) -> Pair:
     newest one then), as its current base. Entries of `version` or later are replaced.
     `version` None (no backup at all): the base is current but no restore can tell
     which base its files hold, so every entry goes (fail closed). `listed`: the
-    numbers of the backups that still exist (None: not known, nothing pruned); only
-    the entries some listed backup needs (the one with the greatest version below
-    it) and the new one are kept."""
+    numbers of the backups that still exist (None or empty: not known, nothing
+    pruned). Only a prefix is pruned (ruling R16): the entries below the one the
+    oldest listed backup needs (the one with the greatest version below it); from
+    that entry up everything is kept, markers included, so a copy missing from the
+    listing for a moment (its meta.json locked) never loses its base."""
     if version is None:
         return dataclasses.replace(p, base_sha256=sha, bases=())
     bases = tuple(e for e in p.bases if e[0] < version) + ((version, sha),)
-    if listed is not None:
-        keep = {len(bases) - 1}
-        for number in listed:
-            below = [i for i, e in enumerate(bases) if e[0] < number]
-            if below:
-                keep.add(below[-1])
-        bases = tuple(e for i, e in enumerate(bases) if i in keep)
+    if listed:
+        below = [i for i, e in enumerate(bases) if e[0] < min(listed)]
+        if below:
+            bases = bases[below[-1]:]
     return dataclasses.replace(p, base_sha256=sha, bases=bases)
 
 
-def after_restore(p: Pair, version: int | None = None, newest: int | None = None) -> Pair:
+def after_restore(p: Pair, version: int | None = None, newest: int | None = None,
+                  partial: bool = False) -> Pair:
     """Backup `version` was restored (None: not known). When the files restored
     predate the birth (`version` <= `born_version`, both known): nothing about
     the pair holds. Otherwise keep the clubs, the birth and `born_version`,
@@ -108,13 +108,20 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
     backups of the world left behind (`version` < V <= `newest`, `newest` the
     newest backup after the restore, its "prima del ripristino" copy included):
     a later restore of one of them finds no base. The current base then holds
-    for the backups made after `newest` (an entry at `newest`)."""
+    for the backups made after `newest` (an entry at `newest`).
+
+    `partial` (one slot restored, «Recupera slot»; ruling R16): the other world was
+    not restored, so when an entry of `version` or later is dropped the restored
+    worlds may belong to two bases: no base (the current one and the entry at
+    `newest` None, markers kept). When none is dropped the base stays."""
     if version is not None and p.born_version is not None and version <= p.born_version:
         return Pair()
     base, bases = None, ()
     if version is not None:
         base = _base_below(p.bases, version)
         later = [v for v, _sha in p.bases if v >= version]
+        if partial and later:
+            base = None
         bases = tuple(e for e in p.bases if e[0] < version) + (((later[0], None),) if later else ())
         if newest is not None and newest >= version:
             bases = tuple(e for e in bases if e[0] < newest) + ((newest, base),)

@@ -685,6 +685,13 @@ class SwitchPanelTest(unittest.TestCase):
         self.assertTrue(a.watcher.marked)
         self.assertIn("copia n. 7? L'altro slot non viene toccato.", ask.call_args.args[1])
 
+    def test_recover_tells_the_pair_it_was_one_slot(self):
+        # R16: the one-slot restore never lets the pair guess the base
+        sync = FakeSync()
+        a = self.wrong_slot_app(store=PanelStore(7), sync=sync)
+        self.recover(a)
+        self.assertIn(("restored", 7, True), sync.calls)
+
     def test_recover_without_version(self):
         store = PanelStore(None)
         a = self.wrong_slot_app(store=store)
@@ -3016,7 +3023,8 @@ class FakeSync:
         return self.result
     def set_config(self, cfg): self.calls.append(("set_config", cfg))
     def forget(self): self.calls.append(("forget",))
-    def restored(self, version=None): self.calls.append(("restored", version))
+    def restored(self, version=None, partial=False):
+        self.calls.append(("restored", version, partial))
     def names(self): return [c[0] for c in self.calls if c[0] != "view"]
 
 
@@ -3092,7 +3100,7 @@ class SyncWindowTest(unittest.TestCase):
         with mock.patch("tkinter.messagebox.showinfo"):
             a._run_restore(7)
         self.assertEqual(sync.names(), ["restored"])
-        self.assertIn(("restored", 7), sync.calls)               # the copy restored (ruling F4)
+        self.assertIn(("restored", 7, False), sync.calls)        # the copy restored (ruling F4)
         sync.calls.clear()
         a = self.make(monitor.Status(monitor.NO_GAME), store=PanelStore(7, KeyError(7)), sync=sync)
         with mock.patch("tkinter.messagebox.showerror"):
@@ -3102,7 +3110,7 @@ class SyncWindowTest(unittest.TestCase):
     def test_controller_errors_are_logged(self):
         class Broken(FakeSync):
             def forget(self): raise OSError("disco")
-            def restored(self, version=None): raise OSError("disco")
+            def restored(self, version=None, partial=False): raise OSError("disco")
         a = self.register_app()
         a.sync = Broken()
         with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
