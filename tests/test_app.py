@@ -1,4 +1,4 @@
-import dataclasses, datetime, os, shutil, tempfile, time, tkinter, unittest
+import dataclasses, datetime, json, os, shutil, tempfile, time, tkinter, unittest
 from unittest import mock
 from dualml import (advisor, app, appsync, autoswitch, backups, blockmap as bm, config, menustate,
                     monitor, pair, slots, syncchain, synctext, worldstate)
@@ -4033,6 +4033,29 @@ class BirthChainTest(unittest.TestCase):
                           FakeTracker({"master": SHA_M, "slave": SHA_S}), sync=sync)
         a.refresh()
         self.assertEqual([l for l in self.lines(a) if l == synctext.PAIR_BROKEN], [synctext.PAIR_BROKEN])
+
+    def test_the_window_logs_the_digest_reset_once(self):
+        # a real controller on a pair file written before `digest_unit`: the squad digest
+        # is dropped and the window logs the reset line once, not again on later refreshes
+        pair_path = os.path.join(self.tmp.name, "coppia.json")
+        pair.save(pair.Pair(a=1, b=2, b_digest="ab" * 32), pair_path)
+        with open(pair_path, encoding="utf-8") as f:
+            raw = json.load(f)
+        del raw["digest_unit"]
+        with open(pair_path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        self.calls = []
+        sync = appsync.SyncController(
+            both_cfg(), pair_path=pair_path, written=pair.WrittenStore(os.path.join(self.tmp.name, "w")),
+            snaps=object(), predumps=object(), backups=object(), mon=object(), game=object())
+        self.assertIsNone(sync.pair.b_digest)
+        a = self.auto_app(ready("master", D0), known((SHA_M, "master", D0), (SHA_S, "slave", D0)),
+                          FakeTracker({"master": SHA_M, "slave": SHA_S}), sync=sync)
+        expected = synctext.DIGEST_RESET.format(b=sync._names().b)
+        self.assertEqual([l for l in self.lines(a) if l == expected], [expected])
+        a.refresh()
+        a.refresh()
+        self.assertEqual([l for l in self.lines(a) if l == expected], [expected])
 
     def test_pair_never_touched_by_a_birth_keeps_the_old_run(self):
         a = self.old_app(pair.Pair())
