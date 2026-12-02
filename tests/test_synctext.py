@@ -159,8 +159,9 @@ class TextTest(unittest.TestCase):
         self.assertEqual(
             T.blocked("cup_hole", N, ((5497,), D(2027, 1, 10), "master")),
             "ATTENZIONE: la partita di coppa n. 5497 del 10/01/2027 ha un posto vuoto nella "
-            "master: il gioco si chiuderebbe quel giorno. Non avanzare: nessuna scrittura, "
-            "serve un controllo.")
+            "master: il gioco si chiuderebbe quel giorno. Non avanzare e non salvare: nessuna "
+            "scrittura. Ripristina l'ultima copia di sicurezza; se il fermo torna alla stessa "
+            "data, il caso non è ancora gestito e la coppia non può superare quel giorno.")
         self.assertEqual(
             T.blocked("no_snapshot", N, (B_TOK, 2)),
             "Non ho la fotografia aggiornata di Benevento: carica lo slot 2 e salvalo nello "
@@ -201,12 +202,13 @@ class TextTest(unittest.TestCase):
         self.assertEqual(f("ai_undone"), "Annullata una mossa della IA della master: Giulio "
                                          "Vinciati torna a Torino.")
         self.assertEqual(f("ai_moves_waiting"),
-                         "La IA della master ha spostato 3 giocatori di Benevento: li rimetto a "
-                         "posto quando la master arriva al 01/02/2027.")
+                         "La IA della master ha spostato 3 giocatori di Benevento: si rimettono a "
+                         "posto solo con la master alla stessa data della slave (01/02/2027).")
         self.assertEqual(f("ai_sheet_partial"),
                          "Il foglio di formazione di Benevento nella master non è stato rimappato "
-                         "per intero dopo l'annullamento (ordine della rosa cambiato): la IA lo "
-                         "gestisce da sé.")
+                         "per intero dopo l'annullamento (ordine della rosa cambiato). Nella "
+                         "master Benevento è gestito dalla IA; l'effetto è ancora da controllare "
+                         "sul gioco.")
         self.assertEqual(f("user_clubs_deal"),
                          "Giulio Vinciati è passato tra Milan e Benevento nei menu del gioco: gli "
                          "affari tra i due club si fanno dalla finestra di DualML. Nessuna "
@@ -214,18 +216,24 @@ class TextTest(unittest.TestCase):
         self.assertEqual(f("slave_departure"),
                          "Giulio Vinciati ha lasciato Benevento nella slave (accordo preso nel "
                          "mondo della slave): portarlo nella master non è ancora gestito. Nessuna "
-                         "scrittura.")
+                         "scrittura: per continuare ripristina una copia di sicurezza di prima "
+                         "dell'accordo.")
         self.assertEqual(f("slave_arrival"),
                          "Giulio Vinciati è arrivato al Benevento nella slave: portarlo nella "
-                         "master non è ancora gestito. Nessuna scrittura.")
+                         "master non è ancora gestito. Nessuna scrittura: per continuare "
+                         "ripristina una copia di sicurezza di prima dell'acquisto.")
         self.assertEqual(f("ai_move_jump"),
                          "La IA della master ha spostato giocatori di Benevento dopo la data della "
                          "slave: con un salto di data non si possono annullare. Nessuna scrittura: "
                          "ripristina l'ultima copia di sicurezza.")
         self.assertEqual(f("ai_move_no_base"),
-                         "La IA della master ha spostato giocatori di Benevento, ma manca il mondo "
-                         "di partenza per annullarlo: nessuna scrittura. Serve un trapianto nella "
-                         "slave senza mosse (o una nuova nascita).")
+                         "La rosa di Benevento nella master e nella slave non coincide e manca il "
+                         "mondo di partenza per capire chi ha spostato i giocatori: nessuna "
+                         "scrittura. Ripristina una copia di sicurezza di prima dello spostamento.")
+        # a free player the AI signed for B goes back to the free list
+        free = gate.Finding("ai_undone", gate.NOTE, (88, "arrival", B_TOK, 0xFFFFFFFF))
+        self.assertEqual(T.finding(free, N), "Annullata una mossa della IA della master: Giulio "
+                                             "Vinciati torna svincolato.")
 
     def test_ai_moves_to_undo_text(self):
         # ruling R11: AI moves seen by the slave's step at an equal date
@@ -307,9 +315,10 @@ class TextTest(unittest.TestCase):
                          "Il sorteggio di coppa della master sostituisce quello della slave.")
         self.assertEqual(
             f("cup_hole"),
-            "ATTENZIONE: la partita di coppa n. 5497, 5498 del 10/01/2027 ha un posto vuoto "
-            "nella slave: il gioco si chiuderebbe quel giorno. Non avanzare: nessuna "
-            "scrittura, serve un controllo.")
+            "ATTENZIONE: le partite di coppa n. 5497, 5498 del 10/01/2027 hanno un posto vuoto "
+            "nella slave: il gioco si chiuderebbe quel giorno. Non avanzare e non salvare: "
+            "nessuna scrittura. Ripristina l'ultima copia di sicurezza; se il fermo torna alla "
+            "stessa data, il caso non è ancora gestito e la coppia non può superare quel giorno.")
         self.assertEqual(f("cup_hole"), T.blocked("cup_hole", N, GATE["cup_hole"][1]))
         self.assertEqual(f("master_played_b"), T.blocked("master_played_b", N))
         self.assertEqual(f("clash_in_slave"), T.blocked("clash_in_slave", N))

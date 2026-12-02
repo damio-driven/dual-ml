@@ -67,6 +67,14 @@ class ClubEditTest(unittest.TestCase):
             squads.club_add(block, X, 8, 80)
         self.assertEqual(bytes(block), before)
 
+    def test_club_add_of_a_player_already_in_the_squad_raises(self):
+        # I5: never a duplicate entry (an AI loan whose owner keeps the entry)
+        block = club_block([(5, 50), (6, 60)])
+        before = bytes(block)
+        with self.assertRaisesRegex(SyncError, "already"):
+            squads.club_add(block, X, 8, 60)
+        self.assertEqual(bytes(block), before)
+
 
 class ShirtArgumentTest(unittest.TestCase):
     def test_club_add_shirt_zero_takes_the_lowest_free(self):

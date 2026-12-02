@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from dualml import blockmap
-from dualml.sync import gate, giro
+from dualml.sync import gate, giro, layout as L
 
 UNKNOWN_CLUB = "club sconosciuto"
 UNKNOWN_PLAYER = "giocatore n. %s"
@@ -157,10 +157,16 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
                 "senza superare una sua partita. Nessuna scrittura: serve un controllo." % n.b)
     if code == "cup_hole":
         numbers = _at(data, 0, None)
-        return ("ATTENZIONE: la partita di coppa n. %s del %s ha un posto vuoto nella %s: il "
-                "gioco si chiuderebbe quel giorno. Non avanzare: nessuna scrittura, serve un "
-                "controllo." % (_numbers(numbers) if isinstance(numbers, tuple) else UNKNOWN,
-                                _date(_at(data, 1, None)), _at(data, 2)))
+        several = isinstance(numbers, tuple) and len(numbers) > 1
+        head = ("ATTENZIONE: le partite di coppa n. %s del %s hanno un posto vuoto nella %s: "
+                if several else
+                "ATTENZIONE: la partita di coppa n. %s del %s ha un posto vuoto nella %s: ")
+        return (head % (_numbers(numbers) if isinstance(numbers, tuple) else UNKNOWN,
+                        _date(_at(data, 1, None)), _at(data, 2))
+                + "il gioco si chiuderebbe quel giorno. Non avanzare e non salvare: nessuna "
+                  "scrittura. Ripristina l'ultima copia di sicurezza; se il fermo torna alla "
+                  "stessa data, il caso non è ancora gestito e la coppia non può superare quel "
+                  "giorno.")
     if code == "no_snapshot":
         slot = _at(data, 1)
         return ("Non ho la fotografia aggiornata di %s: carica lo slot %s e salvalo nello "
@@ -280,24 +286,31 @@ def finding(f: gate.Finding, n: Names) -> str:
     if c == "draw_replaced":
         return "Il sorteggio di coppa della master sostituisce quello della slave."
     if c == "ai_undone":
+        if _at(d, 3, None) == L.NO_TOKEN:
+            return ("Annullata una mossa della IA della master: %s torna svincolato."
+                    % n.player(_at(d, 0)))
         return ("Annullata una mossa della IA della master: %s torna a %s."
                 % (n.player(_at(d, 0)), n.club(_at(d, 3, None))))
     if c == "ai_moves_waiting":
-        return ("La IA della master ha spostato %s giocatori di %s: li rimetto a posto quando la "
-                "master arriva al %s." % (_at(d, 0), n.b, _date(_at(d, 1, None))))
+        return ("La IA della master ha spostato %s giocatori di %s: si rimettono a posto solo con "
+                "la master alla stessa data della slave (%s)." % (_at(d, 0), n.b,
+                                                                  _date(_at(d, 1, None))))
     if c == "ai_sheet_partial":
         return ("Il foglio di formazione di %s nella master non è stato rimappato per intero "
-                "dopo l'annullamento (ordine della rosa cambiato): la IA lo gestisce da sé." % n.b)
+                "dopo l'annullamento (ordine della rosa cambiato). Nella master %s è gestito "
+                "dalla IA; l'effetto è ancora da controllare sul gioco." % (n.b, n.b))
     if c == "user_clubs_deal":
         return ("%s è passato tra %s e %s nei menu del gioco: gli affari tra i due club si fanno "
                 "dalla finestra di DualML. Nessuna scrittura: ripristina l'ultima copia di "
                 "sicurezza." % (n.player(_at(d, 0)), n.a, n.b))
     if c == "slave_departure":
         return ("%s ha lasciato %s nella slave (accordo preso nel mondo della slave): portarlo "
-                "nella master non è ancora gestito. Nessuna scrittura." % (n.player(_at(d, 0)), n.b))
+                "nella master non è ancora gestito. Nessuna scrittura: per continuare ripristina "
+                "una copia di sicurezza di prima dell'accordo." % (n.player(_at(d, 0)), n.b))
     if c == "slave_arrival":
         return ("%s è arrivato al %s nella slave: portarlo nella master non è ancora gestito. "
-                "Nessuna scrittura." % (n.player(_at(d, 0)), n.b))
+                "Nessuna scrittura: per continuare ripristina una copia di sicurezza di prima "
+                "dell'acquisto." % (n.player(_at(d, 0)), n.b))
     if c == "ai_move_jump":
         return ("La IA della master ha spostato giocatori di %s dopo la data della slave: con un "
                 "salto di data non si possono annullare. Nessuna scrittura: ripristina l'ultima "
@@ -306,9 +319,9 @@ def finding(f: gate.Finding, n: Names) -> str:
         return ("La IA della master ha spostato giocatori di %s: prima vanno rimessi a posto "
                 "nella master. Carica la master ed esegui il passaggio." % n.b)
     if c == "ai_move_no_base":
-        return ("La IA della master ha spostato giocatori di %s, ma manca il mondo di partenza per "
-                "annullarlo: nessuna scrittura. Serve un trapianto nella slave senza mosse (o una "
-                "nuova nascita)." % n.b)
+        return ("La rosa di %s nella master e nella slave non coincide e manca il mondo di "
+                "partenza per capire chi ha spostato i giocatori: nessuna scrittura. Ripristina "
+                "una copia di sicurezza di prima dello spostamento." % n.b)
     if c in ("friendly_stays", "table_recomputed"):
         return ""
     return _error(c)

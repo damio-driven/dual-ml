@@ -45,16 +45,20 @@ def club_remove(out: bytearray, club: int, player: int) -> int:
 def club_add(out: bytearray, club: int, slot: int, player: int, shirt: int | None = None) -> int:
     """Append `(slot, player)` to the squad list of `club`; mutates `out`.
 
-    The entry at index `count` must be SQUAD_FREE, else SyncError. Its shirt is the lowest
-    (when `shirt` is None or 0) of 1..SHIRT_MAX not used by entries 0..count-1; a `shirt` of
-    1..SHIRT_MAX is written as given, anything else raises SyncError before any write;
-    the count rises by 1. Returns the shirt.
+    The entry at index `count` must be SQUAD_FREE, else SyncError; `player` already
+    among the counted entries raises SyncError (never a duplicate entry). Its shirt is
+    the lowest (when `shirt` is None or 0) of 1..SHIRT_MAX not used by entries
+    0..count-1; a `shirt` of 1..SHIRT_MAX is written as given, anything else raises
+    SyncError before any write; the count rises by 1. Returns the shirt.
     """
     check_size(out)
     count = clubs.squad_count(out, club)
     if count >= L.SQUAD_MAX:
         raise SyncError("club 0x%X squad is full" % club)
-    word, pid = _words(out, club)[count]
+    words = _words(out, club)
+    if player in [p for _, p in words[:count]]:
+        raise SyncError("player %d is already in the squad of club 0x%X" % (player, club))
+    word, pid = words[count]
     if (word & L.SQUAD_SLOT_MASK, pid) != L.SQUAD_FREE:
         raise SyncError("club 0x%X: squad entry %d is not free" % (club, count))
     shirts = _shirts(out, club)
