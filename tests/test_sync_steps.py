@@ -200,7 +200,7 @@ class SlaveStepTest(unittest.TestCase):
     def test_slave_step_stops_on_a_moved_player(self):
         master, slave = ret.moved_to_c()                      # the master's AI moved player 77
         digest = overlay.club_digest(bytes(slave), B)
-        for base, want in ((bytes(slave), ("b_not_returned", gate.STOP, ())),   # the master undoes it
+        for base, want in ((bytes(slave), ("ai_moves_to_undo", gate.STOP, (1,))),   # R11: the master undoes it
                            (None, ("ai_move_no_base", gate.STOP, (1,)))):
             with self.subTest(base=base is not None):
                 step = steps.slave_step(bytes(master), bytes(slave), A, B, digest, base)

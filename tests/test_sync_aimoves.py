@@ -293,7 +293,7 @@ class StepTest(unittest.TestCase):
         step = steps.slave_step(bytes(master), bytes(slave), A, B,
                                 overlay.club_digest(bytes(slave), B), base)
         self.assertEqual((step.recipe, step.block), ("loop_slave", None))
-        self.assertEqual(codes(step.verdict.findings), [("b_not_returned", gate.STOP, ())])
+        self.assertEqual(codes(step.verdict.findings), [("ai_moves_to_undo", gate.STOP, (2,))])
 
 
 def ndiff(x: bytes, y: bytes) -> list[int]:

@@ -134,7 +134,8 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
     master's AI played (design sec 5.4) stop; so do club B's squad differences
     (`aimoves.classify`): each stop finding with its own code, and the master's AI
     moves `ai_move_jump` (count) when the master is later than the slave, else
-    `b_not_returned` (at the same date the master's step undoes them first).
+    `ai_moves_to_undo` (count; ruling R11: at the same date the master's step undoes
+    them first, a stop of its own, never read as a stale digest).
     At the same date the master must hold club B as the slave has it (the digest), else stop. On a jump
     club B's records come from the slave (`keep_b`) when the master never got them,
     or when the master's AI changed more than the time bytes (design sec 5.1).
@@ -157,7 +158,7 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
             moved = []
             if moves:
                 moved = [gate.Finding("ai_move_jump", gate.STOP, (len(moves),)) if dm > ds
-                         else gate.Finding("b_not_returned", gate.STOP)]
+                         else gate.Finding("ai_moves_to_undo", gate.STOP, (len(moves),))]
             return _stop(recipe, list(stops) + moved)
         returned = b_digest is not None and b_digest == overlay.club_digest(slave, b)
         notes = []

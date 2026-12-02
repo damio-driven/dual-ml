@@ -1130,6 +1130,25 @@ class WriteSideTest(ControllerTest):
         self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
         self.assertEqual(pair.load(self.pair_path).pending.version, 7)
 
+    # -- ruling R11: AI moves seen by the slave's step at an equal date --------------------
+    def test_ai_moves_seen_by_the_slave_step_block_the_slave(self):
+        master, slave, base = aimoves_t.ai_world()
+        self.ctl(slave, "slave", master)
+        self.born(b_digest=overlay.club_digest(slave, B),
+                  base_sha256=pair.base_store(self.written).save(base))
+        c = self.controller()
+        text = synctext.finding(gate.Finding("ai_moves_to_undo", gate.STOP, (2,)), c._names(master))
+        # the slave is the world to be in: a real stop, not "no transplant now"
+        to_slave = giro.Move("slave", "b_match_first", True, None, None)
+        with mock.patch.object(giro, "next_move", return_value=to_slave):
+            view = c.view(self.status(), CURRENT)
+            pre = c.preflight(self.status(), CURRENT)
+        self.assertEqual(view, advisor.SyncView(world="slave", blocked=text))
+        self.assertEqual(pre, appsync.Preflight((), stop=text))
+        # a write refuses it
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("failed", [text]))
+        self.assertEqual(self.game.writes, [])
+
 
 # -- birth of the pair (Task 14) -----------------------------------------------------
 

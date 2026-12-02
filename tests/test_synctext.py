@@ -44,6 +44,7 @@ GATE = {
     "slave_arrival": (gate.STOP, (88, C_TOK)),
     "ai_move_jump": (gate.STOP, (2,)),
     "ai_move_no_base": (gate.STOP, (2,)),
+    "ai_moves_to_undo": (gate.STOP, (2,)),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -225,6 +226,12 @@ class TextTest(unittest.TestCase):
                          "La IA della master ha spostato giocatori di Benevento, ma manca il mondo "
                          "di partenza per annullarlo: nessuna scrittura. Serve un trapianto nella "
                          "slave senza mosse (o una nuova nascita).")
+
+    def test_ai_moves_to_undo_text(self):
+        # ruling R11: AI moves seen by the slave's step at an equal date
+        self.assertEqual(T.finding(gate.Finding("ai_moves_to_undo", gate.STOP, (2,)), N),
+                         "La IA della master ha spostato giocatori di Benevento: prima vanno "
+                         "rimessi a posto nella master. Carica la master ed esegui il passaggio.")
 
     def test_player_name_from_the_block(self):
         from dualml.sync import layout

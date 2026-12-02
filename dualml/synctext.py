@@ -302,6 +302,9 @@ def finding(f: gate.Finding, n: Names) -> str:
         return ("La IA della master ha spostato giocatori di %s dopo la data della slave: con un "
                 "salto di data non si possono annullare. Nessuna scrittura: ripristina l'ultima "
                 "copia di sicurezza." % n.b)
+    if c == "ai_moves_to_undo":
+        return ("La IA della master ha spostato giocatori di %s: prima vanno rimessi a posto "
+                "nella master. Carica la master ed esegui il passaggio." % n.b)
     if c == "ai_move_no_base":
         return ("La IA della master ha spostato giocatori di %s, ma manca il mondo di partenza per "
                 "annullarlo: nessuna scrittura. Serve un trapianto nella slave senza mosse (o una "
