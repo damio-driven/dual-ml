@@ -1,4 +1,5 @@
-"""Compressed snapshots of the Master League block, one per world role."""
+"""Compressed snapshots of the Master League block, one per world role, and of
+the outside region (displayed tables, scorers, assists; sec R 3) next to it."""
 import dataclasses
 import datetime
 import hashlib
@@ -8,9 +9,11 @@ import tempfile
 import zlib
 
 from . import blockmap, config
+from .sync import layout as L
 
 _TMP_PREFIX = ".snap-"
 _TMP_SUFFIX = ".tmp"
+_REGION_NAME = "_tabelle"     # <role>_tabelle.bin.z / .json: the region's photograph
 
 
 @dataclasses.dataclass(frozen=True)
@@ -59,16 +62,18 @@ def pack(block: bytes) -> tuple[bytes, str]:
     return zlib.compress(block, 1), hashlib.sha256(block).hexdigest()
 
 
-def unpack(packed: bytes, packed_size: int, block_sha256: str) -> bytes | None:
-    """The block, or None if the data is not exactly one intact block."""
+def unpack(packed: bytes, packed_size: int, block_sha256: str,
+           size: int = blockmap.SIZE) -> bytes | None:
+    """The block (or region: `size` bytes), or None if the data is not exactly
+    one intact block (region)."""
     if len(packed) != packed_size:
         return None
     decomp = zlib.decompressobj()
     try:
-        block = decomp.decompress(packed, blockmap.SIZE + 1)
+        block = decomp.decompress(packed, size + 1)
     except zlib.error:
         return None
-    if len(block) != blockmap.SIZE:
+    if len(block) != size:
         return None
     if decomp.unconsumed_tail or decomp.unused_data or not decomp.eof:
         return None
@@ -81,8 +86,9 @@ def _is_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _parse_meta(role: str, meta) -> tuple[SnapshotInfo, dict] | None:
-    """Validate every key of a snapshot JSON; None if any is missing or mistyped."""
+def _parse_meta(role: str, meta, size: int = blockmap.SIZE) -> tuple[SnapshotInfo, dict] | None:
+    """Validate every key of a snapshot JSON (of `size` bytes); None if any is
+    missing or mistyped."""
     if not isinstance(meta, dict):
         return None
     try:
@@ -92,7 +98,7 @@ def _parse_meta(role: str, meta) -> tuple[SnapshotInfo, dict] | None:
             return None
         if not isinstance(meta["block_sha256"], str):
             return None
-        if not _is_int(meta["size"]) or meta["size"] != blockmap.SIZE:
+        if not _is_int(meta["size"]) or meta["size"] != size:
             return None
         if not _is_int(meta["packed_size"]):
             return None
@@ -109,19 +115,30 @@ class SnapshotStore:
     def __init__(self, root: str):
         self.root = root
 
-    def _paths(self, role: str) -> tuple[str, str]:
-        return (os.path.join(self.root, role + ".bin.z"),
-                os.path.join(self.root, role + ".json"))
+    def _paths(self, role: str, name: str = "") -> tuple[str, str]:
+        return (os.path.join(self.root, role + name + ".bin.z"),
+                os.path.join(self.root, role + name + ".json"))
 
     def _remove_leftover_temps(self) -> None:
         remove_leftover_temps(self.root)
 
     def save(self, role: str, block: bytes, date: datetime.date,
              save_sha256: str) -> SnapshotInfo:
+        return self._save(role, "", block, blockmap.SIZE, "block", date, save_sha256)
+
+    def save_region(self, role: str, region: bytes, date: datetime.date,
+                    save_sha256: str) -> SnapshotInfo:
+        """The outside region's photograph of `role`'s world, with the date and
+        save hash of the block photograph taken with it. ValueError for an
+        unknown role or a region that is not REGION_SIZE bytes."""
+        return self._save(role, _REGION_NAME, region, L.REGION_SIZE, "region", date, save_sha256)
+
+    def _save(self, role: str, name: str, block: bytes, size: int, what: str,
+              date: datetime.date, save_sha256: str) -> SnapshotInfo:
         if role not in config.ROLES:
             raise ValueError("unknown role: %r" % role)
-        if len(block) != blockmap.SIZE:
-            raise ValueError("block must be %d bytes" % blockmap.SIZE)
+        if len(block) != size:
+            raise ValueError("%s must be %d bytes" % (what, size))
         os.makedirs(self.root, exist_ok=True)
         self._remove_leftover_temps()
         info = SnapshotInfo(role, date, save_sha256,
@@ -136,18 +153,19 @@ class SnapshotStore:
             "block_sha256": block_sha,
             "packed_size": len(packed),
         }
-        bin_path, json_path = self._paths(role)
+        bin_path, json_path = self._paths(role, name)
         atomic_write(bin_path, packed)
         atomic_write(json_path, json.dumps(meta, indent=2).encode("utf-8"))
         return info
 
-    def _read_meta(self, role: str) -> tuple[SnapshotInfo, dict] | None:
+    def _read_meta(self, role: str, name: str = "",
+                   size: int = blockmap.SIZE) -> tuple[SnapshotInfo, dict] | None:
         if role not in config.ROLES:
             return None
-        bin_path, json_path = self._paths(role)
+        bin_path, json_path = self._paths(role, name)
         try:
             with open(json_path, "r", encoding="utf-8") as f:
-                found = _parse_meta(role, json.load(f))
+                found = _parse_meta(role, json.load(f), size)
             if found is None:
                 return None
             # cheap check that the .bin.z belongs to this JSON; no decompression
@@ -164,16 +182,26 @@ class SnapshotStore:
         return found[0] if found else None
 
     def load(self, role: str) -> tuple[bytes, SnapshotInfo] | None:
-        found = self._read_meta(role)
+        return self._load(role, "", blockmap.SIZE)
+
+    def region_info(self, role: str) -> SnapshotInfo | None:
+        found = self._read_meta(role, _REGION_NAME, L.REGION_SIZE)
+        return found[0] if found else None
+
+    def load_region(self, role: str) -> tuple[bytes, SnapshotInfo] | None:
+        return self._load(role, _REGION_NAME, L.REGION_SIZE)
+
+    def _load(self, role: str, name: str, size: int) -> tuple[bytes, SnapshotInfo] | None:
+        found = self._read_meta(role, name, size)
         if found is None:
             return None
         info, meta = found
         try:
-            with open(self._paths(role)[0], "rb") as f:
+            with open(self._paths(role, name)[0], "rb") as f:
                 packed = f.read()
         except OSError:
             return None
-        block = unpack(packed, meta["packed_size"], meta["block_sha256"])
+        block = unpack(packed, meta["packed_size"], meta["block_sha256"], size)
         if block is None:
             return None
         return block, info

@@ -674,6 +674,8 @@ class PreflightTest(ControllerTest):
 class WriteMonitor:
     """monitor.Monitor of the write side: `poll` answers `status` (logged in the
     game's log); the loaded block is the game's memory."""
+    region = (0x7FF4E5240000, sstep.REGION)      # read_region: (base, region) or None
+
     def __init__(self, game, status):
         self.game, self.status, self.reads = game, status, 0
 
@@ -684,6 +686,9 @@ class WriteMonitor:
     def read_loaded_block(self):
         self.reads += 1
         return self.game.memory.get(self.game.base)
+
+    def read_region(self):
+        return self.region
 
 
 class WriteSideTest(ControllerTest):
@@ -954,6 +959,25 @@ class WriteSideTest(ControllerTest):
         c = self.controller()
         self.assertEqual(c.do_verify(self.status(), CURRENT), ("ok", [synctext.VERIFIED]))
         self.assertEqual(pair.load(self.pair_path).b_digest, "old")
+
+    def test_verify_takes_both_photographs(self):
+        live = stp.noisy(self.written_block, self.noise)
+        c = self.pending_ready(live)
+        self.assertEqual(c.do_verify(self.status(), CURRENT)[0], "ok")
+        region, info = self.snaps.load_region("slave")
+        self.assertEqual((region, info.date, info.save_sha256), (sstep.REGION, D(2026, 8, 25), SHA_S))
+        self.assertEqual(self.snaps.info("slave").save_sha256, SHA_S)
+
+    def test_missing_region_keeps_the_block_photograph(self):
+        live = stp.noisy(self.written_block, self.noise)
+        c = self.pending_ready(live)
+        self.mon.region = None                           # zero or several regions found
+        got = c.do_verify(self.status(), CURRENT)
+        self.assertEqual(got, ("ok", [synctext.REGION_MISSING,
+                                      synctext.transplant_done(names(), D(2026, 8, 25))]))
+        self.assertEqual(self.snaps.load("slave")[0], live)
+        self.assertIsNone(self.snaps.load_region("slave"))
+        self.assertIsNone(pair.load(self.pair_path).pending)
 
     def test_verified_slave_transplant_stores_the_base(self):
         c = self.pending_ready(stp.noisy(self.written_block, self.noise))
@@ -1328,6 +1352,39 @@ class BirthTest(ControllerTest):
         self.assertEqual(c.do_settle(loaded("slave"), CURRENT)[0], "failed")
         self.assert_no_write()
 
+    def test_settle_takes_both_photographs(self):
+        c = self.ctl()
+        st = self.mon.status
+        self.assertTrue(c.begin_settle(st))
+        self.assertEqual(c.do_settle(st, {"master": SHA_X, "slave": SHA_S}), ("ok", []))
+        region, info = self.snaps.load_region("master")
+        self.assertEqual((region, info.save_sha256, info.date), (sstep.REGION, SHA_X, D(2026, 8, 1)))
+        # no region: the block photograph alone, said once
+        self.mon.region = None
+        self.assertTrue(c.begin_settle(st))
+        self.assertEqual(c.do_settle(st, CURRENT), ("ok", [synctext.REGION_MISSING]))
+        self.assertEqual(self.snaps.info("master").save_sha256, SHA_M)
+        self.assertEqual(self.snaps.region_info("master").save_sha256, SHA_X)   # the old one, kept apart
+
+    def test_birth_verify_takes_both_photographs(self):
+        c = self.ctl()
+        self.photo("master", self.master)
+        self.photo("slave", self.slave)
+        st = self.load(c, "slave", self.slave)
+        want = bytes(transplant.birth_slave(self.master, self.slave, A, B))
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT)[0], "ok")
+        self.game.memory[BASE] = stp.noisy(want, NOISE)
+        self.mon.region = None
+        self.assertEqual(c.do_verify(st, CURRENT), ("ok", [synctext.REGION_MISSING, synctext.VERIFIED]))
+        self.assertIsNone(self.snaps.load_region("slave"))
+        self.assertEqual(self.snaps.load("slave")[0], stp.noisy(want, NOISE))
+        st = self.load(c, "master", self.master)
+        self.mon.region = WriteMonitor.region
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT)[0], "ok")
+        self.game.memory[BASE] = stp.noisy(self.game.memory[BASE], NOISE)
+        self.assertEqual(c.do_verify(st, CURRENT), ("ok", [synctext.VERIFIED]))
+        self.assertEqual(self.snaps.load_region("master")[0], sstep.REGION)
+
     def test_begin_settle_unreadable_block_fails_the_stage(self):
         c = self.ctl()
         st = self.mon.status
@@ -1588,6 +1645,8 @@ class MemSnaps:
         return self.photos[role][1] if role in self.photos else None
     def load(self, role):
         return self.photos.get(role)
+    def save_region(self, role, region, date, save_sha):
+        self.photos[role + "_tabelle"] = (bytes(region), snapshots.SnapshotInfo(role, date, save_sha, TAKEN))
 
 
 class MemDumps:

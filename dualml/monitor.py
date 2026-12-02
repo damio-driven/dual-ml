@@ -1,10 +1,12 @@
 """Overall status of the game's Master League and automatic save backup."""
 import datetime
 import os
+import struct
 from dataclasses import dataclass
 from typing import Callable
 
 from . import backups, blockmap, config, menustate, process
+from .sync import layout as L
 
 NO_GAME = "gioco non avviato"
 NO_ACCESS = "gioco avviato come amministratore: avvia DualML come amministratore"
@@ -146,6 +148,27 @@ class Monitor:
         if block is None or not blockmap.is_consistent(block):
             return None
         return block
+
+    def read_region(self) -> tuple[int, bytes] | None:
+        """(base, bytes) of the outside region (sec R 3) in the process the
+        last poll opened, from a fresh search at every call: its base moves at
+        every load, so it is never cached. None without a process, with zero or
+        several regions, or when the read fails, is short or no longer has the
+        magic. Never raises; the block cache is left as it is."""
+        if self._proc is None:
+            return None
+        try:
+            base = self._proc.find_region()
+            if base is None:
+                return None
+            data = self._proc.read_region(base)
+            if data is None or len(data) != L.REGION_SIZE:
+                return None
+            if struct.unpack_from("<I", data, L.REGION_MAGIC_OFF)[0] != L.REGION_MAGIC:
+                return None
+            return base, bytes(data)
+        except Exception:
+            return None
 
     def loaded_base(self) -> int | None:
         """Base of the loaded block as the last poll found it, or None. Reads

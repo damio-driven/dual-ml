@@ -14,6 +14,8 @@ class StubMonitor:
             raise self.fresh
         return self.fresh if self.fresh is not None else self.status.menu
     def game_running(self): return self.status.state != monitor.NO_GAME
+    region = None  # read_region: (base, region) or None (no region found)
+    def read_region(self): return self.region
     def close(self): pass
 
 class StubWatcher:
@@ -474,10 +476,12 @@ class FakeTracker:
 
 
 class FakeSnaps:
-    def __init__(self, exc=None): self.saved, self.exc = [], exc
+    def __init__(self, exc=None): self.saved, self.regions, self.exc = [], [], exc
     def save(self, role, block, date, sha):
         if self.exc: raise self.exc
         self.saved.append((role, date, sha))
+    def save_region(self, role, region, date, sha):
+        self.regions.append((role, region, date, sha))
 
 
 def both_cfg():
@@ -598,6 +602,26 @@ class SwitchPanelTest(unittest.TestCase):
         t.queue = [slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 4))]
         with p: a.refresh()
         self.assertEqual(snaps.saved, [("master", D(2026, 8, 4), SHA_M)])
+
+    def test_save_event_takes_both_photographs(self):
+        snaps = FakeSnaps()
+        a, t, p = self.snap_app(snaps, D(2026, 8, 4))
+        a.mon.region = (0x7FF4E5240000, b"classifiche")
+        t.queue = [slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 4))]
+        with p: a.refresh()
+        self.assertEqual(snaps.saved, [("master", D(2026, 8, 4), SHA_M)])
+        self.assertEqual(snaps.regions, [("master", b"classifiche", D(2026, 8, 4), SHA_M)])
+        self.assertNotIn(synctext.REGION_MISSING, self.logs(a))
+
+    def test_missing_region_keeps_the_block_photograph(self):
+        snaps = FakeSnaps()
+        a, t, p = self.snap_app(snaps, D(2026, 8, 4))
+        t.queue = [slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 4))]
+        with p: a.refresh()
+        self.assertEqual(snaps.saved, [("master", D(2026, 8, 4), SHA_M)])
+        self.assertEqual(snaps.regions, [])
+        self.assertEqual(self.logs(a).count(synctext.REGION_MISSING), 1)
+        self.assertNotIn("Copia del mondo non riuscita", self.logs(a))
 
     def test_no_snapshot_on_wrong_slot_or_date_mismatch(self):
         snaps = FakeSnaps()

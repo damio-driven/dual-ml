@@ -1,6 +1,7 @@
-import os, subprocess, sys, unittest
+import os, struct, subprocess, sys, unittest
 from unittest import mock
 from dualml import blockmap as bm, process
+from dualml.sync import layout as L
 
 HERE = os.path.dirname(__file__)
 DUMP = os.path.join(HERE, "..", "dumps", "roma_start.bin")
@@ -134,3 +135,69 @@ class FindPidListFailureTest(unittest.TestCase):
                 mock.patch.object(process.ctypes, "get_last_error", return_value=24):
             with self.assertRaises(OSError):
                 process.find_pid()
+
+
+class RegionProc(process.GameProcess):
+    """A GameProcess that opens nothing: committed regions and memory are given."""
+    def __init__(self, regions, memory):
+        self.pid, self._h = 0, None
+        self.regions, self.memory = regions, memory
+
+    def _committed_regions(self):
+        yield from self.regions
+
+    def read(self, addr, size):
+        for base, data in self.memory.items():
+            if base <= addr and addr + size <= base + len(data):
+                return data[addr - base:addr - base + size]
+        return None
+
+
+def region_bytes(magic=L.REGION_MAGIC):
+    data = bytearray(L.REGION_SIZE)
+    struct.pack_into("<I", data, L.REGION_MAGIC_OFF, magic)
+    return bytes(data)
+
+
+RW, PRIVATE, MAPPED = process.PAGE_READWRITE, process.MEM_PRIVATE, 0x40000
+
+
+class FindRegionTest(unittest.TestCase):
+    def proc(self, regions, memory):
+        return RegionProc([(b, s, prot, typ) for b, s, prot, typ in regions], memory)
+
+    def test_find_region_one_hit(self):
+        good = region_bytes()
+        proc = self.proc([(0x1000000, L.REGION_SIZE, RW, PRIVATE),
+                          (0x2000000, L.REGION_SIZE, RW, MAPPED),             # not private
+                          (0x3000000, L.REGION_SIZE, 0x02, PRIVATE),          # read only
+                          (0x4000000, L.REGION_SIZE, RW | process.PAGE_GUARD, PRIVATE),
+                          (0x5000000, L.REGION_SIZE + 0x1000, RW, PRIVATE)],  # another size
+                         {b: good for b in (0x1000000, 0x2000000, 0x3000000, 0x4000000)}
+                         | {0x5000000: good + bytes(0x1000)})
+        self.assertEqual(proc.find_regions(), [0x1000000])
+        self.assertEqual(proc.find_region(), 0x1000000)
+        self.assertEqual(proc.read_region(0x1000000), good)
+
+    def test_find_region_two_hits_is_none(self):
+        good = region_bytes()
+        proc = self.proc([(0x1000000, L.REGION_SIZE, RW, PRIVATE),
+                          (0x2000000, L.REGION_SIZE, 0x40, PRIVATE)],
+                         {0x1000000: good, 0x2000000: good})
+        self.assertEqual(proc.find_regions(), [0x1000000, 0x2000000])
+        self.assertIsNone(proc.find_region())
+
+    def test_find_region_wrong_magic_is_none(self):
+        proc = self.proc([(0x1000000, L.REGION_SIZE, RW, PRIVATE),
+                          (0x2000000, L.REGION_SIZE, RW, PRIVATE)],
+                         {0x1000000: region_bytes(L.REGION_MAGIC + 1)})   # 0x2000000 unreadable
+        self.assertEqual(proc.find_regions(), [])
+        self.assertIsNone(proc.find_region())
+        self.assertIsNone(proc.read_region(0x2000000))
+
+    def test_no_region_without_a_handle(self):
+        g = process.GameProcess.__new__(process.GameProcess)    # closed: nothing is queried
+        g._h = None
+        self.assertEqual(g.find_regions(), [])
+        self.assertIsNone(g.find_region())
+        self.assertIsNone(g.read_region(0x1000000))

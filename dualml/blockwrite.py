@@ -4,13 +4,17 @@ Used only by `restoredump` and `syncwrite`; the window never imports it. The
 handle is opened with PROCESS_QUERY_INFORMATION | PROCESS_VM_READ |
 PROCESS_VM_WRITE | PROCESS_VM_OPERATION (0x0438) and the only things written
 are a whole Master League block (`write`) or ranges of one (`write_ranges`,
-never the live pointer), in chunks, at the base the caller found.
+never the live pointer), in chunks, at the base the caller found; and ranges
+of the outside region (`write_region_ranges`), each inside one table block
+k < TABLE_BLOCKS_WRITABLE (never the region header, the directory or the
+records from block 600 on).
 """
 import ctypes
 import ctypes.wintypes as wt
 from collections.abc import Sequence
 
 from . import blockmap, process
+from .sync import layout as L
 
 CHUNK = 0x100000
 PROCESS_VM_OPERATION = 0x0008
@@ -47,6 +51,22 @@ def _range_ok(r) -> bool:
     if not (isinstance(lo, int) and isinstance(hi, int)):
         return False
     return 0 <= lo < hi <= blockmap.SIZE and (hi <= _POINTER_LO or lo >= _POINTER_HI)
+
+
+def _region_range_ok(r) -> bool:
+    """`r` is a non-empty half-open range of ints inside one table block k <
+    TABLE_BLOCKS_WRITABLE of the outside region: never below TABLE_BLOCK_OFF
+    (header, directory), never across two blocks, never in block 600 or after."""
+    try:
+        lo, hi = r
+    except (TypeError, ValueError):
+        return False
+    if not (isinstance(lo, int) and isinstance(hi, int)):
+        return False
+    if not L.TABLE_BLOCK_OFF <= lo < hi:
+        return False
+    k = (lo - L.TABLE_BLOCK_OFF) // L.TABLE_BLOCK_STRIDE
+    return k < L.TABLE_BLOCKS_WRITABLE and hi <= L.table_block_off(k) + L.TABLE_BLOCK_STRIDE
 
 
 class BlockWriter:
@@ -94,6 +114,26 @@ class BlockWriter:
         ranges = list(ranges)
         if not all(_range_ok(r) for r in ranges):
             return False
+        return self._put_ranges(base, data, ranges)
+
+    def write_region_ranges(self, base: int, data: bytes,
+                            ranges: Sequence[tuple[int, int]]) -> bool:
+        """`write_ranges` for the outside region at `base`: every range is
+        checked before anything is written; False with nothing written if
+        `data` is not exactly one region (REGION_SIZE bytes), the handle is
+        closed, or a range is empty or does not lie inside one table block
+        k < TABLE_BLOCKS_WRITABLE (`_region_range_ok`). False, with no further
+        write, at the first write that fails or is short. One pass only."""
+        if not self._h or not base or len(data) != L.REGION_SIZE:
+            return False
+        ranges = list(ranges)
+        if not all(_region_range_ok(r) for r in ranges):
+            return False
+        return self._put_ranges(base, data, ranges)
+
+    def _put_ranges(self, base: int, data: bytes, ranges: list[tuple[int, int]]) -> bool:
+        """Write `data[lo:hi]` at `base + lo` for each checked range, in order,
+        CHUNK bytes at a time; False at the first write that fails or is short."""
         for lo, hi in ranges:
             for off in range(lo, hi, CHUNK):
                 if not self._put(base + off, bytes(data[off:min(off + CHUNK, hi)])):

@@ -1,5 +1,6 @@
 import datetime, json, os, random, tempfile, unittest
 from dualml import blockmap, snapshots
+from dualml.sync import layout as L
 
 D = datetime.date
 
@@ -122,3 +123,59 @@ class SnapshotTest(unittest.TestCase):
             f.write(b"junk")
         self.store.save("master", self.block, D(2026, 8, 4), "a" * 64)
         self.assertEqual(sorted(os.listdir(self.store.root)), ["master.bin.z", "master.json"])
+
+
+class RegionPhotographTest(unittest.TestCase):
+    """The outside region's photograph, next to the block's: <role>_tabelle.bin.z / .json."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = snapshots.SnapshotStore(os.path.join(self.tmp.name, "snapshots"))
+        self.region = random.Random(3).randbytes(0x1000) * (L.REGION_SIZE // 0x1000)
+        self.block = bytes(range(256)) * (blockmap.SIZE // 256)
+
+    def test_region_photograph_round_trip(self):
+        self.assertIsNone(self.store.region_info("master"))
+        self.assertIsNone(self.store.load_region("master"))
+        self.store.save("master", self.block, D(2026, 8, 4), "a" * 64)
+        info = self.store.save_region("master", self.region, D(2026, 8, 4), "a" * 64)
+        data, got = self.store.load_region("master")
+        self.assertEqual(data, self.region)
+        self.assertEqual(got, info)
+        self.assertEqual((got.role, got.date, got.save_sha256), ("master", D(2026, 8, 4), "a" * 64))
+        self.assertEqual(self.store.region_info("master"), info)
+        self.assertIsNone(self.store.load_region("slave"))
+        self.assertEqual(sorted(os.listdir(self.store.root)),
+                         ["master.bin.z", "master.json", "master_tabelle.bin.z", "master_tabelle.json"])
+        self.assertEqual(self.store.load("master")[0], self.block)       # the block's untouched
+        with open(os.path.join(self.store.root, "master_tabelle.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["size"], L.REGION_SIZE)
+
+    def test_region_photograph_wrong_size_raises(self):
+        for bad in (self.region[:-1], self.region + b"\0", self.block, b""):
+            with self.assertRaises(ValueError):
+                self.store.save_region("master", bad, D(2026, 8, 4), "a" * 64)
+        with self.assertRaises(ValueError):
+            self.store.save_region("boh", self.region, D(2026, 8, 4), "a" * 64)
+        self.assertFalse(os.path.exists(os.path.join(self.store.root, "master_tabelle.json")))
+
+    def test_block_and_region_files_are_not_mixed_up(self):
+        self.store.save_region("master", self.region, D(2026, 8, 4), "a" * 64)
+        self.assertIsNone(self.store.info("master"))
+        self.assertIsNone(self.store.load("master"))
+        root = self.store.root
+        for ext in (".bin.z", ".json"):                    # a region under the block's names
+            os.replace(os.path.join(root, "master_tabelle" + ext), os.path.join(root, "master" + ext))
+        self.assertIsNone(self.store.info("master"))
+        self.assertIsNone(self.store.load("master"))
+        self.store.save("master", self.block, D(2026, 8, 4), "a" * 64)
+        for ext in (".bin.z", ".json"):                    # a block under the region's names
+            os.replace(os.path.join(root, "master" + ext), os.path.join(root, "master_tabelle" + ext))
+        self.assertIsNone(self.store.region_info("master"))
+        self.assertIsNone(self.store.load_region("master"))
+
+    def test_corrupt_region_gives_none(self):
+        self.store.save_region("slave", self.region, D(2026, 8, 4), "a" * 64)
+        with open(os.path.join(self.store.root, "slave_tabelle.bin.z"), "r+b") as f:
+            f.seek(100); f.write(b"\x00\x00\x00\x00")
+        self.assertIsNone(self.store.load_region("slave"))

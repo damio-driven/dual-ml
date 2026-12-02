@@ -58,6 +58,8 @@ VERIFYING = "Controllo il mondo ricaricato…"
 VERIFIED = "Sincronizzazione completata e controllata."
 WRITE_LOST = "La scrittura di prima non era stata salvata: la rifaccio."
 SYNC_NEEDED = "Sincronizzazione necessaria prima di giocare: premi «Esegui passaggio»."
+REGION_MISSING = ("Classifiche del gioco non trovate in memoria: la fotografia di questo mondo "
+                  "è senza classifiche.")
 BIRTH_BUTTON = "Fai nascere la coppia"
 BIRTH_HINT = ("Per far nascere la coppia carica la master (slot {slot}) e premi "
               "«Fai nascere la coppia».")

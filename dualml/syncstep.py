@@ -23,7 +23,8 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
             master's runs the check of the born pair. A slave write of "loop_slave"
             or "birth_slave" verified becomes the base (the world the slave last
             received, against which the master AI's moves are told).
-`fotografa` the loaded block saved as its world's photograph.
+`fotografa` the loaded block saved as its world's photograph (with the outside
+            region's, as at every photograph: without a region, the line saying so).
 `nascita`   the birth of a pair of day-zero careers, the slave first, then the
             master (each photographed after a load and a save); the same
             confirmation, write, pending and `verifica` as `esegui`.
@@ -34,9 +35,10 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
 (backups.BackupStore), `pair_path` (coppia.json), `written` (pair.WrittenStore;
 the base, the world the slave last received, is kept next to it: `pair.base_store`),
 `poll` (monitor.Monitor.poll: `MonitorGame` sees the block of the last poll,
-so the monitor is polled before the step is built and again before the write)
-and `window_open` (instance.exists: DualML's window holds its single-instance
-mutex). The window keeps the pair in memory and writes coppia.json too: while
+so the monitor is polled before the step is built and again before the write),
+`region` (monitor.Monitor.read_region: the outside region, found afresh, for
+the photographs) and `window_open` (instance.exists: DualML's window holds its
+single-instance mutex). The window keeps the pair in memory and writes coppia.json too: while
 it is open every command but `stato` refuses (one writer at a time).
 """
 import dataclasses
@@ -150,6 +152,7 @@ class Env:
     pair_path: str
     written: object
     poll: Callable[[], monitor.Status]
+    region: Callable[[], tuple[int, bytes] | None]
     window_open: Callable[[], bool]
 
 
@@ -292,6 +295,20 @@ def _loaded(env: Env, say) -> tuple[str, bytes] | None:
         say(NO_WORLD % UNREGISTERED)
         return None
     return role, live
+
+
+def _photograph(env: Env, role: str, live: bytes, date, sha: str, say) -> bool:
+    """The live block saved as `role`'s photograph, the outside region with it
+    (`appsync.save_photographs`; without a region the line saying so); False
+    (said) when a file cannot be written."""
+    try:
+        lines = appsync.save_photographs(env.snaps, role, live, date, sha, env.region())
+    except (OSError, ValueError) as e:
+        say(FILE_FAILED % e)
+        return False
+    for line in lines:
+        say(line)
+    return True
 
 
 def _photo(env: Env, role: str, names: synctext.Names, say) -> bytes | None:
@@ -675,10 +692,7 @@ def _birth_verified(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes, 
         slave = _photo(env, "slave", names, say)
         if slave is None:
             return 1
-    try:
-        env.snaps.save(pend.role, live, blockmap.current_date(live), sha)
-    except (OSError, ValueError) as e:
-        say(FILE_FAILED % e)
+    if not _photograph(env, pend.role, live, blockmap.current_date(live), sha, say):
         return 1
     rest = dataclasses.replace(p, pending=None)
     if pend.role == "slave":
@@ -744,10 +758,7 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
             return 1
         if not p.born:                                 # a write of the birth
             return _birth_verified(env, p, pend, written, live, sha, names, say)
-        try:
-            env.snaps.save(role, live, blockmap.current_date(live), sha)
-        except (OSError, ValueError) as e:
-            say(FILE_FAILED % e)
+        if not _photograph(env, role, live, blockmap.current_date(live), sha, say):
             return 1
         digest = pend.b_digest if pend.b_digest is not None else p.b_digest
         try:
@@ -787,10 +798,7 @@ def _fotografa(env: Env, flags, say, ask, clock) -> int:
         say(SLOT_UNREADABLE % _world(env.cfg, role).slot)
         return 1
     date = blockmap.current_date(live)
-    try:
-        env.snaps.save(role, live, date, sha)
-    except (OSError, ValueError) as e:
-        say(FILE_FAILED % e)
+    if not _photograph(env, role, live, date, sha, say):
         return 1
     say(PHOTO_DONE % (role, _club(_names(env.cfg, live), role), _date(date)))
     return 0
@@ -841,7 +849,7 @@ def main(argv=None) -> int:
                   predumps=predump.PreDumpStore(os.path.join(APP_DIR, "predump")),
                   backups=store, pair_path=PAIR_PATH,
                   written=pair.WrittenStore(os.path.join(APP_DIR, "sync")), poll=mon.poll,
-                  window_open=instance.exists)
+                  region=mon.read_region, window_open=instance.exists)
         return run(argv, env=env, out=print, ask=input, clock=time.time)
     finally:
         mon.close()

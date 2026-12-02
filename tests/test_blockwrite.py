@@ -1,5 +1,6 @@
 import ctypes, ctypes.wintypes as wt, os, re, unittest
 from dualml import blockmap, blockwrite, process
+from dualml.sync import layout as L
 
 PID, HANDLE, BASE = 4242, 0x1234, 0x2A0000000
 
@@ -123,6 +124,80 @@ class BlockWriterTest(unittest.TestCase):
                           ctypes.POINTER(ctypes.c_size_t)])
         self.assertIs(k.CloseHandle.restype, wt.BOOL)
         self.assertEqual(k.CloseHandle.argtypes, [wt.HANDLE])
+
+
+class WriteRegionRangesTest(unittest.TestCase):
+    """write_region_ranges: only ranges inside one table block k < TABLE_BLOCKS_WRITABLE."""
+    @classmethod
+    def setUpClass(cls):
+        cls.region = bytes(range(256)) * (L.REGION_SIZE // 256)
+
+    def writer(self, **kw):
+        self.k32 = FakeKernel32(**kw)
+        return blockwrite.BlockWriter(PID, kernel32=self.k32)
+
+    def assert_refused(self, ranges, data=None):
+        w = self.writer()
+        self.assertFalse(w.write_region_ranges(BASE, self.region if data is None else data, ranges))
+        self.assertEqual(self.k32.writes, [])
+
+    def test_write_region_ranges_refuses_the_directory(self):
+        first = L.table_block_off(0)
+        for bad in ((0, 0x10),                               # the region header
+                    (L.REGION_DIR_OFF, L.REGION_DIR_OFF + 4),
+                    (first - 4, first),                      # the directory's last bytes
+                    (first - 1, first + 4)):                 # across the directory and block 0
+            with self.subTest(bad=bad):
+                self.assert_refused([(first, first + 4), bad])   # a good range first: still nothing
+
+    def test_write_region_ranges_refuses_block_600(self):
+        k = L.TABLE_BLOCKS_WRITABLE
+        self.assertEqual(k, 600)
+        lo = L.table_block_off(k)
+        for bad in ((lo, lo + 4), (lo - 4, lo + 4), (L.table_block_off(k + 5), L.table_block_off(k + 5) + 1),
+                    (L.REGION_SIZE - 4, L.REGION_SIZE), (L.REGION_SIZE, L.REGION_SIZE + 4)):
+            with self.subTest(bad=bad):
+                self.assert_refused([bad])
+
+    def test_write_region_ranges_refuses_a_range_across_two_blocks(self):
+        end = L.table_block_off(3)
+        self.assert_refused([(end - 4, end + 4)])
+        self.assert_refused([(L.table_block_off(2), L.table_block_off(4))])
+
+    def test_write_region_ranges_refuses_bad_input(self):
+        lo = L.table_block_off(1)
+        for bad in ((lo, lo), (lo + 4, lo), (lo, lo + 4, 0), ("a", lo), (lo, None), None, (lo + 0.0, lo + 4)):
+            with self.subTest(bad=bad):
+                self.assert_refused([bad])
+        self.assert_refused([(lo, lo + 4)], data=self.region[:-1])     # not one whole region
+        self.assert_refused([(lo, lo + 4)], data=self.region + b"\0")
+        self.assert_refused([(lo, lo + 4)], data=bytes(blockmap.SIZE))  # a block is not a region
+        w = self.writer()
+        self.assertFalse(w.write_region_ranges(0, self.region, [(lo, lo + 4)]))
+        w.close()
+        self.assertFalse(w.write_region_ranges(BASE, self.region, [(lo, lo + 4)]))
+        self.assertEqual(self.k32.writes, [])
+
+    def test_write_region_ranges_writes_inside_one_block(self):
+        w = self.writer()
+        last = L.TABLE_BLOCKS_WRITABLE - 1
+        whole = (L.table_block_off(last), L.table_block_off(last) + L.TABLE_BLOCK_STRIDE)
+        ranges = [(L.table_block_off(0), L.table_block_off(0) + 1),
+                  (L.table_block_off(7) + 0x318, L.table_block_off(7) + 0x6DC),
+                  whole]
+        self.assertTrue(w.write_region_ranges(BASE, self.region, iter(ranges)))
+        self.assertEqual([(a, s, b) for _, a, s, b in self.k32.writes],
+                         [(BASE + lo, hi - lo, self.region[lo:hi]) for lo, hi in ranges])
+        self.assertTrue(all(h == HANDLE for h, _, _, _ in self.k32.writes))
+
+    def test_write_region_ranges_stops_at_the_first_failed_write(self):
+        w = self.writer(fail_at=1)
+        ranges = [(L.table_block_off(k), L.table_block_off(k) + 4) for k in (0, 1, 2)]
+        self.assertFalse(w.write_region_ranges(BASE, self.region, ranges))
+        self.assertEqual(len(self.k32.writes), 2)
+        w = self.writer(short_at=0)
+        self.assertFalse(w.write_region_ranges(BASE, self.region, ranges))
+        self.assertEqual(len(self.k32.writes), 1)
 
 
 class WriteAccessIsolationTest(unittest.TestCase):

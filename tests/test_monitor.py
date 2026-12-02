@@ -559,3 +559,65 @@ class DiscardFailureTest(unittest.TestCase):
         self.assertFalse(m.process_list_unreadable())
         self.assertTrue(m.game_running())
         self.assertTrue(m.process_list_unreadable())
+
+
+class RegionMonitorTest(unittest.TestCase):
+    """read_region: a fresh search every call (the base moves at every load, sec R 3)."""
+    def setUp(self):
+        with open(DUMP, "rb") as f:
+            self.good = f.read()
+        from tests.test_process import region_bytes
+        self.region = region_bytes()
+
+    def monitor(self, proc):
+        m = monitor.Monitor(config.register(config.default_config("."), "master", ROMA, "AS Roma"),
+                            pid_finder=lambda: 4242)
+        patcher = mock.patch.object(monitor.process, "GameProcess", lambda pid: proc)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return m
+
+    def proc(self):
+        proc = FakeProc({100: self.good}, found=[100])
+        proc.region_finds, proc.region_base, proc.regions = 0, 0x7000, {}
+        def find_region():
+            proc.region_finds += 1
+            return proc.region_base
+        proc.find_region = find_region
+        proc.read_region = lambda base: proc.regions.get(base)
+        return proc
+
+    def test_monitor_reads_the_region_fresh_each_time(self):
+        proc = self.proc()
+        m = self.monitor(proc)
+        self.assertIsNone(m.read_region())                  # no process before the first poll
+        self.assertEqual(proc.region_finds, 0)
+        self.assertEqual(m.poll().state, monitor.LOADED)
+        proc.regions = {0x7000: self.region}
+        self.assertEqual(m.read_region(), (0x7000, self.region))
+        moved = bytearray(self.region)
+        moved[0x5000] = 1
+        proc.region_base, proc.regions = 0x9000, {0x9000: bytes(moved)}   # a load moved it
+        self.assertEqual(m.read_region(), (0x9000, bytes(moved)))
+        self.assertEqual(proc.region_finds, 2)
+        self.assertEqual(proc.finds, 1)                     # the block search is not touched
+        self.assertEqual(m.loaded_base(), 100)
+
+    def test_region_not_found_or_not_whole_is_none(self):
+        proc = self.proc()
+        m = self.monitor(proc)
+        m.poll()
+        proc.region_base = None                             # zero or several regions
+        self.assertIsNone(m.read_region())
+        proc.region_base = 0x7000
+        self.assertIsNone(m.read_region())                  # read fails
+        proc.regions = {0x7000: self.region[:-1]}
+        self.assertIsNone(m.read_region())                  # short
+        bad = bytearray(self.region)
+        bad[8] ^= 1
+        proc.regions = {0x7000: bytes(bad)}
+        self.assertIsNone(m.read_region())                  # magic gone since the search
+        def boom():
+            raise OSError("VirtualQueryEx")
+        proc.find_region = boom
+        self.assertIsNone(m.read_region())                  # never raises

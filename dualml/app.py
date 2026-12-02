@@ -687,7 +687,10 @@ class App(tk.Tk):
             try:
                 block = self.mon.read_loaded_block()
                 if block is not None and blockmap.current_date(block) == event.date:
-                    self.snaps.save(event.role, block, event.date, event.sha256)
+                    # the outside region with the block: found afresh, its base moves at every load
+                    for line in appsync.save_photographs(self.snaps, event.role, block, event.date,
+                                                         event.sha256, self.mon.read_region()):
+                        self.log(line)
             except Exception as e:
                 self.log("Copia del mondo non riuscita: %s" % e)
 

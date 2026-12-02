@@ -5,8 +5,10 @@ only: nothing in this module can write to the game's memory.
 """
 import ctypes
 import ctypes.wintypes as wt
+import struct
 
 from .blockmap import HEAD_LEN, SIZE, looks_like_block_head
+from .sync import layout as L
 
 GAME_EXE = "FL_2027.exe"
 
@@ -182,7 +184,7 @@ class GameProcess:
 
     def _writable_regions(self):
         for base, size, prot, _ in self._committed_regions():
-            if not prot & PAGE_GUARD and prot != PAGE_NOACCESS and (prot & 0xFF) in WRITABLE:
+            if _writable(prot):
                 yield base, size
 
     def small_private_regions(self, max_size: int):
@@ -208,3 +210,30 @@ class GameProcess:
 
     def read_block(self, base: int) -> bytes | None:
         return self.read(base, SIZE)
+
+    def find_regions(self) -> list[int]:
+        """Bases of the candidates for the outside region (sec R 3): committed
+        private writable regions of exactly REGION_SIZE bytes whose u32 at
+        REGION_MAGIC_OFF is REGION_MAGIC."""
+        found = []
+        for base, size, prot, typ in self._committed_regions():
+            if typ != MEM_PRIVATE or size != L.REGION_SIZE or not _writable(prot):
+                continue
+            magic = self.read(base + L.REGION_MAGIC_OFF, 4)
+            if magic is not None and struct.unpack("<I", magic)[0] == L.REGION_MAGIC:
+                found.append(base)
+        return found
+
+    def find_region(self) -> int | None:
+        """The base of the outside region when exactly one is found; None for
+        zero or several (never a guess)."""
+        found = self.find_regions()
+        return found[0] if len(found) == 1 else None
+
+    def read_region(self, base: int) -> bytes | None:
+        return self.read(base, L.REGION_SIZE)
+
+
+def _writable(prot: int) -> bool:
+    """A protection that allows writing and is neither a guard page nor no-access."""
+    return not prot & PAGE_GUARD and prot != PAGE_NOACCESS and (prot & 0xFF) in WRITABLE

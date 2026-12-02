@@ -106,6 +106,20 @@ def prune_bases(p: pair.Pair, store) -> None:
         pass
 
 
+def save_photographs(snaps, role: str, block: bytes, date, sha: str,
+                     region: tuple[int, bytes] | None) -> list[str]:
+    """The photograph of `role`'s world: its block, then its outside region
+    (`region`, as `monitor.Monitor.read_region` gives it) with the same date
+    and save hash. Without a region the block photograph is saved alone and
+    the one line [REGION_MISSING] is returned; else []. Raises what the store
+    raises (nothing of the region is saved when the block's fails)."""
+    snaps.save(role, block, date, sha)
+    if region is None:
+        return [synctext.REGION_MISSING]
+    snaps.save_region(role, region[1], date, sha)
+    return []
+
+
 def pending_pair(p: pair.Pair, role: str, step: steps.Step, sha: str, dump: int,
                  version: int | None) -> pair.Pair:
     """`p` with the `Pending` of `step`'s write into `role`'s world (the
@@ -783,7 +797,8 @@ class SyncController:
     def do_settle(self, status, current: dict[str, str | None]) -> tuple[str, list[str]]:
         """After the reload of a settle: "ok" when the reload changed only its
         noise (`birthcheck.settled`), the live block then saved as the world's
-        photograph with the hash of its save file in `current`; "again" when it
+        photograph with the hash of its save file in `current`, the outside
+        region with it (`save_photographs`: without one, the line saying so); "again" when it
         changed more (the window allows one more settle); "failed" with no
         settle begun in this world or a block that cannot be read."""
         kept, self._settle = self._settle, None
@@ -801,10 +816,11 @@ class SyncController:
             sha = current.get(role)
             if sha is None:
                 return FAILED, [self._error("save file of slot %d not read" % self._world(role).slot)]
-            self.snaps.save(role, live, blockmap.current_date(live), sha)
+            lines = save_photographs(self.snaps, role, live, blockmap.current_date(live), sha,
+                                     self.mon.read_region())
         except Exception as e:
             return FAILED, [self._error(str(e) or type(e).__name__)]
-        return OK, []
+        return OK, lines
 
     def do_born(self, current: dict[str, str | None]) -> tuple[str, list[str]]:
         """The check of the born pair: the master's written block (kept by its
@@ -860,7 +876,8 @@ class SyncController:
         """The check of the pending write after the save and reload
         (`steps.pending_state` on the written block, its predump and the live
         block, `check_pending`). "verified": the live block becomes the world's photograph (with
-        the hash of its slot file in `current`), the step's digest is stored, a
+        the hash of its slot file in `current`; the outside region with it, `save_photographs`),
+        the step's digest is stored, a
         slave write of "loop_slave" or "birth_slave" becomes the base (`_new_base`),
         the pending and the written block are cleared. "lost": the pending is
         cleared (the next click writes again). "differs": the pair is blocked
@@ -897,29 +914,30 @@ class SyncController:
                 date = blockmap.current_date(live)
                 if not p.born:
                     return self._birth_verified(role, live, date, sha, written, pend)
-                self.snaps.save(role, live, date, sha)
+                lines = save_photographs(self.snaps, role, live, date, sha, self.mon.read_region())
                 digest = pend.b_digest if pend.b_digest is not None else p.b_digest
                 self._set_pair(self._new_base(dataclasses.replace(p, pending=None, b_digest=digest),
                                               pend, written))
                 self.written.clear()
                 prune_bases(self.pair, self.base)
                 if pend.recipe == steps.LOOP_SLAVE:
-                    return OK, [synctext.transplant_done(names, date)]
-                return OK, [synctext.VERIFIED]
+                    return OK, lines + [synctext.transplant_done(names, date)]
+                return OK, lines + [synctext.VERIFIED]
             return FAILED, [self._block_reload_differs(len(check.unexpected), pend)]
         except Exception as e:
             return FAILED, [self._error(str(e) or type(e).__name__)]
 
     def _birth_verified(self, role: str, live: bytes, date, sha: str, written: bytes,
                         pend: pair.Pending) -> tuple[str, list[str]]:
-        """A birth write checked good: the live block is the world's photograph.
+        """A birth write checked good: the live block is the world's photograph
+        (the outside region with it, `save_photographs`).
         The slave: the pair is bound to the two clubs, birth stage "slave_done".
         The master: its written block (and the copy made before it) kept for
         `do_born`, which clears the written store."""
         a, b = self._tokens()
         if a is None or b is None:
             return FAILED, [self._error("a world of the pair is not registered")]
-        self.snaps.save(role, live, date, sha)
+        lines = save_photographs(self.snaps, role, live, date, sha, self.mon.read_region())
         if role == "slave":
             self._set_pair(self._new_base(dataclasses.replace(self.pair, pending=None, a=a, b=b,
                                                               birth_stage="slave_done"),
@@ -929,7 +947,7 @@ class SyncController:
         else:
             self._set_pair(dataclasses.replace(self.pair, pending=None))
             self._birth_written = (written, pend.version)
-        return OK, [synctext.VERIFIED]
+        return OK, lines + [synctext.VERIFIED]
 
     def _block_reload_differs(self, n: int, pend: pair.Pending) -> str:
         """Block the pair `reload_differs` (`n` unexpected differences, the

@@ -16,6 +16,7 @@ from tests import test_sync_aimoves as aimoves_t
 from tests import test_sync_birth as birth_t
 from tests import test_sync_loop as loop
 from tests import test_sync_steps as ts
+from tests.test_process import region_bytes
 from tests.test_syncwrite import BASE, FakeBackups, FakeGame, FakePreDumps
 
 D = datetime.date
@@ -24,6 +25,8 @@ NOW = 1_800_000_000.0
 MASTER_SLOT, SLAVE_SLOT = 3, 8
 DUMP, VERSION = 7, 12                      # numbers the store fakes give
 NAMES = synctext.Names("A", "B")
+REGION = region_bytes()                    # an outside region: right size, right magic
+REGION_BASE = 0x7FF4E5240000
 
 
 def sha(data: bytes) -> str:
@@ -121,6 +124,7 @@ class SyncStepCase(unittest.TestCase):
         self.log, self.out, self.prompts, self.answers = [], [], [], []
         self.window = False                      # DualML's window (its instance mutex) not open
         self.probes = 0
+        self.region = (REGION_BASE, REGION)      # what env.region() finds; None: no region
 
     def window_open(self):
         self.probes += 1
@@ -156,7 +160,7 @@ class SyncStepCase(unittest.TestCase):
         self.poll = FakePoll(self.log, statuses or [loaded(role)])
         self.e = syncstep.Env(cfg=self.cfg, game=self.game, snaps=self.snaps, predumps=self.predumps,
                               backups=self.backups, pair_path=self.pair_path, written=self.written,
-                              poll=self.poll, window_open=self.window_open)
+                              poll=self.poll, region=lambda: self.region, window_open=self.window_open)
         return self.e
 
     def ask(self, prompt):
@@ -729,6 +733,26 @@ class VerificaTest(SyncStepCase):
         self.assertIsNone(self.written.load(self.pending.written_sha256))
         self.assertEqual(self.game.writes, [])
 
+    def test_verifica_takes_both_photographs(self):
+        live = ts.noisy(self.written_block, self.noise)
+        self.verify_env(live)
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        region, info = self.snaps.load_region("slave")
+        self.assertEqual((region, info.date, info.save_sha256),
+                         (REGION, D(2026, 8, 25), sha(self.slot_bytes["slave"])))
+        self.assertNotIn(synctext.REGION_MISSING, self.out)
+
+    def test_missing_region_keeps_the_block_photograph(self):
+        live = ts.noisy(self.written_block, self.noise)
+        self.verify_env(live)
+        self.region = None
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual(self.out.count(synctext.REGION_MISSING), 1)
+        self.assertEqual(self.snaps.load("slave")[0], live)
+        self.assertIsNone(self.snaps.load_region("slave"))
+        self.assertIsNone(self.pair_now().pending)
+        self.assert_said(synctext.VERIFIED)
+
     def test_verified_slave_transplant_stores_the_base(self):
         self.verify_env(ts.noisy(self.written_block, self.noise))
         self.assertEqual(self.run_cmd(["verifica"]), 0)
@@ -950,6 +974,7 @@ class NascitaTest(SyncStepCase):
         p = self.pair_now()
         self.assertEqual((p.a, p.b, p.birth_stage, p.born, p.pending), (A, B, "slave_done", False, None))
         self.assertEqual(self.snaps.load("slave")[0], reloaded)
+        self.assertEqual(self.snaps.load_region("slave")[0], REGION)   # with its region's photograph
         self.assertEqual(p.base_sha256, sha(want))            # the slave's birth block is the base
         self.assertEqual(pair.base_store(self.written).load(sha(want)), want)
         # the master, photographed after its own load and save
@@ -1036,6 +1061,24 @@ class FotografaTest(SyncStepCase):
                          (master, D(2026, 8, 25), sha(self.slot_bytes["master"])))
         self.assertEqual(self.out, [syncstep.PHOTO_DONE % ("master", "A", "25/08/2026")])
         self.assertEqual(self.game.writes, [])
+
+    def test_fotografa_takes_both_photographs(self):
+        master, _ = slave_go()
+        self.env(master, "master")
+        self.assertEqual(self.run_cmd(["fotografa"]), 0)
+        region, info = self.snaps.load_region("master")
+        self.assertEqual((region, info.date, info.save_sha256),
+                         (REGION, D(2026, 8, 25), sha(self.slot_bytes["master"])))
+
+    def test_fotografa_without_a_region_keeps_the_block_photograph(self):
+        master, _ = slave_go()
+        self.env(master, "master")
+        self.region = None
+        self.assertEqual(self.run_cmd(["fotografa"]), 0)
+        self.assertEqual(self.out, [synctext.REGION_MISSING,
+                                    syncstep.PHOTO_DONE % ("master", "A", "25/08/2026")])
+        self.assertEqual(self.snaps.load("master")[0], master)
+        self.assertIsNone(self.snaps.load_region("master"))
 
     def test_fotografa_refuses_with_a_pending_or_no_slot_file(self):
         master, _ = slave_go()
