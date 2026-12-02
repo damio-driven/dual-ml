@@ -514,6 +514,29 @@ del mondo da controllare; nel menu principale o a gioco chiuso il consiglio
 chiede di caricare quello slot. Nessun turno si basa su una scrittura non
 controllata.
 
+Le classifiche. Dopo il passaggio nella slave, classifiche, marcatori e assist a
+schermo restano quelli della slave fino alla prossima giornata. Il programma sa
+anche copiare nella slave quelli della master, subito dopo la scrittura e prima
+del salvataggio con ricaricamento ("Copio le classifiche della master nella
+slave…"); il controllo dopo il ricaricamento guarda anche le classifiche
+copiate. Questa copia è stata provata una sola volta sul gioco: per ora è
+spenta e la finestra non la fa. Si accende solo dopo una nuova prova sul gioco
+(su copie di prova, con `python -m dualml.syncstep tabelle --prova-tabelle`) e
+solo se lo decidi tu. Quando sarà accesa, prima di copiare il programma salva le
+classifiche della slave (`sync\tabelle_prima.bin.z`) e fa una copia di sicurezza
+dei due salvataggi; il Registro può dire:
+
+- "Classifiche, marcatori e assist della master copiati nella slave (…
+  competizioni).";
+- "… classifiche della master non hanno un posto nella slave: lì restano quelle
+  della slave fino alla prossima giornata.";
+- "Manca la fotografia delle classifiche della master: nella slave restano
+  indietro fino alla prossima giornata.": la copia non si fa, il resto del
+  passaggio sì;
+- "ATTENZIONE: dopo il ricaricamento le classifiche della slave non sono quelle
+  scritte. Non giocare: chiudi il gioco e ripristina la copia n. …": la coppia
+  resta ferma finché non ripristini quella copia.
+
 ## Ripristino di un dump
 
 Regola: il ripristino è un ultimo rimedio, da usare solo con un dump **della

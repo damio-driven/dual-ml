@@ -8,10 +8,13 @@ import os
 import re
 import tempfile
 
-from dualml import snapshots
+from dualml import blockmap, snapshots
+from dualml.sync import layout as L
 
 BIRTH_STAGES = ("", "slave_done")
 WRITTEN_NAME = "scritto.bin.z"
+TABLES_NAME = "tabelle.bin.z"            # the outside region written, until verified
+TABLES_BEFORE_NAME = "tabelle_prima.bin.z"   # the whole region before the last write
 BASE_NAME = "base.bin.z"         # the one base of a pair file of before R10 (`BaseStore`)
 _BASE_PREFIX, _BASE_SUFFIX = "base-", ".bin.z"   # a base: the world the slave last received
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
@@ -23,13 +26,18 @@ class Pending:
     """A block written into `role`'s world, saved or not, not yet verified after
     a reload. `dump` is the predump taken before the write. `b_digest`: club
     B's digest the check stores once the write is verified, None to keep the
-    pair's (decided at write time: `appsync.pending_digest`)."""
+    pair's (decided at write time: `appsync.pending_digest`). `region_sha256`:
+    the outside region written after the block in the same transplant (the
+    master's tables, kept in `tables_store`), None for none; `region_blocks`:
+    the table blocks it copied, the ones its check compares."""
     role: str
     recipe: str
     written_sha256: str
     dump: int
     version: int | None
     b_digest: str | None
+    region_sha256: str | None = None
+    region_blocks: tuple[int, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -145,6 +153,15 @@ def _str(v) -> bool:
     return isinstance(v, str)
 
 
+def _blocks_from(raw) -> tuple[int, ...]:
+    """The `region_blocks` of a pending: a list of ints (absent: none)."""
+    if raw is None:
+        return ()
+    if not (isinstance(raw, list) and all(_is_int(k) for k in raw)):
+        raise TypeError("region_blocks must be a list of ints")
+    return tuple(raw)
+
+
 def _pending_from_dict(d) -> Pending:
     if not isinstance(d, dict):
         raise TypeError("pending must be an object")
@@ -152,7 +169,8 @@ def _pending_from_dict(d) -> Pending:
     if not (_str(role) and _str(recipe) and _str(sha) and _is_int(dump)):
         raise TypeError("bad pending field")
     return Pending(role, recipe, sha, dump,
-                   _opt(d, "version", _is_int), _opt(d, "b_digest", _str))
+                   _opt(d, "version", _is_int), _opt(d, "b_digest", _str),
+                   _opt(d, "region_sha256", _str), _blocks_from(d.get("region_blocks")))
 
 
 def _bases_from(raw) -> tuple[tuple[int, str | None], ...]:
@@ -266,11 +284,13 @@ def save(p: Pair, path: str) -> None:
 
 class WrittenStore:
     """The last block written into a world, kept (one at a time) until it is
-    verified after a reload; one base of `BaseStore` with its own `name`."""
+    verified after a reload; one base of `BaseStore` with its own `name`; with
+    `size` REGION_SIZE, an outside region (`tables_store`, `tables_before_store`)."""
 
-    def __init__(self, root: str, name: str = WRITTEN_NAME):
+    def __init__(self, root: str, name: str = WRITTEN_NAME, size: int = blockmap.SIZE):
         self.root = root
         self.name = name
+        self.size = size
 
     def _path(self) -> str:
         return os.path.join(self.root, self.name)
@@ -288,7 +308,7 @@ class WrittenStore:
                 packed = f.read()
         except OSError:
             return None
-        return snapshots.unpack(packed, len(packed), sha256)
+        return snapshots.unpack(packed, len(packed), sha256, self.size)
 
     def clear(self) -> None:
         try:
@@ -339,6 +359,21 @@ class BaseStore:
                 os.remove(os.path.join(self.root, name))
             except OSError:
                 pass
+
+
+def tables_store(written) -> WrittenStore | None:
+    """The store of the outside region written with a transplant (TABLES_NAME), in
+    the folder of the store `written`; None when `written` has no folder."""
+    root = getattr(written, "root", None)
+    return WrittenStore(root, TABLES_NAME, L.REGION_SIZE) if isinstance(root, str) else None
+
+
+def tables_before_store(written) -> WrittenStore | None:
+    """The store of the whole outside region before its write (TABLES_BEFORE_NAME,
+    design sec 7's copy), in the folder of the store `written`; None when `written`
+    has no folder."""
+    root = getattr(written, "root", None)
+    return WrittenStore(root, TABLES_BEFORE_NAME, L.REGION_SIZE) if isinstance(root, str) else None
 
 
 def base_store(written) -> BaseStore | None:

@@ -6,8 +6,8 @@ No I/O: the caller performs each stage, then reports the outcome with
 
 from dataclasses import dataclass
 
-WRITE, RELOAD, VERIFY, SWITCH, SETTLE, BORN = (
-    "write", "reload", "verify", "switch", "settle", "born")
+WRITE, RELOAD, VERIFY, SWITCH, SETTLE, BORN, TABLES = (
+    "write", "reload", "verify", "switch", "settle", "born", "tables")
 
 _RESULTS = ("ok", "nothing", "again", "failed")
 
@@ -19,15 +19,20 @@ class Stage:
     role: str
 
 
-def _step(role):
-    return (Stage(WRITE, role), Stage(RELOAD, role), Stage(VERIFY, role))
+def _step(role, tables=False):
+    """WRITE, RELOAD, VERIFY of `role`; with `tables` the copy of the master's
+    tables (TABLES) right after the write, before the reload."""
+    return ((Stage(WRITE, role),) + ((Stage(TABLES, role),) if tables else ())
+            + (Stage(RELOAD, role), Stage(VERIFY, role)))
 
 
-def plan(loaded, target, step_here):
-    """Stages of a click: a step on the loaded world, then on the target."""
+def plan(loaded, target, step_here, tables_there=False):
+    """Stages of a click: a step on the loaded world, then on the target.
+    `tables_there`: the step on the target (a world other than the loaded one)
+    is followed by the copy of the master's tables."""
     stages = _step(loaded) if step_here else ()
     if target != loaded:
-        stages += (Stage(SWITCH, target),) + _step(target)
+        stages += (Stage(SWITCH, target),) + _step(target, tables_there)
     return stages
 
 
@@ -66,8 +71,8 @@ class Chain:
         stage = self.current()
         if stage is None:
             raise ValueError("no current stage")
-        if result == "nothing" and stage.kind != WRITE:
-            raise ValueError("'nothing' is only valid after a write")
+        if result == "nothing" and stage.kind not in (WRITE, TABLES):
+            raise ValueError("'nothing' is only valid after a write or the tables")
         if result == "again" and stage.kind != SETTLE:
             raise ValueError("'again' is only valid after a settle")
 
@@ -75,7 +80,7 @@ class Chain:
             result = "failed"
         if result == "failed":
             self._failed = True
-            if stage.kind == WRITE:
+            if stage.kind in (WRITE, TABLES):
                 self._saved.discard(stage.role)  # may be half-written
             return
         if result == "again":
@@ -87,10 +92,14 @@ class Chain:
         if stage.kind == WRITE:
             if result == "ok":
                 self._saved.discard(stage.role)
-            else:  # "nothing": skip the reload and verify that follow
+            else:  # "nothing": skip the tables, reload and verify that follow
                 while (self.current() is not None
-                       and self.current().kind in (RELOAD, VERIFY)):
+                       and self.current().kind in (TABLES, RELOAD, VERIFY)):
                     self._index += 1
+        elif stage.kind == TABLES:
+            # "ok" or "nothing": the reload and the check of the write go on
+            if result == "ok":
+                self._saved.discard(stage.role)
         elif stage.kind == RELOAD:
             self._saved.add(stage.role)
 

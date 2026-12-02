@@ -3189,6 +3189,7 @@ class ChainSync(FakeSync):
         self.pair = pair.Pair(a=1, b=2, born=born)
         self.log, self.pre = log, pre
         self.writes, self.verifies = list(writes), list(verifies)
+        self.tables = []                     # the answers of do_tables
         # the view of each loaded world: by default the slave is the world to be in
         self.views = views if views is not None else {
             "master": advisor.SyncView(world="slave", text="Tocca alla slave."),
@@ -3227,6 +3228,11 @@ class ChainSync(FakeSync):
         if got[0] == "ok":
             self.pending = None
         return got
+
+    def do_tables(self, status, current):
+        self.log.append("do_tables")
+        self.seen.append(("do_tables", status.role, dict(current)))
+        return self.tables.pop(0)
 
 
 class ChainSwitcher(FakeSwitcher):
@@ -3420,6 +3426,58 @@ class SyncChainTest(unittest.TestCase):
             synctext.WRITING, "dump 2", synctext.RELOADING, autoswitch.MSG_DONE,
             synctext.VERIFYING, "controllata 2"])
         self.assertEqual(self.st(a.restore_btn), "normal")
+
+    def test_chain_with_tables_runs_do_tables_before_the_reload(self):
+        pre = appsync.Preflight(syncchain.plan("master", "slave", False, tables_there=True))
+        a = self.chain_app(pre=pre, writes=[("ok", ["dump 2"])], verifies=[("ok", ["controllata 2"])])
+        self.sync.tables = [("ok", ["classifiche copiate"])]
+        a._start_auto()
+        self.assertEqual(self.calls, ["preflight", "start"])
+        self.to_slave(a)
+        for _ in range(10):
+            if a._chain is None:
+                break
+            self.cstep(a, 3.0)
+        self.assertEqual(self.calls, ["preflight", "start", "do_write", "do_tables", "start_reload",
+                                      "do_verify"])
+        self.assertEqual([s[:2] for s in self.sync.seen],
+                         [("do_write", "slave"), ("do_tables", "slave"), ("do_verify", "slave")])
+        self.assertEqual(self.sync.seen[1][2], {"master": SHA_M, "slave": SHA_S})
+        self.assert_ended(a, autoswitch.DONE)
+        self.assertEqual(self.chain_lines(a), [
+            app.AUTO_STARTED_LOAD_SAVE, autoswitch.MSG_DONE, synctext.WRITING, "dump 2",
+            synctext.WRITING_TABLES, "classifiche copiate", synctext.RELOADING, autoswitch.MSG_DONE,
+            synctext.VERIFYING, "controllata 2"])
+        # nothing to copy: the reload and the check still run
+        a = self.chain_app(pre=pre, writes=[("ok", [])], verifies=[("ok", [])])
+        self.sync.tables = [("nothing", [])]
+        a._start_auto()
+        self.to_slave(a)
+        for _ in range(10):
+            if a._chain is None:
+                break
+            self.cstep(a, 3.0)
+        self.assertEqual(self.calls[-4:], ["do_write", "do_tables", "start_reload", "do_verify"])
+        self.assert_ended(a, autoswitch.DONE)
+        # a copy refused: no reload, no check, the chain ends
+        a = self.chain_app(pre=pre, writes=[("ok", [])], verifies=[("ok", [])])
+        self.sync.tables = [("failed", ["Il gioco è cambiato mentre preparavo la scrittura: non scrivo nulla."])]
+        a._start_auto()
+        self.to_slave(a)
+        for _ in range(10):
+            if a._chain is None:
+                break
+            self.cstep(a, 3.0)
+        self.assertEqual(self.calls[-2:], ["do_write", "do_tables"])
+        self.assert_ended(a, autoswitch.FAILED)
+
+    def test_the_notes_of_the_click_are_logged(self):
+        note = "Manca la fotografia delle classifiche della master."
+        pre = appsync.Preflight(syncchain.plan("master", "slave", False), notes=(note,))
+        a = self.chain_app(pre=pre, writes=[("nothing", [])])
+        a._start_auto()
+        self.assertEqual(self.chain_lines(a)[0], note)
+        self.assertTrue(a._auto_running())
 
     def test_switch_after_the_check_reads_the_new_advice(self):
         # Critical 1a: while the master's write is pending its view says SYNC; the

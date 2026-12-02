@@ -50,6 +50,18 @@ def player_names(block: bytes) -> dict[int, str]:
 # Progress and fixed messages (plain strings; `{x}` / `%d` slots are filled by the caller).
 TRANSPLANT_DONE = ("{b} ha ricevuto il mondo della master al {date}. "
                    "Le classifiche a schermo si aggiornano alla prossima giornata.")
+# the transplant checked with the master's tables copied (Task 9)
+TRANSPLANT_DONE_TABLES = "{b} ha ricevuto il mondo della master al {date}, classifiche comprese."
+# the notes of the copy of the master's tables ({n}: a count)
+TABLES_COPIED = "Classifiche, marcatori e assist della master copiati nella slave ({n} competizioni)."
+TABLES_NOT_COPIED = ("{n} classifiche della master non hanno un posto nella slave: lì restano "
+                     "quelle della slave fino alla prossima giornata.")
+TABLES_NO_PHOTO = ("Manca la fotografia delle classifiche della master: nella slave restano "
+                   "indietro fino alla prossima giornata.")
+WRITING_TABLES = "Copio le classifiche della master nella slave…"
+# a function built and written on the game once: off until its acceptance check
+NOT_PROVEN = ("Questa funzione è stata provata una sola volta sul gioco: resta spenta finché "
+              "l'accettazione non la riprova. Per la prova di accettazione: --prova-tabelle.")
 SAFETY_DONE = "Prima della scrittura: dump n. %d e copia di sicurezza n. %d."
 SAFETY_DONE_DUMP_ONLY = "Prima della scrittura: dump n. %d."
 WRITING = "Scrivo nel gioco…"
@@ -115,8 +127,9 @@ def _error(detail) -> str:
     return "Sincronizzazione non possibile: nessuna scrittura. Dettaglio tecnico: %s" % (detail,)
 
 
-def transplant_done(n: Names, date: datetime.date) -> str:
-    return TRANSPLANT_DONE.format(b=n.b, date=_date(date))
+def transplant_done(n: Names, date: datetime.date, tables: bool = False) -> str:
+    """The transplant checked; `tables`: the master's tables copied with it."""
+    return (TRANSPLANT_DONE_TABLES if tables else TRANSPLANT_DONE).format(b=n.b, date=_date(date))
 
 
 def safety_done(dump: int, version: int | None = None) -> str:
@@ -142,7 +155,8 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
 
     `data` per code: `no_snapshot` (club token or name, slot); `reload_differs`
     and `birth_differs` (number of unexpected differences,) with `version` the
-    copy to restore; `write_failed` (slot,); `unreadable` (detail,); `not_settled`
+    copy to restore; `tables_differ` () with `version` the copy to restore;
+    `write_failed` (slot,); `unreadable` (detail,); `not_settled`
     (club token or name,); `cup_hole` (numbers, date, world "master" / "slave");
     the others carry nothing the text needs.
     """
@@ -173,6 +187,11 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
         slot = _at(data, 1)
         return ("Non ho la fotografia aggiornata di %s: carica lo slot %s e salvalo nello "
                 "stesso slot." % (_club_arg(n, _at(data, 0, UNKNOWN_CLUB)), slot))
+    if code == "tables_differ":
+        copy = ("la copia n. %d" % version if version is not None
+                else "l'ultima copia di sicurezza")
+        return ("ATTENZIONE: dopo il ricaricamento le classifiche della slave non sono quelle "
+                "scritte. Non giocare: chiudi il gioco e ripristina %s." % copy)
     if code in ("reload_differs", "birth_differs"):
         copy = ("la copia n. %d" % version if version is not None
                 else "l'ultima copia di sicurezza")
@@ -324,6 +343,12 @@ def finding(f: gate.Finding, n: Names) -> str:
         return ("La rosa di %s nella master e nella slave non coincide e manca il mondo di "
                 "partenza per capire chi ha spostato i giocatori: nessuna scrittura. Ripristina "
                 "una copia di sicurezza di prima dello spostamento." % n.b)
+    if c == "tables_copied":
+        return TABLES_COPIED.format(n=_at(d, 0))
+    if c == "tables_not_copied":
+        return TABLES_NOT_COPIED.format(n=_at(d, 0))
+    if c == "tables_no_photo":
+        return TABLES_NO_PHOTO
     if c in ("friendly_stays", "table_recomputed"):
         return ""
     return _error(c)

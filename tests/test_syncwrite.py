@@ -1,7 +1,7 @@
-import datetime, unittest
+import datetime, struct, unittest
 from unittest import mock
-from dualml import backups, blockmap, blockwrite, menustate, predump, syncwrite
-from dualml.sync import layout as L, verify
+from dualml import backups, blockmap, blockwrite, config, menustate, monitor, predump, syncwrite
+from dualml.sync import layout as L, standings, verify
 from tests import syncfake
 from tests.test_blockwrite import FakeKernel32, HANDLE, PID
 
@@ -423,15 +423,289 @@ class WriteBlockTest(unittest.TestCase):
                 self.assertEqual(self.log.count("read_block"), 1)
 
 
+REGION_BASE = 0x7FF4E5240000
+
+
+class RegionGame(FakeGame):
+    """A FakeGame that also holds the outside region at `region_base` (in the
+    same `memory`). `regions`: the answers of `region()`, one per call, the
+    last one repeated (None: the region in memory, as found now)."""
+    def __init__(self, log, block, region, region_base=REGION_BASE, regions=None,
+                 region_ok=True, region_exc=None, region_readback="memory", **kw):
+        super().__init__(log, block, **kw)
+        self.region_base = region_base
+        self.memory[region_base] = bytes(region)
+        self.regions = list(regions) if regions is not None else None
+        self.region_ok, self.region_exc, self.region_readback = region_ok, region_exc, region_readback
+        self.region_writes = []
+
+    def region(self):
+        self.log.append("region")
+        if self.regions is None:
+            return self.region_base, self.memory[self.region_base]
+        return self._next(self.regions)
+
+    def write_region_ranges(self, base, data, ranges):
+        self.log.append("write_region_ranges")
+        self.region_writes.append((base, list(ranges)))
+        if self.region_exc:
+            raise self.region_exc
+        if self.region_ok:
+            mem = bytearray(self.memory[base])
+            for lo, hi in ranges:
+                mem[lo:hi] = data[lo:hi]
+            self.memory[base] = bytes(mem)
+        return self.region_ok
+
+    def read_region(self, base):
+        self.log.append("read_region")
+        if isinstance(self.region_readback, Exception):
+            raise self.region_readback
+        return self.memory.get(base) if self.region_readback == "memory" else self.region_readback
+
+
+class FakeCopyStore:
+    """Stands in for the store of the whole region before a write (`pair.WrittenStore`)."""
+    def __init__(self, log, exc=None):
+        self.log, self.exc, self.saved = log, exc, []
+
+    def save(self, data):
+        self.log.append("copy save")
+        if self.exc:
+            raise self.exc
+        self.saved.append(bytes(data))
+        return "sha"
+
+
+def tables_pair():
+    """(master region, live slave region, out): blocks 3 and 5 of 2026 differ and
+    are listed in the slave's directory, block 7 is free in the slave and listed
+    (all three COPY); block 9 is the master's but not listed (COPY_DIR); block 11
+    holds another competition in the slave (SKIP)."""
+    from tests.test_sync_standings import region
+    directory = {2026: [3, 5, 7, 11]}
+    slave = region({3: (0x12, 2026), 5: (0x52, 2026), 11: (0x99, 2026)}, fill=0x01,
+                   directory=directory)
+    master = region({3: (0x12, 2026), 5: (0x52, 2026), 7: (0x12, 2026), 9: (0x52, 2026),
+                     11: (0x12, 2026)}, fill=0x22, directory=directory)
+    out, _verdicts = standings.copy_tables(master, slave)
+    return bytes(master), bytes(slave), bytes(out)
+
+
+def whole(k):
+    off = L.table_block_off(k)
+    return off, off + L.TABLE_BLOCK_STRIDE
+
+
+class WriteRegionTest(unittest.TestCase):
+    """`write_region`: the outside region through the same order of checks as a block."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.master, cls.expected, cls.out = tables_pair()
+        other = bytearray(cls.expected)
+        other[whole(3)[0] + 0x400] ^= 0xFF                # the game changed a table
+        cls.other = bytes(other)
+
+    def setUp(self):
+        self.log = []
+        self.copies = FakeCopyStore(self.log)
+        self.backups = FakeBackups(self.log)
+
+    def game(self, **kw):
+        self.g = RegionGame(self.log, syncfake.blank_block(), self.expected, **kw)
+        return self.g
+
+    def write(self, game=None, out=None, expected=None, before_write=None, role="slave"):
+        return syncwrite.write_region(game if game is not None else self.game(),
+                                      self.expected if expected is None else expected,
+                                      self.out if out is None else out, role=role,
+                                      copy_store=self.copies, backups=self.backups,
+                                      before_write=before_write)
+
+    def assert_refused(self, got, code):
+        self.assertEqual((got.ok, got.wrote, got.code), (False, False, code))
+        self.assertEqual(self.g.region_writes, [])
+        self.assertNotIn("write_region_ranges", self.log)
+        self.assertEqual(self.g.memory[REGION_BASE], self.expected)
+
+    def test_region_happy_path_order(self):
+        seen = []
+
+        def record(version):
+            self.log.append("before_write")
+            seen.append(version)
+        got = self.write(before_write=record)
+        self.assertEqual(self.log, ["region", "menu", "copy save", "backup create", "region", "menu",
+                                    "before_write", "write_region_ranges", "read_region"])
+        self.assertEqual((got.ok, got.wrote, got.code, got.version, got.dump), (True, True, "ok", 12, None))
+        # whole COPY blocks only, in order: never the COPY_DIR block 9 nor the SKIP block 11
+        self.assertEqual(self.g.region_writes, [(REGION_BASE, [whole(3), whole(5), whole(7)])])
+        self.assertEqual((got.ranges, got.nbytes), (3, 3 * L.TABLE_BLOCK_STRIDE))
+        self.assertEqual(self.g.memory[REGION_BASE], self.out)
+        self.assertEqual(got.readback, self.out)
+        self.assertEqual(self.copies.saved, [self.expected])
+        self.assertEqual(self.backups.created, [syncwrite.BACKUP_REASON])
+        self.assertEqual(seen, [12])
+        # nothing of the block was touched
+        self.assertEqual(self.g.writes, [])
+        # without an intent record: the same order
+        self.log.clear()
+        self.assertEqual(self.write().code, "ok")
+        self.assertEqual(self.log, ["region", "menu", "copy save", "backup create", "region", "menu",
+                                    "write_region_ranges", "read_region"])
+
+    # Review Focus 2: the region found twice, not found, or moved
+
+    def test_region_changed_after_the_safety_copy(self):
+        for name, second in (("other bytes", (REGION_BASE, self.other)),
+                             ("moved", (REGION_BASE + 0x10000, self.expected)),
+                             ("gone", None)):
+            with self.subTest(name):
+                self.log.clear()
+                got = self.write(self.game(regions=[(REGION_BASE, self.expected), second]))
+                self.assert_refused(got, "changed")
+                self.assertEqual(self.log, ["region", "menu", "copy save", "backup create", "region"])
+        # changed before the safety copy: no copy at all
+        self.log.clear()
+        self.copies.saved.clear()
+        got = self.write(self.game(regions=[(REGION_BASE, self.other)]))
+        self.assert_refused(got, "changed")
+        self.assertEqual((self.log, self.copies.saved), (["region"], []))
+
+    def test_region_not_found(self):
+        got = self.write(self.game(regions=[None]))
+        self.assert_refused(got, "no_world")
+        self.assertEqual(self.log, ["region"])
+        self.assertEqual((self.copies.saved, self.backups.created), ([], []))
+
+    def test_two_regions_found_is_no_world(self):
+        # the real monitor and process: two regions of that size and magic, never a guess
+        from tests.test_process import PRIVATE, RW, RegionProc
+        mon = monitor.Monitor(config.default_config("."))
+        mon._proc = RegionProc([(0x1000000, L.REGION_SIZE, RW, PRIVATE),
+                                (0x2000000, L.REGION_SIZE, RW, PRIVATE)],
+                               {0x1000000: self.expected, 0x2000000: self.expected})
+        mon._pid = PID
+        game = syncwrite.MonitorGame(mon)
+        with mock.patch.object(syncwrite.blockwrite, "BlockWriter",
+                               side_effect=AssertionError("opened")), \
+                mock.patch.object(mon, "read_menu", side_effect=AssertionError("menu read")):
+            got = self.write(game)
+        self.assertEqual((got.ok, got.wrote, got.code), (False, False, "no_world"))
+        self.assertEqual((self.copies.saved, self.backups.created), ([], []))
+
+    def test_region_without_a_directory_is_no_world(self):
+        # ruling R18: a lone allocation of that size and magic is not the tables region
+        from tests.test_sync_standings import region
+        free = bytearray(region({3: (0x12, 2026)}))
+        for i in range(L.REGION_DIR_COUNT):
+            for s in range(L.REGION_DIR_SEASONS):
+                o = L.REGION_DIR_OFF + i * L.REGION_DIR_ENTRY + 4 + s * L.REGION_DIR_SEASON
+                struct.pack_into("<I", free, o, L.REGION_DIR_FREE_ID)
+        self.assertEqual(standings.directory_seasons(bytes(free)), {})
+        # a zeroed directory parses as season 0: no season the game plays either
+        zeroed = bytes(region({3: (0x12, 2026)}))
+        self.assertEqual(list(standings.directory_seasons(zeroed)), [0])
+        for bare in (bytes(free), zeroed):
+            self.log.clear()
+            got = self.write(self.game(regions=[(REGION_BASE, bare)]))
+            self.assert_refused(got, "no_world")
+            self.assertEqual(self.log, ["region"])
+
+    def test_region_range_outside_copy_blocks_is_bad_block(self):
+        def changed(at, data=b"\x5a"):
+            out = bytearray(self.out)
+            out[at:at + len(data)] = data
+            return bytes(out)
+        in_use_2026 = struct.pack("<HH", 0x52, 2026)
+        cases = {
+            "header": changed(L.REGION_MAGIC_OFF + 4),
+            "directory": changed(L.REGION_DIR_OFF + 0x40),
+            # block 9 in use but not listed in the slave's directory
+            "COPY_DIR block": changed(whole(9)[0], in_use_2026),
+            # block 13 free in both, its data changed
+            "free block": changed(whole(13)[0] + 0x10),
+            # block 11 of another competition in the slave
+            "SKIP block": changed(whole(11)[0], in_use_2026),
+            "block 600": changed(L.table_block_off(L.TABLE_BLOCKS_WRITABLE) + 4),
+            "the end": changed(L.REGION_SIZE - 1),
+            "short": self.out[:-1],
+            "no magic": changed(L.REGION_MAGIC_OFF, b"\0"),
+            "not bytes": None,
+        }
+        for name, out in cases.items():
+            with self.subTest(name):
+                self.log.clear()
+                got = syncwrite.write_region(self.game(), self.expected, out, role="slave",
+                                             copy_store=self.copies, backups=self.backups)
+                self.assert_refused(got, "bad_block")
+                self.assertEqual(self.log, [])
+        # an expected region that is not one, and a write into the master
+        for expected, role in ((self.expected[:-1], "slave"), (self.expected, "master")):
+            self.log.clear()
+            self.assert_refused(self.write(expected=expected, role=role), "bad_block")
+            self.assertEqual(self.log, [])
+
+    def test_region_menu_not_ready_refuses(self):
+        for menus, log in (([menustate.UNKNOWN], ["region", "menu"]),
+                           ([READY, menustate.MenuState(True, True, False)],
+                            ["region", "menu", "copy save", "backup create", "region", "menu"])):
+            with self.subTest(log=len(log)):
+                self.log.clear()
+                self.assert_refused(self.write(self.game(menus=menus)), "menu")
+                self.assertEqual(self.log, log)
+
+    def test_region_nothing_to_write_makes_no_copy(self):
+        got = self.write(self.game(), out=self.expected)
+        self.assertEqual(got, syncwrite.Outcome(True, False, "nothing"))
+        self.assertEqual(self.log, ["region", "menu"])
+        self.assertEqual((self.copies.saved, self.backups.created, self.g.region_writes), ([], [], []))
+
+    def test_region_safety_copy_failure_refuses(self):
+        self.copies.exc = OSError("disco pieno")
+        got = self.write()
+        self.assert_refused(got, "safety")
+        self.assertEqual((got.detail, self.log[-1]), ("disco pieno", "copy save"))
+        self.assertEqual(self.backups.created, [])
+        self.copies.exc, self.backups.exc = None, OSError("unità assente")
+        self.log.clear()
+        self.assert_refused(self.write(), "safety")
+        self.assertEqual(self.log[-1], "backup create")
+
+        def record(version):
+            raise OSError("sola lettura")
+        self.backups.exc = None
+        got = self.write(before_write=record)
+        self.assert_refused(got, "safety")
+        self.assertEqual(got.detail, "sola lettura")
+
+    def test_region_readback_mismatch_is_write_failed(self):
+        for kw in ({"region_readback": self.expected}, {"region_readback": None},
+                   {"region_readback": OSError("gone")}, {"region_ok": False},
+                   {"region_exc": OSError("parziale")}):
+            with self.subTest(kw=list(kw)):
+                self.log.clear()
+                got = self.write(self.game(**kw))
+                self.assertEqual((got.ok, got.wrote, got.code), (False, True, "write_failed"))
+                self.assertEqual(len(self.g.region_writes), 1)
+                self.assertEqual(self.log.count("write_region_ranges"), 1)
+
+
 class FakeMonitor:
     """Stands in for monitor.Monitor."""
-    def __init__(self, base, block, pid=PID, menu=READY):
+    def __init__(self, base, block, pid=PID, menu=READY, region=None):
         self.base, self.block, self._pid, self.menu = base, block, pid, menu
+        self.region, self.region_reads = region, 0
 
     def loaded_base(self): return self.base
     def read_loaded_block(self): return self.block if self.base is not None else None
     def read_menu(self): return self.menu
     def pid(self): return self._pid
+
+    def read_region(self):
+        self.region_reads += 1
+        return self.region
 
 
 class MonitorGameTest(unittest.TestCase):
@@ -466,6 +740,37 @@ class MonitorGameTest(unittest.TestCase):
         with mock.patch.object(syncwrite.blockwrite, "BlockWriter",
                                side_effect=AssertionError("opened")):
             self.assertFalse(g.write_ranges(BASE, self.block, [(0x10, 0x20)]))
+            self.assertFalse(g.write_region_ranges(REGION_BASE, b"r", [whole(0)]))
+
+    def test_region_reads_search_afresh_every_time(self):
+        region = bytes(L.REGION_SIZE)
+        mon = FakeMonitor(BASE, self.block, region=(REGION_BASE, region))
+        g = syncwrite.MonitorGame(mon)
+        self.assertEqual(g.region(), (REGION_BASE, region))
+        self.assertEqual(g.read_region(REGION_BASE), region)
+        self.assertIsNone(g.read_region(REGION_BASE + 0x10000))     # moved: not the region written
+        self.assertEqual(mon.region_reads, 3)
+        mon.region = None
+        self.assertIsNone(g.region())
+        self.assertIsNone(g.read_region(REGION_BASE))
+
+    def test_region_write_opens_a_writer_for_the_one_call(self):
+        k32 = FakeKernel32()
+        made, real = [], blockwrite.BlockWriter
+
+        def writer(pid):
+            made.append(pid)
+            return real(pid, kernel32=k32)
+        region = bytes(L.REGION_SIZE)
+        g = syncwrite.MonitorGame(FakeMonitor(BASE, self.block))
+        with mock.patch.object(syncwrite.blockwrite, "BlockWriter", writer):
+            self.assertTrue(g.write_region_ranges(REGION_BASE, region, [whole(2)]))
+            # the writer's own bound: never the directory
+            self.assertFalse(g.write_region_ranges(REGION_BASE, region, [(L.REGION_DIR_OFF, 0x100)]))
+        self.assertEqual(made, [PID, PID])
+        self.assertEqual([(a, s) for _, a, s, _ in k32.writes],
+                         [(REGION_BASE + whole(2)[0], L.TABLE_BLOCK_STRIDE)])
+        self.assertEqual(k32.closed, [HANDLE, HANDLE])
 
 
 if __name__ == "__main__":

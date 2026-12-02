@@ -10,9 +10,10 @@ import types
 import unittest
 from unittest import mock
 
-from dualml import (advisor, appsync, blockmap, config, monitor, pair, predump, snapshots, syncchain,
-                    synctext, worldstate)
-from dualml.sync import SyncError, birthcheck, gate, giro, layout, overlay, steps, transplant
+from dualml import (advisor, appsync, blockmap, config, menustate, monitor, pair, predump, snapshots,
+                    syncchain, synctext, worldstate)
+from dualml.sync import (SyncError, birthcheck, gate, giro, layout, overlay, proven, standings, steps,
+                         transplant)
 from tests import golden, syncfake
 from tests import test_sync_aimoves as aimoves_t
 from tests import test_sync_birth as birth_t
@@ -20,7 +21,7 @@ from tests import test_syncstep as sstep
 from tests import test_sync_giro as giro_t
 from tests import test_sync_loop as loop
 from tests import test_sync_steps as stp
-from tests.test_syncwrite import BASE, FakeBackups, FakeGame
+from tests.test_syncwrite import BASE, REGION_BASE, FakeBackups, FakeGame, RegionGame, tables_pair
 
 D = datetime.date
 A, B = stp.A, stp.B
@@ -62,10 +63,12 @@ class FakeMonitor:
 
 
 class FakeSnaps:
-    """Photographs by role: (block, save_sha256)."""
+    """Photographs by role: (block, save_sha256); `regions`: role -> save_sha256 of
+    the region's photograph."""
     def __init__(self, **photos):
         self.photos = photos
         self.infos, self.loads = [], []
+        self.regions, self.region_infos = {}, []
 
     def _info(self, role):
         block, sha = self.photos[role]
@@ -74,6 +77,12 @@ class FakeSnaps:
     def info(self, role):
         self.infos.append(role)
         return self._info(role) if role in self.photos else None
+
+    def region_info(self, role):
+        self.region_infos.append(role)
+        if role not in self.regions:
+            return None
+        return snapshots.SnapshotInfo(role, D(2026, 8, 25), self.regions[role], TAKEN)
 
     def load(self, role):
         self.loads.append(role)
@@ -650,6 +659,57 @@ class PreflightTest(ControllerTest):
         pre = c.preflight(loaded("master", D(2026, 8, 1)), CURRENT)
         self.assertEqual(pre, appsync.Preflight(syncchain.plan("master", "master", True)))
 
+    # -- Task 9: the tables with the transplant there ----------------------------------
+    def tables_ctl(self, region_sha=SHA_M):
+        """The master loaded and photographed (with its region of `region_sha`, None:
+        none); the click goes to the slave, whose loop writes a block."""
+        c = self.ctl()
+        self.snaps.photos["master"] = (self.live, SHA_M)
+        if region_sha is not None:
+            self.snaps.regions["master"] = region_sha
+        to_slave = giro.Move("slave", "b_match_first", True, None, None)
+        return c, self.patched(to_slave, None, step_of(edited(self.photo), recipe="loop_slave"))
+
+    def test_switch_off_plans_no_tables(self):
+        self.assertFalse(proven.TABLE_COPY)
+        c, (p_move, p_master, p_slave) = self.tables_ctl()
+        with p_move, p_master, p_slave:
+            pre = c.preflight(loaded("master"), CURRENT)
+        self.assertEqual(pre, appsync.Preflight(syncchain.plan("master", "slave", False)))
+        self.assertEqual(self.snaps.region_infos, [])          # not even looked at
+        # switched on (only here, by the test): the tables come after the slave's write
+        c, (p_move, p_master, p_slave) = self.tables_ctl()
+        with p_move, p_master, p_slave, mock.patch.object(proven, "TABLE_COPY", True):
+            pre = c.preflight(loaded("master"), CURRENT)
+        self.assertEqual(pre, appsync.Preflight(syncchain.plan("master", "slave", False,
+                                                               tables_there=True)))
+        self.assertIn(syncchain.Stage(syncchain.TABLES, "slave"), pre.stages)
+        # a step there that is not a loop, or that stays: no tables
+        c = self.ctl("slave")
+        stay = giro.Move("slave", "b_match_first", True, None, None)
+        p_move, p_master, p_slave = self.patched(stay, None, step_of(edited(self.live), recipe="loop_slave"))
+        with p_move, p_master, p_slave, mock.patch.object(proven, "TABLE_COPY", True):
+            self.assertEqual(c.preflight(loaded("slave"), CURRENT).stages,
+                             syncchain.plan("slave", "slave", True))
+        c = self.ctl()
+        p_move, p_master, p_slave = self.patched(giro.Move("slave", "b_match_first", True, None, None),
+                                                 None, step_of(edited(self.photo), recipe="return_b"))
+        with p_move, p_master, p_slave, mock.patch.object(proven, "TABLE_COPY", True):
+            self.assertEqual(c.preflight(loaded("master"), CURRENT).stages,
+                             syncchain.plan("master", "slave", False))
+
+    def test_old_region_photograph_plans_no_tables_and_says_so(self):
+        note = synctext.finding(gate.Finding("tables_no_photo", gate.NOTE), names())
+        for region_sha in (SHA_OLD, None):
+            with self.subTest(region=region_sha):
+                c, (p_move, p_master, p_slave) = self.tables_ctl(region_sha)
+                with p_move, p_master, p_slave, mock.patch.object(proven, "TABLE_COPY", True):
+                    pre = c.preflight(loaded("master"), CURRENT)
+                self.assertEqual(pre, appsync.Preflight(syncchain.plan("master", "slave", False),
+                                                        notes=(note,)))
+        self.assertEqual(note, "Manca la fotografia delle classifiche della master: nella slave "
+                               "restano indietro fino alla prossima giornata.")
+
     # -- Review Focus 2: a pending write at the click ---------------------------------
     def test_preflight_sends_a_pending_write_to_its_check(self):
         written = pair.WrittenStore(os.path.join(self.dir, "sync"))
@@ -1182,6 +1242,216 @@ class WriteSideTest(ControllerTest):
         self.listing(7, 6)
         self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
         self.assertEqual(pair.load(self.pair_path).pending.version, 7)
+
+    # -- Task 9: the master's tables copied after the transplant ---------------------------
+    def tables_ready(self, master_region, live_region, region_sha=None, **game_kw):
+        """The slave's transplant written (its pending on disk), the live region
+        `live_region` in the game, the master's region photographed with the hash
+        `region_sha` (default: its photograph's save file)."""
+        self.master, self.slave = sstep.slave_go()
+        self.born(b_digest=overlay.club_digest(self.slave, B))
+        self.expected = bytes(transplant.loop_slave(self.master, self.slave, A, B).block)
+        game = RegionGame([], self.slave, live_region)
+        c = self.ctl(self.slave, "slave", self.master, game=game)
+        game.log = self.log
+        self.snaps.save_region("master", master_region, blockmap.current_date(self.master),
+                               region_sha or CURRENT["master"])
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
+        for name, value in game_kw.items():          # the game as the tables find it
+            setattr(game, name, list(value) if isinstance(value, list) else value)
+        self.log.clear()
+        self.backups.created.clear()
+        self.block_pending = pair.load(self.pair_path).pending
+        return c
+
+    def tables_stores(self):
+        root = os.path.join(self.dir, "sync")
+        return (pair.WrittenStore(root, "tabelle.bin.z", size=layout.REGION_SIZE),
+                pair.WrittenStore(root, "tabelle_prima.bin.z", size=layout.REGION_SIZE))
+
+    def assert_no_region_write(self, live_region):
+        self.assertEqual(self.game.region_writes, [])
+        self.assertNotIn("write_region_ranges", self.log)
+        self.assertEqual(self.game.memory[REGION_BASE], live_region)
+        # the pair as the block write left it: the transplant's pending, no tables
+        self.assertEqual(pair.load(self.pair_path).pending, self.block_pending)
+        self.assertEqual(pair.load(self.pair_path).blocked, "")
+
+    @golden.needs("tables_copy_s14")
+    def test_do_tables_writes_the_rule_and_records_the_pending(self):
+        case = golden.case("tables_copy_s14")
+        master_region, live_region = golden.load(case["master"]), golden.load(case["live_before"])
+        written = golden.load(case["written"])
+        c = self.tables_ready(master_region, live_region)
+        with mock.patch.object(proven, "TABLE_COPY", True):
+            got = c.do_tables(self.status(), CURRENT)
+        n = synctext.finding(gate.Finding("tables_copied", gate.NOTE, (111,)), names())
+        self.assertEqual(got, ("ok", [n]))
+        self.assertIn("(111 competizioni)", n)
+        # the region in the game is the one the rule writes, byte for byte
+        self.assertEqual(self.game.memory[REGION_BASE], written)
+        # the region read for the copy, then the gate's two readings
+        self.assertEqual(self.log, ["poll", "region", "region", "menu", "backup create", "region", "menu",
+                                    "write_region_ranges", "read_region"])
+        copied = sorted(v.index for v in standings.plan_copy(master_region, live_region)
+                        if v.verdict == standings.COPY)
+        self.assertEqual(len(copied), 111)
+        offs = [layout.table_block_off(k) for k in copied]
+        self.assertEqual(self.game.region_writes,
+                         [(REGION_BASE, [(o, o + layout.TABLE_BLOCK_STRIDE) for o in offs])])
+        # the pending of the block write gains the tables; the written region and the
+        # whole region before the write are on disk
+        p = pair.load(self.pair_path)
+        self.assertEqual(p.pending, dataclasses.replace(self.block_pending, region_sha256=sha(written),
+                                                        region_blocks=tuple(copied)))
+        tables, before = self.tables_stores()
+        self.assertEqual(tables.load(sha(written)), written)
+        self.assertEqual(before.load(sha(live_region)), live_region)
+        self.assertEqual(c.pair, p)
+        # a second copy over the one written is refused
+        with mock.patch.object(proven, "TABLE_COPY", True):
+            self.assertEqual(c.do_tables(self.status(), CURRENT)[0], "failed")
+        self.assertEqual(len(self.game.region_writes), 1)
+
+    def test_do_tables_notes_and_nothing(self):
+        master_region, live_region, out = tables_pair()
+        c = self.tables_ready(master_region, live_region)
+        with mock.patch.object(proven, "TABLE_COPY", True):
+            got = c.do_tables(self.status(), CURRENT)
+        # COPY 3, 5, 7; COPY_DIR 9 and SKIP 11 have no place in the slave
+        self.assertEqual(got, ("ok", [synctext.finding(gate.Finding("tables_copied", gate.NOTE, (3,)), names()),
+                                      synctext.finding(gate.Finding("tables_not_copied", gate.NOTE, (2,)),
+                                                       names())]))
+        self.assertEqual(self.game.memory[REGION_BASE], out)
+        self.assertEqual(pair.load(self.pair_path).pending.region_blocks, (3, 5, 7))
+        # the slave already holds the master's tables: nothing written, no copy made
+        os.remove(os.path.join(self.dir, "sync", "tabelle_prima.bin.z"))
+        c = self.tables_ready(master_region, out)
+        with mock.patch.object(proven, "TABLE_COPY", True):
+            got = c.do_tables(self.status(), CURRENT)
+        self.assertEqual(got, ("nothing", [synctext.finding(
+            gate.Finding("tables_not_copied", gate.NOTE, (2,)), names())]))
+        self.assert_no_region_write(out)
+        self.assertEqual(self.backups.created, [])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "sync", "tabelle_prima.bin.z")))
+
+    def test_do_tables_without_the_masters_region_photograph_writes_nothing(self):
+        master_region, live_region, _out = tables_pair()
+        note = synctext.finding(gate.Finding("tables_no_photo", gate.NOTE), names())
+        c = self.tables_ready(master_region, live_region, region_sha=SHA_OLD)
+        with mock.patch.object(proven, "TABLE_COPY", True):
+            self.assertEqual(c.do_tables(self.status(), CURRENT), ("nothing", [note]))
+        self.assert_no_region_write(live_region)
+
+    def test_do_tables_refusals_write_no_region_byte(self):
+        # Review Focus 2: the region not found, moved, changed; the switch off; the world changed
+        master_region, live_region, _out = tables_pair()
+        other = bytearray(live_region)
+        other[layout.table_block_off(3) + 0x100] ^= 0xFF
+        cases = {
+            "not found": ({"regions": [None]}, synctext.write_refusal("no_world")),
+            "moved": ({"regions": [(REGION_BASE, live_region)] * 2 + [(REGION_BASE + 0x10000, live_region)]},
+                      synctext.write_refusal("changed")),
+            "changed after the copy": ({"regions": [(REGION_BASE, live_region)] * 2
+                                                   + [(REGION_BASE, bytes(other))]},
+                                       synctext.write_refusal("changed")),
+            "menu": ({"menus": [menustate.UNKNOWN]}, synctext.write_refusal("menu")),
+        }
+        for name, (kw, line) in cases.items():
+            with self.subTest(name):
+                c = self.tables_ready(master_region, live_region, **kw)
+                with mock.patch.object(proven, "TABLE_COPY", True):
+                    self.assertEqual(c.do_tables(self.status(), CURRENT), ("failed", [line]))
+                self.assert_no_region_write(live_region)
+        # switched off: refused before anything is read
+        c = self.tables_ready(master_region, live_region)
+        result, _lines = c.do_tables(self.status(), CURRENT)
+        self.assertEqual((result, self.log), ("failed", []))
+        self.assert_no_region_write(live_region)
+        # the slave no longer holds the block just written (saved and reloaded meanwhile)
+        c = self.tables_ready(master_region, live_region)
+        self.game.memory[BASE] = stp.noisy(self.expected, self.noise)
+        with mock.patch.object(proven, "TABLE_COPY", True):
+            self.assertEqual(c.do_tables(self.status(), CURRENT),
+                             ("failed", [synctext.write_refusal("changed")]))
+        self.assert_no_region_write(live_region)
+        # another world found by the poll
+        c = self.tables_ready(master_region, live_region)
+        self.mon.status = loaded("master")
+        with mock.patch.object(proven, "TABLE_COPY", True):
+            self.assertEqual(c.do_tables(loaded("slave"), CURRENT),
+                             ("failed", [synctext.write_refusal("no_world")]))
+        self.assert_no_region_write(live_region)
+
+    def test_do_tables_write_failed_blocks_the_pair(self):
+        master_region, live_region, _out = tables_pair()
+        c = self.tables_ready(master_region, live_region, region_ok=False)
+        slot = cfg().slave.slot
+        with mock.patch.object(proven, "TABLE_COPY", True):
+            got = c.do_tables(self.status(), CURRENT)
+        self.assertEqual(got, ("failed", [synctext.write_refusal("write_failed", slot=slot)]))
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.blocked, p.blocked_detail), ("write_failed", appsync.encode_detail((slot,))))
+        # recorded before the first byte: the pending names the tables
+        self.assertEqual(p.pending.region_blocks, (3, 5, 7))
+
+    def tables_verify_ready(self, live_region, region_blocks=(3, 5, 7)):
+        """A pending transplant with the tables written (`tables_pair`), saved and
+        reloaded: the live block verifies, the live region is `live_region`."""
+        _master, _before, out = tables_pair()
+        c = self.pending_ready(stp.noisy(self.written_block, self.noise))
+        tables, _before_store = self.tables_stores()
+        self.pending = dataclasses.replace(self.pending, region_sha256=tables.save(out),
+                                           region_blocks=region_blocks)
+        self.born(b_digest="old", pending=self.pending)
+        self.mon.region = (REGION_BASE, live_region)
+        return self.controller(), out
+
+    def test_do_verify_checks_the_copied_blocks(self):
+        _master, before, out = tables_pair()
+        c, out = self.tables_verify_ready(out)
+        got = c.do_verify(self.status(), CURRENT)
+        self.assertEqual(got, ("ok", [synctext.transplant_done(names(), D(2026, 8, 25), tables=True)]))
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.pending, p.blocked), (None, ""))
+        self.assertIsNone(self.tables_stores()[0].load(sha(out)))           # cleared
+        self.assertEqual(self.snaps.load_region("slave")[0], out)            # photographed
+        # one byte different in a copied block: blocked, the copy of the pending to restore
+        changed = bytearray(out)
+        changed[layout.table_block_off(5) + 0x700] ^= 0x01
+        c, out = self.tables_verify_ready(bytes(changed))
+        text = synctext.blocked("tables_differ", names(), (), 12)
+        self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [text]))
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.blocked, p.blocked_detail, p.pending),
+                         ("tables_differ", appsync.encode_detail((), 12), self.pending))
+        self.assertIn("ripristina la copia n. 12", text)
+        self.assertEqual(c.view(self.status(), CURRENT).blocked, text)
+        # a byte outside the copied blocks is the game's: not compared
+        elsewhere = bytearray(out)
+        for at in (layout.table_block_off(9) + 0x10, layout.REGION_DIR_OFF + 0x40,
+                   layout.table_block_off(layout.TABLE_BLOCKS_WRITABLE) + 4):
+            elsewhere[at] ^= 0x01
+        c, out = self.tables_verify_ready(bytes(elsewhere))
+        self.assertEqual(c.do_verify(self.status(), CURRENT)[0], "ok")
+        # the written region gone: nothing to check against, blocked
+        c, out = self.tables_verify_ready(out)
+        self.tables_stores()[0].clear()
+        self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [text]))
+        # the region not found after the reload: no verdict, the pending kept
+        c, out = self.tables_verify_ready(out)
+        self.mon.region = None
+        result, _lines = c.do_verify(self.status(), CURRENT)
+        p = pair.load(self.pair_path)
+        self.assertEqual((result, p.pending, p.blocked), ("failed", self.pending, ""))
+
+    def test_do_verify_lost_clears_the_tables_too(self):
+        _master, _before, out = tables_pair()
+        c, out = self.tables_verify_ready(out)
+        self.game.memory[BASE] = stp.noisy(self.before, self.noise)     # never saved
+        self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [synctext.WRITE_LOST]))
+        self.assertIsNone(pair.load(self.pair_path).pending)
+        self.assertIsNone(self.tables_stores()[0].load(sha(out)))
 
     # -- I3: the master's cup-hole check after the placement it would make ----------------
     def test_a_hole_the_masters_step_fills_lets_the_step_write_the_placement(self):
@@ -1822,6 +2092,17 @@ class GoldenStaleDigestTest(unittest.TestCase):
                 # and the view of the slave just written agrees with the turn rule
                 view = c.view(loaded("slave"), CURRENT)
                 self.assertEqual(view.blocked, "")
+
+
+class ProvenTest(unittest.TestCase):
+    def test_every_switch_is_off_and_the_module_imports_nothing(self):
+        import ast
+        import inspect
+        self.assertIs(proven.TABLE_COPY, False)
+        self.assertEqual(proven.DEAL_KINDS, frozenset())
+        self.assertIs(proven.SEASON_CHANGE, False)
+        tree = ast.parse(inspect.getsource(proven))
+        self.assertFalse([n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))])
 
 
 class PendingPairTest(unittest.TestCase):

@@ -5,10 +5,12 @@
     python -m dualml.syncstep verifica
     python -m dualml.syncstep fotografa
     python -m dualml.syncstep nascita [--si]
+    python -m dualml.syncstep tabelle [--si] --prova-tabelle
 
 The instrument of the real-game acceptance checks, as safe as the window: the
 game's memory is reached only through `syncwrite.write_block` (predump and
-backup version first, live block and menu checked twice, read back); every
+backup version first, live block and menu checked twice, read back) and, for
+the outside region, `syncwrite.write_region` (the same order); every
 refusal writes nothing and exits 1. A young `auto.lock` (the window is running
 an automatic switch) refuses every command that writes, as in `restoredump`.
 
@@ -28,6 +30,14 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
 `nascita`   the birth of a pair of day-zero careers, the slave first, then the
             master (each photographed after a load and a save); the same
             confirmation, write, pending and `verifica` as `esegui`.
+`tabelle`   the master's tables copied into the slave right after `esegui`
+            wrote its transplant, before the save and reload (acceptance check
+            T-1): the copy rule on the master's region photograph and the live
+            region, through `syncwrite.write_region` (the whole region saved to
+            `sync\tabelle_prima.bin.z` and a backup version first); the written
+            region joins the transplant's pending, and `verifica` then checks
+            the copied blocks too. While `proven.TABLE_COPY` is off it runs only
+            with `--prova-tabelle`.
 
 `run` is the testable core; `env` (an `Env`) holds everything it touches:
 `cfg` (config.Config), `game` (the `game` of `syncwrite.write_block`), `snaps`
@@ -37,9 +47,11 @@ the base, the world the slave last received, is kept next to it: `pair.base_stor
 `poll` (monitor.Monitor.poll: `MonitorGame` sees the block of the last poll,
 so the monitor is polled before the step is built and again before the write),
 `region` (monitor.Monitor.read_region: the outside region, found afresh, for
-the photographs) and `window_open` (instance.exists: DualML's window holds its
-single-instance mutex). The window keeps the pair in memory and writes coppia.json too: while
-it is open every command but `stato` refuses (one writer at a time).
+the photographs and the check of `verifica`; `tabelle` reads and writes the
+region through `game`, as the write gate does) and `window_open`
+(instance.exists: DualML's window holds its single-instance mutex). The window
+keeps the pair in memory and writes coppia.json too: while it is open every
+command but `stato` refuses (one writer at a time).
 """
 import dataclasses
 import hashlib
@@ -52,8 +64,8 @@ from dataclasses import dataclass
 from . import (appsync, backups, blockmap, config, instance, monitor, pair, predump, restoredump,
                snapshots, synctext)
 from . import syncwrite
-from .sync import (SyncError, birthcheck, bmatches, clubs, gate, giro, layout as L, steps, transplant,
-                   verify)
+from .sync import (SyncError, birthcheck, bmatches, clubs, gate, giro, layout as L, proven, standings,
+                   steps, transplant, verify)
 
 APP_DIR = restoredump.APP_DIR
 LOCK_PATH = restoredump.LOCK_PATH
@@ -62,7 +74,7 @@ PAIR_PATH = os.path.join(APP_DIR, "coppia.json")
 
 # Italian lines of this command line only (the sync's own texts live in synctext).
 USAGE = ("Uso: python -m dualml.syncstep stato | esegui [--si] [--prova-passi-6-7] | verifica "
-         "| fotografa | nascita [--si]")
+         "| fotografa | nascita [--si] | tabelle [--si] [--prova-tabelle]")
 NASCITA_SLAVE_FIRST = ("La coppia nasce prima nella slave: carica lo slot %d, poi: "
                        "python -m dualml.syncstep nascita")
 NASCITA_MASTER = ("La slave è nata: ora carica la master (slot %d), poi: "
@@ -108,11 +120,20 @@ START_FAILED = "Impossibile avviare: %s"
 # ruling F2: one writer of coppia.json at a time
 WINDOW_OPEN = ("La finestra di DualML è aperta: chiudila prima di usare questo comando "
                "(solo «stato» funziona con la finestra aperta).")
+# `tabelle` (acceptance check T-1)
+PROVA_TABELLE = ("PROVA DI ACCETTAZIONE (--prova-tabelle): la copia delle classifiche è ancora "
+                 "spenta nella finestra. Solo su copie di prova, mai sulla carriera vera.")
+TABLES_NOT_NOW = ("Le classifiche si copiano subito dopo il trapianto nella slave, prima di salvare: "
+                  "python -m dualml.syncstep esegui con la slave caricata, poi "
+                  "python -m dualml.syncstep tabelle.")
+TABLES_LINE = "Classifiche della master: %d da copiare, %d senza posto nella slave."
+TABLES_NOT_FOUND = "Classifiche del gioco non trovate in memoria: nessun controllo, riprova."
 
 YES_FLAG = "--si"
 PROVA_FLAG = "--prova-passi-6-7"
+PROVA_TABELLE_FLAG = "--prova-tabelle"
 _COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG), "verifica": (), "fotografa": (),
-             "nascita": (YES_FLAG,)}
+             "nascita": (YES_FLAG,), "tabelle": (YES_FLAG, PROVA_TABELLE_FLAG)}
 
 # Italian names of the block's regions for the `verifica` listing; the first match wins
 # (the pointer, the date unit, the day calendar and the agenda lie inside the tail).
@@ -297,12 +318,25 @@ def _loaded(env: Env, say) -> tuple[str, bytes] | None:
     return role, live
 
 
-def _photograph(env: Env, role: str, live: bytes, date, sha: str, say) -> bool:
+def _clear_tables(env: Env) -> None:
+    """The written region goes with its pending (the copy made before it stays)."""
+    store = pair.tables_store(env.written)
+    if store is not None:
+        store.clear()
+
+
+_FRESH = object()       # `_photograph`: the region found now
+
+
+def _photograph(env: Env, role: str, live: bytes, date, sha: str, say, region=_FRESH) -> bool:
     """The live block saved as `role`'s photograph, the outside region with it
-    (`appsync.save_photographs`; without a region the line saying so); False
+    (`region`, as `env.region` gives it; by default found now:
+    `appsync.save_photographs`; without a region the line saying so); False
     (said) when a file cannot be written."""
+    if region is _FRESH:
+        region = env.region()
     try:
-        lines = appsync.save_photographs(env.snaps, role, live, date, sha, env.region())
+        lines = appsync.save_photographs(env.snaps, role, live, date, sha, region)
     except (OSError, ValueError) as e:
         say(FILE_FAILED % e)
         return False
@@ -522,18 +556,7 @@ def _write(env: Env, p: pair.Pair, role: str, live: bytes, step: steps.Step,
         if _answer(ask, ASK_PROMPT) != YES_ANSWER:
             say(restoredump.CANCELLED)
             return 1
-    if YES_FLAG not in flags and _answer(ask, PROMPT) != CONFIRM_WORD:
-        say(restoredump.CANCELLED)
-        return 1
-    # the user may have waited: the lock and the monitor again, right before the write
-    if _young(clock):
-        say(restoredump.AUTO_RUNNING)
-        return 1
-    now = _polled_role(env, say)
-    if now is None:
-        return 1
-    if now != role:
-        say(synctext.write_refusal("changed"))
+    if not _confirmed(env, role, flags, say, ask, clock):
         return 1
     slot = _world(env.cfg, role).slot
     recorded = []                                      # the pair with its pending, once on disk
@@ -565,6 +588,24 @@ def _write(env: Env, p: pair.Pair, role: str, live: bytes, step: steps.Step,
         _save_pair(dataclasses.replace(recorded[-1] if recorded else p, blocked="write_failed",
                                        blocked_detail=appsync.encode_detail((slot,))), env, say)
     return 1
+
+
+def _confirmed(env: Env, role: str, flags, say, ask, clock) -> bool:
+    """The typed word (or `--si`), then the lock and the monitor again right before
+    the write (the user may have waited): False (said) unless `role` is still loaded."""
+    if YES_FLAG not in flags and _answer(ask, PROMPT) != CONFIRM_WORD:
+        say(restoredump.CANCELLED)
+        return False
+    if _young(clock):
+        say(restoredump.AUTO_RUNNING)
+        return False
+    now = _polled_role(env, say)
+    if now is None:
+        return False
+    if now != role:
+        say(synctext.write_refusal("changed"))
+        return False
+    return True
 
 
 def _nothing(env: Env, p: pair.Pair, step: steps.Step, say) -> int:
@@ -716,6 +757,113 @@ def _birth_verified(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes, 
     return _born_check(env, rest, written, slave, pend.version, names, say)
 
 
+def _master_region(env: Env) -> bytes | None:
+    """The master's region photograph, only when it belongs to the master's slot
+    file as it is now (the photograph the transplant used)."""
+    found = env.snaps.load_region("master")
+    sha = _slot_sha(env.cfg, "master")
+    if found is None or sha is None or found[1].save_sha256 != sha:
+        return None
+    return found[0]
+
+
+def _tabelle(env: Env, flags, say, ask, clock) -> int:
+    """The master's tables copied into the slave over the transplant `esegui` has
+    just written (its pending "loop_slave", the written block still live, no
+    tables yet), as the window's stage TABLES; then save, reload, `verifica`."""
+    prova = PROVA_TABELLE_FLAG in flags
+    if not prova and not proven.TABLE_COPY:
+        say(synctext.NOT_PROVEN)
+        return 1
+    p = pair.load(env.pair_path)
+    if not _born(p, env.cfg):
+        say(NOT_BORN)
+        return 1
+    if p.blocked:
+        say(_blocked_text(p, _names(env.cfg)))
+        return 1
+    pend = p.pending
+    if (pend is None or pend.role != "slave" or pend.recipe != steps.LOOP_SLAVE
+            or pend.region_sha256 is not None):
+        say(TABLES_NOT_NOW)
+        return 1
+    world = _loaded(env, say)
+    if world is None:
+        return 1
+    role, live = world
+    slot = _world(env.cfg, "slave").slot
+    if role != "slave":
+        say(WRONG_WORLD % ("slave", slot))
+        return 1
+    if prova:
+        say(PROVA_TABELLE)
+    tables, before = pair.tables_store(env.written), pair.tables_before_store(env.written)
+    if tables is None or before is None:
+        say(FILE_FAILED % "nessuna cartella per le classifiche")
+        return 1
+    if env.written.load(pend.written_sha256) != live:          # saved and reloaded already
+        say(TABLES_NOT_NOW)
+        return 1
+    names = _names(env.cfg, live)
+    master = _master_region(env)
+    if master is None:
+        say(synctext.finding(gate.Finding("tables_no_photo", gate.NOTE), names))
+        return 1
+    try:
+        found = env.game.region()
+        if found is None:
+            say(synctext.write_refusal("no_world"))
+            return 1
+        out, verdicts = standings.copy_tables(master, found[1])
+    except Exception as e:
+        say(synctext.blocked("unreadable", names, (str(e) or type(e).__name__,)))
+        return 1
+    copied, missing, notes = appsync.table_notes(verdicts, names)
+    say(TABLES_LINE % (len(copied), missing))
+    if not copied:
+        for line in notes:
+            say(line)
+        say(NOTHING)
+        return 0
+    if not _confirmed(env, "slave", flags, say, ask, clock):
+        return 1
+    # the user may have waited: the transplant still live and the region where it was
+    # (a reload moves it), right before the gate
+    try:
+        now, again = env.game.loaded(), env.game.region()
+    except Exception as e:
+        say(READ_FAILED % e)
+        return 1
+    if now is None or bytes(now[1]) != live or again is None or tuple(again) != tuple(found):
+        say(synctext.write_refusal("changed"))
+        return 1
+
+    def record(version: int | None) -> None:
+        sha = tables.save(out)
+        pair.save(dataclasses.replace(p, pending=dataclasses.replace(
+            pend, region_sha256=sha, region_blocks=copied)), env.pair_path)
+    try:
+        got = syncwrite.write_region(env.game, found[1], out, role="slave", copy_store=before,
+                                     backups=env.backups, before_write=record)
+    except Exception as e:                             # region() / menu(): nothing written
+        say(READ_FAILED % e)
+        return 1
+    if got.code == "ok":
+        for line in notes:
+            say(line)
+        say(SAVE_NOW % slot)
+        return 0
+    if got.code == "nothing":
+        say(NOTHING)
+        return 0
+    say(synctext.write_refusal(got.code, got.detail, slot))
+    if got.code == "write_failed":
+        # the pending with its tables stays: a restore clears it
+        _save_pair(dataclasses.replace(pair.load(env.pair_path), blocked="write_failed",
+                                       blocked_detail=appsync.encode_detail((slot,))), env, say)
+    return 1
+
+
 def _verifica(env: Env, flags, say, ask, clock) -> int:
     p = pair.load(env.pair_path)
     if p.blocked:                                      # a failed write keeps its pending: only a restore clears it
@@ -748,6 +896,7 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         if not _save_pair(dataclasses.replace(p, pending=None), env, say):
             return 1
         env.written.clear()
+        _clear_tables(env)
         say(synctext.WRITE_LOST)
         say(RUN_AGAIN % ("esegui" if p.born else "nascita"))
         return 1
@@ -758,7 +907,19 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
             return 1
         if not p.born:                                 # a write of the birth
             return _birth_verified(env, p, pend, written, live, sha, names, say)
-        if not _photograph(env, role, live, blockmap.current_date(live), sha, say):
+        region = env.region()                          # found afresh: its base moves at every load
+        if pend.region_sha256 is not None:
+            tables = appsync.tables_check(pend, pair.tables_store(env.written), region)
+            if tables == "unreadable":
+                say(TABLES_NOT_FOUND)
+                return 1
+            if tables != "ok":
+                _save_pair(dataclasses.replace(p, blocked="tables_differ",
+                                               blocked_detail=appsync.encode_detail((), pend.version)),
+                           env, say)
+                say(synctext.blocked("tables_differ", names, (), version=pend.version))
+                return 1
+        if not _photograph(env, role, live, blockmap.current_date(live), sha, say, region):
             return 1
         digest = pend.b_digest if pend.b_digest is not None else p.b_digest
         try:
@@ -769,8 +930,11 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         if not _save_pair(new, env, say):
             return 1
         env.written.clear()
+        _clear_tables(env)
         appsync.prune_bases(new, pair.base_store(env.written))
         say(ZERO_DIFF)
+        if pend.region_sha256 is not None:
+            say(synctext.transplant_done(names, blockmap.current_date(live), tables=True))
         say(synctext.VERIFIED)
         return 0
     ranges = check.unexpected
@@ -805,7 +969,7 @@ def _fotografa(env: Env, flags, say, ask, clock) -> int:
 
 
 _RUN = {"stato": _stato, "esegui": _esegui, "verifica": _verifica, "fotografa": _fotografa,
-        "nascita": _nascita}
+        "nascita": _nascita, "tabelle": _tabelle}
 
 
 def run(argv, *, env: Env, out, ask, clock) -> int:

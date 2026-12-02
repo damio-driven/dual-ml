@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 from dualml import blockmap, config, menustate, monitor, pair, predump, restoredump, snapshots
-from dualml import appsync, instance, syncstep, synctext
+from dualml import appsync, instance, syncstep, synctext, syncwrite
 from dualml.sync import SyncError, birthcheck, gate, giro, layout, overlay, steps, transplant, verify
 from tests import syncfake
 from tests import test_sync_aimoves as aimoves_t
@@ -17,7 +17,7 @@ from tests import test_sync_birth as birth_t
 from tests import test_sync_loop as loop
 from tests import test_sync_steps as ts
 from tests.test_process import region_bytes
-from tests.test_syncwrite import BASE, FakeBackups, FakeGame, FakePreDumps
+from tests.test_syncwrite import BASE, FakeBackups, FakeGame, FakePreDumps, RegionGame, tables_pair
 
 D = datetime.date
 A, B, C = ts.A, ts.B, ts.C
@@ -688,6 +688,145 @@ class ProvaTest(SyncStepCase):
             digest = overlay.club_digest(slave, B)
             self.assertEqual(syncstep.prova_slave_step(master, slave, A, B, digest),
                              steps.slave_step(master, slave, A, B, digest))
+
+
+class TabelleTest(SyncStepCase):
+    """Acceptance check T-1: `esegui`, `tabelle --prova-tabelle`, save, reload, `verifica`."""
+
+    def tabelle_env(self, region_sha=None):
+        """The slave's transplant written by `esegui` (its pending on disk, the
+        written block live); the live region and the master's region photograph
+        of `tables_pair`."""
+        self.master_region, self.live_region, self.out_region = tables_pair()
+        self.master, self.slave = slave_go()
+        self.set_pair(b_digest=overlay.club_digest(self.slave, B))
+        game = RegionGame(self.log, self.slave, self.live_region)
+        self.env(self.slave, "slave", self.master, game=game,
+                 predumps=predump.PreDumpStore(os.path.join(self.root, "predump")))
+        self.snaps.save_region("master", self.master_region, blockmap.current_date(self.master),
+                               region_sha or sha(self.slot_bytes["master"]))
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+        self.written_block = game.memory[BASE]
+        game.loads = [(BASE, self.written_block)]          # the transplant in the game, not reloaded
+        self.block_pending = self.pair_now().pending
+        self.log.clear()
+        self.out.clear()
+        self.backups.created.clear()
+        return game
+
+    def test_tabelle_refused_while_switched_off(self):
+        game = self.tabelle_env()
+        self.assertFalse(syncstep.proven.TABLE_COPY)
+        for argv in (["tabelle"], ["tabelle", "--si"]):
+            with self.subTest(argv=argv):
+                self.out.clear()
+                self.assertEqual(self.run_cmd(argv), 1)
+                self.assertEqual(self.out, [synctext.NOT_PROVEN])
+        self.assertEqual(self.log, [])                     # nothing read from the game
+        self.assertEqual(game.region_writes, [])
+        self.assertEqual(self.pair_now().pending, self.block_pending)
+        # the flag belongs to `tabelle` only
+        self.assertEqual(self.run_cmd(["esegui", "--prova-tabelle"]), 2)
+
+    def test_tabelle_prova_writes_and_asks_for_the_reload(self):
+        game = self.tabelle_env()
+        self.assertEqual(self.run_cmd(["tabelle", "--prova-tabelle"], answers=["sincronizza"]), 0)
+        self.assertEqual(self.out[0], syncstep.PROVA_TABELLE)
+        self.assert_said(syncstep.TABLES_LINE % (3, 2))
+        self.assertEqual(self.prompts, [syncstep.PROMPT])
+        names = synctext.Names("A", "B")
+        self.assertEqual(self.out[-3:], [
+            synctext.finding(gate.Finding("tables_copied", gate.NOTE, (3,)), names),
+            synctext.finding(gate.Finding("tables_not_copied", gate.NOTE, (2,)), names),
+            syncstep.SAVE_NOW % SLAVE_SLOT])
+        self.assertEqual(game.memory[REGION_BASE], self.out_region)
+        self.assertEqual(self.backups.created, [syncwrite.BACKUP_REASON])
+        p = self.pair_now()
+        self.assertEqual(p.pending, dataclasses.replace(self.block_pending,
+                                                        region_sha256=sha(self.out_region),
+                                                        region_blocks=(3, 5, 7)))
+        root = os.path.join(self.root, "sync")
+        self.assertEqual(pair.WrittenStore(root, "tabelle.bin.z", size=layout.REGION_SIZE)
+                         .load(sha(self.out_region)), self.out_region)
+        self.assertEqual(pair.WrittenStore(root, "tabelle_prima.bin.z", size=layout.REGION_SIZE)
+                         .load(sha(self.live_region)), self.live_region)
+        # once is enough: a second copy over the one written is refused
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
+        self.assertEqual(len(game.region_writes), 1)
+        # saved and reloaded: `verifica` checks the block and the copied blocks
+        game.loads = [(BASE, ts.noisy(self.written_block, [layout.POINTER[0] + 2]))]
+        self.region = (REGION_BASE, self.out_region)
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assert_said(synctext.VERIFIED)
+        self.assertIsNone(self.pair_now().pending)
+        self.assertEqual(self.snaps.load_region("slave")[0], self.out_region)
+
+    def test_tabelle_refusals(self):
+        # Review Focus 2: no region byte written, a message, the pair as it was
+        game = self.tabelle_env()
+        game.regions = [None]
+        self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
+        self.assertEqual(self.out[-1], synctext.write_refusal("no_world"))
+        # moved between the gate's two readings (the copy's read, the check after the word,
+        # then the gate's)
+        game.regions = [(REGION_BASE, self.live_region)] * 3 + [(REGION_BASE + 0x10000, self.live_region)]
+        self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
+        self.assertEqual(self.out[-1], synctext.write_refusal("changed"))
+        game.regions = None
+        self.backups.created.clear()
+        # reloaded while the command waited for the word: the region moved
+
+        def reload_meanwhile(prompt):
+            game.regions = [(REGION_BASE + 0x10000, self.live_region)]
+            return syncstep.CONFIRM_WORD
+        self.assertEqual(syncstep.run(["tabelle", "--prova-tabelle"], env=self.e, out=self.out.append,
+                                      ask=reload_meanwhile, clock=lambda: NOW), 1)
+        self.assertEqual(self.out[-1], synctext.write_refusal("changed"))
+        self.assertEqual(self.backups.created, [])           # refused before the gate
+        game.regions = None
+        # the master's region photograph of another save
+        self.snaps.save_region("master", self.master_region, D(2026, 8, 25), "0" * 64)
+        self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
+        self.assertEqual(self.out[-1], synctext.finding(gate.Finding("tables_no_photo", gate.NOTE),
+                                                        NAMES))
+        self.snaps.save_region("master", self.master_region, D(2026, 8, 25),
+                               sha(self.slot_bytes["master"]))
+        # the transplant saved and reloaded already
+        game.loads = [(BASE, ts.noisy(self.written_block, [layout.POINTER[0] + 2]))]
+        self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
+        self.assertEqual(self.out[-1], syncstep.TABLES_NOT_NOW)
+        self.assertEqual(game.region_writes, [])
+        self.assertEqual(game.memory[REGION_BASE], self.live_region)
+        self.assertEqual(self.pair_now().pending, self.block_pending)
+        # no transplant pending at all
+        self.set_pair(b_digest="x")
+        self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
+        self.assertEqual(self.out[-1], syncstep.TABLES_NOT_NOW)
+        self.assertEqual(game.region_writes, [])
+
+    def test_verifica_checks_the_copied_blocks(self):
+        game = self.tabelle_env()
+        self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 0)
+        pend = self.pair_now().pending
+        game.loads = [(BASE, ts.noisy(self.written_block, [layout.POINTER[0] + 2]))]
+        changed = bytearray(self.out_region)
+        changed[layout.table_block_off(7) + 0x30] ^= 0x01
+        self.region = (REGION_BASE, bytes(changed))
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        text = synctext.blocked("tables_differ", NAMES, (), pend.version)
+        self.assertEqual(self.out[-1], text)
+        p = self.pair_now()
+        self.assertEqual((p.blocked, p.pending), ("tables_differ", pend))
+        self.assertIsNone(self.snaps.load("slave"))
+        # the region not found after the reload: no verdict, nothing changed
+        self.set_pair(b_digest="x", pending=pend)
+        self.region = None
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual((self.pair_now().pending, self.pair_now().blocked), (pend, ""))
 
 
 class VerificaTest(SyncStepCase):

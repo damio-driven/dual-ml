@@ -5,8 +5,10 @@ Read side: `view` reads the loaded block and the photographs of the other world
 and tells the advisor whose turn it is, why, and whether the loaded world needs
 a sync step. Write side: `preflight` plans the stages of a click, `do_write`
 runs the step of the loaded world through `syncwrite.write_block` (the one gate
-to the game's memory) and records the pending write, `do_verify` checks it
-after the save and reload. Birth: `birth_preflight` plans the stages of the
+to the game's memory) and records the pending write, `do_tables` copies the
+master's tables into the slave after its transplant (`syncwrite.write_region`,
+only while `proven.TABLE_COPY` is on), `do_verify` checks both after the save
+and reload. Birth: `birth_preflight` plans the stages of the
 birth, `begin_settle` / `do_settle` check that a world no longer changes at a
 reload, `do_write` / `do_verify` of a pair not born run the two birth recipes,
 `do_born` checks the born pair. The window drives the stages (`app.App`).
@@ -18,8 +20,8 @@ from dataclasses import dataclass
 
 from dualml import (advisor, blockmap, config, monitor, pair, syncchain, synctext, syncwrite,
                     worldstate)
-from dualml.sync import (SyncError, birthcheck, gate, giro, layout as L, overlay, steps, transplant,
-                         verify)
+from dualml.sync import (SyncError, birthcheck, gate, giro, layout as L, overlay, proven, standings,
+                         steps, transplant, verify)
 
 READ_FAILED = "blocco del mondo caricato non leggibile"
 OK, NOTHING, AGAIN, FAILED = "ok", "nothing", "again", "failed"
@@ -230,6 +232,47 @@ def check_pending(pend: pair.Pending, written_store, predumps, live: bytes) -> P
     return PendingCheck(state, written, unexpected)
 
 
+def tables_check(pend: pair.Pending, store, region: tuple[int, bytes] | None) -> str:
+    """The check of the tables written with `pend` (`pend.region_sha256` set) after
+    the save and reload, for the window and the command line: "ok" when the live
+    `region` (as `monitor.Monitor.read_region` gives it, found afresh) equals the
+    written region on every block of `pend.region_blocks`; "differs" when it does
+    not, or when the written region is gone from `store` (`pair.tables_store`) or
+    the pending names no block or a block that is not a table block; "unreadable"
+    when no region was found. The bytes outside those blocks are the game's and are
+    not compared."""
+    if region is None:
+        return "unreadable"
+    written = store.load(pend.region_sha256) if store is not None else None
+    blocks = pend.region_blocks
+    if (written is None or not blocks or len(region[1]) != len(written)
+            or any(not 0 <= k < L.TABLE_BLOCKS_WRITABLE for k in blocks)):
+        return "differs"
+    live, n = region[1], L.TABLE_BLOCK_STRIDE
+    for k in blocks:
+        off = L.table_block_off(k)
+        if live[off:off + n] != written[off:off + n]:
+            return "differs"
+    return "ok"
+
+
+def table_notes(verdicts, names: synctext.Names) -> tuple[tuple[int, ...], int, list[str]]:
+    """The blocks a copy writes (`standings.copy_tables`' verdicts: COPY), the
+    number of the master's tables in use that have no place in the slave (COPY_DIR,
+    SKIP; a SKIP of a block the master does not use is no table of the master), and
+    the notes: `tables_copied` with the number copied, then `tables_not_copied`,
+    each when its number is not zero."""
+    copied = tuple(v.index for v in verdicts if v.verdict == standings.COPY)
+    missing = sum(1 for v in verdicts if v.verdict in (standings.COPY_DIR, standings.SKIP)
+                  and standings.in_use(v.master))
+    notes = []
+    if copied:
+        notes.append(synctext.finding(gate.Finding("tables_copied", gate.NOTE, (len(copied),)), names))
+    if missing:
+        notes.append(synctext.finding(gate.Finding("tables_not_copied", gate.NOTE, (missing,)), names))
+    return copied, missing, notes
+
+
 def _other(role: str) -> str:
     return "slave" if role == "master" else "master"
 
@@ -246,11 +289,13 @@ class Preflight:
     """What one click of a born pair does: the `stages` (syncchain), or the
     `stop` text that forbids them (no stages then). `question`: the asks of the
     steps of both worlds in one sentence, to put to the user before anything
-    starts; `accepted`: their codes, for `do_write`."""
+    starts; `accepted`: their codes, for `do_write`; `notes`: lines the window
+    logs at the click (the master's tables that will not be copied)."""
     stages: tuple[syncchain.Stage, ...]
     stop: str = ""
     question: str = ""
     accepted: frozenset[str] = frozenset()
+    notes: tuple[str, ...] = ()
 
 
 class SyncController:
@@ -531,14 +576,39 @@ class SyncController:
                 here.block is not None or (here.b_digest is not None and here.b_digest != p.b_digest))
             asks = [f for s in (here, there) if s is not None
                     for f in s.verdict.findings if f.kind == gate.ASK]
-            return Preflight(syncchain.plan(loaded, target, step_here),
+            # the master's tables follow a transplant there (only while switched on)
+            tables, notes = False, ()
+            if (proven.TABLE_COPY and target == "slave" and there is not None
+                    and there.recipe == steps.LOOP_SLAVE and there.block is not None):
+                tables = self._master_tables_photographed()
+                if not tables:
+                    notes = (synctext.finding(gate.Finding("tables_no_photo", gate.NOTE), names),)
+            return Preflight(syncchain.plan(loaded, target, step_here, tables),
                              question=synctext.question(asks, names) if asks else "",
-                             accepted=frozenset(f.code for f in asks))
+                             accepted=frozenset(f.code for f in asks), notes=notes)
         except _ReadFailed as e:
             return Preflight((), stop=synctext.blocked("unreadable", self._names(), (str(e),)))
         except Exception as e:
             return Preflight((), stop=synctext.blocked("unreadable", self._names(),
                                                        (str(e) or type(e).__name__,)))
+
+    def _master_tables_photographed(self) -> bool:
+        """The master's region photograph belongs to the same save file as its
+        block photograph (both are taken together; an older one, or none, means
+        the region was not found at the last photograph)."""
+        block, region = self.snaps.info("master"), self.snaps.region_info("master")
+        return block is not None and region is not None and region.save_sha256 == block.save_sha256
+
+    def _master_region(self, sha: str | None) -> bytes | None:
+        """The master's region photograph, only when it belongs to the save file
+        in its slot now (`sha`), as the master photograph the transplant used."""
+        info = self.snaps.region_info("master")
+        if info is None or sha is None or info.save_sha256 != sha:
+            return None
+        found = self.snaps.load_region("master")
+        if found is None or found[1].save_sha256 != sha:
+            return None
+        return found[0]
 
     def _pending_plan(self, pend: pair.Pending, loaded: str, live: bytes) -> Preflight:
         if pend.role != loaded:
@@ -655,6 +725,75 @@ class SyncController:
         new = pending_pair(self.pair, role, step, sha, dump, version)
         pair.save(new, self.pair_path)
         self.pair, self._key = new, None
+
+    def do_tables(self, status, current: dict[str, str | None]) -> tuple[str, list[str]]:
+        """The master's tables copied into the slave right after its transplant
+        (stage TABLES, between the slave's WRITE and its RELOAD): the copy rule
+        (`standings.copy_tables`) on the master's region photograph, which must
+        belong to the master's save file in `current`, and the live region of the
+        slave, through `syncwrite.write_region`. Only while `proven.TABLE_COPY` is
+        on; only over the transplant just written (the pending "loop_slave" of the
+        slave, its block still live, no tables yet). The written region and the
+        pending's `region_sha256` / `region_blocks` reach the disk inside the gate,
+        before the first byte. "ok": the notes `tables_copied` and, when some
+        tables have no place in the slave, `tables_not_copied`. "nothing": no
+        table to copy, or no region photograph of the master (`tables_no_photo`):
+        the chain goes on to the reload. "failed": nothing written, the pair as it
+        was; or (`write_failed`) a write that may have changed the game: the pair
+        is blocked."""
+        if not proven.TABLE_COPY:
+            return FAILED, [self._error("the table copy is switched off")]
+        p, pend = self.pair, self.pair.pending
+        role = _loaded_role(status)
+        if role != "slave":
+            return FAILED, [synctext.write_refusal("no_world")]
+        if p.blocked:
+            return FAILED, [self._blocked_text()]
+        if self.broken:
+            return FAILED, [synctext.PAIR_BROKEN]
+        if (not p.born or pend is None or pend.role != "slave" or pend.recipe != steps.LOOP_SLAVE
+                or pend.region_sha256 is not None):
+            return FAILED, [self._error("no transplant to complete with the tables")]
+        tables, before = pair.tables_store(self.written), pair.tables_before_store(self.written)
+        if tables is None or before is None:
+            return FAILED, [self._error("no folder for the tables")]
+        slot, names = self._world("slave").slot, self._names()
+        try:
+            if not self._polled("slave"):
+                return FAILED, [synctext.write_refusal("no_world")]
+            written = self.written.load(pend.written_sha256)
+            if written is None or self._read_live() != written:   # not the transplant just written
+                return FAILED, [synctext.write_refusal("changed")]
+            master = self._master_region(current.get("master"))
+            if master is None:
+                return NOTHING, [synctext.finding(gate.Finding("tables_no_photo", gate.NOTE), names)]
+            found = self.game.region()
+            if found is None:
+                return FAILED, [synctext.write_refusal("no_world")]
+            out, verdicts = standings.copy_tables(master, found[1])
+        except Exception as e:
+            return FAILED, [self._error(str(e) or type(e).__name__)]
+        copied, _missing, notes = table_notes(verdicts, names)
+
+        def record(version: int | None) -> None:
+            sha = tables.save(out)
+            new = dataclasses.replace(self.pair, pending=dataclasses.replace(
+                pend, region_sha256=sha, region_blocks=copied))
+            pair.save(new, self.pair_path)
+            self.pair, self._key = new, None
+        try:
+            got = syncwrite.write_region(self.game, found[1], out, role="slave", copy_store=before,
+                                         backups=self.backups, before_write=record)
+        except Exception as e:              # region() / menu(): nothing was written
+            return FAILED, [self._error(str(e) or type(e).__name__)]
+        if got.code == "ok":
+            return OK, notes
+        if got.code == "nothing":           # no COPY block: only the tables without a place
+            return NOTHING, notes
+        lines = [synctext.write_refusal(got.code, got.detail, slot)]
+        if got.wrote:                       # write_failed: the game's memory may have changed
+            lines += self._block_write_failed(slot)
+        return FAILED, lines
 
     # -- birth ---------------------------------------------------------------------
     def _tokens(self) -> tuple[int | None, int | None]:
@@ -905,6 +1044,7 @@ class SyncController:
             if state == "lost":
                 self._set_pair(dataclasses.replace(p, pending=None))
                 self.written.clear()
+                self._clear_tables()
                 return FAILED, [synctext.WRITE_LOST]
             if state == "verified":
                 sha = current.get(role)
@@ -914,14 +1054,23 @@ class SyncController:
                 date = blockmap.current_date(live)
                 if not p.born:
                     return self._birth_verified(role, live, date, sha, written, pend)
-                lines = save_photographs(self.snaps, role, live, date, sha, self.mon.read_region())
+                region = self.mon.read_region()     # found afresh: its base moves at every load
+                if pend.region_sha256 is not None:
+                    tables = tables_check(pend, pair.tables_store(self.written), region)
+                    if tables == "unreadable":
+                        return FAILED, [self._error("tables region not found after the reload")]
+                    if tables != "ok":
+                        return FAILED, [self._block_tables_differ(pend)]
+                lines = save_photographs(self.snaps, role, live, date, sha, region)
                 digest = pend.b_digest if pend.b_digest is not None else p.b_digest
                 self._set_pair(self._new_base(dataclasses.replace(p, pending=None, b_digest=digest),
                                               pend, written))
                 self.written.clear()
+                self._clear_tables()
                 prune_bases(self.pair, self.base)
                 if pend.recipe == steps.LOOP_SLAVE:
-                    return OK, lines + [synctext.transplant_done(names, date)]
+                    return OK, lines + [synctext.transplant_done(names, date,
+                                                                 tables=pend.region_sha256 is not None)]
                 return OK, lines + [synctext.VERIFIED]
             return FAILED, [self._block_reload_differs(len(check.unexpected), pend)]
         except Exception as e:
@@ -948,6 +1097,19 @@ class SyncController:
             self._set_pair(dataclasses.replace(self.pair, pending=None))
             self._birth_written = (written, pend.version)
         return OK, lines + [synctext.VERIFIED]
+
+    def _clear_tables(self) -> None:
+        """The written region goes with its pending (the copy made before it stays)."""
+        store = pair.tables_store(self.written)
+        if store is not None:
+            store.clear()
+
+    def _block_tables_differ(self, pend: pair.Pending) -> str:
+        """Block the pair `tables_differ` (the copy of `pend` to restore); its
+        sentence. May raise OSError."""
+        self._set_pair(dataclasses.replace(self.pair, blocked="tables_differ",
+                                           blocked_detail=encode_detail((), pend.version)))
+        return synctext.blocked("tables_differ", self._names(), (), pend.version)
 
     def _block_reload_differs(self, n: int, pend: pair.Pending) -> str:
         """Block the pair `reload_differs` (`n` unexpected differences, the

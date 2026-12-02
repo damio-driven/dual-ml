@@ -45,6 +45,9 @@ GATE = {
     "ai_move_jump": (gate.STOP, (2,)),
     "ai_move_no_base": (gate.STOP, (2,)),
     "ai_moves_to_undo": (gate.STOP, (2,)),
+    "tables_copied": (gate.NOTE, (111,)),
+    "tables_not_copied": (gate.NOTE, (3,)),
+    "tables_no_photo": (gate.NOTE, ()),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -96,7 +99,8 @@ class TextTest(unittest.TestCase):
                          T.blocked("cup_hole", N, hole))
         for code, data in (("no_snapshot", (B_TOK, 2)), ("reload_differs", (3,)),
                            ("write_failed", (2,)), ("unreadable", ("x",)),
-                           ("not_settled", (A_TOK,)), ("birth_differs", (3,))):
+                           ("not_settled", (A_TOK,)), ("birth_differs", (3,)),
+                           ("tables_differ", ())):
             text = T.blocked(code, N, data, 7)
             self.assertTrue(text)
             self.assertNotIn("Dettaglio tecnico: " + code, text)
@@ -421,6 +425,34 @@ class TextTest(unittest.TestCase):
                          "Premi di nuovo «Esegui passaggio».")
         self.assertEqual(T.PAIR_SAVE_FAILED % "disco",
                          "Impossibile aggiornare lo stato della coppia: disco")
+
+    def test_table_copy_texts(self):
+        self.assertEqual(T.finding(gate.Finding("tables_copied", gate.NOTE, (111,)), N),
+                         "Classifiche, marcatori e assist della master copiati nella slave "
+                         "(111 competizioni).")
+        self.assertEqual(T.finding(gate.Finding("tables_not_copied", gate.NOTE, (3,)), N),
+                         "3 classifiche della master non hanno un posto nella slave: lì restano "
+                         "quelle della slave fino alla prossima giornata.")
+        self.assertEqual(T.finding(gate.Finding("tables_no_photo", gate.NOTE), N),
+                         "Manca la fotografia delle classifiche della master: nella slave restano "
+                         "indietro fino alla prossima giornata.")
+        self.assertEqual(T.blocked("tables_differ", N, (), 12),
+                         "ATTENZIONE: dopo il ricaricamento le classifiche della slave non sono "
+                         "quelle scritte. Non giocare: chiudi il gioco e ripristina la copia n. 12.")
+        self.assertEqual(T.blocked("tables_differ", N),
+                         "ATTENZIONE: dopo il ricaricamento le classifiche della slave non sono "
+                         "quelle scritte. Non giocare: chiudi il gioco e ripristina l'ultima copia "
+                         "di sicurezza.")
+        self.assertEqual(T.TRANSPLANT_DONE_TABLES.format(b="Benevento", date="12/09/2026"),
+                         "Benevento ha ricevuto il mondo della master al 12/09/2026, classifiche "
+                         "comprese.")
+        self.assertEqual(T.transplant_done(N, D(2026, 9, 12), tables=True),
+                         "Benevento ha ricevuto il mondo della master al 12/09/2026, classifiche "
+                         "comprese.")
+        self.assertEqual(T.NOT_PROVEN,
+                         "Questa funzione è stata provata una sola volta sul gioco: resta spenta "
+                         "finché l'accettazione non la riprova. Per la prova di accettazione: "
+                         "--prova-tabelle.")
 
     def test_digest_reset_message(self):
         self.assertEqual(T.DIGEST_RESET.format(b="Roma"),

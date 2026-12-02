@@ -1,7 +1,7 @@
 import unittest
 
 from dualml import syncchain
-from dualml.syncchain import (BORN, RELOAD, SETTLE, SWITCH, VERIFY, WRITE,
+from dualml.syncchain import (BORN, RELOAD, SETTLE, SWITCH, TABLES, VERIFY, WRITE,
                               Chain, Stage)
 
 
@@ -27,6 +27,19 @@ class PlanTests(unittest.TestCase):
 
     def test_plan_nothing(self):
         self.assertEqual(syncchain.plan("master", "master", False), ())
+
+    def test_plan_with_tables(self):
+        self.assertEqual(TABLES, "tables")
+        self.assertEqual(kinds(syncchain.plan("master", "slave", False, tables_there=True)), [
+            (SWITCH, "slave"), (WRITE, "slave"), (TABLES, "slave"), (RELOAD, "slave"),
+            (VERIFY, "slave")])
+        self.assertEqual(kinds(syncchain.plan("master", "slave", True, tables_there=True)), [
+            (WRITE, "master"), (RELOAD, "master"), (VERIFY, "master"),
+            (SWITCH, "slave"), (WRITE, "slave"), (TABLES, "slave"), (RELOAD, "slave"),
+            (VERIFY, "slave")])
+        # the tables come only with the step there: none when the click stays
+        self.assertEqual(syncchain.plan("slave", "slave", True, tables_there=True),
+                         syncchain.plan("slave", "slave", True))
 
     def test_birth_plan_from_scratch(self):
         self.assertEqual(kinds(syncchain.birth_plan("")), [
@@ -136,6 +149,35 @@ class ChainTests(unittest.TestCase):
         chain.done("nothing")
         self.assertEqual(chain.current(), Stage(SWITCH, "slave"))
         self.assertTrue(chain.saved_here("master"))
+
+    def test_nothing_written_skips_the_tables(self):
+        chain = Chain(syncchain.plan("master", "slave", False, tables_there=True))
+        chain.done("ok")                                   # SWITCH
+        chain.done("nothing")                              # WRITE slave: no transplant
+        self.assertIsNone(chain.current())
+        self.assertTrue(chain.finished())
+        self.assertFalse(chain.failed())
+
+    def test_after_the_tables_nothing_and_ok_go_on_to_the_reload(self):
+        for result in ("ok", "nothing"):
+            with self.subTest(result=result):
+                chain = Chain(syncchain.plan("master", "slave", False, tables_there=True))
+                chain.done("ok")                           # SWITCH
+                chain.done("ok")                           # WRITE slave
+                self.assertEqual(chain.current(), Stage(TABLES, "slave"))
+                chain.done(result)
+                self.assertEqual(chain.current(), Stage(RELOAD, "slave"))
+                chain.done("ok")
+                self.assertTrue(chain.saved_here("slave"))
+                self.assertEqual(chain.current(), Stage(VERIFY, "slave"))
+        # a failed copy of the tables ends the chain before the reload
+        chain = Chain(syncchain.plan("master", "slave", False, tables_there=True))
+        chain.done("ok")
+        chain.done("ok")
+        chain.done("failed")
+        self.assertTrue(chain.failed())
+        self.assertIsNone(chain.current())
+        self.assertFalse(chain.saved_here("slave"))
 
     def test_invalid_use_raises(self):
         chain = Chain(syncchain.plan("master", "slave", True))

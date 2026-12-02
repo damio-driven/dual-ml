@@ -130,6 +130,32 @@ class PairFileTests(unittest.TestCase):
             json.dump(raw, f)
         self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
 
+    def test_pending_with_the_tables_round_trip_and_old_files(self):
+        pend = pair.Pending("slave", "loop_slave", "cd" * 32, 12, 5, None,
+                            region_sha256="ee" * 32, region_blocks=(3, 5, 7))
+        p = pair.Pair(a=3, b=7, born=True, pending=pend)
+        pair.save(p, self.path)
+        self.assertEqual(pair.load(self.path), p)
+        with open(self.path, encoding="utf-8") as f:
+            raw = json.load(f)
+        self.assertEqual((raw["pending"]["region_sha256"], raw["pending"]["region_blocks"]),
+                         ("ee" * 32, [3, 5, 7]))
+        # a pending of before the tables: no keys, no tables
+        del raw["pending"]["region_sha256"], raw["pending"]["region_blocks"]
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        self.assertEqual(pair.load(self.path).pending,
+                         dataclasses.replace(pend, region_sha256=None, region_blocks=()))
+        # malformed: the file is set aside
+        for key, value in (("region_sha256", 5), ("region_blocks", "3"), ("region_blocks", [3, "5"]),
+                           ("region_blocks", [3, True]), ("region_blocks", {"3": 1})):
+            with self.subTest(key=key, value=value):
+                bad = dict(raw, pending=dict(raw["pending"], **{key: value}))
+                with open(self.path, "w", encoding="utf-8") as f:
+                    json.dump(bad, f)
+                self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
+                os.remove(self.path + ".rotto")
+
     def test_born_version_round_trip_and_old_files(self):
         p = pair.Pair(a=3, b=7, birth_stage="slave_done", born_version=41)
         pair.save(p, self.path)
@@ -356,6 +382,21 @@ class WrittenStoreTests(unittest.TestCase):
         self.store.save(b"\x02" * blockmap.SIZE)
         self.assertIsNone(self.store.load("0" * 64))
         self.assertIsNone(pair.WrittenStore(os.path.join(self.tmp.name, "none")).load("0" * 64))
+
+    def test_the_stores_of_the_tables_sit_next_to_the_written_block(self):
+        from dualml.sync import layout as L
+        region = b"\x05" * L.REGION_SIZE
+        tables, before = pair.tables_store(self.store), pair.tables_before_store(self.store)
+        self.assertEqual((tables.root, tables.name), (self.tmp.name, "tabelle.bin.z"))
+        self.assertEqual((before.root, before.name), (self.tmp.name, "tabelle_prima.bin.z"))
+        sha = tables.save(region)
+        self.assertEqual(tables.load(sha), region)
+        before.save(b"\x06" * L.REGION_SIZE)
+        self.assertEqual(tables.load(sha), region)           # one file each
+        self.assertIsNone(self.store.load(sha))               # not the block's store
+        # a store in memory has no folder: no tables store
+        self.assertIsNone(pair.tables_store(object()))
+        self.assertIsNone(pair.tables_before_store(object()))
 
     def test_written_store_no_temp_left_after_a_failed_write(self):
         with mock.patch("os.replace", side_effect=OSError("boom")):

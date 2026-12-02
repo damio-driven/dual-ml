@@ -8,9 +8,13 @@ pair of save files has a version. Afterwards the block is read back. There
 is no second attempt and no write-back: when a write fails the caller tells
 the user to leave without saving and offers the restore.
 
-The window and `syncstep` reach the game's memory only through `write_block`.
-Its `game` argument hides the real game behind this interface (`MonitorGame`
-is the real one, tests pass a fake):
+`write_region` does the same for the outside region (the displayed tables,
+scorers and assists): whole table blocks the copy rule writes, after the same
+checks, with the whole region saved to `sync\\tabelle_prima.bin.z` first.
+
+The window and `syncstep` reach the game's memory only through `write_block`
+and `write_region`. Their `game` argument hides the real game behind this
+interface (`MonitorGame` is the real one, tests pass a fake):
 
     loaded()                          (base, bytes) of the one consistent
                                       block; None with zero or several
@@ -18,11 +22,18 @@ is the real one, tests pass a fake):
     write_ranges(base, data, ranges)  write data[lo:hi] at base + lo for each
                                       range; True if every byte was written
     read_block(base)                  the block read back, None if unreadable
+    region()                          (base, bytes) of the one outside region,
+                                      searched afresh; None with zero or several
+    write_region_ranges(base, data, ranges)
+                                      `write_ranges` for the region (each range
+                                      inside one table block k < 600)
+    read_region(base)                 the region read back, None if unreadable
+                                      or no longer at `base`
 """
 from dataclasses import dataclass, field
 
 from . import blockmap, blockwrite, menustate
-from .sync import layout as L, verify
+from .sync import layout as L, standings, verify
 
 BACKUP_REASON = "prima della sincronizzazione"
 
@@ -147,11 +158,137 @@ def write_block(game, expected: bytes, out: bytes, *, role: str, club_name: str,
     return Outcome(True, True, "ok", "", n, nbytes, dump, version, back)
 
 
-class MonitorGame:
-    """The real game behind `write_block`, through the window's monitor.
+def _whole_region(region) -> bool:
+    """`region` is REGION_SIZE bytes with the region's magic."""
+    return isinstance(region, (bytes, bytearray)) and standings.is_region(region)
 
-    Reads use the base and process the monitor's last poll found; nothing
-    here searches for blocks."""
+
+def _played_seasons(region: bytes) -> bool:
+    """The directory of `region` lists at least one plausible season year (ruling
+    R18: size, magic and "exactly one" cannot tell the tables region from another
+    lone allocation of that size; a zeroed directory parses as season 0)."""
+    lo, hi = L.TABLE_YEARS
+    return any(lo <= year < hi for year in standings.directory_seasons(region))
+
+
+def region_ranges(expected: bytes, out: bytes) -> list[tuple[int, int]] | None:
+    """The whole table blocks where `out` differs from `expected`, in order, as
+    half-open ranges of the region; None when `out` differs anywhere else (the
+    region header, the directory, a block k >= TABLE_BLOCKS_WRITABLE) or in a block
+    that the copy rule (`standings.plan_copy`, with `out` standing for the
+    master's region) does not let it write: a header of another competition or
+    year, a season or a block the slave's directory does not list, a block free in
+    both."""
+    first = L.TABLE_BLOCK_OFF
+    end = L.table_block_off(L.TABLE_BLOCKS_WRITABLE)
+    if out[:first] != expected[:first] or out[end:] != expected[end:]:
+        return None
+    n = L.TABLE_BLOCK_STRIDE
+    differ = [k for k in range(L.TABLE_BLOCKS_WRITABLE)
+              if out[L.table_block_off(k):L.table_block_off(k) + n]
+              != expected[L.table_block_off(k):L.table_block_off(k) + n]]
+    if not differ:
+        return []
+    copy = {v.index for v in standings.plan_copy(out, expected) if v.verdict == standings.COPY}
+    if any(k not in copy for k in differ):
+        return None
+    return [(L.table_block_off(k), L.table_block_off(k) + n) for k in differ]
+
+
+def write_region(game, expected: bytes, out: bytes, *, role: str, copy_store, backups,
+                 before_write=None) -> Outcome:
+    """Write into the game's outside region the whole table blocks where `out`
+    (`standings.copy_tables`' region) differs from `expected`, the live region
+    it was made from. `copy_store`: the store of the whole region before the
+    write (`pair.tables_before_store`, `sync\\tabelle_prima.bin.z`); `backups`:
+    backups.BackupStore; `before_write(version)`: the caller's intent record,
+    None for none. The order of `write_block`; nothing is written unless every
+    step before the write passed:
+
+    1. `out` and `expected` are whole regions (REGION_SIZE, magic), `role` is
+       "slave" (the tables go from the master into the slave only), and `out`
+       differs from `expected` only in whole table blocks k < TABLE_BLOCKS_WRITABLE
+       that the copy rule writes (`region_ranges`), else "bad_block";
+    2. the game has one region, else "no_world"; its directory lists a season
+       (ruling R18), else "no_world"; it is `expected` byte for byte, else
+       "changed";
+    3. the menu is ready, else "menu";
+    4. no differing block: "nothing", with no copy made;
+    5. safety copies: the whole region, then a version of the save files; any
+       exception: "safety";
+    6. the region and the menu read again: same base and bytes, else "changed";
+       menu ready, else "menu";
+    6b. `before_write(version)`; any exception: "safety", nothing written;
+    7. one write of the blocks, then one read-back of the region at that base:
+       "ok" when it equals `out`; a false return, an exception or another
+       read-back: "write_failed".
+
+    Exceptions of `game.region()` and `game.menu()` are not caught: they leave
+    the game unwritten. `Outcome.dump` is always None (the region's copy has no
+    number)."""
+    if (not _whole_region(expected) or not _whole_region(out) or role != "slave"):
+        return Outcome(False, False, "bad_block")
+    expected, out = bytes(expected), bytes(out)
+    ranges = region_ranges(expected, out)
+    if ranges is None:
+        return Outcome(False, False, "bad_block")
+
+    found = game.region()
+    if found is None:
+        return Outcome(False, False, "no_world")
+    base, live = found
+    if not _whole_region(live) or not _played_seasons(live):
+        return Outcome(False, False, "no_world")
+    if live != expected:
+        return Outcome(False, False, "changed")
+    if not _menu_ready(game.menu()):
+        return Outcome(False, False, "menu")
+
+    if not ranges:
+        return Outcome(True, False, "nothing")
+    n, nbytes = len(ranges), sum(b - a for a, b in ranges)
+
+    version = None
+    try:
+        copy_store.save(expected)
+        made = backups.create(BACKUP_REASON)
+        version = made.number if made is not None else None
+    except Exception as e:
+        return Outcome(False, False, "safety", _detail(e), n, nbytes, None, version)
+
+    # the copies took a while: checked against the region found now
+    found = game.region()
+    if found is None or found[0] != base or found[1] != expected:
+        return Outcome(False, False, "changed", "", n, nbytes, None, version)
+    if not _menu_ready(game.menu()):
+        return Outcome(False, False, "menu", "", n, nbytes, None, version)
+
+    if before_write is not None:
+        try:
+            before_write(version)
+        except Exception as e:
+            return Outcome(False, False, "safety", _detail(e), n, nbytes, None, version)
+
+    try:
+        if game.write_region_ranges(base, out, ranges) is not True:
+            return Outcome(False, True, "write_failed", "write not completed", n, nbytes,
+                           None, version)
+        back = game.read_region(base)
+    except Exception as e:
+        return Outcome(False, True, "write_failed", _detail(e), n, nbytes, None, version)
+    if back != out:
+        return Outcome(False, True, "write_failed", "read-back differs", n, nbytes,
+                       None, version, back if isinstance(back, bytes) else None)
+    return Outcome(True, True, "ok", "", n, nbytes, None, version, back)
+
+
+class MonitorGame:
+    """The real game behind `write_block` and `write_region`, through the
+    window's monitor.
+
+    Block reads use the base and process the monitor's last poll found; nothing
+    here searches for blocks. The outside region is searched afresh at every
+    read (its base moves at every load)."""
     def __init__(self, mon):
         self._mon = mon     # monitor.Monitor
 
@@ -175,3 +312,20 @@ class MonitorGame:
         if self._mon.loaded_base() != base:
             return None
         return self._mon.read_loaded_block()
+
+    def region(self) -> tuple[int, bytes] | None:
+        return self._mon.read_region()
+
+    def write_region_ranges(self, base: int, data: bytes, ranges) -> bool:
+        pid = self._mon.pid()
+        if pid is None:
+            return False
+        with blockwrite.BlockWriter(pid) as writer:
+            return writer.write_region_ranges(base, data, ranges)
+
+    def read_region(self, base: int) -> bytes | None:
+        """The region read back: found afresh, None unless it is still at `base`."""
+        found = self._mon.read_region()
+        if found is None or found[0] != base:
+            return None
+        return found[1]

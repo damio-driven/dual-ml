@@ -1186,12 +1186,14 @@ class App(tk.Tk):
         la coppia»), after the checks of the click: the preflight (a stop:
         told, nothing started, no lock), the question of its asks (no: nothing
         started), then the first stage. A stage starts only here, right after a
-        synchronous stage (WRITE, VERIFY, the check of a SETTLE, BORN) that went
+        synchronous stage (WRITE, TABLES, VERIFY, the check of a SETTLE, BORN) that went
         well, or from `_end_auto` of a run that ended DONE."""
         current = dict(self.tracker.current)
         pre = (self.sync.birth_preflight(status, current) if birth
                else self.sync.preflight(status, current))
         title = synctext.BIRTH_BUTTON if birth else "Passaggio"
+        for note in pre.notes:                        # e.g. the master's tables not copied
+            self.log(note)
         if pre.stop:
             self.log(pre.stop)
             self._update_auto_buttons()
@@ -1273,7 +1275,7 @@ class App(tk.Tk):
         if self._stage_poll is not None and self._polls <= self._stage_poll:
             return False, synctext.write_refusal("menu")   # no reading since the last stage
         st, adv = self._status, self._advice
-        late = (synctext.write_refusal("menu") if stage.kind == syncchain.WRITE
+        late = (synctext.write_refusal("menu") if stage.kind in (syncchain.WRITE, syncchain.TABLES)
                 else autoswitch.MSG_MENU)
         if st is None:
             return True, AUTO_READ_ERROR
@@ -1330,7 +1332,7 @@ class App(tk.Tk):
         return advisor.Advice(advisor.LOAD, advice.text, stage.role)
 
     def _run_stage(self, stage: syncchain.Stage) -> None:
-        """WRITE, VERIFY and BORN run here and the chain goes on at once;
+        """WRITE, TABLES, VERIFY and BORN run here and the chain goes on at once;
         RELOAD and SWITCH start a run of the engine, whose end (`_end_auto`)
         goes on. A SETTLE is `begin_settle` and a reload run, then (due again
         after a fresh reading) `do_settle`."""
@@ -1355,6 +1357,9 @@ class App(tk.Tk):
             self.log(synctext.WRITING)
             self._stage_done(*self.sync.do_write(status, self._chain_accepted,
                                                  dict(self.tracker.current)))
+        elif kind == syncchain.TABLES:
+            self.log(synctext.WRITING_TABLES)
+            self._stage_done(*self.sync.do_tables(status, dict(self.tracker.current)))
         elif kind == syncchain.VERIFY:
             self.log(synctext.VERIFYING)
             self._stage_done(*self.sync.do_verify(status, dict(self.tracker.current)))
@@ -1410,7 +1415,7 @@ class App(tk.Tk):
             return
         if stage.kind == syncchain.SETTLE and result == "ok":
             self._chain_settled.add(stage.role)
-        elif stage.kind == syncchain.WRITE and result == "ok":
+        elif stage.kind in (syncchain.WRITE, syncchain.TABLES) and result == "ok":
             # as Chain.saved_here: a write that found nothing to write leaves the world as settled
             self._chain_settled.discard(stage.role)
         self._stage_begin()
