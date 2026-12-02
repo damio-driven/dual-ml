@@ -3906,15 +3906,15 @@
    "a": 2048035,
    "b": 69337403,
    "deal": {
-    "kind": "exchange",
-    "player": 184019,
+    "kind": "swap",
+    "player": 179091,
     "fee": 100000000,
-    "wage": 60000000,
-    "contract_end": "2030-08-31",
+    "wage": 50000000,
+    "contract_end": "2029-08-31",
     "loan_end": null,
-    "other_player": 179091,
-    "other_wage": 50000000,
-    "other_contract_end": "2029-08-31"
+    "other_player": 184019,
+    "other_wage": 60000000,
+    "other_contract_end": "2030-08-31"
    },
    "template": 106671,
    "sha256": {

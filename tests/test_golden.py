@@ -58,10 +58,21 @@ class ManifestTest(unittest.TestCase):
                     self.assertIsInstance(c["same_league"], bool)
                 if kind == "deal_master":
                     self.assertEqual(set(c["deal"]), DEAL_KEYS)
+                    self.assertIn(c["deal"]["kind"],
+                                  ("sale_ab", "sale_ba", "swap", "loan_ab", "loan_ba"))
                 if kind == "deal_slave":
                     self.assertTrue(c["rows_from"])
                 if kind == "region":
                     self.assertTrue(c["verdicts"])
+
+    def test_swap_roles(self):
+        """D3: 179091 goes A -> B on his terms at B; 184019 goes B -> A on his terms at A."""
+        d = golden.case("deal_s8_d3")["deal"]
+        self.assertEqual((d["kind"], d["player"], d["other_player"], d["fee"]),
+                         ("swap", 179091, 184019, 100000000))
+        self.assertEqual((d["wage"], d["contract_end"]), (50000000, "2029-08-31"))
+        self.assertEqual((d["other_wage"], d["other_contract_end"]), (60000000, "2030-08-31"))
+        self.assertIn("179091", golden.case("deal_s8_slave")["rows_from"])
 
     def test_cases_of_a_kind(self):
         self.assertEqual([c["id"] for c in golden.cases("region")],
