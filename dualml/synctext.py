@@ -1,8 +1,8 @@
 """Italian texts of the sync: every sentence the user reads about it.
 
 Pure string functions over the machine codes of `sync.giro` (Move), `sync.gate`
-(Finding), `sync.birthcheck` (Refusal) and `syncwrite` (Outcome.code). Club names
-come only from `Names`. A code without a text never raises: it gives the
+(Finding), `sync.birthcheck` (Refusal) and `syncwrite` (Outcome.code). Club and
+player names come only from `Names` (`player_names` reads a block's). A code without a text never raises: it gives the
 "Sincronizzazione non possibile" sentence with the code as technical detail.
 Offsets and tokens never appear, except inside a "Dettaglio tecnico".
 """
@@ -10,18 +10,22 @@ import datetime
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from dualml import blockmap
 from dualml.sync import gate, giro
 
 UNKNOWN_CLUB = "club sconosciuto"
+UNKNOWN_PLAYER = "giocatore n. %s"
 UNKNOWN = "?"
 
 
 @dataclass(frozen=True)
 class Names:
-    """Club names of the pair (`a`, `b`) and of every club token (`clubs`)."""
+    """Club names of the pair (`a`, `b`), of every club token (`clubs`) and of every
+    player id (`players`)."""
     a: str
     b: str
     clubs: dict[int, str] = field(default_factory=dict)
+    players: dict[int, str] = field(default_factory=dict)
 
     def club(self, token) -> str:
         """The name of a club token, or "club sconosciuto"."""
@@ -29,6 +33,18 @@ class Names:
             return self.clubs.get(token) or UNKNOWN_CLUB
         except TypeError:           # an unhashable token
             return UNKNOWN_CLUB
+
+    def player(self, player_id) -> str:
+        """The name of a player id, or "giocatore n. {id}"."""
+        try:
+            return self.players.get(player_id) or UNKNOWN_PLAYER % (player_id,)
+        except TypeError:           # an unhashable id
+            return UNKNOWN_PLAYER % (player_id,)
+
+
+def player_names(block: bytes) -> dict[int, str]:
+    """{player id: name} from the player records of `block` (`blockmap.players`)."""
+    return {p.player_id: p.name for p in blockmap.players(block)}
 
 
 # Progress and fixed messages (plain strings; `{x}` / `%d` slots are filled by the caller).
@@ -263,6 +279,33 @@ def finding(f: gate.Finding, n: Names) -> str:
         return "Per i giocatori di %s vale la versione della slave." % n.b
     if c == "draw_replaced":
         return "Il sorteggio di coppa della master sostituisce quello della slave."
+    if c == "ai_undone":
+        return ("Annullata una mossa della IA della master: %s torna a %s."
+                % (n.player(_at(d, 0)), n.club(_at(d, 3, None))))
+    if c == "ai_moves_waiting":
+        return ("La IA della master ha spostato %s giocatori di %s: li rimetto a posto quando la "
+                "master arriva al %s." % (_at(d, 0), n.b, _date(_at(d, 1, None))))
+    if c == "ai_sheet_partial":
+        return ("Il foglio di formazione di %s nella master non è stato rimappato per intero "
+                "dopo l'annullamento (ordine della rosa cambiato): la IA lo gestisce da sé." % n.b)
+    if c == "user_clubs_deal":
+        return ("%s è passato tra %s e %s nei menu del gioco: gli affari tra i due club si fanno "
+                "dalla finestra di DualML. Nessuna scrittura: ripristina l'ultima copia di "
+                "sicurezza." % (n.player(_at(d, 0)), n.a, n.b))
+    if c == "slave_departure":
+        return ("%s ha lasciato %s nella slave (accordo preso nel mondo della slave): portarlo "
+                "nella master non è ancora gestito. Nessuna scrittura." % (n.player(_at(d, 0)), n.b))
+    if c == "slave_arrival":
+        return ("%s è arrivato al %s nella slave: portarlo nella master non è ancora gestito. "
+                "Nessuna scrittura." % (n.player(_at(d, 0)), n.b))
+    if c == "ai_move_jump":
+        return ("La IA della master ha spostato giocatori di %s dopo la data della slave: con un "
+                "salto di data non si possono annullare. Nessuna scrittura: ripristina l'ultima "
+                "copia di sicurezza." % n.b)
+    if c == "ai_move_no_base":
+        return ("La IA della master ha spostato giocatori di %s, ma manca il mondo di partenza per "
+                "annullarlo: nessuna scrittura. Serve un trapianto nella slave senza mosse (o una "
+                "nuova nascita)." % n.b)
     if c in ("friendly_stays", "table_recomputed"):
         return ""
     return _error(c)

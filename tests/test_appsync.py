@@ -583,13 +583,13 @@ class PreflightTest(ControllerTest):
         p_move, p_master, p_slave = self.patched(to_slave, step_of(out, digest="new"))
         with p_move, p_master as m_step, p_slave as s_step:
             c.preflight(loaded("master"), CURRENT)
-        m_step.assert_called_once_with(self.live, self.photo, A, B)
-        s_step.assert_called_once_with(out, self.photo, A, B, "new")
+        m_step.assert_called_once_with(self.live, self.photo, A, B, None)
+        s_step.assert_called_once_with(out, self.photo, A, B, "new", None)
         # nothing to write in the master: the slave's step runs on the live block
         p_move, p_master, p_slave = self.patched(to_slave, step_of(None))
         with p_move, p_master, p_slave as s_step:
             pre = c.preflight(loaded("master"), CURRENT)
-        s_step.assert_called_once_with(self.live, self.photo, A, B, "old")
+        s_step.assert_called_once_with(self.live, self.photo, A, B, "old", None)
         self.assertEqual(pre.stages, syncchain.plan("master", "slave", False))
         # leaving the slave: no slave step, the master's predicted on its photograph
         c = self.ctl("slave", b_digest="old")
@@ -597,8 +597,38 @@ class PreflightTest(ControllerTest):
         with p_move, p_master as m_step, p_slave as s_step:
             pre = c.preflight(loaded("slave"), CURRENT)
         s_step.assert_not_called()
-        m_step.assert_called_once_with(self.photo, self.live, A, B)
+        m_step.assert_called_once_with(self.photo, self.live, A, B, None)
         self.assertEqual(pre.stages, syncchain.plan("slave", "master", False))
+
+    def test_master_step_in_the_window_passes_the_base(self):
+        base = bytes(edited(self.live, 7, 99))
+        store = pair.base_store(pair.WrittenStore(os.path.join(self.dir, "sync")))
+        sha = store.save(base)
+        to_slave = giro.Move("slave", "b_match_first", True, None, None)
+        stay = giro.Move("master", "clash", True, None, None)
+        # the view and a click from the master: both steps get the base
+        c = self.ctl(b_digest="old", base_sha256=sha)
+        p_move, p_master, p_slave = self.patched(to_slave)
+        with p_move, p_master as m_step, p_slave as s_step:
+            c.view(loaded("master"), CURRENT)
+            c.preflight(loaded("master"), CURRENT)
+        self.assertEqual([call.args for call in m_step.call_args_list],
+                         [(self.live, self.photo, A, B, base)] * 2)
+        self.assertEqual(s_step.call_args.args, (self.live, self.photo, A, B, "old", base))
+        # leaving the slave: the master's step predicted with the base
+        c = self.ctl("slave", base_sha256=sha)
+        p_move, p_master, p_slave = self.patched(giro.Move("master", "master_catches_up", True, None, None))
+        with p_move, p_master as m_step, p_slave:
+            c.preflight(loaded("slave"), CURRENT)
+        self.assertEqual(m_step.call_args.args, (self.photo, self.live, A, B, base))
+        # a base file gone or of another hash: no base (the AI's moves then stop)
+        for given in ("0" * 64, None):
+            with self.subTest(sha=given):
+                c = self.ctl(base_sha256=given)
+                p_move, p_master, p_slave = self.patched(stay)
+                with p_move, p_master as m_step, p_slave:
+                    c.preflight(loaded("master"), CURRENT)
+                self.assertIsNone(m_step.call_args.args[4])
 
     def test_preflight_plans_a_write_that_only_stores_the_digest(self):
         c = self.ctl(b_digest="old")
@@ -923,6 +953,25 @@ class WriteSideTest(ControllerTest):
         self.assertEqual(c.do_verify(self.status(), CURRENT), ("ok", [synctext.VERIFIED]))
         self.assertEqual(pair.load(self.pair_path).b_digest, "old")
 
+    def test_verified_slave_transplant_stores_the_base(self):
+        c = self.pending_ready(stp.noisy(self.written_block, self.noise))
+        self.assertEqual(c.do_verify(self.status(), CURRENT)[0], "ok")
+        p = pair.load(self.pair_path)
+        self.assertEqual(p.base_sha256, hashlib.sha256(self.written_block).hexdigest())
+        self.assertEqual(pair.base_store(self.written).load(p.base_sha256), self.written_block)
+        self.assertIsNone(self.written.load(self.pending.written_sha256))   # the base stays
+        # the master's step of a later click gets that base
+        c = self.ctl(self.master, "master", self.before)
+        none = steps.Step("none", None, gate.verdict([]))
+        with mock.patch.object(steps, "master_step", return_value=none) as m_step:
+            self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("nothing", []))
+        self.assertEqual(m_step.call_args.args, (self.master, self.before, A, B, self.written_block))
+        # a verified write of another recipe keeps the pair's base
+        c = self.pending_ready(stp.noisy(self.written_block, self.noise), recipe="return_b")
+        self.born(pending=self.pending, base_sha256="77" * 32)
+        self.assertEqual(self.controller().do_verify(self.status(), CURRENT)[0], "ok")
+        self.assertEqual(pair.load(self.pair_path).base_sha256, "77" * 32)
+
     def test_do_verify_lost_clears_the_pending(self):
         c = self.pending_ready(stp.noisy(self.before, self.noise))
         self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [synctext.WRITE_LOST]))
@@ -1175,6 +1224,8 @@ class BirthTest(ControllerTest):
         self.assertEqual((p.a, p.b, p.birth_stage, p.pending, p.born), (A, B, "slave_done", None, False))
         self.assertEqual(self.snaps.load("slave")[0], reloaded)
         self.assertIsNone(self.written.load(sha(want)))
+        self.assertEqual(p.base_sha256, sha(want))          # the slave's birth block is the base
+        self.assertEqual(pair.base_store(self.written).load(sha(want)), want)
         self.assertIsNone(c.view(st, CURRENT))              # still the old advice
         # the master: its block given to the game is birth_master's
         st = self.load(c, "master", self.master)

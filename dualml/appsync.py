@@ -201,7 +201,9 @@ class Preflight:
 
 class SyncController:
     """The pair as the window sees it. `game` is `syncwrite`'s game interface
-    (`syncwrite.MonitorGame` in production), kept for the write side."""
+    (`syncwrite.MonitorGame` in production), kept for the write side. The base
+    (the world the slave last received, `pair.Pair.base_sha256`) is kept next to
+    the written block (`pair.base_store`)."""
 
     def __init__(self, cfg: config.Config, *, pair_path: str, written: pair.WrittenStore,
                  snaps, predumps, backups, mon, game):
@@ -209,6 +211,7 @@ class SyncController:
         self.pair_path = pair_path
         self.written, self.snaps, self.predumps, self.backups = written, snaps, predumps, backups
         self.mon, self.game = mon, game
+        self.base = pair.base_store(written)
         # M6: a broken coppia.json is no silent "not born": `notice` is the line the
         # window logs once, and `broken` holds every switch until a restore or a
         # new registration (the pair it described is not known)
@@ -253,8 +256,25 @@ class SyncController:
     def _names(self, block: bytes | None = None) -> synctext.Names:
         a, b = self.cfg.master, self.cfg.slave
         clubs = {t: c.name for t, c in blockmap.clubs(block).items()} if block is not None else {}
+        players = synctext.player_names(block) if block is not None else {}
         return synctext.Names(a.club_name or "slot %d" % a.slot, b.club_name or "slot %d" % b.slot,
-                              clubs)
+                              clubs, players)
+
+    def _base(self) -> bytes | None:
+        """The base of the pair, None when the pair has none or its file is gone or
+        damaged (the master AI's moves then stop `ai_move_no_base`)."""
+        sha = self.pair.base_sha256
+        if sha is None or self.base is None:
+            return None
+        return self.base.load(sha)
+
+    def _new_base(self, pend: pair.Pending, written: bytes) -> str | None:
+        """`base_sha256` once `pend` is verified: a slave write of recipe "loop_slave"
+        or "birth_slave" makes its written block the base (saved in the base store,
+        which may raise); any other write keeps the pair's."""
+        if pend.recipe not in (steps.LOOP_SLAVE, BIRTH_SLAVE):
+            return self.pair.base_sha256
+        return self.base.save(written) if self.base is not None else None
 
     def _unreadable(self, detail: str) -> advisor.SyncView:
         return advisor.SyncView(blocked=synctext.blocked("unreadable", self._names(), (detail,)))
@@ -358,10 +378,11 @@ class SyncController:
         # the step of the loaded world: the master's always (it runs on arrival and
         # before leaving), the slave's only while the slave is the world to be in
         step = None
+        base = self._base()
         if loaded == "master":
-            step = steps.master_step(master, slave, p.a, p.b)
+            step = steps.master_step(master, slave, p.a, p.b, base)
         elif loaded == "slave" and move.world == "slave":
-            step = steps.slave_step(master, slave, p.a, p.b, p.b_digest)
+            step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base)
             if _stale_digest_only(step):
                 step = None
         stop = _step_stop(step, names)
@@ -425,10 +446,11 @@ class SyncController:
                 return Preflight((), stop=synctext.blocked(move.blocked, names, move.data))
             target = move.world
             here = None
+            base = self._base()
             if loaded == "master":
-                here = steps.master_step(master, slave, p.a, p.b)
+                here = steps.master_step(master, slave, p.a, p.b, base)
             elif target == "slave":
-                here = steps.slave_step(master, slave, p.a, p.b, p.b_digest)
+                here = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base)
                 if _stale_digest_only(here):          # staying: no transplant now
                     here = None
             stop = _step_stop(here, names)
@@ -440,9 +462,9 @@ class SyncController:
                 if target == "slave":       # the master's block as the step here leaves it
                     digest = (here.b_digest if here is not None and here.b_digest is not None
                               else p.b_digest)
-                    there = steps.slave_step(after, slave, p.a, p.b, digest)
+                    there = steps.slave_step(after, slave, p.a, p.b, digest, base)
                 else:                       # leaving the slave: it is saved as it is
-                    there = steps.master_step(master, after, p.a, p.b)
+                    there = steps.master_step(master, after, p.a, p.b, base)
                 stop = _step_stop(there, names)
                 if stop:
                     return Preflight((), stop=stop)
@@ -513,10 +535,11 @@ class SyncController:
                 return FAILED, [self._no_snapshot(other)]
             master, slave = (live, photo) if role == "master" else (photo, live)
             names = self._names(master)
+            base = self._base()
             if role == "master":
-                step = steps.master_step(master, slave, p.a, p.b)
+                step = steps.master_step(master, slave, p.a, p.b, base)
             else:
-                step = steps.slave_step(master, slave, p.a, p.b, p.b_digest)
+                step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base)
         except Exception as e:
             return FAILED, [self._error(str(e) or type(e).__name__)]
         stop = _step_stop(step, names)        # a stop's recipe is not reliable: the verdict decides
@@ -785,7 +808,8 @@ class SyncController:
         """The check of the pending write after the save and reload
         (`steps.pending_state` on the written block, its predump and the live
         block, `check_pending`). "verified": the live block becomes the world's photograph (with
-        the hash of its slot file in `current`), the step's digest is stored,
+        the hash of its slot file in `current`), the step's digest is stored, a
+        slave write of "loop_slave" or "birth_slave" becomes the base (`_new_base`),
         the pending and the written block are cleared. "lost": the pending is
         cleared (the next click writes again). "differs": the pair is blocked
         with the count and the copy to restore. Any doubt: "failed" with the
@@ -823,7 +847,9 @@ class SyncController:
                     return self._birth_verified(role, live, date, sha, written, pend)
                 self.snaps.save(role, live, date, sha)
                 digest = pend.b_digest if pend.b_digest is not None else p.b_digest
-                self._set_pair(dataclasses.replace(p, pending=None, b_digest=digest))
+                base = self._new_base(pend, written)
+                self._set_pair(dataclasses.replace(p, pending=None, b_digest=digest,
+                                                   base_sha256=base))
                 self.written.clear()
                 if pend.recipe == steps.LOOP_SLAVE:
                     return OK, [synctext.transplant_done(names, date)]
@@ -843,8 +869,9 @@ class SyncController:
             return FAILED, [self._error("a world of the pair is not registered")]
         self.snaps.save(role, live, date, sha)
         if role == "slave":
+            base = self._new_base(pend, written)
             self._set_pair(dataclasses.replace(self.pair, pending=None, a=a, b=b,
-                                               birth_stage="slave_done"))
+                                               birth_stage="slave_done", base_sha256=base))
             self.written.clear()
         else:
             self._set_pair(dataclasses.replace(self.pair, pending=None))

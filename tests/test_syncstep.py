@@ -719,6 +719,28 @@ class VerificaTest(SyncStepCase):
         self.assertIsNone(self.written.load(self.pending.written_sha256))
         self.assertEqual(self.game.writes, [])
 
+    def test_verified_slave_transplant_stores_the_base(self):
+        self.verify_env(ts.noisy(self.written_block, self.noise))
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        p = self.pair_now()
+        self.assertEqual(p.base_sha256, sha(self.written_block))
+        self.assertEqual(pair.base_store(self.written).load(p.base_sha256), self.written_block)
+        self.assertIsNone(self.written.load(self.pending.written_sha256))   # the base stays
+        # the master's step of a later esegui gets that base
+        self.out.clear()
+        self.env(self.master, "master", self.before)
+        none = steps.Step("none", None, gate.verdict([]))
+        with mock.patch.object(steps, "master_step", return_value=none) as m_step:
+            self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+        self.assertEqual(m_step.call_args.args, (self.master, self.before, A, B, self.written_block))
+        # a verified write of another recipe keeps the pair's base
+        self.set_pair(pending=dataclasses.replace(self.pending, recipe="return_b"),
+                      base_sha256="77" * 32)
+        self.written.save(self.written_block)
+        self.verify_env(ts.noisy(self.written_block, self.noise))
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual(self.pair_now().base_sha256, "77" * 32)
+
     def test_verifica_keeps_the_digest_when_the_step_had_none(self):
         self.set_pair(b_digest="old", pending=dataclasses.replace(self.pending, b_digest=None))
         self.verify_env(ts.noisy(self.written_block, self.noise))
@@ -871,6 +893,8 @@ class NascitaTest(SyncStepCase):
         p = self.pair_now()
         self.assertEqual((p.a, p.b, p.birth_stage, p.born, p.pending), (A, B, "slave_done", False, None))
         self.assertEqual(self.snaps.load("slave")[0], reloaded)
+        self.assertEqual(p.base_sha256, sha(want))            # the slave's birth block is the base
+        self.assertEqual(pair.base_store(self.written).load(sha(want)), want)
         # the master, photographed after its own load and save
         self.photograph("master", self.master)
         self.out.clear()
@@ -887,7 +911,8 @@ class NascitaTest(SyncStepCase):
         self.assertEqual(self.out, [syncstep.ZERO_DIFF, synctext.VERIFIED, synctext.birth_done(NAMES)])
         self.assertEqual(self.pair_now(), pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1),
                                                     b_digest=overlay.club_digest(reloaded, B),
-                                                    born_version=VERSION))   # ruling F4
+                                                    born_version=VERSION,   # ruling F4
+                                                    base_sha256=sha(want)))
         self.assertIsNone(self.written.load(sha(want_m)))
         # born: nascita refuses, esegui now works on the pair
         self.out.clear()

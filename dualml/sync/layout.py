@@ -40,6 +40,11 @@ PLAYER_TIME = ((0xC0, 0xFC), (0x100, 0x104), (0x10D, 0x110), (0x113, 0x114), (0x
 # (offset, bits not compared): appearances, bits 6-7 of +0x10C (proven); bits 0-5 are
 # the transfer / loan / release flags, class c, compared
 PLAYER_TIME_MASKS = ((0x10C, 0xC0),)
+# Record ranges an undo of an AI move restores (sec 4.h step 1), half-open: the history
+# pairs +0xC0-+0xFB, the club +0xFC, the contract end +0x108, the loan / list byte +0x11A,
+# wage, previous club / owner, joined and loan end +0x12C-+0x13F. Each field proven
+# (sec 2.1); the undo run on the game in stages 8, 12 and 13
+MOVE_FIELDS = ((0xC0, 0xFC), (0xFC, 0x100), (0x108, 0x10C), (0x11A, 0x11B), (0x12C, 0x140))
 
 # Club records, sec 1.3 (proven)
 CLUBS_OFF = 0xADF4CC

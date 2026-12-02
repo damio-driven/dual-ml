@@ -10,6 +10,7 @@ from dualml import snapshots
 
 BIRTH_STAGES = ("", "slave_done")
 WRITTEN_NAME = "scritto.bin.z"
+BASE_NAME = "base.bin.z"         # the base: the world the slave last received (`base_store`)
 DIGEST_UNIT = 2                  # the digest of `overlay.club_digest` as of 2851dc3
 
 
@@ -44,6 +45,10 @@ class Pair:
     # the unit of `b_digest`: files written before 2851dc3 hold no `digest_unit` and
     # their digests are stale by construction (ruling F5); `_pair_from_dict` drops them
     digest_unit: int = DIGEST_UNIT
+    # sha256 of the base: the block of the last verified slave write of recipe
+    # "loop_slave" or "birth_slave", kept in `base_store` (None: no base, e.g. a pair
+    # born before it existed); the master's AI moves on club B are told against it
+    base_sha256: str | None = None
 
 
 def forget(p: Pair) -> Pair:
@@ -112,7 +117,8 @@ def _pair_from_dict(d) -> Pair:
                 birth_stage=stage, b_digest=digest,
                 pending=pend,
                 blocked=blocked, blocked_detail=detail,
-                born_version=_opt(d, "born_version", _is_int))
+                born_version=_opt(d, "born_version", _is_int),
+                base_sha256=_opt(d, "base_sha256", _str))
 
 
 def load(path: str) -> Pair:
@@ -159,6 +165,7 @@ def save(p: Pair, path: str) -> None:
         "pending": None if p.pending is None else dataclasses.asdict(p.pending),
         "blocked": p.blocked, "blocked_detail": p.blocked_detail,
         "born_version": p.born_version, "digest_unit": p.digest_unit,
+        "base_sha256": p.base_sha256,
     }
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".dualml-", suffix=".tmp")
     try:
@@ -177,13 +184,14 @@ def save(p: Pair, path: str) -> None:
 
 class WrittenStore:
     """The last block written into a world, kept (one at a time) until it is
-    verified after a reload."""
+    verified after a reload; with `name` = BASE_NAME, the base (`base_store`)."""
 
-    def __init__(self, root: str):
+    def __init__(self, root: str, name: str = WRITTEN_NAME):
         self.root = root
+        self.name = name
 
     def _path(self) -> str:
-        return os.path.join(self.root, WRITTEN_NAME)
+        return os.path.join(self.root, self.name)
 
     def save(self, block: bytes) -> str:
         packed, sha = snapshots.pack(block)
@@ -205,3 +213,10 @@ class WrittenStore:
             os.remove(self._path())
         except FileNotFoundError:
             pass
+
+
+def base_store(written) -> WrittenStore | None:
+    """The store of the base, in the folder of the store `written` (BASE_NAME); None
+    when `written` has no folder (a store in memory): then no base is kept."""
+    root = getattr(written, "root", None)
+    return WrittenStore(root, BASE_NAME) if isinstance(root, str) else None

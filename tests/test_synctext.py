@@ -7,7 +7,8 @@ from dualml.sync import birthcheck, gate, giro
 
 D = datetime.date
 A_TOK, B_TOK, C_TOK = 0x0421814B, 0x0422013B, 0x04230001
-N = T.Names("Milan", "Benevento", {A_TOK: "Milan", B_TOK: "Benevento", C_TOK: "Torino"})
+N = T.Names("Milan", "Benevento", {A_TOK: "Milan", B_TOK: "Benevento", C_TOK: "Torino"},
+            {88: "Giulio Vinciati"})
 
 # every code of Task 4's table, with the data shape the gate gives
 GATE = {
@@ -35,6 +36,14 @@ GATE = {
     "ai_touched_b": (gate.NOTE, (2,)),
     "outside_overlay": (gate.STOP, (4,)),
     "cup_hole": (gate.STOP, ((5497, 5498), D(2027, 1, 10), "slave")),
+    "ai_undone": (gate.NOTE, (88, "arrival", B_TOK, C_TOK)),
+    "ai_moves_waiting": (gate.NOTE, (3, D(2027, 2, 1))),
+    "ai_sheet_partial": (gate.NOTE, (B_TOK,)),
+    "user_clubs_deal": (gate.STOP, (88, A_TOK, B_TOK)),
+    "slave_departure": (gate.STOP, (88, C_TOK)),
+    "slave_arrival": (gate.STOP, (88, C_TOK)),
+    "ai_move_jump": (gate.STOP, (2,)),
+    "ai_move_no_base": (gate.STOP, (2,)),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -183,6 +192,55 @@ class TextTest(unittest.TestCase):
         for code in GATE:
             self.assertTrue(T.finding(gate.Finding(code, gate.NOTE), N) is not None)
         self.assertTrue(T.reason(move("boundary", b_match=None), N))
+
+    def test_ai_move_texts(self):
+        def f(code):
+            kind, data = GATE[code]
+            return T.finding(gate.Finding(code, kind, data), N)
+        self.assertEqual(f("ai_undone"), "Annullata una mossa della IA della master: Giulio "
+                                         "Vinciati torna a Torino.")
+        self.assertEqual(f("ai_moves_waiting"),
+                         "La IA della master ha spostato 3 giocatori di Benevento: li rimetto a "
+                         "posto quando la master arriva al 01/02/2027.")
+        self.assertEqual(f("ai_sheet_partial"),
+                         "Il foglio di formazione di Benevento nella master non è stato rimappato "
+                         "per intero dopo l'annullamento (ordine della rosa cambiato): la IA lo "
+                         "gestisce da sé.")
+        self.assertEqual(f("user_clubs_deal"),
+                         "Giulio Vinciati è passato tra Milan e Benevento nei menu del gioco: gli "
+                         "affari tra i due club si fanno dalla finestra di DualML. Nessuna "
+                         "scrittura: ripristina l'ultima copia di sicurezza.")
+        self.assertEqual(f("slave_departure"),
+                         "Giulio Vinciati ha lasciato Benevento nella slave (accordo preso nel "
+                         "mondo della slave): portarlo nella master non è ancora gestito. Nessuna "
+                         "scrittura.")
+        self.assertEqual(f("slave_arrival"),
+                         "Giulio Vinciati è arrivato al Benevento nella slave: portarlo nella "
+                         "master non è ancora gestito. Nessuna scrittura.")
+        self.assertEqual(f("ai_move_jump"),
+                         "La IA della master ha spostato giocatori di Benevento dopo la data della "
+                         "slave: con un salto di data non si possono annullare. Nessuna scrittura: "
+                         "ripristina l'ultima copia di sicurezza.")
+        self.assertEqual(f("ai_move_no_base"),
+                         "La IA della master ha spostato giocatori di Benevento, ma manca il mondo "
+                         "di partenza per annullarlo: nessuna scrittura. Serve un trapianto nella "
+                         "slave senza mosse (o una nuova nascita).")
+
+    def test_player_name_from_the_block(self):
+        from dualml.sync import layout
+        from tests import syncfake
+        block = syncfake.blank_block()
+        syncfake.put_player(block, 2, 178103, B_TOK)
+        name = layout.player_off(2) + 8
+        block[name:name + 40] = "Giulio Vinciati".encode("utf-8").ljust(40, b"\0")
+        players = T.player_names(bytes(block))
+        self.assertEqual(players[178103], "Giulio Vinciati")
+        n = T.Names("Milan", "Benevento", {C_TOK: "Torino"}, players)
+        undone = gate.Finding("ai_undone", gate.NOTE, (178103, "departure", C_TOK, C_TOK))
+        self.assertEqual(T.finding(undone, n), "Annullata una mossa della IA della master: "
+                                               "Giulio Vinciati torna a Torino.")
+        self.assertEqual(n.player(999), "giocatore n. 999")      # unknown id
+        self.assertEqual(T.Names("x", "y").player(178103), "giocatore n. 178103")
 
     def test_finding_texts_are_the_table(self):
         def f(code):

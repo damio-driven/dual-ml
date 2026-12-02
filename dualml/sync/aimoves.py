@@ -1,0 +1,170 @@
+"""The master AI's moves on club B: their classification and their undo (sec 4.h).
+
+In the master world club B is run by the game's AI, which buys, sells and loans
+B's players in the transfer windows (stage 13 sec 5). Each difference between B's
+squads in the master, in the slave and in the base (the world the slave last
+received) is classified by player id: an AI move is undone at the slave's date
+(`undo`, a port of tools/pqundo.py); anything else is a stop. Inputs are never
+mutated; `undo` returns a new block.
+"""
+from dataclasses import dataclass
+
+from dualml import blockmap
+from dualml.sync import SyncError, check_size, clubs, gate, layout as L, squads
+
+ARRIVAL, DEPARTURE = "arrival", "departure"
+
+
+@dataclass(frozen=True)
+class AiMove:
+    """One move of the master's AI on club B. `kind`: "arrival" (the AI brought the
+    player to B: `club_now` is B, `club_back` his club in the base) or "departure"
+    (the AI took him from B: `club_now` his club in the master, `club_back` B).
+    `slot` is the player's record slot (the squad entry's low u16)."""
+    slot: int
+    player: int
+    kind: str
+    club_now: int
+    club_back: int
+
+
+def _members(block: bytes, b: int) -> dict[int, int]:
+    """{player id: slot} of B's squad in `block` (slot masked, `clubs.squad`)."""
+    return {pid: slot for slot, pid in clubs.squad(block, b)}
+
+
+def _club_of(block: bytes, slot: int, player: int, what: str) -> int:
+    """The club field of `slot` in `block`; SyncError unless the slot holds `player`."""
+    found = clubs.player_id(block, slot)
+    if found != player:
+        raise SyncError("slot %d holds player %d in the %s, expected %d" % (slot, found, what, player))
+    return clubs.player_club(block, slot)
+
+
+def classify(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
+             explained: frozenset[int] = frozenset()
+             ) -> tuple[tuple[AiMove, ...], tuple[gate.Finding, ...]]:
+    """(the AI's moves, the stops) of the differences between B's squads.
+
+    Every player id in B's squad of the master or of the slave (master's order, then
+    the slave's) is classified by the first row that applies ("club in X" = the club
+    field of his record in X):
+    1. in `explained` (a deal on record): nothing;
+    2. in the master's B and at A in the slave, or not in the master's B and at A in
+       the master: stop `user_clubs_deal` (player, club in master, club in slave), a
+       deal between the two user clubs made in the game's menus;
+    3. in the master's B, not in the slave's nor in the base's: an arrival, back to
+       his club in the base;
+    4. not in the master's B, in the slave's and in the base's: a departure from his
+       club in the master, back to B;
+    5. in the master's B, not in the slave's, in the base's: stop `slave_departure`
+       (player, club in slave);
+    6. not in the master's B, in the slave's, not in the base's: stop `slave_arrival`
+       (player, club in master).
+    A player in both B squads is no difference. Without a base (`base` None) rows 3-6
+    cannot be told apart: any of them gives one stop `ai_move_no_base` (the number of
+    players) and no move. The stops come in player order. Raises SyncError for a
+    block that is not whole or a player whose slot holds another id in a block.
+    """
+    check_size(master, "master block")
+    check_size(slave, "slave block")
+    if base is not None:
+        check_size(base, "base block")
+    in_master, in_slave = _members(master, b), _members(slave, b)
+    in_base = _members(base, b) if base is not None else {}
+    moves: list[AiMove] = []
+    stops: list[gate.Finding] = []
+    unbased = 0
+    order = list(in_master) + [pid for pid in in_slave if pid not in in_master]
+    for pid in order:
+        m, s = pid in in_master, pid in in_slave
+        if pid in explained or (m and s):
+            continue
+        slot = in_master[pid] if m else in_slave[pid]
+        club_m = _club_of(master, slot, pid, "master")
+        club_s = _club_of(slave, slot, pid, "slave")
+        if (m and club_s == a) or (not m and club_m == a):
+            stops.append(gate.Finding("user_clubs_deal", gate.STOP, (pid, club_m, club_s)))
+            continue
+        if base is None:
+            unbased += 1
+            continue
+        was = pid in in_base
+        if m and not was:
+            moves.append(AiMove(slot, pid, ARRIVAL, b, _club_of(base, slot, pid, "base")))
+        elif not m and was:
+            moves.append(AiMove(slot, pid, DEPARTURE, club_m, b))
+        elif m:
+            stops.append(gate.Finding("slave_departure", gate.STOP, (pid, club_s)))
+        else:
+            stops.append(gate.Finding("slave_arrival", gate.STOP, (pid, club_m)))
+    if unbased:
+        stops.append(gate.Finding("ai_move_no_base", gate.STOP, (unbased,)))
+    return tuple(moves), tuple(stops)
+
+
+def _restore(out: bytearray, source: bytes, slot: int) -> None:
+    """The move fields (`L.MOVE_FIELDS`) of `slot`'s record from `source`."""
+    p = L.player_off(slot)
+    for lo, hi in L.MOVE_FIELDS:
+        out[p + lo:p + hi] = source[p + lo:p + hi]
+
+
+def undo(master: bytes, slave: bytes, base: bytes, a: int, b: int,
+         moves: tuple[AiMove, ...]) -> tuple[bytearray, bool]:
+    """(the master's block with `moves` undone, `b_sheet_partial`) (sec 4.h, tools/pqundo.py).
+
+    The master and the slave must be at the same date, else SyncError. Arrivals:
+    the move fields of the record from `base`; appended to `club_back`'s squad
+    (`squads.club_add`, lowest free shirt) unless `club_back` is none. Departures:
+    removed from `club_now`'s squad (`squads.club_remove`) unless it is none; the
+    move fields from the slave. Then B's squad parts from the slave, and the team
+    sheet of every club whose squad changed (B included) remapped from its squad
+    before to its squad after (`squads.remap`). B's player records are left to the
+    product's return unit (`overlay.keep_club_players`, run by `returnb.return_b`).
+    Club A is never touched: a move to or from A raises SyncError (A's user
+    formation is not remapped here). Inputs are never mutated.
+    A remap that returns False raises SyncError (ruling R6), except on club B's own
+    sheet (ruling R8): B's squad parts come in the slave's order, so a returning
+    player who is not last there gives "not a prefix". That sheet then keeps the False
+    state (leavers removed, the returning player not placed, kept indices in the old
+    order), as pqundo.py wrote it on the game (seen once, stage 13 sec 5, not checked
+    on screen), and `b_sheet_partial` is True.
+    """
+    check_size(master, "master block")
+    check_size(slave, "slave block")
+    check_size(base, "base block")
+    dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
+    if dm is None or dm != ds:
+        raise SyncError("the undo needs the master and the slave at the same date (master %s, "
+                        "slave %s)" % (dm, ds))
+    out = bytearray(master)
+    touched = {b: clubs.squad(master, b)}
+    for mv in moves:
+        if a in (mv.club_now, mv.club_back):
+            raise SyncError("player %d moved to or from club A 0x%X: not an AI move" % (mv.player, a))
+        if mv.kind == ARRIVAL:
+            _restore(out, base, mv.slot)
+            if mv.club_back != L.NO_TOKEN:
+                touched.setdefault(mv.club_back, clubs.squad(master, mv.club_back))
+                squads.club_add(out, mv.club_back, mv.slot & L.SQUAD_SLOT_MASK, mv.player)
+        elif mv.kind == DEPARTURE:
+            if mv.club_now != L.NO_TOKEN:
+                touched.setdefault(mv.club_now, clubs.squad(master, mv.club_now))
+                squads.club_remove(out, mv.club_now, mv.player)
+            _restore(out, slave, mv.slot)
+        else:
+            raise SyncError("unknown move kind %r" % (mv.kind,))
+    club = L.club_off(b)
+    for lo, hi in L.SQUAD_PARTS_REL:
+        out[club + lo:club + hi] = slave[club + lo:club + hi]
+    partial = False
+    for token, old in touched.items():
+        new = clubs.squad(out, token)
+        if new == old or squads.remap(out, squads.sheet_list_off(out, token), old, new):
+            continue
+        if token != b:
+            raise SyncError("team sheet of club 0x%X: the squad order changed, newcomers not "
+                            "placed" % token)
+        partial = True
+    return out, partial

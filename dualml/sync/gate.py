@@ -56,6 +56,8 @@ def moved_players(master: bytes, slave: bytes, b: int) -> list[Finding]:
     is a deal of B with an AI club or an AI move on B, not handled (sec 4.f step 8,
     sec 4.h): one stop `moved_player` (slot, player id, club in the master, club in
     the slave) per slot, the id as the slave has it.
+    No longer called by `steps`, which classify club B's squads with
+    `aimoves.classify` (the master AI's moves are undone there); kept with its text.
     """
     found = []
     for slot in clubs.club_player_slots(slave, master, b):

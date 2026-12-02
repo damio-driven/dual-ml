@@ -166,12 +166,17 @@ class MasterStepTest(unittest.TestCase):
 
     def test_master_step_stops_on_a_moved_player_without_a_block(self):
         master, slave = ret.bought_from_c()                   # the slave bought player 88 from C
-        with mock.patch.object(returnb, "return_b") as recipe:
-            step = steps.master_step(bytes(master), bytes(slave), A, B)
-        recipe.assert_not_called()
-        self.assertEqual((step.recipe, step.block, step.verdict.kind, step.b_digest),
-                         ("none", None, gate.STOP, None))
-        self.assertEqual(codes(step), [("moved_player", gate.STOP, (8, 88, C, B))])
+        base = bytearray(slave)
+        syncfake.put_squad(base, B, [(5, 77)])                # the slave received B without him
+        for given, want in ((bytes(base), ("slave_arrival", gate.STOP, (88, C))),
+                            (None, ("ai_move_no_base", gate.STOP, (1,)))):
+            with self.subTest(base=given is not None):
+                with mock.patch.object(returnb, "return_b") as recipe:
+                    step = steps.master_step(bytes(master), bytes(slave), A, B, given)
+                recipe.assert_not_called()
+                self.assertEqual((step.recipe, step.block, step.verdict.kind, step.b_digest),
+                                 ("none", None, gate.STOP, None))
+                self.assertEqual(codes(step), [want])
 
 
 class SlaveStepTest(unittest.TestCase):
@@ -194,9 +199,13 @@ class SlaveStepTest(unittest.TestCase):
 
     def test_slave_step_stops_on_a_moved_player(self):
         master, slave = ret.moved_to_c()                      # the master's AI moved player 77
-        step = self.step(master, slave, overlay.club_digest(bytes(slave), B))
-        self.assertEqual((step.recipe, step.block), ("loop_slave", None))
-        self.assertEqual(codes(step), [("moved_player", gate.STOP, (5, 77, C, B))])
+        digest = overlay.club_digest(bytes(slave), B)
+        for base, want in ((bytes(slave), ("b_not_returned", gate.STOP, ())),   # the master undoes it
+                           (None, ("ai_move_no_base", gate.STOP, (1,)))):
+            with self.subTest(base=base is not None):
+                step = steps.slave_step(bytes(master), bytes(slave), A, B, digest, base)
+                self.assertEqual((step.recipe, step.block), ("loop_slave", None))
+                self.assertEqual(codes(step), [want])
 
     def test_slave_step_same_date_needs_the_digest(self):
         master, slave = dated(D(2026, 8, 25), D(2026, 8, 25))

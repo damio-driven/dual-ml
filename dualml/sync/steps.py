@@ -8,8 +8,8 @@ import dataclasses
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import (SyncError, bmatches, clubs, cups, gate, layout as L, overlay, returnb,
-                         transplant, turns, verify)
+from dualml.sync import (SyncError, aimoves, bmatches, clubs, cups, gate, layout as L, overlay,
+                         returnb, transplant, turns, verify)
 
 NONE, RETURN_B, PLACE_CUP, LOOP_SLAVE = "none", "return_b", "place_cup", "loop_slave"
 
@@ -64,10 +64,24 @@ def _merged(first: returnb.ReturnResult, second: returnb.ReturnResult) -> return
         cup_placements=first.cup_placements + second.cup_placements)
 
 
-def master_step(master: bytes, slave: bytes, a: int, b: int) -> Step:
+def _ai_undone(moves: tuple[aimoves.AiMove, ...]) -> list[gate.Finding]:
+    """One note `ai_undone` (player, kind, club now, club back) per move undone."""
+    return [gate.Finding("ai_undone", gate.NOTE, (m.player, m.kind, m.club_now, m.club_back))
+            for m in moves]
+
+
+def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None = None) -> Step:
     """The step of the master (`master` = the live block, `slave` = the other world).
 
-    A club-B slot whose club differs between the worlds stops before any recipe.
+    `base`: the world the slave last received (`pair.Pair.base_sha256`), None when
+    not known. Before any recipe, club B's squads of the three worlds are classified
+    (`aimoves.classify`): a stop finding stops with no recipe. The master's AI moves
+    on club B: at the same date they are undone (`aimoves.undo`) and `return_b` runs
+    on that block, one note `ai_undone` per move (and `ai_sheet_partial`, club B,
+    when B's own team sheet kept remap's False state, ruling R8); master behind the
+    slave: a note `ai_moves_waiting` (count, the slave's date) and `return_b` as
+    without moves (it copies no player before the same date); master later than the
+    slave: a stop `ai_move_jump` (count).
     Master later than the slave: only the cup winners (`place_cup_winners`; R19,
     `return_b` refuses there). Otherwise `return_b`, run once more on its own block
     when it placed a cup side and skipped a match (F14); at the same date the step
@@ -77,20 +91,33 @@ def master_step(master: bytes, slave: bytes, a: int, b: int) -> Step:
     recipe = NONE
     try:
         overlay.check_pair(master, slave, a, b)
-        moved = gate.moved_players(master, slave, b)
-        if moved:
-            return _stop(NONE, moved)
+        moves, stops = aimoves.classify(master, slave, base, a, b)
+        if stops:
+            return _stop(NONE, list(stops))
         dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
+        notes = []
+        start = master
+        if moves:
+            if dm > ds:
+                return _stop(NONE, [gate.Finding("ai_move_jump", gate.STOP, (len(moves),))])
+            if dm < ds:
+                notes.append(gate.Finding("ai_moves_waiting", gate.NOTE, (len(moves), ds)))
+            else:
+                undone, partial = aimoves.undo(master, slave, base, a, b, moves)
+                start = bytes(undone)
+                notes += _ai_undone(moves)
+                if partial:
+                    notes.append(gate.Finding("ai_sheet_partial", gate.NOTE, (b,)))
         if dm > ds:
             recipe = PLACE_CUP
             block, placed, not_placed = returnb.place_cup_winners(master, slave, a, b)
             return _step(recipe, block, master,
                          gate.check_place(placed, not_placed) + _cup_hole(block, "master", b))
         recipe = RETURN_B
-        r = returnb.return_b(master, slave, a, b)
+        r = returnb.return_b(start, slave, a, b)
         if r.cup_placements > 0 and r.skipped:
             r = _merged(r, returnb.return_b(bytes(r.block), slave, a, b))
-        findings = gate.check_return(master, slave, a, b, r) + _cup_hole(r.block, "master", b)
+        findings = notes + gate.check_return(start, slave, a, b, r) + _cup_hole(r.block, "master", b)
         stop = gate.verdict(findings).kind == gate.STOP
         digest = overlay.club_digest(slave, b) if dm == ds and not stop else None
         return _step(recipe, r.block, master, findings, b_digest=digest)
@@ -98,13 +125,17 @@ def master_step(master: bytes, slave: bytes, a: int, b: int) -> Step:
         return _stop(recipe, [gate.sync_error(e)])
 
 
-def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None) -> Step:
+def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
+               base: bytes | None = None) -> Step:
     """The step of the slave (`slave` = the live block, `master` = the other world).
 
-    `b_digest`: club B's digest the last master step gave. The slave ahead of the
-    master receives nothing. Before the loop: B's matches the master's AI played
-    (design sec 5.4) and club-B slots whose club differs stop. At the same date the
-    master must hold club B as the slave has it (the digest), else stop. On a jump
+    `b_digest`: club B's digest the last master step gave; `base`: as `master_step`.
+    The slave ahead of the master receives nothing. Before the loop: B's matches the
+    master's AI played (design sec 5.4) stop; so do club B's squad differences
+    (`aimoves.classify`): each stop finding with its own code, and the master's AI
+    moves `ai_move_jump` (count) when the master is later than the slave, else
+    `b_not_returned` (at the same date the master's step undoes them first).
+    At the same date the master must hold club B as the slave has it (the digest), else stop. On a jump
     club B's records come from the slave (`keep_b`) when the master never got them,
     or when the master's AI changed more than the time bytes (design sec 5.1).
     After the loop the two worlds may differ only in the user overlay, plus club
@@ -121,9 +152,13 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
         passed = turns.master_passed_b_match(master, slave, a, b)
         if passed:
             return _stop(recipe, [gate.Finding("master_played_b", gate.STOP, passed)])
-        moved = gate.moved_players(master, slave, b)
-        if moved:
-            return _stop(recipe, moved)
+        moves, stops = aimoves.classify(master, slave, base, a, b)
+        if moves or stops:
+            moved = []
+            if moves:
+                moved = [gate.Finding("ai_move_jump", gate.STOP, (len(moves),)) if dm > ds
+                         else gate.Finding("b_not_returned", gate.STOP)]
+            return _stop(recipe, list(stops) + moved)
         returned = b_digest is not None and b_digest == overlay.club_digest(slave, b)
         notes = []
         if dm == ds:

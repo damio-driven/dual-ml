@@ -15,7 +15,7 @@ def _full():
         b_digest="ab" * 32,
         pending=pair.Pending(role="slave", recipe="return", written_sha256="cd" * 32,
                              dump=12, version=5, b_digest="ef" * 32),
-        blocked="reload_differs", blocked_detail="detail")
+        blocked="reload_differs", blocked_detail="detail", base_sha256="12" * 32)
 
 
 class PairFileTests(unittest.TestCase):
@@ -114,6 +114,22 @@ class PairFileTests(unittest.TestCase):
         self.assertEqual(r, pair.Pair(a=3, b=7, born=True, born_on=datetime.date(2027, 3, 4),
                                       birth_stage="slave_done"))
 
+    def test_base_sha256_round_trip_and_old_files(self):
+        p = pair.Pair(a=3, b=7, born=True, base_sha256="9a" * 32)
+        pair.save(p, self.path)
+        self.assertEqual(pair.load(self.path), p)
+        with open(self.path, encoding="utf-8") as f:
+            raw = json.load(f)
+        self.assertEqual(raw["base_sha256"], "9a" * 32)
+        del raw["base_sha256"]                    # a pair born before the base existed
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        self.assertIsNone(pair.load(self.path).base_sha256)
+        raw["base_sha256"] = 5
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
+
     def test_born_version_round_trip_and_old_files(self):
         p = pair.Pair(a=3, b=7, birth_stage="slave_done", born_version=41)
         pair.save(p, self.path)
@@ -168,6 +184,18 @@ class WrittenStoreTests(unittest.TestCase):
         self.store.clear()
         self.assertIsNone(self.store.load(sha2))
         self.store.clear()
+
+    def test_base_store_is_a_named_file_next_to_the_written_block(self):
+        base = pair.base_store(self.store)
+        self.assertEqual((base.root, base.name), (self.tmp.name, "base.bin.z"))
+        sha = base.save(b"" * blockmap.SIZE)
+        written = self.store.save(b"" * blockmap.SIZE)
+        self.assertEqual(sorted(os.listdir(self.tmp.name)), ["base.bin.z", "scritto.bin.z"])
+        self.assertEqual(base.load(sha), b"" * blockmap.SIZE)
+        self.store.clear()                        # clearing the written block keeps the base
+        self.assertIsNone(self.store.load(written))
+        self.assertEqual(base.load(sha), b"" * blockmap.SIZE)
+        self.assertIsNone(pair.base_store(object()))     # a store with no folder: no base
 
     def test_written_store_wrong_hash_is_none(self):
         self.store.save(b"\x02" * blockmap.SIZE)

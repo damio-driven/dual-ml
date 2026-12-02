@@ -20,7 +20,9 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
             first byte is written.
 `verifica`  after save + reload: `steps.pending_state` on the pending write; for a
             write of the birth, the slave's binds the pair to the two clubs, the
-            master's runs the check of the born pair.
+            master's runs the check of the born pair. A slave write of "loop_slave"
+            or "birth_slave" verified becomes the base (the world the slave last
+            received, against which the master AI's moves are told).
 `fotografa` the loaded block saved as its world's photograph.
 `nascita`   the birth of a pair of day-zero careers, the slave first, then the
             master (each photographed after a load and a save); the same
@@ -29,7 +31,8 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
 `run` is the testable core; `env` (an `Env`) holds everything it touches:
 `cfg` (config.Config), `game` (the `game` of `syncwrite.write_block`), `snaps`
 (snapshots.SnapshotStore), `predumps` (predump.PreDumpStore), `backups`
-(backups.BackupStore), `pair_path` (coppia.json), `written` (pair.WrittenStore)
+(backups.BackupStore), `pair_path` (coppia.json), `written` (pair.WrittenStore;
+the base, the world the slave last received, is kept next to it: `pair.base_store`),
 `poll` (monitor.Monitor.poll: `MonitorGame` sees the block of the last poll,
 so the monitor is polled before the step is built and again before the write)
 and `window_open` (instance.exists: DualML's window holds its single-instance
@@ -194,11 +197,32 @@ def _slot_sha(cfg: config.Config, role: str) -> str | None:
 
 
 def _names(cfg: config.Config, *blocks: bytes) -> synctext.Names:
-    known = {}
+    known, players = {}, {}
     for block in blocks:
         known.update({token: club.name for token, club in blockmap.clubs(block).items()})
+        players.update(synctext.player_names(block))
     return synctext.Names(cfg.master.club_name or known.get(cfg.master.club_token, ""),
-                          cfg.slave.club_name or known.get(cfg.slave.club_token, ""), known)
+                          cfg.slave.club_name or known.get(cfg.slave.club_token, ""), known,
+                          players)
+
+
+def _base(env: Env, p: pair.Pair) -> bytes | None:
+    """The base of the pair (`pair.Pair.base_sha256`), None when there is none or its
+    file is gone or damaged."""
+    store = pair.base_store(env.written)
+    if p.base_sha256 is None or store is None:
+        return None
+    return store.load(p.base_sha256)
+
+
+def _new_base(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes) -> str | None:
+    """`base_sha256` once `pend` is verified: a slave write of "loop_slave" or
+    "birth_slave" makes its written block the base (saved next to the written block,
+    may raise OSError); any other write keeps the pair's."""
+    if pend.recipe not in (steps.LOOP_SLAVE, appsync.BIRTH_SLAVE):
+        return p.base_sha256
+    store = pair.base_store(env.written)
+    return store.save(written) if store is not None else None
 
 
 def _club(names: synctext.Names, role: str) -> str:
@@ -304,7 +328,8 @@ def _without_steps_6_7(r: transplant.LoopResult, world: bytes) -> bytes:
     return bytes(out)
 
 
-def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None) -> steps.Step:
+def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
+                     base: bytes | None = None) -> steps.Step:
     """Acceptance check 10 only (`--prova-passi-6-7`): `steps.slave_step`, except that the
     stops `result_not_returned` and `master_played_b` coming from the loop's
     `kept_b_matches` / `replaced_master_results` become notes, and the overlay check
@@ -318,7 +343,7 @@ def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str 
     `accept_ai_played`; a match only the master played still makes the loop raise,
     which stays a stop.
     """
-    step = steps.slave_step(master, slave, a, b, b_digest)
+    step = steps.slave_step(master, slave, a, b, b_digest, base)
     stops = [f for f in step.verdict.findings if f.kind == gate.STOP]
     if not stops or any(f.code not in _PROVA_CODES for f in stops):
         return step
@@ -348,12 +373,13 @@ def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str 
     return steps.Step(steps.LOOP_SLAVE, block, verdict, keep_b=step.keep_b)
 
 
-def _step(role: str, live: bytes, photo: bytes, p: pair.Pair, prova: bool) -> steps.Step:
+def _step(role: str, live: bytes, photo: bytes, p: pair.Pair, prova: bool,
+          base: bytes | None) -> steps.Step:
     if role == "master":
-        return steps.master_step(live, photo, p.a, p.b)
+        return steps.master_step(live, photo, p.a, p.b, base)
     if prova:
-        return prova_slave_step(photo, live, p.a, p.b, p.b_digest)
-    return steps.slave_step(photo, live, p.a, p.b, p.b_digest)
+        return prova_slave_step(photo, live, p.a, p.b, p.b_digest, base)
+    return steps.slave_step(photo, live, p.a, p.b, p.b_digest, base)
 
 
 def _finding_text(f: gate.Finding, names: synctext.Names, prova: bool) -> str:
@@ -403,7 +429,7 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     master, slave = (live, photo) if role == "master" else (photo, live)
     try:
         move = giro.next_move(master, slave, p.a, p.b, p.b_digest)
-        step = _step(role, live, photo, p, False)
+        step = _step(role, live, photo, p, False, _base(env, p))
     except Exception as e:
         say(synctext.blocked("unreadable", names, (str(e),)))
         return 1
@@ -450,7 +476,7 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
     if prova:
         say(PROVA % names.b)
     try:
-        step = _step(role, live, photo, p, prova)
+        step = _step(role, live, photo, p, prova, _base(env, p))
     except Exception as e:
         say(synctext.blocked("unreadable", names, (str(e),)))
         return 1
@@ -644,6 +670,11 @@ def _birth_verified(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes, 
         return 1
     rest = dataclasses.replace(p, pending=None)
     if pend.role == "slave":
+        try:
+            rest = dataclasses.replace(rest, base_sha256=_new_base(env, p, pend, written))
+        except (OSError, ValueError) as e:
+            say(FILE_FAILED % e)
+            return 1
         if not _save_pair(dataclasses.replace(rest, a=env.cfg.master.club_token,
                                               b=env.cfg.slave.club_token,
                                               birth_stage="slave_done"), env, say):
@@ -706,7 +737,13 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
             say(FILE_FAILED % e)
             return 1
         digest = pend.b_digest if pend.b_digest is not None else p.b_digest
-        if not _save_pair(dataclasses.replace(p, pending=None, b_digest=digest), env, say):
+        try:
+            base = _new_base(env, p, pend, written)
+        except (OSError, ValueError) as e:
+            say(FILE_FAILED % e)
+            return 1
+        if not _save_pair(dataclasses.replace(p, pending=None, b_digest=digest, base_sha256=base),
+                          env, say):
             return 1
         env.written.clear()
         say(ZERO_DIFF)
