@@ -534,10 +534,135 @@ class ExplainedGateTest(unittest.TestCase):
         self.assertEqual(self.check(master, slave, frozenset({78})), [])
         master[layout.club_off(B) + 0x29A] = 7                # a shirt number: still bytes
         self.assertEqual(self.check(master, slave, frozenset({78})), [("b_not_returned", gate.STOP, ())])
-        # a deal that moves a player compares by ids: the same shirt byte passes there
+        # a deal that moves a player compares per id (R66 (1)): the newcomer's own shirt
+        # passes there, another player's shirt (77's, entry 0) stops
         m2, s2 = self.sold_to_b()
-        m2[layout.club_off(B) + 0x29A] = 7
+        m2[layout.club_off(B) + 0x29A + 2 * 2] = 7
         self.assertEqual(self.check(m2, s2, frozenset({90})), [])
+        m2[layout.club_off(B) + 0x29A] = 7
+        self.assertEqual(self.check(m2, s2, frozenset({90})), [("b_not_returned", gate.STOP, ())])
+
+    def test_by_ids_compares_every_player_outside_explained(self):
+        # R66 (1): with a deal that moves a player, B's squad parts are compared per player
+        # id for every player outside `explained`: his entry word, his shirt, his order;
+        # the count byte; the bytes of the squad parts outside the per-entry arrays
+        club = layout.club_off(B)
+        shirts = club + layout.SHIRTS_REL
+
+        def sold():
+            m, s = self.sold_to_b()
+            for blk, n in ((m, 3), (s, 2)):
+                struct.pack_into("<%dH" % n, blk, shirts, *range(1, n + 1))
+            m[shirts + 4] = 12                      # the newcomer's shirt: his own
+            return m, s
+
+        def left():
+            m, s = pair()
+            with_b_players(m, s)
+            syncfake.put_player(m, 6, 78, A)
+            syncfake.put_squad(m, B, [(5, 77)])
+            struct.pack_into("<H", m, shirts, 1)
+            struct.pack_into("<2H", s, shirts, 1, 2)
+            return m, s
+        for make, explained in ((sold, frozenset({90})), (left, frozenset({78}))):
+            m, s = make()
+            self.assertEqual(self.check(m, s, explained), [], make.__name__)
+        stops = []
+        m, s = sold()
+        m[shirts] = 9                                   # 77's shirt in the master
+        stops.append(("shirt of 77, master", m, s, frozenset({90})))
+        m, s = sold()
+        s[shirts + 2] = 9                               # 78's shirt in the slave
+        stops.append(("shirt of 78, slave", m, s, frozenset({90})))
+        m, s = sold()
+        m[club + layout.SQUAD_LIST_REL + 2] = 1         # the high word of 77's entry
+        stops.append(("entry word of 77", m, s, frozenset({90})))
+        m, s = sold()
+        syncfake.put_squad(m, B, [(6, 78), (5, 77), (9, 90)])
+        struct.pack_into("<3H", m, shirts, 2, 1, 12)
+        stops.append(("77 and 78 swapped, shirts with them", m, s, frozenset({90})))
+        m, s = sold()
+        syncfake.put_squad(m, B, [(5, 77), (6, 78), (9, 90), (5, 77)])
+        stops.append(("77 twice: the count byte", m, s, frozenset({90})))
+        for rel in (0x294, 0x295, 0x299, 0x2EA, 0x2EB):
+            m, s = sold()
+            m[club + rel] ^= 0x07
+            stops.append(("squad-part byte +0x%X" % rel, m, s, frozenset({90})))
+        m, s = left()
+        m[shirts] = 9                                   # 77's shirt, a leaver's deal
+        stops.append(("shirt of 77, leaver's deal", m, s, frozenset({78})))
+        for name, m, s, explained in stops:
+            with self.subTest(name):
+                self.assertEqual(self.check(m, s, explained), [("b_not_returned", gate.STOP, ())])
+
+
+class BLoansGateTest(unittest.TestCase):
+    """Ruling R66 (2): at the same date the loan fields of every player B has loaned out."""
+    SLOT, PLAYER = 9, 90
+
+    def check(self, master, slave, explained=frozenset(), days=0):
+        r = loop_result(master, days_jumped=days)
+        return [f for f in codes(gate.check_loop(bytes(master), bytes(slave), A, B, r, False, explained=explained))
+                if f[0] not in ("jump", "jump_losses")]
+
+    def loaned(self, club=C):
+        """B's player 90 (slot 9) at `club` on loan from B until 30/06/2027, in both worlds."""
+        master, slave = pair()
+        with_b_players(master, slave)
+        for blk in (master, slave):
+            p = layout.player_off(self.SLOT)
+            syncfake.put_player(blk, self.SLOT, self.PLAYER, club)
+            struct.pack_into("<I", blk, p + layout.PLAYER_PREV_CLUB, B)
+            blk[p + layout.PLAYER_LOAN_FLAG] = 1
+            struct.pack_into("<HBB", blk, p + layout.PLAYER_LOAN_END, 2027, 6, 30)
+        return master, slave
+
+    def test_the_same_loan_stops_nothing(self):
+        for club in (A, C):
+            self.assertEqual(self.check(*self.loaned(club)), [])
+
+    def test_a_loan_field_that_differs_stops(self):
+        p = layout.player_off(self.SLOT)
+        edits = (("owner", p + layout.PLAYER_PREV_CLUB, struct.pack("<I", A)),
+                 ("loan end", p + layout.PLAYER_LOAN_END, b"\xeb\x07\x01\x1f"),
+                 ("no loan end", p + layout.PLAYER_LOAN_END, layout.LOAN_END_NONE),
+                 ("loan flag", p + layout.PLAYER_LOAN_FLAG, b"\x00"))
+        for club in (A, C):
+            for world in ("master", "slave"):
+                for name, off, value in edits:
+                    with self.subTest(club=hex(club), world=world, field=name):
+                        master, slave = self.loaned(club)
+                        blk = master if world == "master" else slave
+                        blk[off:off + len(value)] = value
+                        stop = ("b_loan_differs", gate.STOP, (self.PLAYER,))
+                        self.assertEqual(self.check(master, slave), [stop])
+                        # an explained player (a delivered deal) is left out; nothing on a jump
+                        self.assertEqual(self.check(master, slave, frozenset({self.PLAYER})), [])
+                        syncfake.set_date(master, D(2026, 8, 4))
+                        self.assertEqual(self.check(master, slave, days=3), [])
+
+    def test_an_option_exercised_in_the_menus_stops(self):
+        # the master's A took B's player for good (+0x130 B as the previous club, no loan)
+        master, slave = self.loaned(A)
+        p = layout.player_off(self.SLOT)
+        master[p + layout.PLAYER_LOAN_FLAG] = 0
+        master[p + layout.PLAYER_LOAN_END:p + layout.PLAYER_LOAN_END + 4] = layout.LOAN_END_NONE
+        self.assertEqual(self.check(master, slave), [("b_loan_differs", gate.STOP, (self.PLAYER,))])
+
+    def test_no_loan_of_b_no_check(self):
+        # a player whose owner is another club, or B's previous player on no loan
+        master, slave = self.loaned(C)
+        p = layout.player_off(self.SLOT)
+        for blk in (master, slave):
+            struct.pack_into("<I", blk, p + layout.PLAYER_PREV_CLUB, E)
+        master[p + layout.PLAYER_LOAN_FLAG] = 0
+        self.assertEqual(self.check(master, slave), [])
+        master, slave = self.loaned(C)
+        for blk in (master, slave):
+            blk[p + layout.PLAYER_LOAN_FLAG] = 0
+            blk[p + layout.PLAYER_LOAN_END:p + layout.PLAYER_LOAN_END + 4] = layout.LOAN_END_NONE
+        struct.pack_into("<I", master, p + layout.PLAYER_WAGE, 99)
+        self.assertEqual(self.check(master, slave), [])
 
 
 class PurityTest(unittest.TestCase):

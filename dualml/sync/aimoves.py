@@ -7,6 +7,7 @@ received) is classified by player id: an AI move is undone at the slave's date
 (`undo`, a port of tools/pqundo.py); anything else is a stop. Inputs are never
 mutated; `undo` returns a new block.
 """
+import struct
 from dataclasses import dataclass
 
 from dualml import blockmap
@@ -112,7 +113,10 @@ def loan_ends(master: bytes, slave: bytes, a: int, b: int
     not of the other. Such a player's record in the earlier world (by date) with +0x11A
     = 1 and a loan end d (+0x13C) with earlier date <= d < later date is on a loan that
     each game ends by itself (stage 8 sec 4, stage 18 sec 3.2), a deal loan or an AI
-    loan alike. Slave later: the player is left out, note `loan_end_waits` (player, d).
+    loan alike - only when the later world shows the loan ended (ruling R66 (5)): there
+    the slot holds the player, at the earlier record's owner (+0x130), with +0x11A 0.
+    Otherwise the player is not judged here and the step behaves as before R40.
+    Slave later: the player is left out, note `loan_end_waits` (player, d).
     Master later: stop `loan_end_jump` (player, d). Same date: nothing. A slot that does
     not hold the player in the earlier world is not judged here (`classify` raises on
     it). Inputs are never mutated."""
@@ -123,7 +127,7 @@ def loan_ends(master: bytes, slave: bytes, a: int, b: int
         raise SyncError("a block has no valid date (master %s, slave %s)" % (dm, ds))
     if dm == ds:
         return frozenset(), (), ()
-    earlier, first, last = (master, dm, ds) if dm < ds else (slave, ds, dm)
+    earlier, later, first, last = (master, slave, dm, ds) if dm < ds else (slave, master, ds, dm)
     in_master, in_slave = _members(master, b), _members(slave, b)
     left, notes, stops = set(), [], []
     for pid in list(in_master) + [pid for pid in in_slave if pid not in in_master]:
@@ -136,6 +140,10 @@ def loan_ends(master: bytes, slave: bytes, a: int, b: int
         end = blockmap.date_at(earlier, p + L.PLAYER_LOAN_END)
         if earlier[p + L.PLAYER_LOAN_FLAG] != 1 or end is None or not first <= end < last:
             continue
+        owner = struct.unpack_from("<I", earlier, p + L.PLAYER_PREV_CLUB)[0]
+        if (clubs.player_id(later, slot) != pid or clubs.player_club(later, slot) != owner
+                or later[p + L.PLAYER_LOAN_FLAG] != 0):
+            continue                    # R66 (5): the later world does not show the end
         if ds > dm:
             left.add(pid)
             notes.append(gate.Finding("loan_end_waits", gate.NOTE, (pid, end)))

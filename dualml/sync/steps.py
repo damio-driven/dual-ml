@@ -23,7 +23,8 @@ class Step:
     `recipe` is one of "none", "return_b", "place_cup", "loop_slave". `block` is
     the block to write: None when the recipe is "none", the verdict is a stop, or
     the block equals the live one. `b_digest` (master step only): club B as the
-    master now holds it, given at the same date when the verdict is not a stop.
+    master now holds it, given at the same date when the verdict is not a stop (never
+    while a `master_written` deal waits for the slave: ruling R66 (1)).
     `keep_b`: the `keep_b_players` the loop ran with.
     """
     recipe: str
@@ -88,13 +89,18 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
     `pending_deals`: every deal of the pair (Task 13); none gives the step as before.
     A deal in `master_written` (written in the master, waiting for the slave): at
     another date a stop `deal_needs_same_date` (the lowest such number; rulings R38,
-    R63 (2)); at the same date recipe "none", no block, the digest as before (R38).
+    R63 (2)); at the same date recipe "none", no block and no digest (R38 as amended by
+    R66 (1): the pair keeps the digest of the verified deal step). With the master's AI
+    moves on B at the same date (R66 (3)): `deal_needs_same_date` when a written deal is
+    dated another day than the master's (the lowest such number), else a stop
+    `deal_waits_ai_moves` (the lowest written number, the number of moves).
     At the same date with no deal in `master_written`, the step is computed as before;
     when it is no stop and has no block (club B returned) and a deal is `new`, the
     lowest-numbered one is written: recipe "deal", `deals.master_side` (the option's
     loan from `deals.loan_of`), with `_cup_hole` and the digest of the slave.
     Ruling R40 (`aimoves.loan_ends`): before the classification, a loan ending between
-    the two dates leaves its player out with a note when the slave is later, and stops
+    the two dates (and shown ended in the later world, R66 (5)) leaves its player out
+    with a note when the slave is later, and stops
     `loan_end_jump` when the master is later.
 
     `base`: the world the slave last received (`pair.Pair.base_sha256`), None when
@@ -129,11 +135,17 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
             return _stop(NONE, list(stops))
         if written:
             if moves:
-                # the master's AI moved B's players while a deal waits for the slave: not
-                # a state any step was seen with (fail closed, no undo over the deal)
-                raise SyncError("club B's squads differ beyond deal %d, which waits for the slave"
-                                % written[0].number)
-            return Step(NONE, None, gate.verdict([]), b_digest=overlay.club_digest(slave, b))
+                # R66 (3): the master's AI moved B's players while a deal waits for the
+                # slave: no undo over the deal (fail closed)
+                other = [d for d in written if d.date != dm]
+                if other:
+                    return _needs_same_date(other[0].number)
+                return _stop(NONE, [gate.Finding("deal_waits_ai_moves", gate.STOP,
+                                                 (written[0].number, len(moves)))])
+            # R66 (1), amending R38: no digest, so the pair keeps the verified deal step's
+            # and a change made to club B in the slave after the master's write stops the
+            # delivery (`b_not_returned`) instead of being blessed here
+            return Step(NONE, None, gate.verdict([]))
         notes = list(loan_notes)
         start = master
         if moves:
@@ -186,7 +198,8 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
     else a stop `deal_needs_same_date` (the lowest such number; rulings R45, R63 (5))
     before the loop. On the loop's block `deals.slave_side` writes B's user side of
     them (its notes `deal_received` join the findings), then `gate.check_loop` runs with
-    exactly their players explained (ruling R63 (1)). A `master_written` deal whose
+    exactly their players explained (ruling R63 (1); at the same date it also compares
+    the loan fields of B's loaned-out players, R66 (2)). A `master_written` deal whose
     `slave_version` is set is delivered the same way (ruling R54). Ruling R40: a loan
     ending between the two dates with the master later stops `loan_end_jump`.
 
@@ -251,7 +264,10 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
         findings = notes + gate.check_loop(master, slave, a, b, r, keep_b,
                                            explained=deals.explained(written))
         if written:
-            # R63 (1): the opening made for the deals closed again on the output
+            # R63 (1), corrected by R66: the post-check catches `slave_side` writing into B's
+            # records or squad parts; it does not close the opening made by `explained` (the
+            # output's B is the master's by construction). That opening is guarded by the
+            # digest (R66 (1)) and by `check_loop`'s per-id comparison of the other players
             findings += [f for f in gate.check_delivered(master, r.block, b) if f not in findings]
         league, same = bmatches.league_case(master, slave, a, b)
         allowed = verify.club_player_ranges(master, slave, b) if keep_b else ()

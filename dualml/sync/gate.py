@@ -6,6 +6,7 @@ classified here (integration plan, Task 4 table); a channel with nothing to repo
 gives no finding. Inputs are never mutated.
 """
 import datetime
+import struct
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -168,17 +169,76 @@ def _check_jump(master: bytes, slave: bytes, days: int) -> list[Finding]:
     return [Finding("jump", ASK, (days, start, end)), Finding("jump_losses", NOTE, (days,))]
 
 
+# The bytes of SQUAD_PARTS_REL outside the per-entry arrays (the squad list, the shirt
+# numbers) and the count byte: compared byte for byte by `_b_squad_by_ids`
+_SQUAD_REST_REL = ((L.SQUAD_PARTS_REL[1][0], L.SHIRTS_REL),                    # +0x294-+0x29A
+                   (L.SHIRTS_REL + 2 * L.SQUAD_MAX, L.SQUAD_PARTS_REL[1][1]))   # +0x2EA-+0x2EC
+
+
+def _entries(block: bytes, b: int, explained: frozenset[int]) -> list[tuple[int, int, int]]:
+    """(raw first u32, id, shirt) of B's counted squad entries, in list order, less the
+    explained players'."""
+    shirts = struct.unpack_from("<%dH" % L.SQUAD_MAX, block, L.club_off(b) + L.SHIRTS_REL)
+    return [(word, pid, shirts[i]) for i, (word, pid) in enumerate(clubs.squad_words(block, b))
+            if pid not in explained]
+
+
 def _b_squad_by_ids(master: bytes, slave: bytes, b: int, explained: frozenset[int]) -> bool | None:
     """None when no explained player changes club B's squad (no leaver, no newcomer);
-    else whether the master's B ids equal the slave's less the explained leavers plus
-    the explained newcomers (ruling R63 (1))."""
+    else whether B's squad parts agree by player id (rulings R63 (1), R66 (1)): the
+    master's B ids are the slave's less the explained leavers plus the explained
+    newcomers; the count byte is the slave's less the leavers plus the newcomers; every
+    player outside `explained` has the same entry word, the same shirt and the same
+    order among them in both; the squad-part bytes outside the per-entry arrays are
+    equal."""
     in_master = {pid for _, pid in clubs.squad(master, b)}
     in_slave = {pid for _, pid in clubs.squad(slave, b)}
     leavers = (in_slave - in_master) & explained
     newcomers = (in_master - in_slave) & explained
     if not leavers and not newcomers:
         return None
-    return in_master == (in_slave - leavers) | newcomers
+    if in_master != (in_slave - leavers) | newcomers:
+        return False
+    if clubs.squad_count(master, b) != clubs.squad_count(slave, b) - len(leavers) + len(newcomers):
+        return False
+    if _entries(master, b, explained) != _entries(slave, b, explained):
+        return False
+    base = L.club_off(b)
+    return all(master[base + lo:base + hi] == slave[base + lo:base + hi] for lo, hi in _SQUAD_REST_REL)
+
+
+def _loaned_by(block: bytes, slot: int, b: int) -> bool:
+    """Whether the record of `slot` is a player club B has loaned out: at another club,
+    owner (+0x130) B, and +0x11A 1 or a loan end other than none."""
+    p = L.player_off(slot)
+    return (clubs.player_club(block, slot) != b
+            and struct.unpack_from("<I", block, p + L.PLAYER_PREV_CLUB)[0] == b
+            and (block[p + L.PLAYER_LOAN_FLAG] == 1
+                 or block[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + 4] != L.LOAN_END_NONE))
+
+
+_LOAN_FIELDS = ((L.PLAYER_PREV_CLUB, 4), (L.PLAYER_LOAN_END, 4), (L.PLAYER_LOAN_FLAG, 1))
+
+
+def b_loans_differ(master: bytes, slave: bytes, b: int, explained: frozenset[int] = frozenset()) -> list[Finding]:
+    """Ruling R66 (2), at the same date: every player club B has loaned out in either
+    world (`_loaned_by`) and not in `explained` must have the same id, owner (+0x130),
+    loan end (+0x13C) and loan byte (+0x11A) in the master as in the slave; else one stop
+    `b_loan_differs` (player, as the slave has him). This sees an owner-B option the step
+    was not told of and an option exercised in the game's menus: the player is at
+    another club in both worlds, so no squad or club-B record shows it."""
+    found = []
+    for slot in range(L.PLAYER_COUNT):
+        if not (_loaned_by(master, slot, b) or _loaned_by(slave, slot, b)):
+            continue
+        pid_m, pid_s = clubs.player_id(master, slot), clubs.player_id(slave, slot)
+        if pid_m in explained or pid_s in explained:
+            continue
+        p = L.player_off(slot)
+        if pid_m != pid_s or any(master[p + off:p + off + n] != slave[p + off:p + off + n]
+                                 for off, n in _LOAN_FIELDS):
+            found.append(Finding("b_loan_differs", STOP, (pid_s,)))
+    return found
 
 
 def check_delivered(master: bytes, out: bytes, b: int) -> list[Finding]:
@@ -186,7 +246,13 @@ def check_delivered(master: bytes, out: bytes, b: int) -> list[Finding]:
     nothing explained, between the master and the slave's output block `out` - B's
     player records (`PLAYER_DAILY` ignored; the slots whose club field is B in either)
     and B's squad parts. A difference is a stop `b_not_returned` (the slots). Measured
-    03/12: it passes on the four slave goldens, so the step runs it after `slave_side`."""
+    03/12: it passes on the four slave goldens, so the step runs it after `slave_side`.
+    It catches `slave_side` writing into B's records or squad parts; it does NOT close the
+    opening made by `explained` (ruling R66, correction to R63 (1)): with `loop_slave` the
+    output's B is the master's by construction. A change the slave's user made to B after
+    the master's deal write is caught by the digest (R66 (1): the master step gives none
+    while the deal waits) and by `check_loop`'s per-id comparison of the players outside
+    `explained`."""
     slots = clubs.club_player_slots(out, master, b)
     differ = overlay.club_record_differences(master, out, slots, L.PLAYER_DAILY)
     if differ or overlay.squad_parts_differ(master, out, b):
@@ -202,8 +268,12 @@ def check_loop(master: bytes, slave: bytes, a: int, b: int, r: LoopResult, keep_
     very step (never every pending deal). At the same date without `keep_b` their slots
     are left out of the comparison of B's records; B's squad parts are byte-compared
     unless an explained player leaves or joins B's squad, and then compared by player
-    ids: the master's B = the slave's B less the explained leavers plus the explained
-    newcomers, else `b_not_returned`. Empty: the check as before, byte for byte.
+    id (`_b_squad_by_ids`, rulings R63 (1), R66 (1)): the master's B = the slave's B
+    less the explained leavers plus the explained newcomers, and every player outside
+    `explained` with his entry, shirt and order, the count byte and the other squad-part
+    bytes as the slave has them, else `b_not_returned`. Empty: the check as before, byte
+    for byte. At the same date also `b_loans_differ` (ruling R66 (2)): the loan fields of
+    every player B has loaned out, the explained ones left out.
     `keep_b` is the `keep_b_players` the loop ran with. `ai_played_b_matches` and
     `needs_timestate` are never set without the core's flags, which product code
     does not pass; they are classified all the same (fail closed). `recomputed`
@@ -266,4 +336,5 @@ def check_loop(master: bytes, slave: bytes, a: int, b: int, r: LoopResult, keep_
         squad_differs = overlay.squad_parts_differ(master, slave, b) if by_ids is None else not by_ids
         if differ or squad_differs:
             found.append(Finding("b_not_returned", STOP, tuple(differ)))
+        found += b_loans_differ(master, slave, b, explained)
     return found

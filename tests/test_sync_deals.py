@@ -1707,6 +1707,12 @@ class SlaveSideTest(unittest.TestCase):
                         syncfake.put_player(o, B_SLOT + 9, B_PLAYER + 9, B)
                     syncfake.put_squad(o, B, entries)
                     self.refuses(slave, o, pending, all_deals, "squad")
+        # R66 (4): the newcomer missing from B's list in `out` (his record still at B)
+        slave, out, pending, all_deals = slave_case("sale_ab")
+        self.assertEqual(rec(out, A_SLOT, L.PLAYER_CLUB_FIELD), B)
+        o = bytearray(out)
+        syncfake.put_squad(o, B, [e for e in clubs_squad(out, B) if e[1] != A_PLAYER])
+        self.refuses(slave, o, pending, all_deals, "^club B's squad in the delivered block")
 
     def short_world(self, kinds) -> tuple[bytes, bytearray, list, list]:
         """A `sale_ab` case whose slave short table holds `kinds` ("own" / "market") in every

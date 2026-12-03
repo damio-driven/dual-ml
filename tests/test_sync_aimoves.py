@@ -312,13 +312,15 @@ def put_loan(block, slot, end):
 def loan_world(master_date, slave_date, end=END_DAY, kind="deal"):
     """(master, slave): B holds 77 (slot 5) in both; a loan of player 90 (slot 9) ending
     `end` - "deal": B's 90 loaned to A, "ai": B's 90 loaned to C. The world at the
-    earlier date has him at the borrower on that loan; the later one back at B, no loan."""
+    earlier date has him at the borrower on that loan (+0x130 B, the owner); the later one
+    back at B, no loan."""
     master, slave = stp.dated(master_date, slave_date)
     borrower = A if kind == "deal" else C
     for block, date in ((master, master_date), (slave, slave_date)):
         syncfake.put_player(block, 5, 77, B)
         earlier = date == min(master_date, slave_date)
         syncfake.put_player(block, 9, 90, borrower if earlier else B)
+        struct.pack_into("<I", block, layout.player_off(9) + layout.PLAYER_PREV_CLUB, B)
         put_loan(block, 9, end if earlier else None)
         syncfake.put_squad(block, B, [(5, 77)] if earlier else [(5, 77), (9, 90)])
         syncfake.put_squad(block, borrower, [(9, 90)] if earlier else [])
@@ -379,6 +381,38 @@ class LoanEndsTest(unittest.TestCase):
         master[layout.player_off(9) + layout.PLAYER_LOAN_FLAG] = 0
         self.assertEqual(aimoves.loan_ends(bytes(master), bytes(slave), A, B), (frozenset(), (), ()))
 
+    def later_not_ended(self, master_date, slave_date, how, kind="deal"):
+        """`loan_world` whose later world does not show the loan ended: `how` "flag" - back
+        at B with +0x11A still 1; "owner" - the earlier record's owner (+0x130) is C, not B,
+        the club he is at in the later world."""
+        master, slave = loan_world(master_date, slave_date, kind=kind)
+        earlier, later = (master, slave) if master_date < slave_date else (slave, master)
+        p = layout.player_off(9)
+        if how == "flag":
+            later[p + layout.PLAYER_LOAN_FLAG] = 1
+        else:
+            struct.pack_into("<I", earlier, p + layout.PLAYER_PREV_CLUB, C)
+        return bytes(master), bytes(slave)
+
+    def test_later_world_not_showing_the_end_is_as_before_r40(self):
+        # R66 (5): R40 only when the later world shows the loan ended (the owner club
+        # back, +0x11A 0); otherwise the step behaves as before R40 (here `classify`'s stop)
+        for dates in ((END_DAY, NEW_YEAR), (NEW_YEAR, END_DAY)):
+            for kind in ("deal", "ai"):
+                for how in ("flag", "owner"):
+                    with self.subTest(master=dates[0], kind=kind, how=how):
+                        m0, s0 = self.later_not_ended(*dates, how, kind)
+                        self.assertEqual(aimoves.loan_ends(m0, s0, A, B), (frozenset(), (), ()))
+                        before = codes(aimoves.classify(m0, s0, None, A, B)[1])
+                        self.assertEqual(before, [("user_clubs_deal", gate.STOP, (90, A, B) if dates[0] == END_DAY
+                                                   else (90, B, A))] if kind == "deal"
+                                         else [("ai_move_no_base", gate.STOP, (1,))])
+                        step = steps.master_step(m0, s0, A, B)
+                        self.assertEqual((step.block, codes(step.verdict.findings)), (None, before))
+                        if dates[0] == NEW_YEAR:          # master later: the slave step too
+                            step = steps.slave_step(m0, s0, A, B, overlay.club_digest(s0, B))
+                            self.assertEqual((step.block, codes(step.verdict.findings)), (None, before))
+
 
 class RealLoanEndsTest(unittest.TestCase):
     """Ruling R40 on stage 18's Mannini (166143, slot 9827), loan B -> A ending 31/12/2026
@@ -406,6 +440,19 @@ class RealLoanEndsTest(unittest.TestCase):
         self.assertEqual([f.data[0] for f in before], [self.MANNINI])
         after = aimoves.classify(master, slave, None, a, b, explained=left)[1]
         self.assertFalse([f for f in after if f.code == "user_clubs_deal" and f.data[0] == self.MANNINI])
+        # R66 (5): the later world shows the loan ended (Mannini at his owner, +0x11A 0)
+        self.assert_ended(master, slave)
+        # the whole master step as Task 13 gave it: return_b, no block, GO with the note
+        step = steps.master_step(master, slave, a, b)
+        self.assertEqual((step.recipe, step.block, step.verdict.kind), ("return_b", None, gate.GO))
+        self.assertIn(("loan_end_waits", gate.NOTE, (self.MANNINI, END_DAY)), codes(step.verdict.findings))
+
+    def assert_ended(self, earlier, later):
+        slot = next(s for s, pid in clubs.squad(later, self.B_TOKEN) if pid == self.MANNINI)
+        p = layout.player_off(slot)
+        owner = struct.unpack_from("<I", earlier, p + layout.PLAYER_PREV_CLUB)[0]
+        self.assertEqual((owner, clubs.player_club(later, slot), later[p + layout.PLAYER_LOAN_FLAG]),
+                         (self.B_TOKEN, self.B_TOKEN, 0))
 
     def test_master_later_stops_on_mannini(self):
         master, slave = self.dumps("0208_20270101_s", "0166_20261231_s")
@@ -413,6 +460,11 @@ class RealLoanEndsTest(unittest.TestCase):
         self.assertEqual((blockmap.current_date(master), blockmap.current_date(slave)), (NEW_YEAR, END_DAY))
         self.assertEqual(aimoves.loan_ends(master, slave, a, b),
                          (frozenset(), (), (gate.Finding("loan_end_jump", gate.STOP, (self.MANNINI, END_DAY)),)))
+        self.assert_ended(slave, master)
+        want = [("loan_end_jump", gate.STOP, (self.MANNINI, END_DAY))]
+        for step in (steps.master_step(master, slave, a, b),
+                     steps.slave_step(master, slave, a, b, overlay.club_digest(slave, b))):
+            self.assertEqual((step.block, codes(step.verdict.findings)), (None, want))
 
 
 def ndiff(x: bytes, y: bytes) -> list[int]:

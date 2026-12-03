@@ -392,6 +392,16 @@ def finding(f: gate.Finding, n: Names) -> str:
         return ("Il prestito di %s finiva il %s: la master ha già passato quella data, la "
                 "slave no. Nessuna scrittura: ripristina l'ultima copia di sicurezza."
                 % (n.player(_at(d, 0)), _date(_at(d, 1, None))))
+    if c == "deal_waits_ai_moves":           # (number, moves); ruling R66 (3)
+        return ("L'affare n. %s è scritto nella master e aspetta la slave, ma intanto la IA "
+                "della master ha spostato giocatori di %s. Nessuna scrittura: ripristina la "
+                "copia di sicurezza di prima che l'affare fosse scritto nella master."
+                % (_at(d, 0), n.b))
+    if c == "b_loan_differs":                # (player,); ruling R66 (2)
+        return ("Il prestito di %s da %s non è uguale nella master e nella slave: un affare "
+                "non ancora portato nella slave o un riscatto fatto nei menu del gioco. "
+                "Nessuna scrittura: ripristina l'ultima copia di sicurezza."
+                % (n.player(_at(d, 0)), n.b))
     if c == "tables_copied":
         return TABLES_COPIED.format(n=_at(d, 0))
     if c == "tables_not_copied":

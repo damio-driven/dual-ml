@@ -532,12 +532,12 @@ class DealMasterStepTest(unittest.TestCase):
     def test_master_step_with_a_master_written_deal(self):
         after, slave, d, every = written_pair(deals.SALE_AB)
         new = a_deal(deals.SALE_BA, number=2)
-        # R38: the same date - recipe none, no block, no stop, the digest; the new deal waits
+        # R38 as amended by R66 (1): the same date - recipe none, no block, no stop and no
+        # digest (the pair keeps the verified deal step's); the new deal waits
         with mock.patch.object(deals, "master_side", side_effect=AssertionError("deal written")):
             for pending in (every, every + [new]):
                 step = steps.master_step(after, slave, A, B, None, pending)
-                self.assertEqual(step, steps.Step("none", None, gate.Verdict(gate.GO, ()),
-                                                  b_digest=overlay.club_digest(slave, B)))
+                self.assertEqual(step, steps.Step("none", None, gate.Verdict(gate.GO, ()), b_digest=None))
         # without the deal the master step stops: the moved player
         self.assertIn("user_clubs_deal", [f.code for f in steps.master_step(after, slave, A, B).verdict.findings])
         # master later (R38) and master behind the slave (R63 (2))
@@ -552,14 +552,24 @@ class DealMasterStepTest(unittest.TestCase):
                         [gate.Finding("deal_needs_same_date", gate.STOP, (1,))])))
 
     def test_master_step_written_deal_and_ai_moves_stop(self):
-        # beyond the brief, fail closed: no AI undo over a deal that waits for the slave
+        # R66 (3): no AI undo over a deal that waits for the slave, never `sync_error`
         after, slave, d, every = written_pair(deals.SALE_AB)
-        move = aimoves.AiMove(dl.B_SLOT + 3, dl.B_PLAYER + 3, "departure", C, B)
-        with mock.patch.object(aimoves, "classify", return_value=((move,), ())), \
-                mock.patch.object(aimoves, "undo", side_effect=AssertionError("undone")):
-            step = steps.master_step(after, slave, A, B, None, every)
-        self.assertEqual(step, steps.Step("none", None, gate.verdict([gate.Finding(
-            "sync_error", gate.STOP, ("club B's squads differ beyond deal 1, which waits for the slave",))])))
+        moves = (aimoves.AiMove(dl.B_SLOT + 3, dl.B_PLAYER + 3, "departure", C, B),
+                 aimoves.AiMove(dl.B_SLOT + 4, dl.B_PLAYER + 4, "departure", C, B))
+        cases = (("the deal at the master's date", every,
+                  gate.Finding("deal_waits_ai_moves", gate.STOP, (1, 2))),
+                 ("the deal at another date", [dataclasses.replace(d, date=DEAL_DAY - datetime.timedelta(1))],
+                  gate.Finding("deal_needs_same_date", gate.STOP, (1,))),
+                 ("the second deal at another date", [dataclasses.replace(d, number=4),
+                                                      dataclasses.replace(d, number=6, date=DEAL_DAY + datetime.timedelta(1))],
+                  gate.Finding("deal_needs_same_date", gate.STOP, (6,))))
+        for name, pending, want in cases:
+            with self.subTest(name):
+                with mock.patch.object(aimoves, "classify", return_value=(moves, ())), \
+                        mock.patch.object(aimoves, "undo", side_effect=AssertionError("undone")), \
+                        mock.patch.object(returnb, "return_b", side_effect=AssertionError("returned")):
+                    step = steps.master_step(after, slave, A, B, None, pending)
+                self.assertEqual(step, steps.Step("none", None, gate.verdict([want])))
 
     def test_master_step_new_deal_waits_at_another_date(self):
         master, slave = dated(D(2026, 8, 3), DEAL_DAY)
@@ -616,9 +626,88 @@ class DealSlaveStepTest(unittest.TestCase):
                 deals.slave_side(r.block, slave, A, B, [d], every)
                 self.assertEqual(step.block, bytes(r.block))
                 # without the deal: the moved player stops; an owner-B option moves no B
-                # player and changes no B record, so nothing stops it (B's kept rows stay):
-                # the deal record is the only way the slave learns of it
-                self.assertEqual(self.step(after, slave, ()).verdict.kind, gate.GO if kind == "b" else gate.STOP)
+                # player and changes no B record, but his loan fields stop it (R66 (2))
+                self.assertEqual(self.step(after, slave, ()).verdict.kind, gate.STOP)
+
+    def test_slave_edit_after_the_master_write_stops(self):
+        # R66 (1): a change made to club B in the slave after the master's deal write. The
+        # master step while the deal waits gives no digest, so the pair keeps the verified
+        # deal step's (what `_nothing` keeps), and the delivery stops: nothing is lost
+        def shirt(block, index):
+            block[layout.club_off(B) + layout.SHIRTS_REL + 2 * index] ^= 0x07
+
+        def contract(block, slot):
+            struct.pack_into("<HBB", block, layout.player_off(slot) + CONTRACT_END_REL, 2031, 6, 30)
+        edits = [("shirt of another B player", lambda s: shirt(s, 3)),
+                 ("squad-part byte +0x295", lambda s: s.__setitem__(layout.club_off(B) + 0x295,
+                                                                    s[layout.club_off(B) + 0x295] ^ 0x07)),
+                 ("contract of another B player", lambda s: contract(s, dl.B_SLOT + 3))]
+        cases = [(kind, name, edit) for kind in (deals.SALE_AB, deals.SALE_BA, deals.SWAP, "a", "b")
+                 for name, edit in edits]
+        own = {deals.SALE_BA: dl.B_SLOT, deals.SWAP: dl.B_SLOT, "a": dl.A_SLOT}     # at B in the slave
+        cases += [(kind, "contract of the deal's own B player", lambda s, slot=slot: contract(s, slot))
+                  for kind, slot in own.items()]
+        for kind, name, edit in cases:
+            with self.subTest(kind, edit=name):
+                after, slave, d, every = written_pair(kind)
+                kept = overlay.club_digest(slave, B)           # the digest the deal step gave
+                s = bytearray(slave)
+                edit(s)
+                self.assertNotEqual(overlay.club_digest(bytes(s), B), kept)
+                master = steps.master_step(after, bytes(s), A, B, None, every)
+                self.assertEqual(master, steps.Step("none", None, gate.Verdict(gate.GO, ()), b_digest=None))
+                digest = kept if master.b_digest is None else master.b_digest   # the caller's rule
+                step = steps.slave_step(after, bytes(s), A, B, digest, None, every)
+                self.assertEqual((step.block, step.verdict.kind), (None, gate.STOP))
+                self.assertIn("b_not_returned", [f.code for f in step.verdict.findings])
+                self.assertNotIn("deal_received", [f.code for f in step.verdict.findings])
+
+    def test_owner_b_option_the_step_was_not_told_of_stops(self):
+        # R66 (2): the master holds the option, the slave's step has no `master_written`
+        # record of it (none, or still `new`), or it was exercised in the game's menus
+        after, slave, d, every = written_pair("b")
+        stop = gate.Finding("b_loan_differs", gate.STOP, (dl.B_PLAYER,))
+        for name, pending in (("no deal record", ()),
+                              ("the option still new", [every[0], dataclasses.replace(d, state="new")]),
+                              ("the loan only", [every[0]])):
+            with self.subTest(name):
+                with mock.patch.object(deals, "slave_side", side_effect=AssertionError("delivered")):
+                    step = self.step(after, slave, pending)
+                self.assertEqual((step.recipe, step.block, step.verdict.kind), ("loop_slave", None, gate.STOP))
+                self.assertIn(stop, step.verdict.findings)
+        # the same option with its `master_written` record: delivered as before
+        step = self.step(after, slave, every)
+        self.assertEqual(step.verdict, gate.verdict([gate.Finding("deal_received", gate.NOTE,
+                                                                  (d.number, d.kind, d.player))]))
+        self.assertNotIn(stop, step.verdict.findings)
+
+    def test_unrelated_b_loan_out_does_not_stop(self):
+        # R66 (2): a player B loaned to another club, his loan fields the same in both
+        # worlds, stops nothing; the same player's loan end changed in the master stops
+        slot, player = 300, 7000                        # B's player at C on loan, in both worlds
+        master, slave = deal_pair()
+        for block in (master, slave):
+            p = layout.player_off(slot)
+            syncfake.put_player(block, slot, player, C)
+            struct.pack_into("<I", block, p + layout.PLAYER_PREV_CLUB, B)
+            block[p + layout.PLAYER_LOAN_FLAG] = 1
+            struct.pack_into("<HBB", block, p + layout.PLAYER_LOAN_END, 2027, 6, 30)
+        m0, s0 = bytes(master), bytes(slave)
+        no_deal = steps.slave_step(m0, s0, A, B, overlay.club_digest(s0, B))
+        self.assertEqual(no_deal.verdict.kind, gate.GO)
+        d = a_deal(deals.SALE_AB, "master_written")
+        after = bytes(deals.master_side(m0, s0, A, B, d))
+        self.assertEqual(self.step(after, s0, [d]).verdict,
+                         gate.verdict([gate.Finding("deal_received", gate.NOTE, (d.number, d.kind, d.player))]))
+        for name, offset, value in (("loan end", layout.PLAYER_LOAN_END, b"\xeb\x07\x01\x1f"),
+                                    ("owner", layout.PLAYER_PREV_CLUB, struct.pack("<I", C)),
+                                    ("loan flag", layout.PLAYER_LOAN_FLAG, b"\x00")):
+            with self.subTest(name):
+                m = bytearray(after)
+                m[layout.player_off(slot) + offset:layout.player_off(slot) + offset + len(value)] = value
+                step = self.step(bytes(m), s0, [d])
+                self.assertEqual((step.block, step.verdict.kind), (None, gate.STOP))
+                self.assertIn(gate.Finding("b_loan_differs", gate.STOP, (player,)), step.verdict.findings)
 
     def test_slave_step_writes_option_owner_b_after_the_transplant(self):
         after, slave, d, every = written_pair("b")
