@@ -537,8 +537,19 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     except Exception as e:
         say(synctext.blocked("unreadable", names, (str(e),)))
         return 1
-    text = synctext.reason(move, names)
-    say(MOVE_BLOCKED % text if move.blocked else MOVE_LINE % (move.world, text))
+    # F-4 (D6): as the window (`appsync`'s view), a step's stop takes the place of the turn:
+    # the master's step always, the slave's while the slave is the world to be in and its
+    # stop is not only the stale digest (ruling F1); a jump the slave's step writes comes
+    # before B's match
+    shown = role == "master" or (move.world == "slave" and not appsync._stale_digest_only(step))
+    stops = shown and step.verdict.kind == gate.STOP
+    jump = (synctext.jump_dates(step.verdict.findings)
+            if role == "slave" and step.block is not None else None)
+    text = synctext.reason(move, names, jump)
+    if move.blocked:
+        say(MOVE_BLOCKED % text)
+    elif not stops:
+        say(MOVE_LINE % (move.world, text))
     for line in _step_lines(role, live, step, names):
         say(line)
     return 0
@@ -1098,6 +1109,8 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         _clear_tables(env)
         appsync.prune_bases(new, pair.base_store(env.written))
         say(ZERO_DIFF)
+        for line in synctext.reload_notes(check.notes):    # F-4: R65's accepted change of the load
+            say(line)
         if pend.region_sha256 is not None:
             say(synctext.transplant_done(names, blockmap.current_date(live), tables=True))
         say(synctext.VERIFIED)
@@ -1107,6 +1120,8 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         borders = [edge for lo, hi, _name, _stride in _REGIONS for edge in (lo, hi)]
         for lo, hi in verify.split_by_owner(check.unexpected, borders):
             say(DIFF_LINE % (_region(lo), lo, hi, hi - lo))
+    for line in synctext.reload_notes(check.notes):
+        say(line)
     _save_pair(dataclasses.replace(p, blocked=code,
                                    blocked_detail=appsync.encode_detail(data, pend.version)), env, say)
     say(synctext.blocked(code, names, data, version=pend.version))

@@ -117,6 +117,28 @@ class TextTest(unittest.TestCase):
         m = move("b_match_first", "slave", b_match=D(2026, 9, 19))
         self.assertEqual(T.reason(m, N), "Benevento gioca il 19/09/2026: prima la slave.")
 
+    def test_reason_b_match_first_names_a_jump_that_comes_first(self):
+        # F-4 (D6): the loaded slave's step is a jump: the passage comes before the match
+        m = move("b_match_first", "slave", b_match=D(2027, 2, 4))
+        jump = (D(2027, 2, 1), D(2027, 2, 4))
+        self.assertEqual(T.reason(m, N, jump),
+                         "Benevento gioca il 04/02/2027: prima il passaggio nella slave (salto "
+                         "dal 01/02/2027 al 04/02/2027), poi si gioca nella slave.")
+        self.assertEqual(T.reason(m, N, None), "Benevento gioca il 04/02/2027: prima la slave.")
+        # the other reasons do not change
+        for r in ("boundary", "cup_day", "master_catches_up"):
+            other = move(r, "slave", data=(D(2027, 1, 31),))
+            self.assertEqual(T.reason(other, N, jump), T.reason(other, N), r)
+        blocked = move("", may=False, blocked="season_end")
+        self.assertEqual(T.reason(blocked, N, jump), T.blocked("season_end", N))
+
+    def test_jump_dates_of_a_step(self):
+        found = (gate.Finding("jump_losses", gate.NOTE, (3,)),
+                 gate.Finding("jump", gate.ASK, (3, D(2027, 2, 1), D(2027, 2, 4))))
+        self.assertEqual(T.jump_dates(found), (D(2027, 2, 1), D(2027, 2, 4)))
+        self.assertIsNone(T.jump_dates(()))
+        self.assertIsNone(T.jump_dates((gate.Finding("jump", gate.ASK, (3,)),)))     # no dates
+
     def test_reason_texts_are_the_table(self):
         self.assertEqual(T.reason(move("master_catches_up", b_match=None), N),
                          "Tocca alla master: avanza con Milan.")
@@ -250,10 +272,13 @@ class TextTest(unittest.TestCase):
                          "Giulio Vinciati è arrivato al Benevento nella slave: portarlo nella "
                          "master non è ancora gestito. Nessuna scrittura: per continuare "
                          "ripristina una copia di sicurezza di prima dell'acquisto.")
+        # F-4 (D5): the master passed the slave's date; the moves may be older; the last
+        # copy may hold the same pair (stage 19)
         self.assertEqual(f("ai_move_jump"),
-                         "La IA della master ha spostato giocatori di Benevento dopo la data della "
-                         "slave: con un salto di data non si possono annullare. Nessuna scrittura: "
-                         "ripristina l'ultima copia di sicurezza.")
+                         "La IA della master ha spostato 2 giocatori di Benevento e la master ha "
+                         "superato la data della slave: quelle mosse si annullano solo con i due "
+                         "mondi alla stessa data. Nessuna scrittura: ripristina una copia di "
+                         "sicurezza di prima che la master superasse la data della slave.")
         self.assertEqual(f("ai_move_no_base"),
                          "La rosa di Benevento nella master e nella slave non coincide e manca il "
                          "mondo di partenza per capire chi ha spostato i giocatori: nessuna "
@@ -541,6 +566,18 @@ class TextTest(unittest.TestCase):
                          "Questa funzione è stata provata una sola volta sul gioco: resta spenta "
                          "finché l'accettazione non la riprova. Per la prova di accettazione: "
                          "--prova-tabelle.")
+
+    def test_reload_note_of_the_time_state_reset(self):
+        # F-4 (F-1's note, ruling R65): told in the Registro and by `syncstep verifica`
+        self.assertEqual(T.TIME_STATE_RESET_NOTE,
+                         "Dopo il salto di data, al ricaricamento il gioco ha reimpostato da sé un "
+                         "dato noto del giorno corrente: questa differenza è prevista.")
+        self.assertEqual(T.reload_notes(("time_state_reset",)), [T.TIME_STATE_RESET_NOTE])
+        self.assertEqual(T.reload_notes(()), [])
+        self.assertEqual(T.reload_notes(("zzz",)),
+                         ["Sincronizzazione non possibile: nessuna scrittura. Dettaglio tecnico: zzz"])
+        self.assertNotIn("0x", T.TIME_STATE_RESET_NOTE)
+        self.assertNotIn("byte", T.TIME_STATE_RESET_NOTE)
 
     def test_digest_reset_message(self):
         self.assertEqual(T.DIGEST_RESET.format(b="Roma"),

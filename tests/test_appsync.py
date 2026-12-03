@@ -763,6 +763,22 @@ class PreflightTest(ControllerTest):
                          advisor.SyncView(world="slave", text=text, step_needed=False))
         self.assertEqual(c.preflight(loaded("slave", D(2027, 1, 31)), CURRENT), appsync.Preflight(()))
 
+    def test_view_names_the_jump_before_b_match(self):
+        # F-4 (D6): the slave loaded, its step a jump: the advice says the passage comes first
+        master, slave = sstep.slave_jump()
+        self.born()
+        c = self.make(FakeMonitor(slave), FakeSnaps(master=(master, SHA_M)))
+        move = giro.next_move(master, slave, A, B, None)
+        self.assertEqual((move.world, move.reason), ("slave", "b_match_first"))
+        view = c.view(loaded("slave", D(2026, 8, 10)), CURRENT)
+        text = synctext.reason(move, block_names(master), (D(2026, 8, 10), D(2026, 8, 13)))
+        self.assertEqual(view, advisor.SyncView(world="slave", text=text, step_needed=True))
+        self.assertIn("prima il passaggio nella slave (salto dal 10/08/2026 al 13/08/2026)", view.text)
+        # the master loaded: the slave's step is not computed there, the advice as before
+        c = self.make(FakeMonitor(master), FakeSnaps(slave=(slave, SHA_S)))
+        self.assertEqual(c.view(loaded("master", D(2026, 8, 13)), CURRENT).text,
+                         synctext.reason(move, block_names(master)))
+
     # -- Task 9: the tables with the transplant there ----------------------------------
     def tables_ctl(self, region_sha=SHA_M):
         """The master loaded and photographed (with its region of `region_sha`, None:
@@ -1350,8 +1366,23 @@ class WriteSideTest(ControllerTest):
         check = appsync.check_pending(pend, self.written, dumps, with_player, True)
         self.assertEqual((check.state, check.code, check.unexpected, check.notes),
                          ("differs", "reload_differs", ((player, player + 1),), (verify.TIME_STATE_RESET,)))
-        # the window: GO as without the reset
+        # the window: GO as without the reset, the note in the Registro (F-4) before the
+        # last line
         c = self.pending_ready(reset(as_written))
+        self.assertEqual(c.do_verify(self.status(), CURRENT),
+                         ("ok", [synctext.TIME_STATE_RESET_NOTE,
+                                 synctext.transplant_done(names(), D(2026, 8, 25))]))
+        c = self.pending_ready(reset(as_written), recipe="return_b")
+        self.assertEqual(c.do_verify(self.status(), CURRENT),
+                         ("ok", [synctext.TIME_STATE_RESET_NOTE, synctext.VERIFIED]))
+        # "differs": the note, then the stop as without it
+        c = self.pending_ready(with_player)
+        text = synctext.blocked("reload_differs", names(), (1,), 12)
+        self.assertEqual(c.do_verify(self.status(), CURRENT),
+                         ("failed", [synctext.TIME_STATE_RESET_NOTE, text]))
+        self.assertEqual(pair.load(self.pair_path).blocked, "reload_differs")
+        # without the reset: no note
+        c = self.pending_ready(as_written)
         self.assertEqual(c.do_verify(self.status(), CURRENT),
                          ("ok", [synctext.transplant_done(names(), D(2026, 8, 25))]))
 

@@ -663,7 +663,10 @@ class SyncController:
         stop = _step_stop(step, names)
         if stop:
             return advisor.SyncView(world=move.world, blocked=stop)
-        return advisor.SyncView(world=move.world, text=synctext.reason(move, names),
+        # F-4 (D6): a jump the loaded slave's step writes comes before B's match
+        jump = (synctext.jump_dates(step.verdict.findings)
+                if loaded == "slave" and step is not None and step.block is not None else None)
+        return advisor.SyncView(world=move.world, text=synctext.reason(move, names, jump),
                                 step_needed=step is not None and step.block is not None)
 
     # -- write side --------------------------------------------------------------
@@ -1208,7 +1211,9 @@ class SyncController:
         cleared (the next click writes again). "differs": the pair is blocked
         with the code of the check (`reload_stop`: `reload_differs` with the count,
         `reload_not_saved`, `reload_reverted`) and the copy to restore. Any doubt:
-        "failed" with the pending kept."""
+        "failed" with the pending kept. On "verified" and "differs" the known changes
+        of the load the check accepted (`PendingCheck.notes`, ruling R65) are told
+        before the last line (`synctext.reload_notes`; F-4)."""
         p = self.pair
         pend = p.pending
         role = _loaded_role(status)
@@ -1255,11 +1260,13 @@ class SyncController:
                 self.written.clear()
                 self._clear_tables()
                 prune_bases(self.pair, self.base)
+                # F-4: the known change of the load the check accepted (R65), in the Registro
+                lines += synctext.reload_notes(check.notes)
                 if pend.recipe == steps.LOOP_SLAVE:
                     return OK, lines + [synctext.transplant_done(names, date,
                                                                  tables=pend.region_sha256 is not None)]
                 return OK, lines + [synctext.VERIFIED]
-            return FAILED, [self._block_reload(check, pend)]
+            return FAILED, synctext.reload_notes(check.notes) + [self._block_reload(check, pend)]
         except Exception as e:
             return FAILED, [self._error(str(e) or type(e).__name__)]
 

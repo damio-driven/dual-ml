@@ -392,6 +392,49 @@ class StatoTest(SyncStepCase):
                                                                   synctext.finding(note, names))])
         self.assertEqual(self.game.writes, [])
 
+    def test_stato_prints_no_turn_when_the_step_stops(self):
+        # F-4 (D6): as the window, a step's stop takes the place of the turn's advice
+        master, slave, _base = aimoves_t.ai_world(D(2026, 8, 27), D(2026, 8, 25))
+        master, slave = bytes(master), bytes(slave)
+        self.set_pair()                                        # no base: the AI's moves stop
+        self.env(master, "master", slave)
+        self.assertEqual(self.run_cmd(["stato"]), 0)
+        self.assertFalse(giro.next_move(master, slave, A, B, None).blocked)
+        step = steps.master_step(master, slave, A, B)
+        self.assertEqual(step.verdict.kind, gate.STOP)
+        self.assertFalse([line for line in self.out if line.startswith("Turno:")])
+        names = synctext.Names("A", "B", {t: c.name for t, c in blockmap.clubs(master).items()})
+        self.assertEqual(self.out[-2:], [syncstep.STEP_NOTHING % ("master", "none"),
+                                         syncstep.FINDING_LINE % ("stop", "ai_move_no_base",
+                                                                  synctext.finding(step.verdict.findings[0],
+                                                                                   names))])
+
+    def test_stato_keeps_the_turn_where_the_window_keeps_it(self):
+        # the slave's stale digest (ruling F1) is no stop for the window: the turn stays
+        master, slave = slave_go()
+        self.set_pair()
+        self.env(slave, "slave", master)
+        self.assertEqual(self.run_cmd(["stato"]), 0)
+        move = giro.next_move(master, slave, A, B, None)
+        self.assertEqual(move.world, "slave")
+        self.assertEqual([f.code for f in steps.slave_step(master, slave, A, B, None).verdict.findings],
+                         ["b_not_returned"])
+        names = synctext.Names("A", "B", {t: c.name for t, c in blockmap.clubs(slave).items()})
+        self.assert_said(syncstep.MOVE_LINE % ("slave", synctext.reason(move, names)))
+
+    def test_stato_names_the_jump_before_b_match(self):
+        # F-4 (D6): "prima la slave" with a jump due in the slave says the passage comes first
+        master, slave = slave_jump()
+        self.set_pair()
+        self.env(slave, "slave", master)
+        self.assertEqual(self.run_cmd(["stato"]), 0)
+        move = giro.next_move(master, slave, A, B, None)
+        self.assertEqual((move.world, move.reason), ("slave", "b_match_first"))
+        names = synctext.Names("A", "B", {t: c.name for t, c in blockmap.clubs(slave).items()})
+        text = synctext.reason(move, names, (D(2026, 8, 10), D(2026, 8, 13)))
+        self.assertIn("prima il passaggio nella slave (salto dal 10/08/2026 al 13/08/2026)", text)
+        self.assert_said(syncstep.MOVE_LINE % ("slave", text))
+
     def test_stato_without_a_loaded_world(self):
         self.set_pair()
         self.env(slave_go()[1], "slave", statuses=[monitor.Status(monitor.NO_ML)])
@@ -1230,6 +1273,38 @@ class VerificaTest(SyncStepCase):
         self.assertEqual((p.blocked, p.pending), ("reload_differs", self.pending))
         self.assertEqual(p.blocked_detail, '{"data": [2], "version": 12}')
         self.assertIsNone(self.snaps.load("slave"))
+
+    def test_verifica_tells_the_time_state_reset(self):
+        # F-4 (F-1's note, ruling R65): the load's reset after a date jump is told between
+        # "0 differenze impreviste" and the verified line, and before a stop's line
+        byte = layout.TIME_STATE_STOP_BYTE_OFF
+        self.assertNotEqual(self.written_block[byte], 0x1D)
+
+        def reset(block):
+            out = bytearray(block)
+            out[byte] = 0x1D
+            return bytes(out)
+        self.verify_env(reset(ts.noisy(self.written_block, self.noise)))
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual(self.out, [syncstep.ZERO_DIFF, synctext.TIME_STATE_RESET_NOTE, synctext.VERIFIED])
+        self.assertIsNone(self.pair_now().pending)
+        # "differs": the ranges, the note, then the stop
+        self.out.clear()
+        self.set_pair(b_digest="old", pending=self.pending)
+        self.written.save(self.written_block)
+        player = layout.player_off(5) + 0x30
+        self.verify_env(reset(ts.noisy(self.written_block, self.noise + [player])))
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out, [syncstep.DIFF_LINE % ("record giocatore n. 5", player, player + 1, 1),
+                                    synctext.TIME_STATE_RESET_NOTE,
+                                    synctext.blocked("reload_differs", NAMES, (1,), version=VERSION)])
+        self.assertEqual(self.pair_now().blocked, "reload_differs")
+        # without the reset: no note
+        self.out.clear()
+        self.set_pair(b_digest="old", pending=self.pending)
+        self.verify_env(ts.noisy(self.written_block, self.noise))
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual(self.out, [syncstep.ZERO_DIFF, synctext.VERIFIED])
 
     def test_verifica_lost_clears_pending(self):
         live = ts.noisy(self.before, self.noise)

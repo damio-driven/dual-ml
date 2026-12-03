@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from dualml import blockmap
-from dualml.sync import gate, giro, layout as L
+from dualml.sync import gate, giro, layout as L, verify
 
 UNKNOWN_CLUB = "club sconosciuto"
 UNKNOWN_PLAYER = "giocatore n. %s"
@@ -129,6 +129,11 @@ PAIR_UNREADABLE = ("ATTENZIONE: il file della coppia (coppia.json) in questo mom
 DIGEST_RESET = ("Il controllo della rosa di {b} va rifatto dopo l'aggiornamento: alla prossima "
                 "visita alla master DualML la riporta di nuovo.")
 
+# the known change of the game's load after a date jump the reload check accepts
+# (`verify.reload_notes`, ruling R65; F-4): in the Registro and in `syncstep verifica`
+TIME_STATE_RESET_NOTE = ("Dopo il salto di data, al ricaricamento il gioco ha reimpostato da sé un "
+                         "dato noto del giorno corrente: questa differenza è prevista.")
+
 _RESTORE = "Non salvare: chiudi il gioco e ripristina l'ultima copia di sicurezza."
 
 
@@ -146,6 +151,12 @@ def _numbers(data: tuple) -> str:
 
 def _error(detail) -> str:
     return "Sincronizzazione non possibile: nessuna scrittura. Dettaglio tecnico: %s" % (detail,)
+
+
+def reload_notes(notes: Sequence[str]) -> list[str]:
+    """The lines of the reload check's notes (`appsync.PendingCheck.notes`)."""
+    return [TIME_STATE_RESET_NOTE if code == verify.TIME_STATE_RESET else _error(code)
+            for code in notes]
 
 
 def transplant_done(n: Names, date: datetime.date, tables: bool = False) -> str:
@@ -249,12 +260,26 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
     return _error(code)
 
 
-def reason(move: giro.Move, n: Names) -> str:
-    """The sentence for a turn-rule move: its blocked text, else its reason's."""
+def jump_dates(findings: Sequence[gate.Finding]) -> tuple | None:
+    """(from, to) of a step's `jump` finding (days, from, to), None without one."""
+    for f in findings:
+        if f.code == "jump" and len(f.data) > 2:
+            return f.data[1], f.data[2]
+    return None
+
+
+def reason(move: giro.Move, n: Names, jump: tuple | None = None) -> str:
+    """The sentence for a turn-rule move: its blocked text, else its reason's. `jump`:
+    (from, to) of the jump the loaded slave's step would write (`jump_dates`), told
+    before B's match (F-4, D6)."""
     if move.blocked:
         return blocked(move.blocked, n, move.data)
     r = move.reason
     if r == "b_match_first":
+        if jump is not None:
+            return ("%s gioca il %s: prima il passaggio nella slave (salto dal %s al %s), poi si "
+                    "gioca nella slave." % (n.b, _date(move.b_match), _date(_at(jump, 0, None)),
+                                            _date(_at(jump, 1, None))))
         return "%s gioca il %s: prima la slave." % (n.b, _date(move.b_match))
     if r == "master_catches_up":
         if move.may_advance:
@@ -368,10 +393,11 @@ def finding(f: gate.Finding, n: Names) -> str:
         return ("%s è arrivato al %s nella slave: portarlo nella master non è ancora gestito. "
                 "Nessuna scrittura: per continuare ripristina una copia di sicurezza di prima "
                 "dell'acquisto." % (n.player(_at(d, 0)), n.b))
-    if c == "ai_move_jump":
-        return ("La IA della master ha spostato giocatori di %s dopo la data della slave: con un "
-                "salto di data non si possono annullare. Nessuna scrittura: ripristina l'ultima "
-                "copia di sicurezza." % n.b)
+    if c == "ai_move_jump":                  # (moves,); F-4 (D5): the master passed the slave's date
+        return ("La IA della master ha spostato %s giocatori di %s e la master ha superato la "
+                "data della slave: quelle mosse si annullano solo con i due mondi alla stessa "
+                "data. Nessuna scrittura: ripristina una copia di sicurezza di prima che la master "
+                "superasse la data della slave." % (_at(d, 0), n.b))
     if c == "ai_moves_to_undo":
         return ("La IA della master ha spostato giocatori di %s: prima vanno rimessi a posto "
                 "nella master. Carica la master ed esegui il passaggio." % n.b)
