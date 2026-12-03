@@ -168,9 +168,42 @@ def _check_jump(master: bytes, slave: bytes, days: int) -> list[Finding]:
     return [Finding("jump", ASK, (days, start, end)), Finding("jump_losses", NOTE, (days,))]
 
 
-def check_loop(master: bytes, slave: bytes, a: int, b: int, r: LoopResult, keep_b: bool) -> list[Finding]:
+def _b_squad_by_ids(master: bytes, slave: bytes, b: int, explained: frozenset[int]) -> bool | None:
+    """None when no explained player changes club B's squad (no leaver, no newcomer);
+    else whether the master's B ids equal the slave's less the explained leavers plus
+    the explained newcomers (ruling R63 (1))."""
+    in_master = {pid for _, pid in clubs.squad(master, b)}
+    in_slave = {pid for _, pid in clubs.squad(slave, b)}
+    leavers = (in_slave - in_master) & explained
+    newcomers = (in_master - in_slave) & explained
+    if not leavers and not newcomers:
+        return None
+    return in_master == (in_slave - leavers) | newcomers
+
+
+def check_delivered(master: bytes, out: bytes, b: int) -> list[Finding]:
+    """The post-check of a deal delivery (ruling R63 (1)): the plain same-date comparison,
+    nothing explained, between the master and the slave's output block `out` - B's
+    player records (`PLAYER_DAILY` ignored; the slots whose club field is B in either)
+    and B's squad parts. A difference is a stop `b_not_returned` (the slots). Measured
+    03/12: it passes on the four slave goldens, so the step runs it after `slave_side`."""
+    slots = clubs.club_player_slots(out, master, b)
+    differ = overlay.club_record_differences(master, out, slots, L.PLAYER_DAILY)
+    if differ or overlay.squad_parts_differ(master, out, b):
+        return [Finding("b_not_returned", STOP, tuple(differ))]
+    return []
+
+
+def check_loop(master: bytes, slave: bytes, a: int, b: int, r: LoopResult, keep_b: bool,
+               explained: frozenset[int] = frozenset()) -> list[Finding]:
     """Findings of a loop transplant (`transplant.loop_slave`) of the pair (master A, slave B).
 
+    `explained` (ruling R63 (1)): the ids of the players of the deals delivered in this
+    very step (never every pending deal). At the same date without `keep_b` their slots
+    are left out of the comparison of B's records; B's squad parts are byte-compared
+    unless an explained player leaves or joins B's squad, and then compared by player
+    ids: the master's B = the slave's B less the explained leavers plus the explained
+    newcomers, else `b_not_returned`. Empty: the check as before, byte for byte.
     `keep_b` is the `keep_b_players` the loop ran with. `ai_played_b_matches` and
     `needs_timestate` are never set without the core's flags, which product code
     does not pass; they are classified all the same (fail closed). `recomputed`
@@ -225,7 +258,12 @@ def check_loop(master: bytes, slave: bytes, a: int, b: int, r: LoopResult, keep_
         # records and squad parts are the master world's: the same-league reorder
         # touches neither.
         slots = clubs.club_player_slots(slave, master, b)
+        if explained:
+            slots = [s for s in slots if clubs.player_id(master, s) not in explained
+                     and clubs.player_id(slave, s) not in explained]
         differ = overlay.club_record_differences(master, slave, slots, L.PLAYER_DAILY)
-        if differ or overlay.squad_parts_differ(master, slave, b):
+        by_ids = _b_squad_by_ids(master, slave, b, explained) if explained else None
+        squad_differs = overlay.squad_parts_differ(master, slave, b) if by_ids is None else not by_ids
+        if differ or squad_differs:
             found.append(Finding("b_not_returned", STOP, tuple(differ)))
     return found

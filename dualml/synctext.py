@@ -379,6 +379,19 @@ def finding(f: gate.Finding, n: Names) -> str:
         return ("La rosa di %s nella master e nella slave non coincide e manca il mondo di "
                 "partenza per capire chi ha spostato i giocatori: nessuna scrittura. Ripristina "
                 "una copia di sicurezza di prima dello spostamento." % n.b)
+    if c == "deal_received":                 # (number, kind, player)
+        return "Affare n. %s portato nella slave: %s." % (_at(d, 0), n.player(_at(d, 2)))
+    if c == "deal_needs_same_date":          # (number,)
+        return ("L'affare n. %s si porta nella slave solo alla stessa data della master: "
+                "nessuna scrittura." % _at(d, 0))
+    if c == "loan_end_waits":                # (player, loan end); ruling R40
+        return ("Il prestito di %s è finito il %s nella slave: nella master finirà da solo "
+                "quando la master arriverà a quella data."
+                % (n.player(_at(d, 0)), _date(_at(d, 1, None))))
+    if c == "loan_end_jump":                 # (player, loan end); ruling R40
+        return ("Il prestito di %s finiva il %s: la master ha già passato quella data, la "
+                "slave no. Nessuna scrittura: ripristina l'ultima copia di sicurezza."
+                % (n.player(_at(d, 0)), _date(_at(d, 1, None))))
     if c == "tables_copied":
         return TABLES_COPIED.format(n=_at(d, 0))
     if c == "tables_not_copied":

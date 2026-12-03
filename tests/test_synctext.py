@@ -48,6 +48,10 @@ GATE = {
     "tables_copied": (gate.NOTE, (111,)),
     "tables_not_copied": (gate.NOTE, (3,)),
     "tables_no_photo": (gate.NOTE, ()),
+    "deal_received": (gate.NOTE, (3, "sale_ab", 88)),
+    "deal_needs_same_date": (gate.STOP, (3,)),
+    "loan_end_waits": (gate.NOTE, (88, D(2026, 12, 31))),
+    "loan_end_jump": (gate.STOP, (88, D(2026, 12, 31))),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -255,6 +259,23 @@ class TextTest(unittest.TestCase):
         free = gate.Finding("ai_undone", gate.NOTE, (88, "arrival", B_TOK, 0xFFFFFFFF))
         self.assertEqual(T.finding(free, N), "Annullata una mossa della IA della master: Giulio "
                                              "Vinciati torna svincolato.")
+
+    def test_deal_and_loan_end_texts(self):
+        # Task 13: the plan's two texts (L579) and ruling R63 (3)'s two
+        def f(code):
+            kind, data = GATE[code]
+            return T.finding(gate.Finding(code, kind, data), N)
+        self.assertEqual(f("deal_received"), "Affare n. 3 portato nella slave: Giulio Vinciati.")
+        self.assertEqual(f("deal_needs_same_date"),
+                         "L'affare n. 3 si porta nella slave solo alla stessa data della master: "
+                         "nessuna scrittura.")
+        self.assertEqual(f("loan_end_waits"),
+                         "Il prestito di Giulio Vinciati è finito il 31/12/2026 nella slave: nella "
+                         "master finirà da solo quando la master arriverà a quella data.")
+        self.assertEqual(f("loan_end_jump"),
+                         "Il prestito di Giulio Vinciati finiva il 31/12/2026: la master ha già "
+                         "passato quella data, la slave no. Nessuna scrittura: ripristina l'ultima "
+                         "copia di sicurezza.")
 
     def test_ai_moves_to_undo_text(self):
         # ruling R11: AI moves seen by the slave's step at an equal date

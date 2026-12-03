@@ -103,6 +103,47 @@ def classify(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
     return tuple(moves), tuple(stops)
 
 
+def loan_ends(master: bytes, slave: bytes, a: int, b: int
+              ) -> tuple[frozenset[int], tuple[gate.Finding, ...], tuple[gate.Finding, ...]]:
+    """(the ids to leave out of `classify`, the notes, the stops) of a loan that ends
+    between the two worlds' dates (ruling R40, closing R14 for the slave-later case).
+
+    Only the players `classify` examines are looked at: in B's squad of one world and
+    not of the other. Such a player's record in the earlier world (by date) with +0x11A
+    = 1 and a loan end d (+0x13C) with earlier date <= d < later date is on a loan that
+    each game ends by itself (stage 8 sec 4, stage 18 sec 3.2), a deal loan or an AI
+    loan alike. Slave later: the player is left out, note `loan_end_waits` (player, d).
+    Master later: stop `loan_end_jump` (player, d). Same date: nothing. A slot that does
+    not hold the player in the earlier world is not judged here (`classify` raises on
+    it). Inputs are never mutated."""
+    check_size(master, "master block")
+    check_size(slave, "slave block")
+    dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
+    if dm is None or ds is None:
+        raise SyncError("a block has no valid date (master %s, slave %s)" % (dm, ds))
+    if dm == ds:
+        return frozenset(), (), ()
+    earlier, first, last = (master, dm, ds) if dm < ds else (slave, ds, dm)
+    in_master, in_slave = _members(master, b), _members(slave, b)
+    left, notes, stops = set(), [], []
+    for pid in list(in_master) + [pid for pid in in_slave if pid not in in_master]:
+        if (pid in in_master) == (pid in in_slave):
+            continue
+        slot = in_master[pid] if pid in in_master else in_slave[pid]
+        if clubs.player_id(earlier, slot) != pid:
+            continue
+        p = L.player_off(slot)
+        end = blockmap.date_at(earlier, p + L.PLAYER_LOAN_END)
+        if earlier[p + L.PLAYER_LOAN_FLAG] != 1 or end is None or not first <= end < last:
+            continue
+        if ds > dm:
+            left.add(pid)
+            notes.append(gate.Finding("loan_end_waits", gate.NOTE, (pid, end)))
+        else:
+            stops.append(gate.Finding("loan_end_jump", gate.STOP, (pid, end)))
+    return frozenset(left), tuple(notes), tuple(stops)
+
+
 def _restore(out: bytearray, source: bytes, slot: int) -> None:
     """The move fields (`L.MOVE_FIELDS`) of `slot`'s record from `source`."""
     p = L.player_off(slot)

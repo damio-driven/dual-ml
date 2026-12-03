@@ -453,6 +453,93 @@ class BPlayersGateTest(unittest.TestCase):
                                  [("b_kept", gate.NOTE, ())])
 
 
+class ExplainedGateTest(unittest.TestCase):
+    """Ruling R63 (1): `explained` = the players of the deals delivered in this step."""
+    LOAN_END_REL = 0x13C
+
+    def check(self, master, slave, explained=frozenset()):
+        r = loop_result(master)
+        return codes(gate.check_loop(bytes(master), bytes(slave), A, B, r, False, explained=explained))
+
+    def sold_to_b(self):
+        """A's player 90 (slot 9) sold to B in the master; the slave still has him at A."""
+        master, slave = pair()
+        with_b_players(master, slave)
+        syncfake.put_player(slave, 9, 90, A)
+        syncfake.put_player(master, 9, 90, B)
+        syncfake.put_squad(master, B, [(5, 77), (6, 78), (9, 90)])
+        return master, slave
+
+    def test_explained_empty_is_todays_check(self):
+        cases = []
+        master, slave = pair()
+        with_b_players(master, slave)
+        cases.append(("same", master, slave))
+        m2, s2 = bytearray(master), bytearray(slave)
+        struct.pack_into("<HBB", s2, layout.player_off(6) + CONTRACT_END_REL, 2029, 6, 30)
+        cases.append(("record", m2, s2))
+        m3, s3 = bytearray(master), bytearray(slave)
+        s3[layout.club_off(B) + 0x29A] = 7
+        cases.append(("squad part", m3, s3))
+        cases.append(("deal", *self.sold_to_b()))
+        for name, m, s in cases:
+            with self.subTest(name):
+                r = loop_result(m)
+                self.assertEqual(gate.check_loop(bytes(m), bytes(s), A, B, r, False, explained=frozenset()),
+                                 gate.check_loop(bytes(m), bytes(s), A, B, r, False))
+        self.assertEqual(self.check(*self.sold_to_b()), [("b_not_returned", gate.STOP, (9,))])
+
+    def test_an_explained_record_is_left_out_another_still_stops(self):
+        master, slave = pair()
+        with_b_players(master, slave)
+        struct.pack_into("<HBB", master, layout.player_off(6) + self.LOAN_END_REL, 2027, 6, 30)
+        self.assertEqual(self.check(master, slave), [("b_not_returned", gate.STOP, (6,))])
+        self.assertEqual(self.check(master, slave, frozenset({78})), [])
+        # the explained player's slot left out, another B player's difference still stops
+        struct.pack_into("<HBB", slave, layout.player_off(5) + CONTRACT_END_REL, 2029, 6, 30)
+        self.assertEqual(self.check(master, slave, frozenset({78})), [("b_not_returned", gate.STOP, (5,))])
+        # an explained id that is no B player opens nothing
+        self.assertEqual(self.check(master, slave, frozenset({4242})), [("b_not_returned", gate.STOP, (5, 6))])
+
+    def test_a_deal_moving_a_player_compares_the_squad_by_ids(self):
+        master, slave = self.sold_to_b()
+        self.assertEqual(self.check(master, slave, frozenset({90})), [])
+        # a leaver: B's 78 sold to A in the master
+        m2, s2 = pair()
+        with_b_players(m2, s2)
+        syncfake.put_player(m2, 6, 78, A)
+        syncfake.put_squad(m2, B, [(5, 77)])
+        self.assertEqual(self.check(m2, s2), [("b_not_returned", gate.STOP, (6,))])
+        self.assertEqual(self.check(m2, s2, frozenset({78})), [])
+        # one id more in the master's B than the deal explains
+        more, s_more = bytearray(master), bytearray(slave)
+        syncfake.put_player(more, 7, 91, B)
+        syncfake.put_player(s_more, 7, 91, B)
+        syncfake.put_squad(more, B, [(5, 77), (6, 78), (9, 90), (7, 91)])
+        self.assertEqual(self.check(more, s_more, frozenset({90})), [("b_not_returned", gate.STOP, ())])
+        # one id less: 78 gone from the master's B list, not explained
+        less = bytearray(master)
+        syncfake.put_squad(less, B, [(5, 77), (9, 90)])
+        self.assertEqual(self.check(less, slave, frozenset({90})), [("b_not_returned", gate.STOP, ())])
+        # another B player's record still stops while the squad passes by ids
+        other = bytearray(master)
+        struct.pack_into("<HBB", other, layout.player_off(5) + CONTRACT_END_REL, 2029, 6, 30)
+        self.assertEqual(self.check(other, slave, frozenset({90})), [("b_not_returned", gate.STOP, (5,))])
+
+    def test_an_option_keeps_the_byte_compare_of_the_squad(self):
+        # an option: the explained player changes no club, so B's squad parts are bytes
+        master, slave = pair()
+        with_b_players(master, slave)
+        master[layout.player_off(6) + 0x11A] = 1              # his record differs: left out
+        self.assertEqual(self.check(master, slave, frozenset({78})), [])
+        master[layout.club_off(B) + 0x29A] = 7                # a shirt number: still bytes
+        self.assertEqual(self.check(master, slave, frozenset({78})), [("b_not_returned", gate.STOP, ())])
+        # a deal that moves a player compares by ids: the same shirt byte passes there
+        m2, s2 = self.sold_to_b()
+        m2[layout.club_off(B) + 0x29A] = 7
+        self.assertEqual(self.check(m2, s2, frozenset({90})), [])
+
+
 class PurityTest(unittest.TestCase):
     def test_checks_do_not_mutate_inputs(self):
         master, slave = pair()

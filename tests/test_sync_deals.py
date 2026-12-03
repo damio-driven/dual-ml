@@ -13,7 +13,7 @@ import zlib
 from unittest import mock
 
 from dualml import blockmap
-from dualml.sync import SyncError, clubs, deals, layout as L, overlay, proven, usertables
+from dualml.sync import SyncError, clubs, deals, gate, layout as L, overlay, proven, transplant, usertables
 from dualml.sync.deals import Deal
 from tests import golden, syncfake
 from tests.test_sync_turns import SPIKE_ENV, real_spike_dir
@@ -1445,6 +1445,559 @@ def shirts_of(blk) -> tuple[list, list]:
                  for c in (A, B))
 
 
+# -- Task 13: the slave side of a deal -------------------------------------------------
+
+SLAVE_ROWS = usertables.OwnRows(dev=bytes([0xB1]) * 0x168, hist=bytes([0xB2]) * 0xB8,
+                                points=bytes([0xB3]) * 0x2C)
+B_BUDGET0 = 50_000                  # B's budget in the slave, units
+
+
+def b_body(ti: int, i: int, stride: int) -> bytes:
+    """The recognisable body of B's i-th player in user table number `ti` (the slave)."""
+    return bytes([0x60 + 8 * ti + i]) * (stride - 8)
+
+
+def b_tables(blk: bytearray, players: int = 6) -> None:
+    """The slave's user tables: every row free (status rows C7) but B's first `players`
+    players', who hold row i of every table (short row `SHORT_FIRST` + i, status C1), with
+    `b_body`; budget `B_BUDGET0` units."""
+    for start, stride, n, rule in L.USER_TABLES:
+        for k in range(n):
+            off = start + stride * k
+            blk[off:off + stride] = bytes(stride)
+            struct.pack_into("<II", blk, off, *L.ROW_FREE_KEYS[0])
+            if rule == "status":
+                blk[off + L.STATUS_REL] = L.STATUS_EMPTY
+    for i in range(players):
+        for ti, (start, stride, n, rule) in enumerate(L.USER_TABLES):
+            off = start + stride * (SHORT_FIRST + i if rule == "short" else i)
+            struct.pack_into("<II", blk, off, B_SLOT + i, B_PLAYER + i)
+            if rule == "status":
+                blk[off + L.STATUS_REL] = L.STATUS_BOUGHT
+            else:
+                blk[off + 8:off + stride] = b_body(ti, i, stride)
+    struct.pack_into("<i", blk, L.BUDGET_OFF, B_BUDGET0)
+
+
+def as_slave(blk: bytearray) -> bytearray:
+    """`blk` (a `deal_world`) as the slave holds it: user club B, B's user tables, the
+    user formation over B's squad list (role bytes `ROLE`)."""
+    syncfake.set_user(blk, B)
+    b_tables(blk)
+    put_sheet(blk, None, range(len(clubs_squad(blk, B))))
+    return blk
+
+
+def loaned_slave(owner: str) -> bytearray:
+    """`loaned_world(owner)` as the slave holds it: owner "a" - A's player loaned in, his
+    rows added to B's tables with C2; owner "b" - B's player loaned out, B's tables after
+    `usertables.loan_out` (fill and short rows kept, status C2)."""
+    blk = as_slave(loaned_world(owner))
+    if owner == "a":
+        b_tables(blk)
+        usertables.add(blk, A_SLOT, A_PLAYER, SLAVE_ROWS, L.STATUS_LOAN_IN, D(2026, 8, 10), B,
+                       (B_SLOT + 1, B_PLAYER + 1))
+    else:
+        b_tables(blk)
+        usertables.loan_out(blk, B_SLOT, B_PLAYER)
+    put_sheet(blk, None, range(len(clubs_squad(blk, B))))
+    return blk
+
+
+def delivered(master_after: bytes, slave_before: bytes) -> bytearray:
+    """The loop's block without its other steps: the master's block with the slave's user
+    side (`TAIL`, `FORMATION`)."""
+    out = bytearray(master_after)
+    for lo, hi in (L.TAIL, L.FORMATION):
+        out[lo:hi] = slave_before[lo:hi]
+    return out
+
+
+def slave_deal(kind: str, **kw) -> Deal:
+    """`full_deal(kind)` in state `master_written`, with A's player's rows `SLAVE_ROWS`
+    when he arrives at B."""
+    base = {"state": "master_written"}
+    if kind in (deals.SALE_AB, deals.LOAN_AB, deals.SWAP):
+        base["rows"] = SLAVE_ROWS
+    base.update(kw)
+    return full_deal(kind, **base)
+
+
+def slave_case(name: str, **kw):
+    """(slave_before, out, pending, all_deals) of a synthetic case: `out` = the master after
+    `master_side` with the slave's user side."""
+    if name.startswith("option"):
+        owner = name[-1]
+        master, d, loan = side_case(name)
+        d = dataclasses.replace(d, state="master_written", **kw)
+        slave = loaned_slave(owner)
+        after = deals.master_side(bytes(master), None, A, B, d, loan)
+        return bytes(slave), delivered(after, slave), [d], [loan, d]
+    master = deal_world()
+    slave = as_slave(deal_world())
+    d = slave_deal(name, **kw)
+    after = deals.master_side(bytes(master), None, A, B, d)
+    return bytes(slave), delivered(after, slave), [d], [d]
+
+
+def b_budget(blk: bytes) -> int:
+    return struct.unpack_from("<i", blk, L.BUDGET_OFF)[0]
+
+
+def user_side(blk: bytes) -> list[bytes]:
+    """The bytes `slave_side` may write: the user tables, the budget, the user formation's
+    list and role bytes."""
+    entry = L.SHEET_OFF + L.USER_SHEET * L.SHEET_STRIDE
+    return ([bytes(blk[s:s + st * n]) for s, st, n, _ in L.USER_TABLES]
+            + [bytes(blk[L.BUDGET_OFF:L.BUDGET_OFF + 4]),
+               bytes(blk[entry + L.SHEET_LIST_REL:entry + L.SHEET_STRIDE])])
+
+
+class SlaveSideTest(unittest.TestCase):
+    def run_side(self, name, **kw):
+        slave, out, pending, all_deals = slave_case(name)
+        before = bytes(out)
+        notes = deals.slave_side(out, slave, A, B, pending, all_deals, **kw)
+        return slave, before, out, pending, notes
+
+    def expect(self, slave, steps) -> bytes:
+        e = bytearray(slave)
+        for op, *args in steps:
+            getattr(usertables, op)(e, *args)
+        return bytes(e)
+
+    def check_tables(self, out, expected):
+        for start, stride, n, _ in L.USER_TABLES:
+            self.assertEqual(out[start:start + stride * n], expected[start:start + stride * n], hex(start))
+
+    def refuses(self, slave, out, pending, all_deals, pattern, a=A, b=B, **kw):
+        """`slave_side` raises SyncError matching `pattern` and leaves `out` unchanged."""
+        before = bytes(out)
+        with self.assertRaisesRegex(SyncError, pattern):
+            deals.slave_side(out, slave, a, b, pending, all_deals, **kw)
+        self.assertEqual(bytes(out), before)
+
+    def test_each_kind_and_branch(self):
+        b0 = (B_SLOT, B_PLAYER)
+        removed, roles_down = [0, 1, 2, 3, 4], [ROLE - 1] * 7
+        for name in SIDES:
+            with self.subTest(name):
+                slave, before, out, (d,), notes = self.run_side(name)
+                self.assertEqual(notes, [gate.Finding("deal_received", gate.NOTE, (d.number, d.kind, d.player))])
+                units = d.fee // L.MONEY_UNIT
+                if name in ("sale_ab", "loan_ab"):
+                    status = L.STATUS_BOUGHT if name == "sale_ab" else L.STATUS_LOAN_IN
+                    self.check_tables(out, self.expect(slave, [
+                        ("add", A_SLOT, A_PLAYER, SLAVE_ROWS, status, d.date, B, b0)]))
+                    self.assertEqual(b_budget(out), B_BUDGET0 - units)
+                    self.assertEqual(sheet_of(out, None), (list(range(7)), [ROLE] * 7))
+                elif name in ("sale_ba", "loan_ba"):
+                    op = "remove" if name == "sale_ba" else "loan_out"
+                    self.check_tables(out, self.expect(slave, [(op, B_SLOT, B_PLAYER)]))
+                    self.assertEqual(b_budget(out), B_BUDGET0 + units)
+                    self.assertEqual(sheet_of(out, None), (removed, roles_down))
+                elif name == "swap":
+                    self.check_tables(out, self.expect(slave, [
+                        ("remove", B_SLOT, B_PLAYER),
+                        ("add", A_SLOT, A_PLAYER, SLAVE_ROWS, L.STATUS_BOUGHT, d.date, B,
+                         (B_SLOT + 1, B_PLAYER + 1))]))
+                    self.assertEqual(b_budget(out), B_BUDGET0 + units)
+                    self.assertEqual(sheet_of(out, None), (list(range(6)), roles_down))
+                elif name == "option_a":
+                    self.check_tables(out, self.expect(slave, [("set_status", A_SLOT, A_PLAYER, L.STATUS_BOUGHT)]))
+                    self.assertEqual(b_budget(out), B_BUDGET0 - units)
+                    self.assertEqual(sheet_of(out, None), sheet_of(slave, None))
+                else:
+                    self.check_tables(out, self.expect(slave, [("remove", B_SLOT, B_PLAYER)]))
+                    self.assertEqual(b_budget(out), B_BUDGET0 + units)
+                    self.assertEqual(sheet_of(out, None), sheet_of(slave, None))
+                # nothing else: the records, the squads and the other sheets are the master's
+                before = bytearray(before)
+                for start, stride, n, _ in L.USER_TABLES:
+                    before[start:start + stride * n] = out[start:start + stride * n]
+                before[L.BUDGET_OFF:L.BUDGET_OFF + 4] = out[L.BUDGET_OFF:L.BUDGET_OFF + 4]
+                entry = L.SHEET_OFF + L.USER_SHEET * L.SHEET_STRIDE
+                before[entry:entry + L.SHEET_STRIDE] = out[entry:entry + L.SHEET_STRIDE]
+                self.assertEqual(bytes(before), bytes(out))
+
+    def test_option_owner_b_in_the_slave_resets_b_rows(self):
+        slave, _, out, (d,), _ = self.run_side("option_b")
+        self.assertEqual(sorted(usertables.rows_of(slave, B_SLOT, B_PLAYER)),
+                         sorted(t[0] for t in L.USER_TABLES if t[3] in ("fill", "short", "status")))
+        self.assertEqual(usertables.rows_of(out, B_SLOT, B_PLAYER), [STATUS_TABLE])
+        [k] = rows_keyed(out, STATUS_TABLE, B_SLOT, B_PLAYER)
+        self.assertEqual(out[STATUS_TABLE + 0x10 * k + L.STATUS_REL], L.STATUS_LEFT)
+        self.assertEqual(b_budget(out), B_BUDGET0 + d.fee // L.MONEY_UNIT)
+
+    def test_option_owner_b_after_the_record_copy(self):
+        # stage 18 sec 3.1 step 8, 3.3: `out` already holds the master's record after the
+        # option, so the loan is read from the deal records and `slave_before` only
+        slave, out, pending, all_deals = slave_case("option_b")
+        p = L.player_off(B_SLOT)
+        self.assertEqual((rec(out, B_SLOT, L.PLAYER_CLUB_FIELD), rec_date(out, B_SLOT, L.PLAYER_LOAN_END),
+                          out[p + L.PLAYER_LOAN_FLAG]), (A, L.LOAN_END_NONE, 0))
+        self.assertEqual((rec_date(slave, B_SLOT, L.PLAYER_LOAN_END), slave[p + L.PLAYER_LOAN_FLAG]),
+                         (date4(D(2026, 12, 31)), 1))
+        notes = deals.slave_side(out, slave, A, B, pending, all_deals)
+        self.assertEqual([f.code for f in notes], ["deal_received"])
+        self.assertEqual(usertables.rows_of(out, B_SLOT, B_PLAYER), [STATUS_TABLE])
+        self.assertEqual(b_budget(out), B_BUDGET0 + pending[0].fee // L.MONEY_UNIT)
+
+    def test_option_owner_b_without_kept_rows_raises(self):
+        slave, out, pending, all_deals = slave_case("option_b")
+        cases = []
+        none = bytearray(slave)
+        for start, stride, n, _ in L.USER_TABLES:
+            for k in rows_keyed(none, start, B_SLOT, B_PLAYER):
+                struct.pack_into("<II", none, start + stride * k, *L.ROW_FREE_KEYS[0])
+        cases.append(("no row", none))
+        for start, stride, n, rule in L.USER_TABLES:
+            if rule in ("fill", "short", "status"):
+                one = bytearray(slave)
+                [k] = rows_keyed(one, start, B_SLOT, B_PLAYER)
+                struct.pack_into("<II", one, start + stride * k, *L.ROW_FREE_KEYS[0])
+                cases.append(("row of 0x%X missing" % start, one))
+        c1 = bytearray(slave)
+        [k] = rows_keyed(c1, STATUS_TABLE, B_SLOT, B_PLAYER)
+        c1[STATUS_TABLE + 0x10 * k + L.STATUS_REL] = L.STATUS_BOUGHT
+        cases.append(("status C1", c1))
+        for name, s in cases:
+            with self.subTest(name):
+                o = delivered(bytes(out), s)        # the user side of `out` follows the slave
+                self.refuses(bytes(s), o, pending, all_deals, "kept row|status 0x")
+
+    def test_swap_cash_paid_by_b_in_the_slave(self):
+        slave, out, pending, all_deals = slave_case("swap", fee=-50_000_000)
+        deals.slave_side(out, slave, A, B, pending, all_deals)
+        self.assertEqual(b_budget(out) - B_BUDGET0, -4_000)
+        self.assertEqual(usertables.rows_of(out, B_SLOT, B_PLAYER), [STATUS_TABLE])
+        self.assertEqual(usertables.rows_of(out, A_SLOT, A_PLAYER), [t[0] for t in L.USER_TABLES])
+        self.assertEqual(usertables.own_rows(out, A_SLOT, A_PLAYER), SLAVE_ROWS)
+
+    def test_swap_leaver_frees_the_rows_for_the_newcomer(self):
+        # R49: B's fill table 0x16EE864 has no free row until B's player leaves
+        slave, out, pending, all_deals = slave_case("swap")
+        s = bytearray(slave)
+        fill_table(s)
+        for i in range(6):
+            struct.pack_into("<II", s, POINTS_TABLE + 0x34 * i, B_SLOT + i, B_PLAYER + i)
+        self.assertEqual(usertables.missing_tables(bytes(s), B), [POINTS_TABLE])
+        o = delivered(bytes(out), s)
+        deals.slave_side(o, bytes(s), A, B, pending, all_deals)
+        for start, stride, n, rule in L.USER_TABLES:
+            if rule == "fill":
+                self.assertEqual(rows_keyed(o, start, A_SLOT, A_PLAYER), rows_keyed(s, start, B_SLOT, B_PLAYER),
+                                 hex(start))
+        # the same world in the reversed order (newcomer first): table_full
+        rev = delivered(bytes(out), s)
+        with self.assertRaises(SyncError) as e:
+            usertables.add(rev, A_SLOT, A_PLAYER, SLAVE_ROWS, L.STATUS_BOUGHT, pending[0].date, B,
+                           (B_SLOT + 1, B_PLAYER + 1))
+        self.assertTrue(str(e.exception).startswith("table_full"), str(e.exception))
+
+    def test_unexplained_squad_difference_raises(self):
+        for name in ("sale_ab", "sale_ba", "option_a"):
+            slave, out, pending, all_deals = slave_case(name)
+            squad = clubs_squad(out, B)
+            for what, entries in (("one more", squad + [(B_SLOT + 9, B_PLAYER + 9)]),
+                                  ("one less", [e for e in squad if e[1] != B_PLAYER + 2])):
+                with self.subTest(name, what=what):
+                    o = bytearray(out)
+                    if what == "one more":
+                        syncfake.put_player(o, B_SLOT + 9, B_PLAYER + 9, B)
+                    syncfake.put_squad(o, B, entries)
+                    self.refuses(slave, o, pending, all_deals, "squad")
+
+    def short_world(self, kinds) -> tuple[bytes, bytearray, list, list]:
+        """A `sale_ab` case whose slave short table holds `kinds` ("own" / "market") in every
+        row but B's own rows 10-15: 34 more players at slots 1000-1033 (club B for "own",
+        club 0x00500016 for "market") in both worlds."""
+        master = deal_world()
+        slave = as_slave(deal_world())
+        other = 0x00500016
+        free = [k for k in range(40) if not SHORT_FIRST <= k < SHORT_FIRST + 6]
+        for j, k in enumerate(free):
+            club = B if kinds(k) == "own" else other
+            for blk in (master, slave):
+                syncfake.put_player(blk, 1000 + j, 90000 + j, club)
+                put_entries(blk, 1000 + j, OWN + PART[B])
+                blk[L.player_off(1000 + j) + L.PLAYER_LOAN_END:L.player_off(1000 + j) + L.PLAYER_LOAN_END + 4] = \
+                    L.LOAN_END_NONE
+            struct.pack_into("<II", slave, L.SHORT_TABLE + 0x18 * k, 1000 + j, 90000 + j)
+        d = slave_deal(deals.SALE_AB)
+        after = deals.master_side(bytes(master), None, A, B, d)
+        return bytes(slave), delivered(after, slave), [d], [d]
+
+    def test_40_own_short_rows_in_the_slave_raises(self):
+        slave, out, pending, all_deals = self.short_world(lambda k: "own")
+        self.assertEqual(usertables.short_kinds(slave, B), ["own"] * 40)
+        self.refuses(slave, out, pending, all_deals, r"^table_full 0x1674DA8$")
+
+    def test_market_row_overwritten_in_the_slave(self):
+        slave, out, pending, all_deals = self.short_world(lambda k: "market" if k in (3, 7) else "own")
+        self.assertEqual([k for k, v in enumerate(usertables.short_kinds(slave, B)) if v == "market"], [3, 7])
+        market = struct.unpack_from("<II", slave, L.SHORT_TABLE + 0x18 * 3)
+        struct.pack_into("<II", out, L.STATS_TABLE + 0x2C * 30, *market)       # his statistics row
+        s = bytearray(slave)
+        s[L.STATS_TABLE + 0x2C * 30:L.STATS_TABLE + 0x2C * 31] = out[L.STATS_TABLE + 0x2C * 30:L.STATS_TABLE + 0x2C * 31]
+        notes = deals.slave_side(out, bytes(s), A, B, pending, all_deals)
+        self.assertEqual([f.code for f in notes], ["deal_received"])          # no finding for the row (R63 (6))
+        off = L.SHORT_TABLE + 0x18 * 3
+        self.assertEqual(struct.unpack_from("<II", out, off), (A_SLOT, A_PLAYER))
+        self.assertEqual(out[off + 8:off + 0x18], bytes([0x1E]) + bytes(15))
+        self.assertEqual(struct.unpack_from("<II", out, L.SHORT_TABLE + 0x18 * 7),
+                         struct.unpack_from("<II", slave, L.SHORT_TABLE + 0x18 * 7))
+        self.assertEqual(usertables.rows_of(out, *market), [L.STATS_TABLE])
+        self.assertEqual(out[L.STATS_TABLE + 0x2C * 30:L.STATS_TABLE + 0x2C * 31],
+                         s[L.STATS_TABLE + 0x2C * 30:L.STATS_TABLE + 0x2C * 31])
+
+    def test_newcomer_with_rows_is_refused(self):
+        # R52: a kept C3 status row of A's player in B's tables; R59: A's player himself a
+        # market row of B's short table
+        for kind in (deals.SALE_AB, deals.LOAN_AB, deals.SWAP):
+            slave, out, pending, all_deals = slave_case(kind)
+            kept = bytearray(slave)
+            struct.pack_into("<II", kept, STATUS_TABLE + 0x10 * 30, A_SLOT, A_PLAYER)
+            kept[STATUS_TABLE + 0x10 * 30 + L.STATUS_REL] = L.STATUS_LEFT
+            market = bytearray(slave)
+            struct.pack_into("<II", market, L.SHORT_TABLE + 0x18 * 4, A_SLOT, A_PLAYER)
+            market[L.SHORT_TABLE + 0x18 * 4 + 8] = 0x14
+            self.assertEqual(usertables.short_kinds(bytes(market), B)[4], "market")
+            for what, s in (("kept status row", kept), ("market row", market)):
+                with self.subTest(kind, what=what):
+                    self.refuses(bytes(s), delivered(bytes(out), s), pending, all_deals, "^newcomer_has_rows")
+
+    def spells_body(self, blk, slot, pid) -> bytes:
+        start, stride, n, _ = next(t for t in L.USER_TABLES if t[0] == 0x1719B94)
+        [off] = [start + stride * k for k in range(n)
+                 if struct.unpack_from("<II", blk, start + stride * k) == (slot, pid)]
+        return bytes(blk[off + 8:off + stride])
+
+    def test_template(self):
+        # R58: None = template_of(slave_before, B, the deals' players); a given one as given
+        for kind in (deals.SALE_AB, deals.LOAN_AB, deals.SWAP):
+            slave, out, pending, all_deals = slave_case(kind)
+            with self.subTest(kind, template=None):
+                tpl = usertables.template_of(slave, B, deals._moving(pending[0]))
+                self.assertNotIn(tpl[1], deals._moving(pending[0]))
+                o = bytearray(out)
+                deals.slave_side(o, slave, A, B, pending, all_deals)
+                self.assertEqual(self.spells_body(o, A_SLOT, A_PLAYER), self.spells_body(slave, *tpl))
+                if kind == deals.SWAP:
+                    self.assertEqual(tpl, (B_SLOT + 1, B_PLAYER + 1))
+                    self.assertNotEqual(self.spells_body(o, A_SLOT, A_PLAYER),
+                                        self.spells_body(slave, B_SLOT, B_PLAYER))
+                else:
+                    self.assertEqual(tpl, (B_SLOT, B_PLAYER))
+            with self.subTest(kind, template="given"):
+                given = (B_SLOT + 3, B_PLAYER + 3)
+                o = bytearray(out)
+                deals.slave_side(o, slave, A, B, pending, all_deals, template=given)
+                self.assertEqual(self.spells_body(o, A_SLOT, A_PLAYER), self.spells_body(slave, *given))
+
+    def test_slave_side_refuses_as_r62(self):
+        # ruling R62 mirrored: each refusal by its own message, `out` unchanged
+        for name in SIDES:
+            slave, out, pending, all_deals = slave_case(name)
+            with self.subTest("user club of slave_before", side=name):
+                s = bytearray(slave)
+                struct.pack_into("<I", s, L.USER_CLUB_OFF, A)
+                self.refuses(bytes(s), bytearray(out), pending, all_deals,
+                             "the slave's user club is 0x%X, not club B" % A)
+            with self.subTest("user club of out", side=name):
+                o = bytearray(out)
+                struct.pack_into("<I", o, L.USER_CLUB_OFF, A)
+                self.refuses(slave, o, pending, all_deals, "the delivered block's user club is 0x%X, not club B" % A)
+            with self.subTest("a == b", side=name):
+                self.refuses(slave, bytearray(out), pending, all_deals, "same club", a=B)
+            for fee in (1.5, True, 20_000_000.0, "20000000", None):
+                with self.subTest("fee", side=name, fee=fee):
+                    d = dataclasses.replace(pending[0], fee=fee)
+                    self.refuses(slave, bytearray(out), [d], [x if x.number != d.number else d for x in all_deals],
+                                 "not a whole amount")
+        for kind in (deals.SALE_AB, deals.LOAN_AB, deals.SWAP):
+            slave, out, pending, all_deals = slave_case(kind)
+            for value in (None, (SLAVE_ROWS.dev, SLAVE_ROWS.hist, SLAVE_ROWS.points), "rows"):
+                with self.subTest("rows not OwnRows", kind=kind, value=type(value).__name__):
+                    d = dataclasses.replace(pending[0], rows=value)
+                    self.refuses(slave, bytearray(out), [d], [d], r"\): rows is ")
+        slave, out, pending, all_deals = slave_case("swap")
+        for value in (None, str(B_PLAYER), True, float(B_PLAYER)):
+            with self.subTest("other_player not an int", value=value):
+                d = dataclasses.replace(pending[0], other_player=value)
+                self.refuses(slave, bytearray(out), [d], [d], r"\): other_player is %s" % re.escape(repr(value)))
+        for owner in ("a", "b"):
+            slave, out, (d,), (loan, _) = slave_case("option_" + owner)
+            with self.subTest("option on another player's loan", owner=owner):
+                other = dataclasses.replace(loan, player=loan.player + 1)
+                self.refuses(slave, bytearray(out), [d], [other, d],
+                             "is on player %d, its loan 1 on player %d" % (d.player, loan.player + 1))
+        for player in (A_PLAYER, B_PLAYER):
+            with self.subTest("self-swap", player=player):
+                slave, out, (d,), _ = slave_case("swap")
+                d = dataclasses.replace(d, player=player, other_player=player)
+                self.refuses(slave, bytearray(out), [d], [d], "swap of player %d with himself" % player)
+
+    def test_slave_side_other_refusals(self):
+        cases = []
+        # R61 (5): a moving player whose slave record shows a running loan
+        for kind, slot in ((deals.SALE_AB, A_SLOT), (deals.LOAN_AB, A_SLOT), (deals.SALE_BA, B_SLOT),
+                           (deals.LOAN_BA, B_SLOT), (deals.SWAP, A_SLOT), (deals.SWAP, B_SLOT)):
+            for how in ("+0x13C", "+0x11A"):
+                slave, out, pending, all_deals = slave_case(kind)
+                s = bytearray(slave)
+                p = L.player_off(slot)
+                if how == "+0x13C":
+                    struct.pack_into("<HBB", s, p + L.PLAYER_LOAN_END, 2027, 6, 30)
+                else:
+                    s[p + L.PLAYER_LOAN_FLAG] = 1
+                cases.append(("%s %d on loan %s" % (kind, slot, how), bytes(s), out, pending, all_deals,
+                              "running loan"))
+        for owner in ("a", "b"):
+            slave, out, pending, all_deals = slave_case("option_" + owner)
+            slot = A_SLOT if owner == "a" else B_SLOT
+            no_loan = bytearray(slave)
+            no_loan[L.player_off(slot) + L.PLAYER_LOAN_END:L.player_off(slot) + L.PLAYER_LOAN_END + 4] = L.LOAN_END_NONE
+            cases.append(("option %s on no loan" % owner, bytes(no_loan), out, pending, all_deals, "not on loan:"))
+            wrong = bytearray(slave)
+            struct.pack_into("<I", wrong, L.player_off(slot) + L.PLAYER_PREV_CLUB, 0x00500016)
+            cases.append(("option %s of another owner" % owner, bytes(wrong), out, pending, all_deals,
+                          "not on loan from club"))
+            c1 = bytearray(slave)
+            [k] = rows_keyed(c1, STATUS_TABLE, slot, A_PLAYER if owner == "a" else B_PLAYER)
+            c1[STATUS_TABLE + 0x10 * k + L.STATUS_REL] = L.STATUS_BOUGHT
+            cases.append(("option %s status C1" % owner, bytes(c1), delivered(bytes(out), c1), pending, all_deals,
+                          "status 0xC1"))
+            cases.append(("option %s without its loan" % owner, slave, out, pending, pending, "absent"))
+        for kind, club, pid in ((deals.SALE_AB, A, A_PLAYER), (deals.SALE_BA, B, B_PLAYER),
+                                (deals.SWAP, A, A_PLAYER), (deals.SWAP, B, B_PLAYER)):
+            slave, out, pending, all_deals = slave_case(kind)
+            absent = bytearray(slave)
+            syncfake.put_squad(absent, club, [e for e in clubs_squad(absent, club) if e[1] != pid])
+            cases.append(("%s %d not in his club's list" % (kind, pid), bytes(absent), out, pending, all_deals,
+                          "not in the squad of club"))
+            slot = A_SLOT if pid == A_PLAYER else B_SLOT
+            other_id = bytearray(out)
+            struct.pack_into("<I", other_id, L.player_off(slot), pid + 77)
+            cases.append(("%s %d: another id in out" % (kind, pid), slave, other_id, pending, all_deals,
+                          "of the delivered block holds"))
+            other_club = bytearray(out)
+            struct.pack_into("<I", other_club, L.player_off(slot) + L.PLAYER_CLUB_FIELD, club)
+            cases.append(("%s %d: the old club in out" % (kind, pid), slave, other_club, pending, all_deals,
+                          "of the delivered block holds"))
+        for name in SIDES:
+            slave, out, pending, all_deals = slave_case(name)
+            for what, off in (("a user table", STATUS_TABLE + 0x10 * 39 + 3), ("the budget", L.BUDGET_OFF),
+                              ("the user formation", L.SHEET_OFF + L.USER_SHEET * L.SHEET_STRIDE
+                               + L.SHEET_ROLES_REL[0][0])):
+                o = bytearray(out)
+                o[off] ^= 0x5A
+                cases.append(("%s: %s of out differs" % (name, what), slave, o, pending, all_deals,
+                              "user side differs"))
+            for term in deals.TERMS:
+                d = dataclasses.replace(pending[0], **{term: 1})
+                cases.append(("%s term %s" % (name, term), slave, out, [d],
+                              [x if x.number != d.number else d for x in all_deals], "^terms$"))
+            d = dataclasses.replace(pending[0], kind="gift")
+            cases.append(("%s unknown kind" % name, slave, out, [d], [d], "unknown deal kind"))
+        for name, slave, out, pending, all_deals, pattern in cases:
+            with self.subTest(name):
+                self.refuses(slave, bytearray(out), pending, all_deals, pattern)
+
+    def test_slave_side_refuses_another_date(self):
+        # R63 (5), the backstop: the step stops before this is reached
+        for name in SIDES:
+            slave, out, pending, all_deals = slave_case(name)
+            for days in (-1, 1):
+                with self.subTest(name, days=days):
+                    d = dataclasses.replace(pending[0], date=pending[0].date + datetime.timedelta(days))
+                    self.refuses(slave, bytearray(out), [d], [x if x.number != d.number else d for x in all_deals],
+                                 "is dated %s, the slave is at" % d.date)
+
+    def test_slave_side_remap_false_raises(self):
+        # R6: `squads.remap` False on the user formation -> SyncError, out unchanged
+        for name in ("sale_ab", "sale_ba", "swap", "loan_ab", "loan_ba"):
+            with self.subTest(name):
+                slave, out, pending, all_deals = slave_case(name)
+                with mock.patch.object(deals.squads, "remap", return_value=False) as remap:
+                    self.refuses(slave, out, pending, all_deals, "user formation 0x%X" % deals.squads.sheet_list_off(out, None))
+                remap.assert_called_once()
+
+    def two_deals(self):
+        """Deal 1 `sale_ba` (B's player to A), deal 2 `sale_ab` (A's player to B), both
+        written in the master in number order: (slave, out, pending)."""
+        master = deal_world()
+        slave = as_slave(deal_world())
+        d1 = slave_deal(deals.SALE_BA, number=1)
+        d2 = slave_deal(deals.SALE_AB, number=2)
+        after = deals.master_side(bytes(master), None, A, B, d1)
+        after = deals.master_side(bytes(after), None, A, B, d2)
+        return bytes(slave), delivered(after, slave), [d1, d2]
+
+    def test_two_deals_leavers_first(self):
+        slave, out, pending = self.two_deals()
+        notes = deals.slave_side(out, slave, A, B, list(reversed(pending)), pending)
+        self.assertEqual([f.data for f in notes], [(1, "sale_ba", B_PLAYER), (2, "sale_ab", A_PLAYER)])
+        self.check_tables(out, self.expect(slave, [
+            ("remove", B_SLOT, B_PLAYER),
+            ("add", A_SLOT, A_PLAYER, SLAVE_ROWS, L.STATUS_BOUGHT, pending[1].date, B, (B_SLOT + 1, B_PLAYER + 1))]))
+        self.assertEqual(b_budget(out), B_BUDGET0)           # + fee - fee
+
+    def test_two_deals_on_one_player_or_number_raise(self):
+        # beyond the brief, fail closed: a player in two delivered deals, a number twice
+        slave, out, pending = self.two_deals()
+        d1, d2 = pending
+        again = dataclasses.replace(d2, number=3)
+        self.refuses(slave, out, [d1, d2, again], [d1, d2, again], "player %d is in another deal too" % A_PLAYER)
+        self.refuses(slave, out, [d1, dataclasses.replace(d2, number=1)], pending, "not unique")
+
+    def test_slave_side_is_atomic(self):
+        slave, out, pending = self.two_deals()
+        # the second deal refuses late: A's player holds a kept row in B's tables (`add`)
+        s = bytearray(slave)
+        struct.pack_into("<II", s, STATUS_TABLE + 0x10 * 30, A_SLOT, A_PLAYER)
+        s[STATUS_TABLE + 0x10 * 30 + L.STATUS_REL] = L.STATUS_LEFT
+        self.refuses(bytes(s), delivered(bytes(out), s), pending, pending, "^newcomer_has_rows")
+        # the remap, after every table write
+        with mock.patch.object(deals.squads, "remap", return_value=False):
+            self.refuses(slave, out, pending, pending, "user formation")
+
+    def test_slave_side_never_mutates_its_other_inputs(self):
+        for name in SIDES:
+            with self.subTest(name):
+                slave, out, pending, all_deals = slave_case(name)
+                before = (bytes(slave), copy.deepcopy(pending), copy.deepcopy(all_deals), pending[0].rows)
+                pending_t, all_t = list(pending), list(all_deals)
+                deals.slave_side(out, slave, A, B, pending_t, all_t)
+                self.assertEqual((bytes(slave), pending_t, all_t, pending_t[0].rows), before)
+
+    def allowed(self) -> list[tuple[int, int]]:
+        entry = L.SHEET_OFF + L.USER_SHEET * L.SHEET_STRIDE
+        return ([(s, s + st * n) for s, st, n, _ in L.USER_TABLES]
+                + [(L.BUDGET_OFF, L.BUDGET_OFF + 4), (entry + L.SHEET_LIST_REL, entry + L.SHEET_STRIDE)])
+
+    def test_slave_side_writes_only_the_named_regions(self):
+        allowed = self.allowed()
+        for name in SIDES:
+            with self.subTest(name):
+                _, before, out, _, _ = self.run_side(name)
+                changed = syncfake.diff_ranges(before, bytes(out))
+                self.assertTrue(changed)
+                bad = [(hex(s), e - s) for s, e in changed if not any(lo <= s and e <= hi for lo, hi in allowed)]
+                self.assertEqual(bad, [])
+
+    def test_slave_side_accepts_a_set_slave_version(self):
+        # R54: a deal back in `master_written` after a one-slot restore is delivered again
+        for name in SIDES:
+            with self.subTest(name):
+                slave, out, pending, all_deals = slave_case(name)
+                o1, o2 = bytearray(out), bytearray(out)
+                deals.slave_side(o1, slave, A, B, pending, all_deals)
+                d = dataclasses.replace(pending[0], slave_version=7)
+                deals.slave_side(o2, slave, A, B, [d], [x if x.number != d.number else d for x in all_deals])
+                self.assertEqual(o1, o2)
+
+
 # -- R58: no product caller passes a template -------------------------------------------
 
 def template_callers(root, names=("master_side",)) -> list[tuple[str, int]]:
@@ -1477,6 +2030,9 @@ def template_callers(root, names=("master_side",)) -> list[tuple[str, int]]:
     return sorted(hits)
 
 
+SIDE_NAMES = ("master_side", "slave_side")       # the functions taking `template` (R58)
+
+
 class TemplateCallersTest(unittest.TestCase):
     def test_no_product_caller_passes_a_template(self):
         import dualml
@@ -1503,11 +2059,21 @@ class TemplateCallersTest(unittest.TestCase):
                          "handlers = [master_side]\n",
         }
         want = {"alias": [2], "partial": [3], "getattr": [2], "import as": [1], "bare name": [2]}
+        # Task 13 (R58): the same scan for `slave_side`, a call passing `template` and every
+        # form above
+        for trick, src in list(tricks.items()):
+            tricks["slave " + trick] = src.replace("master_side", "slave_side")
+            want["slave " + trick] = want[trick]
+        tricks["slave call"] = ("from dualml.sync import deals\n"
+                                "deals.slave_side(o, s, a, b, p)\n"
+                                "deals.slave_side(o, s, a, b, p, (), template=(1, 2))\n"
+                                "deals.slave_side(o, s, a, b, p, **kw)\n")
+        want["slave call"] = [3, 4]
         for trick, src in tricks.items():
             with self.subTest("the scan finds a reference it cannot follow", trick=trick):
                 with tempfile.TemporaryDirectory() as tmp:
                     pathlib.Path(tmp, "caller.py").write_text(src, encoding="utf-8")
-                    self.assertEqual([line for _, line in template_callers(tmp)], want[trick])
+                    self.assertEqual([line for _, line in template_callers(tmp, SIDE_NAMES)], want[trick])
         with self.subTest("`names` reaches another function"):
             with tempfile.TemporaryDirectory() as tmp:
                 pathlib.Path(tmp, "caller.py").write_text(
@@ -1518,7 +2084,7 @@ class TemplateCallersTest(unittest.TestCase):
                 self.assertEqual([line for _, line in template_callers(tmp)], [])
                 self.assertEqual([line for _, line in template_callers(tmp, ("master_side", "slave_side"))],
                                  [3, 4])
-        self.assertEqual(template_callers(pathlib.Path(dualml.__file__).parent), [])
+        self.assertEqual(template_callers(pathlib.Path(dualml.__file__).parent, SIDE_NAMES), [])
 
 
 # -- goldens (manifest deal_master) ----------------------------------------------------
@@ -1711,6 +2277,194 @@ class GoldenMasterSideTest(unittest.TestCase):
                     self.skipTest("golden case %s not available" % cid)
                 with_slave = self.run_case(cid)[-1]
                 self.assertEqual(self.run_case(cid, slave_none=True)[-1], with_slave)
+
+
+# -- goldens (manifest deal_slave) -----------------------------------------------------
+
+SLAVE_GOLDENS = ("deal_s8_slave", "deal_s8_slave_loans", "deal_s8_option_s", "deal_s18_option_s")
+
+
+def slave_golden_deals(c: dict, x: bytes) -> tuple[list[Deal], list[Deal]]:
+    """(pending, all_deals) of a `deal_slave` case, dated `live_before`'s date, state
+    `master_written`: `deal_s8_slave` takes D1-D5 from `deal_s8_d1` ... `deal_s8_d5`
+    (numbered 1-5); an option is numbered 2, its loan 1 (`done`). A newcomer's `rows` from
+    his `rows_from` dump, his slot from A's squad list there."""
+    specs = ([golden.case("deal_s8_d%d" % i)["deal"] for i in range(1, 6)] if c["id"] == "deal_s8_slave"
+             else c["deals"])
+    date = blockmap.current_date(x)
+    pending = []
+    for number, g in enumerate(specs, 1):
+        if g["kind"] == deals.OPTION:
+            lo = g["loan"]
+            loan = Deal(number=1, kind=lo["kind"], date=date, player=lo["player"], fee=lo["fee"],
+                        months=lo["months"], loan_end=golden_day(lo["loan_end"]), option_fee=lo["option_fee"],
+                        option_wage=lo["option_wage"], option_end=golden_day(lo["option_end"]), state="done")
+            option = Deal(number=2, kind=deals.OPTION, date=date, player=g["player"], fee=g["fee"],
+                          wage=g["wage"], contract_end=golden_day(g["contract_end"]), of_deal=1,
+                          state="master_written")
+            return [option], [loan, option]
+        rows = None
+        if g["kind"] in (deals.SALE_AB, deals.LOAN_AB, deals.SWAP):
+            src = golden.load(c["rows_from"][str(g["player"])])
+            rows = usertables.own_rows(src, deals._squad_slot(src, c["a"], g["player"]), g["player"])
+        pending.append(Deal(number=number, kind=g["kind"], date=date, player=g["player"], fee=g["fee"],
+                            wage=g["wage"], contract_end=golden_day(g["contract_end"]),
+                            loan_end=golden_day(g["loan_end"]), months=g.get("months"),
+                            other_player=g["other_player"], other_wage=g["other_wage"],
+                            other_contract_end=golden_day(g["other_contract_end"]), rows=rows,
+                            state="master_written"))
+    return pending, list(pending)
+
+
+def slave_golden_out(c: dict) -> bytearray:
+    """`written` with its `TAIL` and `FORMATION` replaced by `live_before`'s: the
+    transplant without the user side (plan L582)."""
+    x, w = golden.load(c["live_before"]), golden.load(c["written"])
+    out = bytearray(w)
+    for lo, hi in (L.TAIL, L.FORMATION):
+        out[lo:hi] = x[lo:hi]
+    return out
+
+
+def user_rows_differing(x: bytes, y: bytes) -> dict[int, tuple[int, ...]]:
+    """{table start: the rows that differ} over `layout.USER_TABLES`."""
+    found = {}
+    for s, st, n, _ in L.USER_TABLES:
+        rows = tuple(k for k in range(n) if x[s + st * k:s + st * (k + 1)] != y[s + st * k:s + st * (k + 1)])
+        if rows:
+            found[s] = rows
+    return found
+
+
+def b_plain_check(master: bytes, out: bytes, b: int) -> tuple[list[int], bool]:
+    """The plain same-date comparison of `gate.check_loop` (`explained` empty) between the
+    master and the slave's output: B's records (`PLAYER_DAILY` ignored), B's squad parts."""
+    slots = clubs.club_player_slots(out, master, b)
+    return (overlay.club_record_differences(master, out, slots, L.PLAYER_DAILY),
+            overlay.squad_parts_differ(master, out, b))
+
+
+class GoldenSlaveSideTest(unittest.TestCase):
+    """`slave_side` on the four `deal_slave` goldens against `written`, outside the stated
+    exceptions: (a) the short rows by the rule (O-5, R48), (b) the newcomers' `OWN_ROWS`
+    rows, (c) the newcomers' statistics rows (R37), (d) the tools' write at `0x1675180`."""
+    BUDGET = {"deal_s8_slave": -21_600, "deal_s8_slave_loans": -3_200, "deal_s8_option_s": -32_000,
+              "deal_s18_option_s": 24_000}
+    SHORT, FILL_DEV, FILL_HIST, FILL_POINTS = L.SHORT_TABLE, 0x16BF720, 0x16E8E58, 0x16EE864
+    ROWS_DIFFER = {
+        "deal_s8_slave": {SHORT: (6, 15, 18), FILL_DEV: (21, 24, 65), FILL_HIST: (21, 24, 65),
+                          FILL_POINTS: (21, 24, 33)},
+        "deal_s8_slave_loans": {SHORT: (5, 6), L.STATS_TABLE: (0, 1, 33, 34), FILL_DEV: (65, 66),
+                                FILL_HIST: (65, 66), FILL_POINTS: (33, 34)},
+        "deal_s8_option_s": {}, "deal_s18_option_s": {}}
+    # newcomer: (short row, rows in the three OWN_ROWS tables, statistics row), measured
+    NEWCOMERS = {
+        "deal_s8_slave": {139830: (18, (21, 21, 21), 21), 179091: (15, (24, 24, 24), 24),
+                          160615: (6, (65, 65, 33), 33)},
+        "deal_s8_slave_loans": {170711: (6, (65, 65, 33), 33), 182082: (5, (66, 66, 34), 34)}}
+
+    def run_case(self, cid: str, with_template: bool = True):
+        c = golden.case(cid)
+        x, w = golden.load(c["live_before"]), golden.load(c["written"])
+        pending, all_deals = slave_golden_deals(c, x)
+        tpl = golden_template(x, c["template"]) if c["template"] and with_template else None
+        out = slave_golden_out(c)
+        notes = deals.slave_side(out, x, c["a"], c["b"], pending, all_deals, template=tpl)
+        return c, x, w, pending, notes, out
+
+    def check(self, cid: str):
+        c, x, w, pending, notes, out = self.run_case(cid)
+        a, b = c["a"], c["b"]
+        self.assertEqual(blockmap.current_date(x), blockmap.current_date(w))
+        self.assertEqual((blockmap.user_club_token(x), blockmap.user_club_token(w)), (b, b))
+        self.assertEqual(notes, [gate.Finding("deal_received", gate.NOTE, (d.number, d.kind, d.player))
+                                 for d in pending])
+        self.assertEqual(budget(out) - budget(x), self.BUDGET[cid])
+        self.assertEqual(budget(out), budget(w))
+        self.assertEqual(user_rows_differing(out, w), self.ROWS_DIFFER[cid])
+        e = bytearray(w)
+        squad = dict((pid, slot) for slot, pid in clubs.squad(out, b))
+        for pid, (short_row, own, stats_row) in self.NEWCOMERS.get(cid, {}).items():
+            slot = squad[pid]
+            key = struct.pack("<II", slot, pid)
+            d = next(d for d in pending if d.player == pid)
+            # (a) his short row: the row `short_place` gives, key + 1E then zeros (O-5, R48)
+            self.assertEqual(rows_keyed(out, L.SHORT_TABLE, slot, pid), [short_row])
+            row = slice(L.SHORT_TABLE + 0x18 * short_row, L.SHORT_TABLE + 0x18 * (short_row + 1))
+            self.assertEqual(out[row], key + bytes([L.NEWCOMER_SHORT]) + bytes(0x0F))
+            e[row] = out[row]
+            # (b) his OWN_ROWS rows: key + his own rows (the tools wrote the template's there)
+            for (start, _, _), body, k in zip(L.OWN_ROWS, (d.rows.dev, d.rows.hist, d.rows.points), own):
+                stride = next(t[1] for t in L.USER_TABLES if t[0] == start)
+                self.assertEqual(rows_keyed(out, start, slot, pid), [k], hex(start))
+                self.assertNotEqual(w[start + stride * k:start + stride * (k + 1)], key + body)
+                e[start + stride * k:start + stride * (k + 1)] = key + body
+            # (c) his statistics row: key + zeros (R37); equal to written in deal_s8_slave only
+            self.assertEqual(rows_keyed(out, L.STATS_TABLE, slot, pid), [stats_row])
+            stats = slice(L.STATS_TABLE + 0x2C * stats_row, L.STATS_TABLE + 0x2C * (stats_row + 1))
+            self.assertEqual(w[stats] == key + bytes(0x24), cid == "deal_s8_slave")
+            e[stats] = key + bytes(0x24)
+        if cid == "deal_s8_slave_loans":            # (d) the tools' Morucci row, not reproduced
+            self.assertNotEqual(w[TOOLS_SPOT[0]:TOOLS_SPOT[1]], x[TOOLS_SPOT[0]:TOOLS_SPOT[1]])
+            e[TOOLS_SPOT[0]:TOOLS_SPOT[1]] = x[TOOLS_SPOT[0]:TOOLS_SPOT[1]]
+        diffs = syncfake.diff_ranges(bytes(e), bytes(out))
+        self.assertEqual(diffs, [], "%s: %s" % (cid, [(where(lo), hi - lo) for lo, hi in diffs[:12]]))
+
+    @golden.needs("deal_s8_slave")
+    def test_deal_s8_slave(self):
+        self.check("deal_s8_slave")
+
+    @golden.needs("deal_s8_slave_loans")
+    def test_deal_s8_slave_loans(self):
+        self.check("deal_s8_slave_loans")
+
+    @golden.needs("deal_s8_option_s")
+    def test_deal_s8_option_s(self):
+        self.check("deal_s8_option_s")
+
+    @golden.needs("deal_s18_option_s")
+    def test_deal_s18_option_s(self):
+        self.check("deal_s18_option_s")
+
+    def test_the_manifest_template_on_slave_goldens(self):
+        # R58: the product's template (template_of, squad position 0: 184018) is not the
+        # tools' 131142; measured 03/12 (Task 13): no change in deal_s8_slave (their bodies
+        # are equal where they are copied); 9 bytes of each newcomer's 0x1719B94 row (rows
+        # 33 and 34) in deal_s8_slave_loans
+        want = {"deal_s8_slave": [],
+                "deal_s8_slave_loans": [(0x1747120, 0x1747123), (0x1747128, 0x174712C), (0x1747140, 0x1747141),
+                                        (0x174714C, 0x174714D), (0x174871C, 0x174871F), (0x1748724, 0x1748728),
+                                        (0x174873C, 0x174873D), (0x1748748, 0x1748749)]}
+        for cid, ranges in want.items():
+            with self.subTest(cid):
+                if not golden.available(cid):
+                    self.skipTest("golden case %s not available" % cid)
+                c, x, _, pending, _, out = self.run_case(cid)
+                moving = frozenset().union(*(deals._moving(d) for d in pending))
+                self.assertEqual(usertables.template_of(x, c["b"], moving), (9808, 184018))
+                self.assertEqual(golden_template(x, c["template"]), (9821, 131142))
+                plain = self.run_case(cid, with_template=False)[-1]
+                self.assertEqual(syncfake.diff_ranges(bytes(out), bytes(plain)), ranges)
+                self.assertTrue(all(0x1719B94 <= lo and hi <= 0x1719B94 + 0x15FC * 40 for lo, hi in ranges))
+
+    def test_post_check_measure(self):
+        # R63 (1): the plain comparison (explained empty) between the master and the slave's
+        # output passes on all four goldens, on slave_side's golden result and, for the two
+        # whole-step cases, on the loop's block after slave_side (measured 03/12): so
+        # `steps.slave_step` runs it as a post-check
+        for cid in SLAVE_GOLDENS:
+            with self.subTest(cid):
+                if not golden.available(cid):
+                    self.skipTest("golden case %s not available" % cid)
+                c, x, _, pending, _, out = self.run_case(cid)
+                m = golden.load(c["master"])
+                self.assertEqual(b_plain_check(m, bytes(out), c["b"]), ([], False))
+                if cid in ("deal_s8_slave", "deal_s8_slave_loans"):
+                    r = transplant.loop_slave(m, x, c["a"], c["b"])
+                    deals.slave_side(r.block, x, c["a"], c["b"], pending, pending)
+                    self.assertEqual(b_plain_check(m, bytes(r.block), c["b"]), ([], False))
+                    # without the deals the slave's own B differs from the master's
+                    self.assertNotEqual(b_plain_check(m, x, c["b"]), ([], False))
 
 
 # -- real data: the game's own moves (R47) ----------------------------------------------

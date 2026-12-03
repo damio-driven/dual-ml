@@ -296,6 +296,125 @@ class StepTest(unittest.TestCase):
         self.assertEqual(codes(step.verdict.findings), [("ai_moves_to_undo", gate.STOP, (2,))])
 
 
+END_DAY, NEW_YEAR = D(2026, 12, 31), D(2027, 1, 1)
+
+
+def put_loan(block, slot, end):
+    """+0x11A 1 and +0x13C `end` (a loan running), or 0 and FF FF 00 00 (`end` None)."""
+    p = layout.player_off(slot)
+    block[p + layout.PLAYER_LOAN_FLAG] = 0 if end is None else 1
+    if end is None:
+        block[p + layout.PLAYER_LOAN_END:p + layout.PLAYER_LOAN_END + 4] = layout.LOAN_END_NONE
+    else:
+        struct.pack_into("<HBB", block, p + layout.PLAYER_LOAN_END, end.year, end.month, end.day)
+
+
+def loan_world(master_date, slave_date, end=END_DAY, kind="deal"):
+    """(master, slave): B holds 77 (slot 5) in both; a loan of player 90 (slot 9) ending
+    `end` - "deal": B's 90 loaned to A, "ai": B's 90 loaned to C. The world at the
+    earlier date has him at the borrower on that loan; the later one back at B, no loan."""
+    master, slave = stp.dated(master_date, slave_date)
+    borrower = A if kind == "deal" else C
+    for block, date in ((master, master_date), (slave, slave_date)):
+        syncfake.put_player(block, 5, 77, B)
+        earlier = date == min(master_date, slave_date)
+        syncfake.put_player(block, 9, 90, borrower if earlier else B)
+        put_loan(block, 9, end if earlier else None)
+        syncfake.put_squad(block, B, [(5, 77)] if earlier else [(5, 77), (9, 90)])
+        syncfake.put_squad(block, borrower, [(9, 90)] if earlier else [])
+    return master, slave
+
+
+class LoanEndsTest(unittest.TestCase):
+    """Ruling R40 (R14): a loan ending between the two dates."""
+
+    def test_slave_later_leaves_the_player_out_with_a_note(self):
+        for kind in ("deal", "ai"):
+            with self.subTest(kind):
+                master, slave = loan_world(END_DAY, NEW_YEAR, kind=kind)
+                m0, s0 = bytes(master), bytes(slave)
+                left, notes, stops = aimoves.loan_ends(m0, s0, A, B)
+                self.assertEqual((left, codes(notes), stops),
+                                 (frozenset({90}), [("loan_end_waits", gate.NOTE, (90, END_DAY))], ()))
+                # without R40 the player is a difference of B's squads
+                found = codes(aimoves.classify(m0, s0, None, A, B)[1])
+                self.assertEqual(found, [("user_clubs_deal", gate.STOP, (90, A, B))] if kind == "deal"
+                                 else [("ai_move_no_base", gate.STOP, (1,))])
+                self.assertEqual(aimoves.classify(m0, s0, None, A, B, explained=left), ((), ()))
+                step = steps.master_step(m0, s0, A, B)
+                self.assertNotEqual(step.verdict.kind, gate.STOP)
+                self.assertIn(("loan_end_waits", gate.NOTE, (90, END_DAY)), codes(step.verdict.findings))
+                self.assertEqual((bytes(master), bytes(slave)), (m0, s0))
+
+    def test_master_later_stops(self):
+        for kind in ("deal", "ai"):
+            with self.subTest(kind):
+                master, slave = loan_world(NEW_YEAR, END_DAY, kind=kind)
+                m0, s0 = bytes(master), bytes(slave)
+                self.assertEqual(aimoves.loan_ends(m0, s0, A, B),
+                                 (frozenset(), (), (gate.Finding("loan_end_jump", gate.STOP, (90, END_DAY)),)))
+                want = [("loan_end_jump", gate.STOP, (90, END_DAY))]
+                for step in (steps.master_step(m0, s0, A, B),
+                             steps.slave_step(m0, s0, A, B, overlay.club_digest(s0, B))):
+                    self.assertEqual((step.block, step.verdict.kind, codes(step.verdict.findings)),
+                                     (None, gate.STOP, want))
+
+    def test_no_effect_outside_the_two_dates(self):
+        # a loan ending on the later date itself, or before the earlier date; the same date
+        for master_date, slave_date, end in ((D(2026, 12, 30), END_DAY, END_DAY),
+                                             (END_DAY, D(2026, 12, 30), END_DAY),
+                                             (END_DAY, NEW_YEAR, D(2026, 12, 30)),
+                                             (NEW_YEAR, END_DAY, D(2026, 12, 30)),
+                                             (END_DAY, END_DAY, END_DAY)):
+            with self.subTest(master=master_date, slave=slave_date, end=end):
+                master, slave = loan_world(master_date, slave_date, end)
+                self.assertEqual(aimoves.loan_ends(bytes(master), bytes(slave), A, B), (frozenset(), (), ()))
+
+    def test_only_players_classify_examines(self):
+        # a loan ending in between on a player in both B squads, or with +0x11A 0, is no case
+        master, slave = loan_world(END_DAY, NEW_YEAR)
+        syncfake.put_squad(master, B, [(5, 77), (9, 90)])
+        self.assertEqual(aimoves.loan_ends(bytes(master), bytes(slave), A, B), (frozenset(), (), ()))
+        master, slave = loan_world(END_DAY, NEW_YEAR)
+        master[layout.player_off(9) + layout.PLAYER_LOAN_FLAG] = 0
+        self.assertEqual(aimoves.loan_ends(bytes(master), bytes(slave), A, B), (frozenset(), (), ()))
+
+
+class RealLoanEndsTest(unittest.TestCase):
+    """Ruling R40 on stage 18's Mannini (166143, slot 9827), loan B -> A ending 31/12/2026
+    (spike dumps read in place)."""
+    MANNINI = 166143
+    A_TOKEN, B_TOKEN = 0x001F4023, 0x0422013B
+
+    def dumps(self, *names):
+        from tests.test_sync_turns import SPIKE_ENV, real_spike_dir
+        import zlib
+        spike = real_spike_dir()
+        paths = [spike / "dumps18" / (n + ".bin.z") for n in names] if spike else []
+        if not paths or not all(p.is_file() for p in paths):
+            self.skipTest("spike dumps not found (set %s)" % SPIKE_ENV)
+        return [zlib.decompress(p.read_bytes()) for p in paths]
+
+    def test_slave_later_leaves_mannini_out(self):
+        master, slave = self.dumps("0206_20261231_s", "0168_20270101_s")
+        a, b = self.A_TOKEN, self.B_TOKEN
+        self.assertEqual((blockmap.current_date(master), blockmap.current_date(slave)), (END_DAY, NEW_YEAR))
+        left, notes, stops = aimoves.loan_ends(master, slave, a, b)
+        self.assertEqual((left, codes(notes), stops),
+                         (frozenset({self.MANNINI}), [("loan_end_waits", gate.NOTE, (self.MANNINI, END_DAY))], ()))
+        before = [f for f in aimoves.classify(master, slave, None, a, b)[1] if f.code == "user_clubs_deal"]
+        self.assertEqual([f.data[0] for f in before], [self.MANNINI])
+        after = aimoves.classify(master, slave, None, a, b, explained=left)[1]
+        self.assertFalse([f for f in after if f.code == "user_clubs_deal" and f.data[0] == self.MANNINI])
+
+    def test_master_later_stops_on_mannini(self):
+        master, slave = self.dumps("0208_20270101_s", "0166_20261231_s")
+        a, b = self.A_TOKEN, self.B_TOKEN
+        self.assertEqual((blockmap.current_date(master), blockmap.current_date(slave)), (NEW_YEAR, END_DAY))
+        self.assertEqual(aimoves.loan_ends(master, slave, a, b),
+                         (frozenset(), (), (gate.Finding("loan_end_jump", gate.STOP, (self.MANNINI, END_DAY)),)))
+
+
 def ndiff(x: bytes, y: bytes) -> list[int]:
     """Offsets where `x` and `y` differ (64 KiB chunks compared first)."""
     out = []

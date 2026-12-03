@@ -6,12 +6,14 @@ found after a restart is classified by `pending_state`.
 """
 import dataclasses
 from dataclasses import dataclass
+from typing import Sequence
 
 from dualml import blockmap
-from dualml.sync import (SyncError, aimoves, bmatches, clubs, cups, gate, layout as L, overlay,
+from dualml.sync import (SyncError, aimoves, bmatches, clubs, cups, deals, gate, layout as L, overlay,
                          returnb, transplant, turns, verify)
 
 NONE, RETURN_B, PLACE_CUP, LOOP_SLAVE = "none", "return_b", "place_cup", "loop_slave"
+DEAL = "deal"            # the master's write of a deal between the two user clubs (Task 13)
 
 
 @dataclass(frozen=True)
@@ -70,12 +72,35 @@ def _ai_undone(moves: tuple[aimoves.AiMove, ...]) -> list[gate.Finding]:
             for m in moves]
 
 
-def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None = None) -> Step:
+def _master_written(pending_deals: Sequence[deals.Deal]) -> list[deals.Deal]:
+    """The deals in state `master_written`, in deal-number order."""
+    return sorted((d for d in pending_deals if d.state == "master_written"), key=lambda d: d.number)
+
+
+def _needs_same_date(number: int) -> Step:
+    return _stop(NONE, [gate.Finding("deal_needs_same_date", gate.STOP, (number,))])
+
+
+def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None = None,
+                pending_deals: Sequence[deals.Deal] = ()) -> Step:
     """The step of the master (`master` = the live block, `slave` = the other world).
+
+    `pending_deals`: every deal of the pair (Task 13); none gives the step as before.
+    A deal in `master_written` (written in the master, waiting for the slave): at
+    another date a stop `deal_needs_same_date` (the lowest such number; rulings R38,
+    R63 (2)); at the same date recipe "none", no block, the digest as before (R38).
+    At the same date with no deal in `master_written`, the step is computed as before;
+    when it is no stop and has no block (club B returned) and a deal is `new`, the
+    lowest-numbered one is written: recipe "deal", `deals.master_side` (the option's
+    loan from `deals.loan_of`), with `_cup_hole` and the digest of the slave.
+    Ruling R40 (`aimoves.loan_ends`): before the classification, a loan ending between
+    the two dates leaves its player out with a note when the slave is later, and stops
+    `loan_end_jump` when the master is later.
 
     `base`: the world the slave last received (`pair.Pair.base_sha256`), None when
     not known. Before any recipe, club B's squads of the three worlds are classified
-    (`aimoves.classify`): a stop finding stops with no recipe. The master's AI moves
+    (`aimoves.classify`, the players of `master_written` deals explained): a stop
+    finding stops with no recipe. The master's AI moves
     on club B: at the same date they are undone (`aimoves.undo`) and `return_b` runs
     on that block, one note `ai_undone` per move (and `ai_sheet_partial`, club B,
     when B's own team sheet kept remap's False state, ruling R8); master behind the
@@ -91,11 +116,25 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
     recipe = NONE
     try:
         overlay.check_pair(master, slave, a, b)
-        moves, stops = aimoves.classify(master, slave, base, a, b)
+        dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
+        written = _master_written(pending_deals)
+        if written and dm != ds:
+            return _needs_same_date(written[0].number)
+        left, loan_notes, loan_stops = aimoves.loan_ends(master, slave, a, b)
+        if loan_stops:
+            return _stop(NONE, list(loan_stops))
+        moves, stops = aimoves.classify(master, slave, base, a, b,
+                                        explained=deals.explained(pending_deals) | left)
         if stops:
             return _stop(NONE, list(stops))
-        dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
-        notes = []
+        if written:
+            if moves:
+                # the master's AI moved B's players while a deal waits for the slave: not
+                # a state any step was seen with (fail closed, no undo over the deal)
+                raise SyncError("club B's squads differ beyond deal %d, which waits for the slave"
+                                % written[0].number)
+            return Step(NONE, None, gate.verdict([]), b_digest=overlay.club_digest(slave, b))
+        notes = list(loan_notes)
         start = master
         if moves:
             if dm > ds:
@@ -120,14 +159,36 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
         findings = notes + gate.check_return(start, slave, a, b, r) + _cup_hole(r.block, "master", b)
         stop = gate.verdict(findings).kind == gate.STOP
         digest = overlay.club_digest(slave, b) if dm == ds and not stop else None
-        return _step(recipe, r.block, master, findings, b_digest=digest)
+        step = _step(recipe, r.block, master, findings, b_digest=digest)
+        new = sorted((d for d in pending_deals if d.state == "new"), key=lambda d: d.number)
+        if not new or dm != ds or stop or step.block is not None:
+            # the return still has something to write (or stops): it goes first, the deal waits
+            return step
+        recipe = DEAL
+        deal = new[0]
+        loan = deals.loan_of(deal, pending_deals) if deal.kind == deals.OPTION else None
+        block = deals.master_side(master, slave, a, b, deal, loan)
+        findings = _cup_hole(block, "master", b)
+        stop = gate.verdict(findings).kind == gate.STOP
+        return _step(DEAL, block, master, findings,
+                     b_digest=None if stop else overlay.club_digest(slave, b))
     except SyncError as e:
         return _stop(recipe, [gate.sync_error(e)])
 
 
 def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
-               base: bytes | None = None) -> Step:
+               base: bytes | None = None, pending_deals: Sequence[deals.Deal] = ()) -> Step:
     """The step of the slave (`slave` = the live block, `master` = the other world).
+
+    `pending_deals`: every deal of the pair (Task 13); none gives the step as before.
+    The deals in `master_written` are delivered with the loop, recipe still
+    "loop_slave": only at the same date and only when each is dated the slave's date,
+    else a stop `deal_needs_same_date` (the lowest such number; rulings R45, R63 (5))
+    before the loop. On the loop's block `deals.slave_side` writes B's user side of
+    them (its notes `deal_received` join the findings), then `gate.check_loop` runs with
+    exactly their players explained (ruling R63 (1)). A `master_written` deal whose
+    `slave_version` is set is delivered the same way (ruling R54). Ruling R40: a loan
+    ending between the two dates with the master later stops `loan_end_jump`.
 
     `b_digest`: club B's digest the last master step gave; `base`: as `master_step`.
     The slave ahead of the master receives nothing. Before the loop: B's matches the
@@ -150,10 +211,18 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
         if dm < ds:
             return Step(NONE, None, gate.verdict([]))
         recipe = LOOP_SLAVE
+        written = _master_written(pending_deals)
+        late = written if dm > ds else [d for d in written if d.date != ds]
+        if late:
+            return _stop(recipe, [gate.Finding("deal_needs_same_date", gate.STOP, (late[0].number,))])
         passed = turns.master_passed_b_match(master, slave, a, b)
         if passed:
             return _stop(recipe, [gate.Finding("master_played_b", gate.STOP, passed)])
-        moves, stops = aimoves.classify(master, slave, base, a, b)
+        loan_stops = aimoves.loan_ends(master, slave, a, b)[2]
+        if loan_stops:
+            return _stop(recipe, list(loan_stops))
+        moves, stops = aimoves.classify(master, slave, base, a, b,
+                                        explained=deals.explained(pending_deals))
         if moves or stops:
             moved = []
             if moves:
@@ -177,7 +246,13 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
                     keep_b = True
                     notes.append(gate.Finding("ai_touched_b", gate.NOTE, (len(differ),)))
         r = transplant.loop_slave(master, slave, a, b, keep_b_players=keep_b)
-        findings = notes + gate.check_loop(master, slave, a, b, r, keep_b)
+        if written:                     # only at the same date: a later master stopped above
+            notes += deals.slave_side(r.block, slave, a, b, written, pending_deals)
+        findings = notes + gate.check_loop(master, slave, a, b, r, keep_b,
+                                           explained=deals.explained(written))
+        if written:
+            # R63 (1): the opening made for the deals closed again on the output
+            findings += [f for f in gate.check_delivered(master, r.block, b) if f not in findings]
         league, same = bmatches.league_case(master, slave, a, b)
         allowed = verify.club_player_ranges(master, slave, b) if keep_b else ()
         outside = verify.outside_overlay(master, bytes(r.block), a, b, league if same else None,
