@@ -1102,14 +1102,14 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
             say(synctext.transplant_done(names, blockmap.current_date(live), tables=True))
         say(synctext.VERIFIED)
         return 0
-    ranges = check.unexpected
-    borders = [edge for lo, hi, _name, _stride in _REGIONS for edge in (lo, hi)]
-    for lo, hi in verify.split_by_owner(ranges, borders):
-        say(DIFF_LINE % (_region(lo), lo, hi, hi - lo))
-    n = len(ranges)
-    _save_pair(dataclasses.replace(p, blocked="reload_differs",
-                                   blocked_detail=appsync.encode_detail((n,), pend.version)), env, say)
-    say(synctext.blocked("reload_differs", names, (n,), version=pend.version))
+    code, data = appsync.reload_stop(check)            # ruling R31: the window's codes
+    if code == appsync.RELOAD_DIFFERS:                 # the other two: no range is unexpected
+        borders = [edge for lo, hi, _name, _stride in _REGIONS for edge in (lo, hi)]
+        for lo, hi in verify.split_by_owner(check.unexpected, borders):
+            say(DIFF_LINE % (_region(lo), lo, hi, hi - lo))
+    _save_pair(dataclasses.replace(p, blocked=code,
+                                   blocked_detail=appsync.encode_detail(data, pend.version)), env, say)
+    say(synctext.blocked(code, names, data, version=pend.version))
     return 1
 
 

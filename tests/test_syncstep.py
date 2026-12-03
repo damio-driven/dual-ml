@@ -1282,7 +1282,12 @@ class VerificaTest(SyncStepCase):
         self.set_pair(b_digest="old", pending=recorded)
         self.verify_env(ts.noisy(self.written_block, self.noise))
         self.assertEqual(self.run_cmd(["verifica"]), 1)
-        self.assertEqual(self.out, [synctext.blocked("reload_differs", NAMES, (0,), version=VERSION)])
+        # R31 (A): reloaded as written, the save unchanged: its own stop, no count of
+        # "differenze impreviste"
+        self.assertEqual(self.out, [synctext.blocked("reload_not_saved", NAMES, (), version=VERSION)])
+        p = self.pair_now()
+        self.assertEqual((p.blocked, p.blocked_detail, p.pending),
+                         ("reload_not_saved", '{"data": [], "version": 12}', recorded))
         self.assertIsNone(self.snaps.load("slave"))
         # saved since: verified, the photograph with the slot file as it is now
         self.set_pair(b_digest="old", pending=recorded)
@@ -1299,8 +1304,35 @@ class VerificaTest(SyncStepCase):
         self.verify_env(ts.noisy(self.before, self.noise))
         self.assertEqual(self.run_cmd(["verifica"]), 1)
         self.assertNotIn(synctext.WRITE_LOST, self.out)
+        # R31 (B): reloaded without the write, then saved: its own stop, the write's own
+        # ranges not listed as unexpected differences
+        self.assertEqual(self.out, [synctext.blocked("reload_reverted", NAMES, (), version=VERSION)])
         p = self.pair_now()
-        self.assertEqual((p.blocked, p.pending), ("reload_differs", recorded))
+        self.assertEqual((p.blocked, p.blocked_detail, p.pending),
+                         ("reload_reverted", '{"data": [], "version": 12}', recorded))
+        # the window's view of the blocked pair: the same text
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(self.out, [synctext.blocked("reload_reverted", NAMES, (), version=VERSION)])
+
+    def test_other_differences_keep_reload_differs(self):
+        # saved, and the reload is neither the written block nor the one before it
+        recorded = dataclasses.replace(self.pending, slot_sha256=sha(self.slot_bytes["slave"]))
+        self.set_pair(b_digest="old", pending=recorded)
+        self.save_in_game("slave")
+        player = layout.player_off(5) + 0x30
+        self.verify_env(ts.noisy(self.before, self.noise + [player]))
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.pair_now().blocked, "reload_differs")
+        self.assertTrue(self.out[-1].startswith("ATTENZIONE: dopo il ricaricamento il mondo non è"))
+        # not saved, and not the written block either
+        self.set_pair(b_digest="old", pending=dataclasses.replace(recorded, slot_sha256=sha(
+            self.slot_bytes["slave"])))
+        self.verify_env(ts.noisy(self.written_block, self.noise + [player]))
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.pair_now().blocked, "reload_differs")
+        self.assertEqual(self.out[0], syncstep.DIFF_LINE % ("record giocatore n. 5", player, player + 1, 1))
 
     def test_unknown_keeps_todays_order(self):
         # a slot hash recorded but the slot file unreadable now: today's order ("lost")

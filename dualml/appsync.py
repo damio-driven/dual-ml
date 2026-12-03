@@ -208,6 +208,10 @@ def born_pair(p: pair.Pair, written: bytes, slave: bytes, a: int, b: int, versio
     return born, [synctext.birth_done(names)]
 
 
+# the blocked codes of a pending write that differs after the reload (ruling R31)
+RELOAD_DIFFERS, RELOAD_NOT_SAVED, RELOAD_REVERTED = "reload_differs", "reload_not_saved", "reload_reverted"
+
+
 @dataclass(frozen=True)
 class PendingCheck:
     """What a pending write is against the live block of its world.
@@ -215,10 +219,16 @@ class PendingCheck:
     "differs"); "differs" also when the written block is gone (nothing to
     check against, ever again: only a restore helps). `written`: the written
     block, None when gone. `unexpected`: with "differs", the ranges the reload
-    changed that sec 6 does not expect (none when the written block is gone)."""
+    changed that sec 6 does not expect (none when the written block is gone).
+    `code`: with "differs", the code the pair is blocked with (ruling R31):
+    "reload_not_saved" (the slot file did not change since the write, and the
+    block looks reloaded as written: not proven saved), "reload_reverted" (the slot
+    file changed and the block is the one from before the write: reloaded without
+    it, then saved), "reload_differs" for every other difference; "" otherwise."""
     state: str
     written: bytes | None
     unexpected: tuple = ()
+    code: str = ""
 
 
 def saved_since(pend: pair.Pending, slot_sha: str | None) -> bool | None:
@@ -238,18 +248,37 @@ def check_pending(pend: pair.Pending, written_store, predumps, live: bytes,
     predump.PreDumpStore; `saved`: `saved_since` (`steps.pending_state`'s). Without
     the predump of the block before the write "lost" cannot be told: the written
     block stands in its place, so a reload that is not the written one differs,
-    also when the world was not saved. Raises SyncError for a block that is not
-    whole, and what the stores raise."""
+    also when the world was not saved. A "differs" gets its blocked code
+    (`PendingCheck.code`): the block from before the write is told only from the
+    predump itself. Raises SyncError for a block that is not whole, and what the
+    stores raise."""
     written = written_store.load(pend.written_sha256)
     if written is None:
-        return PendingCheck("differs", None)
+        return PendingCheck("differs", None, code=RELOAD_DIFFERS)
     found = predumps.load(pend.dump)
     before = found[0] if found is not None else written
     state = steps.pending_state(written, before, live, saved)
     if state == "lost" and found is None:            # M3: never "lost" without the predump
         state = "differs"
-    unexpected = tuple(verify.unexpected_after_reload(written, live)) if state == "differs" else ()
-    return PendingCheck(state, written, unexpected)
+    if state != "differs":
+        return PendingCheck(state, written)
+    unexpected = tuple(verify.unexpected_after_reload(written, live))
+    code = RELOAD_DIFFERS
+    if saved is False and not unexpected:            # (A) reloaded as written, not saved since
+        code = RELOAD_NOT_SAVED
+    elif (saved is True and found is not None        # (B) the block from before, saved since
+          and not verify.unexpected_after_reload(before, live)):
+        code = RELOAD_REVERTED
+    return PendingCheck(state, written, unexpected, code)
+
+
+def reload_stop(check: PendingCheck) -> tuple[str, tuple]:
+    """(blocked code, `synctext.blocked` data) of a check that differs, for the window
+    and `syncstep verifica`: `reload_differs` carries the number of unexpected
+    differences; `reload_not_saved` and `reload_reverted` carry none (their count
+    would mislead: none, or the write's own ranges)."""
+    code = check.code or RELOAD_DIFFERS
+    return code, ((len(check.unexpected),) if code == RELOAD_DIFFERS else ())
 
 
 NOT_FOUND = "not_found"
@@ -1171,8 +1200,9 @@ class SyncController:
         slave write of "loop_slave" or "birth_slave" becomes the base (`_new_base`),
         the pending and the written block are cleared. "lost": the pending is
         cleared (the next click writes again). "differs": the pair is blocked
-        with the count and the copy to restore. Any doubt: "failed" with the
-        pending kept."""
+        with the code of the check (`reload_stop`: `reload_differs` with the count,
+        `reload_not_saved`, `reload_reverted`) and the copy to restore. Any doubt:
+        "failed" with the pending kept."""
         p = self.pair
         pend = p.pending
         role = _loaded_role(status)
@@ -1223,7 +1253,7 @@ class SyncController:
                     return OK, lines + [synctext.transplant_done(names, date,
                                                                  tables=pend.region_sha256 is not None)]
                 return OK, lines + [synctext.VERIFIED]
-            return FAILED, [self._block_reload_differs(len(check.unexpected), pend)]
+            return FAILED, [self._block_reload(check, pend)]
         except Exception as e:
             return FAILED, [self._error(str(e) or type(e).__name__)]
 
@@ -1262,9 +1292,10 @@ class SyncController:
                                            blocked_detail=encode_detail((), pend.version)))
         return synctext.blocked(code, self._names(), (), pend.version)
 
-    def _block_reload_differs(self, n: int, pend: pair.Pending) -> str:
-        """Block the pair `reload_differs` (`n` unexpected differences, the
-        copy of `pend` to restore); its sentence. May raise OSError."""
-        self._set_pair(dataclasses.replace(self.pair, blocked="reload_differs",
-                                           blocked_detail=encode_detail((n,), pend.version)))
-        return synctext.blocked("reload_differs", self._names(), (n,), pend.version)
+    def _block_reload(self, check: PendingCheck, pend: pair.Pending) -> str:
+        """Block the pair with the code of a check that differs (`reload_stop`: its
+        data, the copy of `pend` to restore); its sentence. May raise OSError."""
+        code, data = reload_stop(check)
+        self._set_pair(dataclasses.replace(self.pair, blocked=code,
+                                           blocked_detail=encode_detail(data, pend.version)))
+        return synctext.blocked(code, self._names(), data, pend.version)

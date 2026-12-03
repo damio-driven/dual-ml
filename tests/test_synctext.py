@@ -100,7 +100,8 @@ class TextTest(unittest.TestCase):
         for code, data in (("no_snapshot", (B_TOK, 2)), ("reload_differs", (3,)),
                            ("write_failed", (2,)), ("unreadable", ("x",)),
                            ("not_settled", (A_TOK,)), ("birth_differs", (3,)),
-                           ("tables_differ", ()), ("tables_unchecked", ())):
+                           ("tables_differ", ()), ("tables_unchecked", ()),
+                           ("reload_not_saved", ()), ("reload_reverted", ())):
             text = T.blocked(code, N, data, 7)
             self.assertTrue(text)
             self.assertNotIn("Dettaglio tecnico: " + code, text)
@@ -190,10 +191,26 @@ class TextTest(unittest.TestCase):
             T.blocked("birth_differs", N, (4,), 9),
             "ATTENZIONE: dopo la nascita i due mondi differiscono in 4 punti imprevisti. Non "
             "giocare: chiudi il gioco e ripristina la copia n. 9.")
+        # R31: the two reloads a slot hash tells apart
+        self.assertEqual(
+            T.blocked("reload_not_saved", N, (), 12),
+            "ATTENZIONE: il mondo risulta ricaricato con la scrittura, ma il salvataggio non è "
+            "cambiato da quando è stata fatta: non posso confermare che sia stata salvata. Non "
+            "giocare: chiudi il gioco e ripristina la copia n. 12.")
+        self.assertEqual(
+            T.blocked("reload_reverted", N, (), 12),
+            "ATTENZIONE: il mondo è stato ricaricato senza la scrittura e poi salvato così: la "
+            "scrittura non c'è più. Non giocare: chiudi il gioco e ripristina la copia n. 12, poi "
+            "ripeti il passaggio.")
+        # no copy known: the last one, as the other stops after a reload
+        self.assertIn("ripristina l'ultima copia di sicurezza", T.blocked("reload_not_saved", N))
+        self.assertIn("ripristina l'ultima copia di sicurezza, poi ripeti il passaggio.",
+                      T.blocked("reload_reverted", N))
 
     def test_missing_data_does_not_raise(self):
         for code in ("no_snapshot", "reload_differs", "write_failed", "unreadable",
-                     "not_settled", "birth_differs", "b_fixture_conflict", "cup_hole"):
+                     "not_settled", "birth_differs", "b_fixture_conflict", "cup_hole",
+                     "reload_not_saved", "reload_reverted"):
             self.assertTrue(T.blocked(code, N))
         for code in GATE:
             self.assertTrue(T.finding(gate.Finding(code, gate.NOTE), N) is not None)
@@ -527,7 +544,8 @@ class TextTest(unittest.TestCase):
         texts += [T.blocked(c, N, (B_TOK, 2), 3) for c in (
             "master_played_b", "clash_in_slave", "season_end", "b_fixture_conflict",
             "no_snapshot", "not_settled")]
-        texts += [T.blocked(c, N, (4,), 3) for c in ("reload_differs", "write_failed", "birth_differs")]
+        texts += [T.blocked(c, N, (4,), 3) for c in ("reload_differs", "write_failed", "birth_differs",
+                                                     "reload_not_saved", "reload_reverted")]
         texts += [T.write_refusal(c, "x", 1) for c in (
             "menu", "changed", "no_world", "bad_block", "write_failed")]
         texts += [T.reason(move(r, data=(D(2026, 8, 31),)), N) for r in (

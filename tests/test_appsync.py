@@ -1212,7 +1212,9 @@ class WriteSideTest(ControllerTest):
         result, lines = self.controller().do_verify(self.status(), CURRENT)
         self.assertEqual(result, "failed")
         self.assertNotIn(synctext.WRITE_LOST, lines)
-        self.assertEqual(pair.load(self.pair_path).blocked, "reload_differs")
+        # R31 (A): it looks reloaded as written, and the save did not change
+        self.assertEqual(pair.load(self.pair_path).blocked, "reload_not_saved")
+        self.assertEqual(lines, [synctext.blocked("reload_not_saved", names(), (), 12)])
 
     # -- M1: verified only after the world was saved ---------------------------------------
     def test_pending_records_the_slot_sha(self):
@@ -1237,9 +1239,15 @@ class WriteSideTest(ControllerTest):
         c = self.pending_ready(live)
         self.born(b_digest="old", pending=dataclasses.replace(self.pending, slot_sha256=SHA_S))
         c = self.controller()
-        # the slot file as it was at the write: no save, so no verified write
-        text = synctext.blocked("reload_differs", names(), (0,), 12)
+        # the slot file as it was at the write: no save, so no verified write. R31 (A): the
+        # block looks reloaded as written: its own stop, no count of unexpected differences
+        text = synctext.blocked("reload_not_saved", names(), (), 12)
         self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [text]))
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.blocked, p.blocked_detail, p.pending.written_sha256),
+                         ("reload_not_saved", appsync.encode_detail((), 12),
+                          self.pending.written_sha256))
+        self.assertEqual(c.view(self.status(), CURRENT).blocked, text)
         self.assertIsNone(self.snaps.load("slave"))
         # saved since: verified
         self.born(b_digest="old", pending=dataclasses.replace(self.pending, slot_sha256=SHA_S))
@@ -1254,9 +1262,47 @@ class WriteSideTest(ControllerTest):
         result, lines = c.do_verify(self.status(), SAVED)
         self.assertEqual(result, "failed")
         self.assertNotIn(synctext.WRITE_LOST, lines)
+        # R31 (B): reloaded without the write, then saved: its own stop
+        text = synctext.blocked("reload_reverted", names(), (), 12)
+        self.assertEqual(lines, [text])
         p = pair.load(self.pair_path)
-        self.assertEqual((p.blocked, p.pending.written_sha256), ("reload_differs",
-                                                                 self.pending.written_sha256))
+        self.assertEqual((p.blocked, p.blocked_detail, p.pending.written_sha256),
+                         ("reload_reverted", appsync.encode_detail((), 12),
+                          self.pending.written_sha256))
+        self.assertEqual(c.view(self.status(), CURRENT).blocked, text)
+
+    def test_check_pending_tells_the_two_reloads_apart(self):
+        # R31: the codes of `check_pending`, shared by the window and `syncstep verifica`
+        player = layout.player_off(5) + 0x30
+        self.pending_ready(self.written_block)                  # the stores, the predump
+        pend, dumps = self.pending, self.predumps
+        number = pend.dump
+        as_written = stp.noisy(self.written_block, self.noise)
+        as_before = stp.noisy(self.before, self.noise)
+        cases = [
+            (as_written, False, "differs", "reload_not_saved"),     # (A)
+            (as_before, True, "differs", "reload_reverted"),        # (B)
+            (as_written, True, "verified", ""),
+            (as_before, False, "lost", ""),
+            (as_before, None, "lost", ""),
+            (stp.noisy(self.before, self.noise + [player]), True, "differs", "reload_differs"),
+            (stp.noisy(self.written_block, self.noise + [player]), False, "differs", "reload_differs"),
+            (stp.noisy(self.written_block, self.noise + [player]), None, "differs", "reload_differs"),
+        ]
+        for live, saved_, state, code in cases:
+            with self.subTest(saved=saved_, state=state, code=code):
+                check = appsync.check_pending(pend, self.written, dumps, live, saved_)
+                self.assertEqual((check.state, check.code), (state, code))
+        # without the predump (B) cannot be told: the written block stands for it
+        os.remove(os.path.join(self.dir, "predump", "%06d.json" % number))
+        check = appsync.check_pending(pend, self.written, dumps, as_before, True)
+        self.assertEqual((check.state, check.code), ("differs", "reload_differs"))
+        check = appsync.check_pending(pend, self.written, dumps, as_written, False)
+        self.assertEqual((check.state, check.code), ("differs", "reload_not_saved"))
+        # the written block gone: nothing to tell
+        self.written.clear()
+        check = appsync.check_pending(pend, self.written, dumps, as_written, False)
+        self.assertEqual((check.state, check.code), ("differs", "reload_differs"))
 
     def test_unknown_keeps_todays_order(self):
         # no slot hash recorded (a pending of before M1), or none read now: today's order

@@ -176,8 +176,8 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
 
     `data` per code: `no_snapshot` (club token or name, slot); `reload_differs`
     and `birth_differs` (number of unexpected differences,) with `version` the
-    copy to restore; `tables_differ` and `tables_unchecked` () with `version`
-    the copy to restore;
+    copy to restore; `tables_differ`, `tables_unchecked`, `reload_not_saved` and
+    `reload_reverted` () with `version` the copy to restore;
     `write_failed` (slot,); `unreadable` (detail,); `not_settled`
     (club token or name,); `cup_hole` (numbers, date, world "master" / "slave");
     the others carry nothing the text needs.
@@ -218,6 +218,16 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
                     "chiudi il gioco e ripristina %s." % copy)
         return ("ATTENZIONE: dopo il ricaricamento le classifiche della slave non sono quelle "
                 "scritte. Non giocare: chiudi il gioco e ripristina %s." % copy)
+    if code in ("reload_not_saved", "reload_reverted"):     # ruling R31: () with `version`
+        copy = ("la copia n. %d" % version if version is not None
+                else "l'ultima copia di sicurezza")
+        if code == "reload_not_saved":
+            return ("ATTENZIONE: il mondo risulta ricaricato con la scrittura, ma il salvataggio "
+                    "non è cambiato da quando è stata fatta: non posso confermare che sia stata "
+                    "salvata. Non giocare: chiudi il gioco e ripristina %s." % copy)
+        return ("ATTENZIONE: il mondo è stato ricaricato senza la scrittura e poi salvato così: "
+                "la scrittura non c'è più. Non giocare: chiudi il gioco e ripristina %s, poi "
+                "ripeti il passaggio." % copy)
     if code in ("reload_differs", "birth_differs"):
         copy = ("la copia n. %d" % version if version is not None
                 else "l'ultima copia di sicurezza")
