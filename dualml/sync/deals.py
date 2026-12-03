@@ -150,14 +150,18 @@ def loan_of(deal: Deal, all_deals: Sequence[Deal]) -> Deal:
 
 def function_of(deal: Deal, loan: Deal | None = None) -> str:
     """The function of `deal` (`FUNCTIONS`): `sale_ab`, `sale_ba`, `swap` by kind; a loan
-    of 12 months dated in the winter window `loan_*_jan_1y`; any other loan by its kind
-    and the month of `loan_end` (12 `_1231`, 6 `_0630`); an `option` by its `loan`'s kind.
-    SyncError, never a guess: another kind, a loan ending in another month or with no
-    end, an option whose `loan` is None, not a loan or not its `of_deal`."""
+    of 12 months dated in the winter window `loan_*_jan_1y` (its end must be 31/12 of the
+    deal's year); any other loan by its kind and the month of `loan_end` (12 `_1231`, 6
+    `_0630`); an `option` by its `loan`'s kind. SyncError, never a guess: another kind, a
+    loan ending in another month or with no end, an option whose `loan` is None, not a
+    loan or not its `of_deal`."""
     if deal.kind in (SALE_AB, SALE_BA, SWAP):
         return deal.kind
     if deal.kind in LOANS:
         if deal.months == 12 and window_of(deal.date) == "winter":
+            if deal.loan_end != datetime.date(deal.date.year, 12, 31):
+                raise SyncError("1-year January loan %r ends %s, not 31/12 of its year"
+                                % (deal.number, deal.loan_end))
             return deal.kind + "_jan_1y"
         month = None if deal.loan_end is None else deal.loan_end.month
         if month == 12:
@@ -216,7 +220,11 @@ def _club_mate(block: bytes, club: int, leave_out: Collection[int]) -> tuple[int
     if len(parts) < MIN_CLUB_PLAYERS:
         raise SyncError("club_entries")
     held = collections.Counter(code for _, codes in parts for code in codes)
-    majority = {code for code, n in held.items() if 2 * n >= len(parts)}
+    if any(2 * n == len(parts) for n in held.values()):
+        # exactly half hold a code: whether it is the club's cannot be told, so no pick
+        # (none in 586 clubs of 5+ players in four real dumps, measured 03/12)
+        raise SyncError("club_entries")
+    majority = {code for code, n in held.items() if 2 * n > len(parts)}
     if not majority:
         raise SyncError("club_entries")
     for slot, codes in parts:
@@ -230,13 +238,14 @@ def club_entries(block: bytes, club: int, leave_out: Collection[int] = ()) -> tu
 
     The club's players are the records whose +0xFC is `club`, less the player ids in
     `leave_out` (the players of the deal). A player's club part is the set of codes of
-    his non-empty entries 3-14 (+0xCC..+0xFB). The majority codes are those held by at
-    least half of the club's players. The club-mate is the player with the lowest slot
+    his non-empty entries 3-14 (+0xCC..+0xFB). The majority codes are those held by more
+    than half of the club's players. The club-mate is the player with the lowest slot
     whose club part equals the majority codes. The result is his non-empty entries
     3-14, in his order, each value with the card bits cleared (`& ~COMP_CARD_MASK`).
     Fail closed: SyncError("club_entries"), never a guess, when the club has fewer than
-    `MIN_CLUB_PLAYERS` such players, when the majority codes are empty, or when no
-    player holds exactly them."""
+    `MIN_CLUB_PLAYERS` such players, when a code is held by exactly half of them (a tie:
+    whether it is the club's cannot be told), when the majority codes are empty, or when
+    no player holds exactly them."""
     # the game writes the new club's entries at every move (offline-6, dump); DualML's
     # write of them never written from outside on the game (P-10)
     slot, _count = _club_mate(block, club, frozenset(leave_out))
@@ -294,7 +303,8 @@ def refusals(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None, 
              loan: Deal | None = None) -> list[str]:
     """Every reason against recording `deal`, in this order: `kind_not_proven`
     (`function_of(deal, loan)` not in `enabled`), `term_not_proven` (a term set and not
-    in `enabled_terms`), the four of `common_refusals`, `club_entries_unknown`
+    in `enabled_terms`), the four of `common_refusals` (for an `option` without
+    `window_closed`: ruling R51, an option is exercised at any date), `club_entries_unknown`
     (`club_entries` raises for a club that receives a player of the deal, the deal's
     players left out; never for an `option`), `no_option` (an `option` whose loan has no
     `option_fee`, is not `done`, or whose `loan_end` is not after the deal's date), then
@@ -307,7 +317,13 @@ def refusals(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None, 
         out.append("kind_not_proven")
     if terms_of(deal) - enabled_terms:
         out.append("term_not_proven")
-    out += common_refusals(master, slave, a, b, b_digest, pair_busy)
+    common = common_refusals(master, slave, a, b, b_digest, pair_busy)
+    if deal.kind == OPTION:
+        # ruling R51: the game stores no window or deadline for an option (stage 5 sec
+        # 2.1); both exercises from outside ran on 18/11 and held (stage 8 sec 4, stage 18
+        # sec 3.1-3.2)
+        common = [c for c in common if c != "window_closed"]
+    out += common
     for club in _receiving(deal, a, b):
         try:
             club_entries(master, club, _moving(deal))

@@ -412,6 +412,7 @@ class DealsInThePairFileTests(unittest.TestCase):
         cases = {
             "deals not a list": dict(deals={"4": full}),
             "deals a string": dict(deals="x"),
+            "deals null": dict(deals=None),
             "a deal not an object": dict(deals=[5]),
             "number a string": dict(deals=deal(number="4")),
             "player a float": dict(deals=deal(player=1.5)),

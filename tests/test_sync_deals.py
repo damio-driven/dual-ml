@@ -186,8 +186,14 @@ class ModelTest(unittest.TestCase):
                                                 loan_end=D(2027, 6, 30))), "loan_ba_0630")
         self.assertEqual(deals.function_of(deal(deals.LOAN_AB, months=12, loan_end=D(2027, 6, 30))),
                          "loan_ab_0630")
+        jan_1y = dict(date=winter, months=12)
         for bad in (deal(deals.LOAN_AB, loan_end=D(2027, 3, 15)), deal(deals.LOAN_BA, loan_end=None),
-                    deal("transfer")):
+                    deal("transfer"),
+                    # a 12-month winter loan must end 31/12 of the deal's year
+                    deal(deals.LOAN_AB, loan_end=D(2027, 6, 30), **jan_1y),
+                    deal(deals.LOAN_BA, loan_end=D(2028, 12, 31), **jan_1y),
+                    deal(deals.LOAN_AB, loan_end=D(2027, 12, 30), **jan_1y),
+                    deal(deals.LOAN_BA, loan_end=None, **jan_1y)):
             with self.subTest(bad=bad):
                 with self.assertRaises(SyncError):
                     deals.function_of(bad)
@@ -289,8 +295,28 @@ class ClubEntriesTest(unittest.TestCase):
         with self.assertRaises(SyncError):
             deals.club_entries(other, B)                      # no player of B there
 
+    def test_club_entries_majority_is_more_than_half_and_a_tie_refuses(self):
+        x, y = (0x52, 0x0340), (0x18, 0x0280)
+        # 4 of 7 hold Y: Y is the club's, the club-mate holds {X, Y} (the lowest such slot)
+        blk = self.club([[x]] * 3 + [[x, y]] * 4)
+        self.assertEqual(deals.club_entries(blk, B), (x, y))
+        self.assertEqual(deals._club_mate(blk, B, ()), (303, 7))
+        # 3 of 7 hold Y: not the club's, the club-mate holds {X}
+        blk = self.club([[x, y]] * 3 + [[x]] * 4)
+        self.assertEqual(deals.club_entries(blk, B), (x,))
+        self.assertEqual(deals._club_mate(blk, B, ()), (303, 7))
+        # 3 of 6 hold Y: whether Y is the club's cannot be told; refused, never picked
+        # (no such tie in 586 clubs of 5+ players in four real dumps, measured 03/12)
+        for parts in ([[x, y]] * 3 + [[x]] * 3, [[x]] * 3 + [[x, y]] * 3):
+            with self.subTest(parts=parts):
+                with self.assertRaises(SyncError) as e:
+                    deals.club_entries(self.club(parts), B)
+                self.assertEqual(str(e.exception), "club_entries")
+
     def test_club_entries_fails_closed(self):
-        ab = [[(0x52, 0x0340), (0x07, 0x02C0)]] * 3 + [[(0x18, 0x0280), (0x09, 0x02C0)]] * 3
+        # every code held by 4 of 6 players, no player holding all three
+        ab = [[(0x52, 0x0340), (0x07, 0x02C0)], [(0x52, 0x0340), (0x09, 0x02C0)],
+              [(0x07, 0x02C0), (0x09, 0x02C0)]] * 2
         for name, parts in (("no player holds exactly the majority codes", ab),
                             ("the majority codes are empty", [[]] * 6),
                             ("fewer than 5 players", [[(0x52, 0x0340)]] * 4)):
@@ -323,6 +349,7 @@ class RefusalsTest(unittest.TestCase):
         closed = pair_at(D(2026, 9, 10))
         short = pair_at(SUMMER, mates={A: 5, B: 3})          # B: 4 players, none of the deal
         other_date = pair_at(SUMMER, slave_date=D(2026, 8, 11))
+        autumn = pair_at(D(2026, 11, 18))                     # outside any window
         loan = loan_with_option(option_fee=None)
         one = {
             "kind_not_proven": dict(d=sale, enabled=ALL - {"sale_ab"}),
@@ -335,11 +362,19 @@ class RefusalsTest(unittest.TestCase):
                                   digest=overlay.club_digest(closed[1], B)),
             "club_entries_unknown": dict(d=sale, master=short[0], slave=short[1],
                                          digest=overlay.club_digest(short[1], B)),
-            "no_option": dict(d=option_of(loan, date=SUMMER), loan=loan),
+            "no_option": dict(d=option_of(loan), loan=loan, master=autumn[0], slave=autumn[1],
+                              digest=overlay.club_digest(autumn[1], B)),
         }
         for code, kw in one.items():
             with self.subTest(code):
                 self.assertEqual(self.refuse(**kw), [code])
+        # R51: a sale on 18/11 is refused window_closed, the exercise of an option is not
+        self.assertEqual(self.refuse(deal(deals.SALE_AB, date=D(2026, 11, 18)), master=autumn[0],
+                                     slave=autumn[1], digest=overlay.club_digest(autumn[1], B)),
+                         ["window_closed"])
+        good = loan_with_option()
+        self.assertEqual(self.refuse(option_of(good), loan=good, master=autumn[0], slave=autumn[1],
+                                     digest=overlay.club_digest(autumn[1], B)), [])
         # everything at once, in the documented order: a sale (club entries) ...
         order = ["kind_not_proven", "term_not_proven", "pair_busy", "dates_differ",
                  "b_not_returned", "window_closed"]
@@ -348,11 +383,12 @@ class RefusalsTest(unittest.TestCase):
         got = self.refuse(deal(deals.SALE_AB, release_fee=1), master=closed_short[0],
                           slave=closed_short[1], digest="00" * 32, busy=True, enabled=frozenset())
         self.assertEqual(got, order + ["club_entries_unknown"])
-        # ... and an option (its loan without an option), which never asks the club entries
+        # ... and an option on 18/11 (its loan without an option), which never asks the club
+        # entries and is not refused window_closed (R51)
         got = self.refuse(option_of(loan, release_fee=1), master=closed_short[0],
                           slave=closed_short[1], digest="00" * 32, busy=True, enabled=frozenset(),
                           loan=loan)
-        self.assertEqual(got, order + ["no_option"])
+        self.assertEqual(got, order[:-1] + ["no_option"])
 
     def test_no_loan_end_unknown_for_a_12_month_january_loan(self):
         master, slave = pair_at(D(2027, 1, 15))
@@ -380,14 +416,14 @@ class RefusalsTest(unittest.TestCase):
                         bytes(world(B, D(2026, 9, 11), mates={A: 5, B: 3})))
         order =["kind_not_proven", "term_not_proven", "pair_busy", "dates_differ",
                  "b_not_returned", "window_closed"]
-        for d, lo, tail in ((deal(deals.SALE_AB, release_fee=1), None, ["club_entries_unknown"]),
-                            (option_of(loan, release_fee=1), loan, ["no_option"])):
+        for d, lo, want in ((deal(deals.SALE_AB, release_fee=1), None, order + ["club_entries_unknown"]),
+                            (option_of(loan, release_fee=1), loan, order[:-1] + ["no_option"])):
             with self.subTest(d.kind):
                 with mock.patch.object(deals, "newcomer_refusals", return_value=["table_full"]) as nr:
                     got = self.refuse(d, master=closed_short[0], slave=closed_short[1],
                                       digest="00" * 32, busy=True, enabled=frozenset(), loan=lo)
                     self.assertEqual(nr.call_count, 1)
-                self.assertEqual(got, order + tail + ["table_full"])
+                self.assertEqual(got, want + ["table_full"])
         with mock.patch.object(deals, "newcomer_refusals", return_value=["x", "y"]):
             self.assertEqual(self.refuse(sale), ["x", "y"])
 
@@ -466,9 +502,12 @@ class RefusalsTest(unittest.TestCase):
                             besides = 4 if case == "four" else 6   # players besides the deal's
                             m = world(A, SUMMER, b, mates={short: besides - (0 if in_deal else 1),
                                                            full: 5})
-                            if case == "no exact":                 # 3 + 3 club parts, none whole
-                                for i in range(7 if in_deal else 6):
-                                    put_entries(m, first + i, OWN + ([(0x60, 0x340)] if i % 2 else [(0x61, 0x280)]))
+                            if case == "no exact":     # each code held by 4 of 6, no one whole
+                                start = first + 1 if in_deal else first
+                                for i in range(6):
+                                    put_entries(m, start + i, OWN + [[(0x60, 0x340), (0x61, 0x280)],
+                                                                     [(0x60, 0x340), (0x62, 0x280)],
+                                                                     [(0x61, 0x280), (0x62, 0x280)]][i % 3])
                             s = world(b, SUMMER, b)
                             got = deals.refusals(bytes(m), bytes(s), A, b, overlay.club_digest(s, b),
                                                  False, d, ALL, frozenset())
@@ -476,10 +515,10 @@ class RefusalsTest(unittest.TestCase):
                             self.assertEqual(got, want)
             with self.subTest(b=hex(b), kind="option"):
                 loan = loan_with_option()
-                m = world(A, SUMMER, b, mates={A: 0, b: 0})
-                s = world(b, SUMMER, b)
+                m = world(A, D(2026, 11, 18), b, mates={A: 0, b: 0})
+                s = world(b, D(2026, 11, 18), b)
                 got = deals.refusals(bytes(m), bytes(s), A, b, overlay.club_digest(s, b), False,
-                                     option_of(loan, date=SUMMER, number=2), ALL, frozenset(), loan)
+                                     option_of(loan, number=2), ALL, frozenset(), loan)
                 self.assertEqual(got, [])
 
 

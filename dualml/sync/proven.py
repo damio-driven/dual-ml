@@ -2,8 +2,9 @@
 
 A feature written on the game once (by a spike tool) is built, tested and
 runnable from `syncstep` with an acceptance-only flag; the window uses it only
-when its switch here is on. Every switch is off until the acceptance check
-named next to it has passed. Each change of a switch is one commit.
+when its switch here is on. Every switch the window reads is off until the
+acceptance check named next to it has passed (`PROBED_DEALS` is read by the
+acceptance flag only, and is full). Each change of a switch is one commit.
 
 Who may change a switch:
 
