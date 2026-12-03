@@ -389,6 +389,45 @@ class PendingStateTest(unittest.TestCase):
         live = noisy(self.written, self.noise + [layout.player_off(5) + 0x30])
         self.assertEqual(steps.pending_state(self.written, self.before, live), "differs")
 
+    # M1: `saved` (the world's slot file changed since the write was recorded)
+    def cases(self):
+        """(name, written, live): the four reloads of the tests above, and a write
+        whose ranges lie only in sec 6 bytes reloaded as the block before it."""
+        only_noise = noisy(self.before, [layout.player_off(7) + layout.PLAYER_FLAGS_REL])
+        return (("as_written", self.written, bytes(self.written)),
+                ("written_reloaded", self.written, noisy(self.written, self.noise)),
+                ("before_reloaded", self.written, noisy(self.before, self.noise)),
+                ("other", self.written, noisy(self.written, self.noise + [layout.player_off(5) + 0x30])),
+                ("noise_only_write", only_noise, self.before))
+
+    def test_not_saved_is_never_verified(self):
+        # a write whose ranges lie only in sec 6 bytes, reloaded without a save:
+        # today "verified" (the reload differs from it only as sec 6 expects)
+        only_noise = noisy(self.before, [layout.player_off(7) + layout.PLAYER_FLAGS_REL])
+        self.assertEqual(steps.pending_state(only_noise, self.before, self.before), "verified")
+        self.assertEqual(steps.pending_state(only_noise, self.before, self.before, saved=False), "lost")
+        want = {"as_written": "not_reloaded", "written_reloaded": "differs",
+                "before_reloaded": "lost", "other": "differs", "noise_only_write": "lost"}
+        for name, written, live in self.cases():
+            with self.subTest(name=name):
+                got = steps.pending_state(written, self.before, live, saved=False)
+                self.assertEqual(got, want[name])
+
+    def test_saved_is_never_lost(self):
+        want = {"as_written": "not_reloaded", "written_reloaded": "verified",
+                "before_reloaded": "differs", "other": "differs", "noise_only_write": "verified"}
+        for name, written, live in self.cases():
+            with self.subTest(name=name):
+                self.assertEqual(steps.pending_state(written, self.before, live, saved=True), want[name])
+
+    def test_unknown_keeps_todays_order(self):
+        want = {"as_written": "not_reloaded", "written_reloaded": "verified",
+                "before_reloaded": "lost", "other": "differs", "noise_only_write": "verified"}
+        for name, written, live in self.cases():
+            with self.subTest(name=name):
+                self.assertEqual(steps.pending_state(written, self.before, live), want[name])
+                self.assertEqual(steps.pending_state(written, self.before, live, saved=None), want[name])
+
 
 # ---------------------------------------------------------------- golden
 

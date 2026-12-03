@@ -27,6 +27,13 @@ D = datetime.date
 A, B = stp.A, stp.B
 SHA_M, SHA_S, SHA_OLD = "a" * 64, "b" * 64, "0" * 64
 CURRENT = {"master": SHA_M, "slave": SHA_S}
+# both slot files after the user saved (M1: a write is verified only after its world was saved)
+SAVED = {"master": "c" * 64, "slave": "d" * 64}
+
+
+def saved(role, current=None):
+    """`current` (default CURRENT) once `role`'s world was saved: its slot hash is SAVED's."""
+    return dict(current or CURRENT, **{role: SAVED[role]})
 TAKEN = datetime.datetime(2026, 12, 1, 10, 0)
 
 
@@ -792,7 +799,8 @@ class WriteSideTest(ControllerTest):
         got = c.do_write(self.status(), frozenset(), CURRENT)
         self.assertEqual(got, ("ok", [synctext.safety_done(1, 12)]))
         want = pair.Pending("slave", "loop_slave", hashlib.sha256(self.expected).hexdigest(), 1, 12,
-                            overlay.club_digest(self.expected, B))   # ruling F1: B as written
+                            overlay.club_digest(self.expected, B),   # ruling F1: B as written
+                            slot_sha256=SHA_S)                       # M1: the slot file then
         # on disk when do_write returns: the pair file and the written block
         self.assertEqual(pair.load(self.pair_path).pending, want)
         self.assertEqual(self.written.load(want.written_sha256), self.expected)
@@ -892,7 +900,8 @@ class WriteSideTest(ControllerTest):
         self.assertEqual(got, ("failed", [synctext.write_refusal("write_failed", slot=slot)]))
         p = pair.load(self.pair_path)
         want = pair.Pending("slave", "loop_slave", hashlib.sha256(self.expected).hexdigest(), 1, 12,
-                            overlay.club_digest(self.expected, B))   # ruling F1: B as written
+                            overlay.club_digest(self.expected, B),   # ruling F1: B as written
+                            slot_sha256=SHA_S)                       # M1: the slot file then
         # ruling F3: the pending recorded before the write stays
         self.assertEqual((p.blocked, p.blocked_detail, p.pending),
                          ("write_failed", appsync.encode_detail((slot,)), want))
@@ -944,7 +953,8 @@ class WriteSideTest(ControllerTest):
         self.game.write_ranges = write_ranges
         self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
         want = pair.Pending("slave", "loop_slave", hashlib.sha256(self.expected).hexdigest(), 1, 12,
-                            overlay.club_digest(self.expected, B))   # ruling F1: B as written
+                            overlay.club_digest(self.expected, B),   # ruling F1: B as written
+                            slot_sha256=SHA_S)                       # M1: the slot file then
         self.assertEqual(seen, [(want, self.expected)])
 
     def test_a_write_that_raises_leaves_the_pending_and_blocks(self):
@@ -1117,6 +1127,97 @@ class WriteSideTest(ControllerTest):
         self.assertEqual((p.blocked, p.pending), ("reload_differs", self.pending))
         self.assertEqual(lines, [synctext.blocked("reload_differs", names(),
                                                   *appsync.decode_detail(p.blocked_detail))])
+        # M1: nor when the world was not saved since the write (the written block, the
+        # one standing for the block before it, reloaded)
+        c = self.pending_ready(stp.noisy(self.written_block, self.noise))
+        self.born(b_digest="old", pending=dataclasses.replace(self.pending, slot_sha256=SHA_S))
+        os.remove(os.path.join(self.dir, "predump", "%06d.json" % self.pending.dump))
+        result, lines = self.controller().do_verify(self.status(), CURRENT)
+        self.assertEqual(result, "failed")
+        self.assertNotIn(synctext.WRITE_LOST, lines)
+        self.assertEqual(pair.load(self.pair_path).blocked, "reload_differs")
+
+    # -- M1: verified only after the world was saved ---------------------------------------
+    def test_pending_records_the_slot_sha(self):
+        # the slot hash of the window's tracker, recorded with the pending before the first byte
+        c = self.slave_ready()
+        seen = []
+        real = self.game.write_ranges
+
+        def write_ranges(base, data, ranges):
+            seen.append(pair.load(self.pair_path).pending.slot_sha256)
+            return real(base, data, ranges)
+        self.game.write_ranges = write_ranges
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
+        self.assertEqual(seen, [SHA_S])
+        # the slot file being written (the tracker has no hash): not known
+        c = self.slave_ready()
+        self.assertEqual(c.do_write(self.status(), frozenset(), dict(CURRENT, slave=None))[0], "ok")
+        self.assertIsNone(pair.load(self.pair_path).pending.slot_sha256)
+
+    def test_not_saved_is_never_verified(self):
+        live = stp.noisy(self.written_block, self.noise)
+        c = self.pending_ready(live)
+        self.born(b_digest="old", pending=dataclasses.replace(self.pending, slot_sha256=SHA_S))
+        c = self.controller()
+        # the slot file as it was at the write: no save, so no verified write
+        text = synctext.blocked("reload_differs", names(), (0,), 12)
+        self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [text]))
+        self.assertIsNone(self.snaps.load("slave"))
+        # saved since: verified
+        self.born(b_digest="old", pending=dataclasses.replace(self.pending, slot_sha256=SHA_S))
+        c = self.controller()
+        self.assertEqual(c.do_verify(self.status(), SAVED)[0], "ok")
+        self.assertEqual(self.snaps.info("slave").save_sha256, SAVED["slave"])
+
+    def test_saved_is_never_lost(self):
+        c = self.pending_ready(stp.noisy(self.before, self.noise))
+        self.born(b_digest="old", pending=dataclasses.replace(self.pending, slot_sha256=SHA_S))
+        c = self.controller()
+        result, lines = c.do_verify(self.status(), SAVED)
+        self.assertEqual(result, "failed")
+        self.assertNotIn(synctext.WRITE_LOST, lines)
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.blocked, p.pending.written_sha256), ("reload_differs",
+                                                                 self.pending.written_sha256))
+
+    def test_unknown_keeps_todays_order(self):
+        # no slot hash recorded (a pending of before M1), or none read now: today's order
+        live = stp.noisy(self.written_block, self.noise)
+        for recorded, now in ((None, SAVED), (None, CURRENT), (SHA_S, dict(CURRENT, slave=None))):
+            with self.subTest(recorded=recorded, now=now):
+                c = self.pending_ready(stp.noisy(self.before, self.noise))
+                self.born(b_digest="old", pending=dataclasses.replace(self.pending,
+                                                                      slot_sha256=recorded))
+                c = self.controller()
+                self.assertEqual(c.do_verify(self.status(), now), ("failed", [synctext.WRITE_LOST]))
+        c = self.pending_ready(live)
+        self.assertEqual(c.do_verify(self.status(), CURRENT)[0], "ok")
+
+    def test_resume_after_kill_without_save_says_lost(self):
+        # a write whose ranges lie only in sec 6 bytes; DualML killed after it; the
+        # user reloads without saving: never "verified"
+        c = self.slave_ready()
+        only = stp.noisy(self.slave, [layout.player_off(7) + layout.PLAYER_FLAGS_REL])
+        step = steps.Step(steps.LOOP_SLAVE, only, gate.verdict([]))
+        real = self.game.write_ranges
+
+        def write_then_die(base, data, ranges):
+            real(base, data, ranges)
+            raise Died()
+        self.game.write_ranges = write_then_die
+        with mock.patch.object(steps, "slave_step", return_value=step), self.assertRaises(Died):
+            c.do_write(self.status(), frozenset(), CURRENT)
+        reloaded = stp.noisy(self.slave, [layout.POINTER[0] + 2])
+        self.assertEqual(steps.pending_state(only, self.slave, reloaded), "verified")   # today's
+        self.game.memory[BASE] = reloaded
+        fresh = self.controller()
+        self.assertEqual(fresh.preflight(self.status(), CURRENT).stages,
+                         (syncchain.Stage("verify", "slave"),))
+        self.assertEqual(fresh.do_verify(self.status(), CURRENT), ("failed", [synctext.WRITE_LOST]))
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.pending, p.blocked, p.base_sha256), (None, "", None))
+        self.assertIsNone(self.snaps.load("slave"))
 
     def test_controller_built_with_a_pending_on_disk_asks_for_the_step(self):
         c = self.slave_ready()
@@ -1131,7 +1232,7 @@ class WriteSideTest(ControllerTest):
         self.game.memory[BASE] = stp.noisy(self.expected, self.noise)
         self.assertEqual(fresh.preflight(self.status(), CURRENT).stages,
                          (syncchain.Stage("verify", "slave"),))
-        self.assertEqual(fresh.do_verify(self.status(), CURRENT)[0], "ok")
+        self.assertEqual(fresh.do_verify(self.status(), saved("slave"))[0], "ok")
         self.assertIsNone(pair.load(self.pair_path).pending)
 
     # -- ruling R10: the base follows a restore --------------------------------------------
@@ -1745,14 +1846,15 @@ class BirthTest(ControllerTest):
         self.assertEqual(c.do_write(st, frozenset(), CURRENT)[0], "ok")
         self.game.memory[BASE] = stp.noisy(want, NOISE)
         self.mon.region = None
-        self.assertEqual(c.do_verify(st, CURRENT), ("ok", [synctext.REGION_MISSING, synctext.VERIFIED]))
+        now = saved("slave")                                # saved and reloaded
+        self.assertEqual(c.do_verify(st, now), ("ok", [synctext.REGION_MISSING, synctext.VERIFIED]))
         self.assertIsNone(self.snaps.load_region("slave"))
         self.assertEqual(self.snaps.load("slave")[0], stp.noisy(want, NOISE))
         st = self.load(c, "master", self.master)
         self.mon.region = WriteMonitor.region
-        self.assertEqual(c.do_write(st, frozenset(), CURRENT)[0], "ok")
+        self.assertEqual(c.do_write(st, frozenset(), now)[0], "ok")
         self.game.memory[BASE] = stp.noisy(self.game.memory[BASE], NOISE)
-        self.assertEqual(c.do_verify(st, CURRENT), ("ok", [synctext.VERIFIED]))
+        self.assertEqual(c.do_verify(st, saved("master", now)), ("ok", [synctext.VERIFIED]))
         self.assertEqual(self.snaps.load_region("master")[0], sstep.REGION)
 
     def test_begin_settle_unreadable_block_fails_the_stage(self):
@@ -1778,7 +1880,8 @@ class BirthTest(ControllerTest):
         self.assertEqual(c.do_write(st, frozenset(), CURRENT), ("ok", [synctext.safety_done(1, 12)]))
         self.assertEqual(self.game.memory[BASE], want)
         p = pair.load(self.pair_path)
-        self.assertEqual(p.pending, pair.Pending("slave", "birth_slave", sha(want), 1, 12, None))
+        self.assertEqual(p.pending, pair.Pending("slave", "birth_slave", sha(want), 1, 12, None,
+                                                 slot_sha256=SHA_S))
         self.assertEqual((p.born, p.birth_stage, p.born_version), (False, "", 12))
         self.assertEqual(self.written.load(sha(want)), want)
         # never a second write over the unverified one
@@ -1788,7 +1891,8 @@ class BirthTest(ControllerTest):
         # saved and reloaded: the check binds the clubs, the slave is born
         reloaded = stp.noisy(want, NOISE)
         self.game.memory[BASE] = reloaded
-        self.assertEqual(c.do_verify(st, CURRENT), ("ok", [synctext.VERIFIED]))
+        now = saved("slave")
+        self.assertEqual(c.do_verify(st, now), ("ok", [synctext.VERIFIED]))
         p = pair.load(self.pair_path)
         self.assertEqual((p.a, p.b, p.birth_stage, p.pending, p.born), (A, B, "slave_done", None, False))
         self.assertEqual(self.snaps.load("slave")[0], reloaded)
@@ -1799,10 +1903,11 @@ class BirthTest(ControllerTest):
         # the master: its block given to the game is birth_master's
         st = self.load(c, "master", self.master)
         want_m = bytes(transplant.birth_master(self.master, reloaded, A, B))
-        self.assertEqual(c.do_write(st, frozenset(), CURRENT), ("ok", [synctext.safety_done(2, 12)]))
+        self.assertEqual(c.do_write(st, frozenset(), now), ("ok", [synctext.safety_done(2, 12)]))
         self.assertEqual(self.game.memory[BASE], want_m)
         self.assertEqual(pair.load(self.pair_path).pending,
-                         pair.Pending("master", "birth_master", sha(want_m), 2, 12, None))
+                         pair.Pending("master", "birth_master", sha(want_m), 2, 12, None,
+                                      slot_sha256=SHA_M))
         self.assertEqual(pair.load(self.pair_path).born_version, 12)   # the slave's, kept
 
     def test_a_slave_birth_with_nothing_to_write_stores_the_base(self):
@@ -1830,7 +1935,8 @@ class BirthTest(ControllerTest):
                          ("failed", [synctext.write_refusal("write_failed", slot=cfg().slave.slot)]))
         p = pair.load(self.pair_path)
         self.assertEqual((p.pending, p.blocked),
-                         (pair.Pending("slave", "birth_slave", sha(want), 1, 12, None), "write_failed"))
+                         (pair.Pending("slave", "birth_slave", sha(want), 1, 12, None,
+                                       slot_sha256=SHA_S), "write_failed"))
         self.assertEqual(self.written.load(sha(want)), want)
 
     def test_birth_write_refusals_and_order(self):
@@ -1890,7 +1996,8 @@ class BirthTest(ControllerTest):
         self.assertEqual(c.do_write(st, frozenset(), CURRENT)[0], "ok")
         written = self.game.memory[BASE]
         self.game.memory[BASE] = stp.noisy(written, NOISE)
-        self.assertEqual(c.do_verify(st, CURRENT), ("ok", [synctext.VERIFIED]))
+        # saved and reloaded: the master's photograph now holds its new slot hash
+        self.assertEqual(c.do_verify(st, saved("master")), ("ok", [synctext.VERIFIED]))
         return written
 
     def test_do_born_sets_the_pair_born_with_digest(self):
@@ -1929,16 +2036,17 @@ class BirthTest(ControllerTest):
                                        snaps=self.snaps, predumps=self.predumps,
                                        backups=self.backups, mon=self.mon, game=self.game)
         st = self.load(fresh, "master", self.game.memory[BASE])       # the master as reloaded
-        pre = fresh.birth_preflight(st, CURRENT)
+        now = saved("master")
+        pre = fresh.birth_preflight(st, now)
         S = syncchain.Stage
         self.assertEqual(pre.stages, (S("write", "master"), S("reload", "master"),
                                       S("verify", "master"), S("born", "master")))
         chain = syncchain.Chain(pre.stages)
-        result, lines = fresh.do_write(st, frozenset(), CURRENT)
+        result, lines = fresh.do_write(st, frozenset(), now)
         self.assertEqual((result, lines), ("nothing", []))
         chain.done(result)
         self.assertEqual(chain.current(), S("born", "master"))
-        self.assertEqual(fresh.do_born(CURRENT), ("ok", [synctext.birth_done(names())]))
+        self.assertEqual(fresh.do_born(now), ("ok", [synctext.birth_done(names())]))
         self.assertTrue(pair.load(self.pair_path).born)
         self.assertEqual(self.game.memory[BASE], stp.noisy(written, NOISE))   # nothing written again
 
@@ -2070,21 +2178,23 @@ class GoldenBirthControllerTest(unittest.TestCase):
                                    pair_path=os.path.join(tmp.name, "coppia.json"),
                                    written=MemWritten(), snaps=snaps, predumps=MemDumps(),
                                    backups=FakeBackups(log), mon=mon, game=game)
+        now = dict(CURRENT)                                             # the slot hashes
         for case, role in ((s, "slave"), (m, "master")):
             if role == "master":
                 game = CaptureGame(log, golden.load(case["live_before"]))
                 c.game = mon.game = game
                 mon.status = loaded("master")
-            self.assertEqual(c.do_write(mon.status, frozenset(), CURRENT)[0], "ok", role)
+            self.assertEqual(c.do_write(mon.status, frozenset(), now)[0], "ok", role)
             data, ranges = game.given
             written = golden.load(case["written"])
             self.assertTrue(ranges)
             self.assertEqual([r for r in ranges if data[r[0]:r[1]] != written[r[0]:r[1]]], [], role)
             game.memory[BASE] = golden.load(case["reloaded"])          # saved and reloaded
-            self.assertEqual(c.do_verify(mon.status, CURRENT), ("ok", [synctext.VERIFIED]), role)
+            now = saved(role, now)
+            self.assertEqual(c.do_verify(mon.status, now), ("ok", [synctext.VERIFIED]), role)
         # the slave's photograph is its reloaded block, the one the master's write took
         self.assertEqual(snaps.load("slave")[0], golden.load(m["slave"]))
-        self.assertEqual(c.do_born(CURRENT)[0], "ok")
+        self.assertEqual(c.do_born(now)[0], "ok")
         self.assertTrue(c.pair.born)
         self.assertEqual(c.pair.b_digest, overlay.club_digest(golden.load(s["reloaded"]), b))
 
@@ -2184,13 +2294,13 @@ class GoldenStaleDigestTest(unittest.TestCase):
                 self.assertEqual(self.game.given[0], golden.stage11_loop(case_id, "written"))
                 reloaded = golden.stage11_loop(case_id, "reloaded")
                 self.game.memory[BASE] = reloaded                    # saved and reloaded
-                self.assertEqual(c.do_verify(loaded("slave"), CURRENT)[0], "ok")
+                self.assertEqual(c.do_verify(loaded("slave"), saved("slave"))[0], "ok")
                 want = digest if step.keep_b else overlay.club_digest(reloaded, b)
                 self.assertEqual(c.pair.b_digest, want)
                 self.assertEqual(pair.load(c.pair_path).b_digest, want)
                 self.assertEqual(step.keep_b, case_id == "loop_jump_keep_b")
                 # and the view of the slave just written agrees with the turn rule
-                view = c.view(loaded("slave"), CURRENT)
+                view = c.view(loaded("slave"), saved("slave"))
                 self.assertEqual(view.blocked, "")
 
 

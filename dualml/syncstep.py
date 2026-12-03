@@ -20,7 +20,8 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
             need the typed answer "sì", then the typed word "sincronizza" (or
             `--si`); the written block and a `pair.Pending` are stored before the
             first byte is written.
-`verifica`  after save + reload: `steps.pending_state` on the pending write; for a
+`verifica`  after save + reload: `steps.pending_state` on the pending write (verified
+            only when the slot file changed since the write was recorded); for a
             write of the birth, the slave's binds the pair to the two clubs, the
             master's runs the check of the born pair. A slave write of "loop_slave"
             or "birth_slave" verified becomes the base (the world the slave last
@@ -564,7 +565,8 @@ def _write(env: Env, p: pair.Pair, role: str, live: bytes, step: steps.Step,
         sha = env.written.save(step.block)
         if version is None:                            # no new copy: the newest holds the files
             version = appsync.newest_backup(env.backups)
-        new = appsync.pending_pair(p, role, step, sha, dump, version)
+        # M1: the slot file as it is when the write is recorded
+        new = appsync.pending_pair(p, role, step, sha, dump, version, _slot_sha(env.cfg, role))
         pair.save(new, env.pair_path)
         recorded.append(new)
     try:
@@ -889,9 +891,12 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         say(WRONG_WORLD % (pend.role, slot))
         return 1
     names = _names(env.cfg, live)
+    sha = _slot_sha(env.cfg, role)
     try:
-        # the window's check (M3): a written block gone differs, a predump gone never says lost
-        check = appsync.check_pending(pend, env.written, env.predumps, live)
+        # the window's check (M3): a written block gone differs, a predump gone never says
+        # lost; M1: verified only once the slot file changed since the write
+        check = appsync.check_pending(pend, env.written, env.predumps, live,
+                                      appsync.saved_since(pend, sha))
     except Exception as e:                             # a block that is not whole: fail closed
         say(synctext.blocked("unreadable", names, (str(e) or type(e).__name__,)))
         return 1
@@ -908,7 +913,6 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         say(RUN_AGAIN % ("esegui" if p.born else "nascita"))
         return 1
     if state == "verified":
-        sha = _slot_sha(env.cfg, role)
         if sha is None:
             say(SLOT_UNREADABLE % slot)
             return 1

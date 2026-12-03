@@ -190,19 +190,26 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
         return _stop(recipe, [gate.sync_error(e)])
 
 
-def pending_state(written: bytes, before: bytes, live: bytes) -> str:
+def pending_state(written: bytes, before: bytes, live: bytes, saved: bool | None = None) -> str:
     """A write whose reload check has not run yet, against the loaded block `live`.
 
     "not_reloaded": `live` is the written block byte for byte (not saved and
     reloaded yet); "verified": the reload differs from the written block only as
     sec 6 expects; "lost": it differs from the block before the write only as sec 6
-    expects (the write was never saved); "differs": anything else. Checked in this
-    order. Raises SyncError for a block that is not whole.
+    expects (the write was never saved); "differs": anything else.
+
+    `saved` (M1): whether the world's save slot file changed since the write was
+    recorded. False: the save holds no write, so never "verified" ("lost" or
+    "differs" after "not_reloaded"); True: the save holds it, so never "lost"
+    ("verified" or "differs"). None (not known): the checks in the order above.
+    A write whose ranges lie only in sec 6 bytes reloads as "verified" from either
+    side: only `saved` tells it apart. Raises SyncError for a block that is not
+    whole.
     """
     if live == written:
         return "not_reloaded"
-    if not verify.unexpected_after_reload(written, live):
+    if saved is not False and not verify.unexpected_after_reload(written, live):
         return "verified"
-    if not verify.unexpected_after_reload(before, live):
+    if saved is not True and not verify.unexpected_after_reload(before, live):
         return "lost"
     return "differs"

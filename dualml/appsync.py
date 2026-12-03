@@ -124,14 +124,16 @@ def save_photographs(snaps, role: str, block: bytes, date, sha: str,
 
 
 def pending_pair(p: pair.Pair, role: str, step: steps.Step, sha: str, dump: int,
-                 version: int | None) -> pair.Pair:
+                 version: int | None, slot_sha256: str | None = None) -> pair.Pair:
     """`p` with the `Pending` of `step`'s write into `role`'s world (the
     written block's `sha`, the predump `dump`, the backup `version` made before
-    it). The slave's birth write, which starts a birth, also stores `version`
+    it, the sha256 of `role`'s slot file now: `slot_sha256`, None when not
+    read). The slave's birth write, which starts a birth, also stores `version`
     as `born_version` (ruling F4: a restore of that copy or an older one
     forgets the pair)."""
     new = dataclasses.replace(p, pending=pair.Pending(role, step.recipe, sha, dump, version,
-                                                      pending_digest(step, p.b)))
+                                                      pending_digest(step, p.b),
+                                                      slot_sha256=slot_sha256))
     if step.recipe == BIRTH_SLAVE:
         new = dataclasses.replace(new, born_version=version)
     return new
@@ -215,20 +217,33 @@ class PendingCheck:
     unexpected: tuple = ()
 
 
-def check_pending(pend: pair.Pending, written_store, predumps, live: bytes) -> PendingCheck:
+def saved_since(pend: pair.Pending, slot_sha: str | None) -> bool | None:
+    """Whether `pend`'s world was saved since its write was recorded (M1): its slot
+    file's sha256 now, `slot_sha` (None: not read), differs from the one recorded
+    with the write. None when either is not known (never a guess)."""
+    if pend.slot_sha256 is None or slot_sha is None:
+        return None
+    return slot_sha != pend.slot_sha256
+
+
+def check_pending(pend: pair.Pending, written_store, predumps, live: bytes,
+                  saved: bool | None = None) -> PendingCheck:
     """The one check of a pending write after the save and reload, for the
     window (`SyncController.do_verify`) and the command line (`syncstep
     verifica`). `written_store`: pair.WrittenStore; `predumps`:
-    predump.PreDumpStore. Without the predump of the block before the write
-    "lost" cannot be told: the written block stands in its place, so a reload
-    that is not the written one differs. Raises SyncError for a block that is
-    not whole, and what the stores raise."""
+    predump.PreDumpStore; `saved`: `saved_since` (`steps.pending_state`'s). Without
+    the predump of the block before the write "lost" cannot be told: the written
+    block stands in its place, so a reload that is not the written one differs,
+    also when the world was not saved. Raises SyncError for a block that is not
+    whole, and what the stores raise."""
     written = written_store.load(pend.written_sha256)
     if written is None:
         return PendingCheck("differs", None)
     found = predumps.load(pend.dump)
     before = found[0] if found is not None else written
-    state = steps.pending_state(written, before, live)
+    state = steps.pending_state(written, before, live, saved)
+    if state == "lost" and found is None:            # M3: never "lost" without the predump
+        state = "differs"
     unexpected = tuple(verify.unexpected_after_reload(written, live)) if state == "differs" else ()
     return PendingCheck(state, written, unexpected)
 
@@ -746,19 +761,22 @@ class SyncController:
                 or [synctext.question(new, names)]
         if step.block is None:
             return self._nothing(step)
-        return self._write_step(role, slot, live, step, names, lambda: self._nothing(step))
+        return self._write_step(role, slot, live, step, names, lambda: self._nothing(step),
+                                current.get(role))
 
     def _write_step(self, role: str, slot: int, live: bytes, step: steps.Step,
-                    names: synctext.Names, nothing) -> tuple[str, list[str]]:
+                    names: synctext.Names, nothing,
+                    slot_sha: str | None) -> tuple[str, list[str]]:
         """`step.block` through the write gate, over `live` (the block it was
         made from); `nothing()` answers when the gate finds nothing to write.
         The written block and its `Pending` reach the disk inside the gate,
-        after its last check and before the first byte (`_record`): a write
-        that fails, or DualML dying inside it, leaves the pending for its
-        check (`steps.pending_state`); a write that failed also blocks the
-        pair `write_failed`."""
+        after its last check and before the first byte (`_record`), with
+        `slot_sha`, the hash of `role`'s slot file in the window's tracker (None:
+        not read): a write that fails, or DualML dying inside it, leaves the
+        pending for its check (`steps.pending_state`); a write that failed also
+        blocks the pair `write_failed`."""
         def record(dump: int, version: int | None) -> None:
-            self._record(role, step, dump, version)
+            self._record(role, step, dump, version, slot_sha)
         try:
             # right before the gate: the block of the last poll is the one written to
             if not self._polled(role):
@@ -779,9 +797,11 @@ class SyncController:
             lines += self._block_write_failed(slot)
         return FAILED, lines
 
-    def _record(self, role: str, step: steps.Step, dump: int, version: int | None) -> None:
+    def _record(self, role: str, step: steps.Step, dump: int, version: int | None,
+                slot_sha: str | None) -> None:
         """The intent record of a write: the block to write, then the pair with
-        its `Pending`, on disk. The pair in memory changes only once its file
+        its `Pending` (and `slot_sha`, the hash of the world's slot file: M1),
+        on disk. The pair in memory changes only once its file
         is written (a failure here refuses the write: nothing may say a write
         is pending that never started). A write that made no new copy (the files
         were already saved) records the newest copy (`newest_backup`). Raises what
@@ -789,7 +809,7 @@ class SyncController:
         sha = self.written.save(step.block)
         if version is None:
             version = newest_backup(self.backups)
-        new = pending_pair(self.pair, role, step, sha, dump, version)
+        new = pending_pair(self.pair, role, step, sha, dump, version, slot_sha)
         pair.save(new, self.pair_path)
         self.pair, self._key = new, None
 
@@ -927,7 +947,7 @@ class SyncController:
             return self._birth_nothing(role, live)
         step = steps.Step(recipe, block, gate.verdict([]))
         return self._write_step(role, slot, live, step, names,
-                                lambda: self._birth_nothing(role, live))
+                                lambda: self._birth_nothing(role, live), current.get(role))
 
     def _birth_nothing(self, role: str, live: bytes) -> tuple[str, list[str]]:
         """The world already holds its birth block: the master's is kept for
@@ -1093,9 +1113,12 @@ class SyncController:
     def do_verify(self, status, current: dict[str, str | None]) -> tuple[str, list[str]]:
         """The check of the pending write after the save and reload
         (`steps.pending_state` on the written block, its predump and the live
-        block, `check_pending`). "verified": the live block becomes the world's photograph (with
-        the hash of its slot file in `current`; the outside region with it, `save_photographs`),
-        the step's digest is stored, a
+        block, `check_pending`; whether the world was saved since the write,
+        `saved_since`, from the hash of its slot file in `current`: M1, never
+        "verified" unless saved, never "lost" once saved). "verified": the live
+        block becomes the world's photograph (with the hash of its slot file in
+        `current`; the outside region with it, `save_photographs`), the step's
+        digest is stored, a
         slave write of "loop_slave" or "birth_slave" becomes the base (`_new_base`),
         the pending and the written block are cleared. "lost": the pending is
         cleared (the next click writes again). "differs": the pair is blocked
@@ -1112,7 +1135,8 @@ class SyncController:
             if not self._polled(role):
                 return FAILED, [synctext.write_refusal("no_world")]
             live = self._read_live()
-            check = check_pending(pend, self.written, self.predumps, live)
+            check = check_pending(pend, self.written, self.predumps, live,
+                                  saved_since(pend, current.get(role)))
             state, written = check.state, check.written
         except Exception as e:              # SyncError of a block that is not whole: fail closed
             return FAILED, [self._error(str(e) or type(e).__name__)]

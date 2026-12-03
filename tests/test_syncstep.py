@@ -140,6 +140,11 @@ class SyncStepCase(unittest.TestCase):
         with open(self.slot_path(role), "wb") as f:
             f.write(data)
 
+    def save_in_game(self, role):
+        """The user saved `role`'s world: its slot file changes (M1)."""
+        self.slot_bytes[role] += b", salvato di nuovo"
+        self.write_slot(role, self.slot_bytes[role])
+
     def photograph(self, role, block, save_sha=None):
         self.snaps.save(role, block, blockmap.current_date(block),
                         save_sha or sha(self.slot_bytes[role]))
@@ -383,7 +388,8 @@ class EseguiTest(SyncStepCase):
                 seen.append((self.pair_now().pending, self.written.load(sha(self.expected))))
         self.assertEqual(self.run_cmd(["esegui", "--si"], out=out), 0)
         want = pair.Pending("slave", "loop_slave", sha(self.expected), DUMP, VERSION,
-                            overlay.club_digest(self.expected, B))   # ruling F1
+                            overlay.club_digest(self.expected, B),   # ruling F1
+                            slot_sha256=sha(self.slot_bytes["slave"]))   # M1
         self.assertEqual(seen, [(want, self.expected)])
         self.assertEqual(self.out[-2:], [synctext.safety_done(DUMP, VERSION), syncstep.SAVE_NOW % SLAVE_SLOT])
         self.assertIn("Ora salva nello slot 8, torna al menu principale, ricarica lo slot, poi: "
@@ -407,7 +413,8 @@ class EseguiTest(SyncStepCase):
         self.assertIsNotNone(step.b_digest)
         self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
         self.assertEqual(self.pair_now().pending,
-                         pair.Pending("master", "return_b", sha(step.block), DUMP, VERSION, step.b_digest))
+                         pair.Pending("master", "return_b", sha(step.block), DUMP, VERSION, step.b_digest,
+                                      slot_sha256=sha(self.slot_bytes["master"])))
         self.assert_said(syncstep.SAVE_NOW % MASTER_SLOT)
 
     def test_esegui_nothing_to_write_stores_the_digest(self):
@@ -547,7 +554,8 @@ class EseguiTest(SyncStepCase):
 
     def want_pending(self):
         return pair.Pending("slave", "loop_slave", sha(self.expected), DUMP, VERSION,
-                            overlay.club_digest(self.expected, B))   # ruling F1
+                            overlay.club_digest(self.expected, B),   # ruling F1
+                            slot_sha256=sha(self.slot_bytes["slave"]))   # M1
 
     def test_write_failed_blocks_the_pair(self):
         for kw in ({"write_ok": False}, {"write_exc": OSError("parziale")}):
@@ -582,6 +590,7 @@ class EseguiTest(SyncStepCase):
         self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
         live = ts.noisy(self.expected, [layout.POINTER[0] + 2,
                                         layout.player_off(5) + layout.PLAYER_FLAGS_REL])
+        self.save_in_game("slave")
         self.env(live, "slave", predumps=self.predumps)
         self.assertEqual(self.run_cmd(["verifica"]), 0)
         self.assertEqual(self.pair_now().b_digest, overlay.club_digest(live, B))
@@ -599,6 +608,50 @@ class EseguiTest(SyncStepCase):
             self.run_cmd(["esegui", "--si"])
         self.assertEqual(self.pair_now().pending, self.want_pending())
         self.assertEqual(self.written.load(sha(self.expected)), self.expected)
+
+    # -- M1: verified only after the world was saved ---------------------------------------
+    def test_pending_records_the_slot_sha(self):
+        # the sha256 of the slot file when the write is recorded, before the first byte
+        self.slave_env()
+        seen = []
+        real = self.game.write_ranges
+
+        def write_ranges(base, data, ranges):
+            seen.append(self.pair_now().pending.slot_sha256)
+            return real(base, data, ranges)
+        self.game.write_ranges = write_ranges
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+        self.assertEqual(seen, [sha(self.slot_bytes["slave"])])
+        # a slot file that cannot be read: not known
+        self.out.clear()
+        self.slave_env()
+        os.remove(self.slot_path("slave"))
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+        self.assertIsNone(self.pair_now().pending.slot_sha256)
+
+    def test_resume_after_kill_without_save_says_lost(self):
+        # a write whose ranges lie only in sec 6 bytes; the command killed after it;
+        # the user reloads without saving: never "verified"
+        self.slave_env(predumps=predump.PreDumpStore(os.path.join(self.root, "predump")))
+        only = ts.noisy(self.slave, [layout.player_off(7) + layout.PLAYER_FLAGS_REL])
+        step = steps.Step(steps.LOOP_SLAVE, only, gate.verdict([]))
+        real = self.game.write_ranges
+
+        def write_then_die(base, data, ranges):
+            real(base, data, ranges)
+            raise Died()
+        self.game.write_ranges = write_then_die
+        with mock.patch.object(steps, "slave_step", return_value=step), self.assertRaises(Died):
+            self.run_cmd(["esegui", "--si"])
+        reloaded = ts.noisy(self.slave, [layout.POINTER[0] + 2])
+        self.assertEqual(steps.pending_state(only, self.slave, reloaded), "verified")   # today's
+        self.out.clear()
+        self.env(reloaded, "slave", predumps=self.predumps)
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out, [synctext.WRITE_LOST, syncstep.RUN_AGAIN % "esegui"])
+        p = self.pair_now()
+        self.assertEqual((p.pending, p.blocked, p.base_sha256), (None, "", None))
+        self.assertIsNone(self.snaps.load("slave"))
 
     def test_store_failure_refuses_before_the_write(self):
         # ruling F3: the intent record cannot be stored: nothing is written
@@ -755,6 +808,7 @@ class TabelleTest(SyncStepCase):
         self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
         self.assertEqual(len(game.region_writes), 1)
         # saved and reloaded: `verifica` checks the block and the copied blocks
+        self.save_in_game("slave")
         game.loads = [(BASE, ts.noisy(self.written_block, [layout.POINTER[0] + 2]))]
         self.region = (REGION_BASE, self.out_region)
         self.out.clear()
@@ -866,6 +920,7 @@ class TabelleTest(SyncStepCase):
         game = self.tabelle_env()
         self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 0)
         pend = self.pair_now().pending
+        self.save_in_game("slave")
         game.loads = [(BASE, ts.noisy(self.written_block, [layout.POINTER[0] + 2]))]
         changed = bytearray(self.out_region)
         changed[layout.table_block_off(7) + 0x30] ^= 0x01
@@ -1139,6 +1194,41 @@ class VerificaTest(SyncStepCase):
         self.assertEqual(self.out[-1], synctext.blocked("reload_differs", NAMES,
                                                         *appsync.decode_detail(p.blocked_detail)))
 
+    def test_not_saved_is_never_verified(self):
+        # M1: the slot file as it was when the write was recorded: no save, never verified
+        recorded = dataclasses.replace(self.pending, slot_sha256=sha(self.slot_bytes["slave"]))
+        self.set_pair(b_digest="old", pending=recorded)
+        self.verify_env(ts.noisy(self.written_block, self.noise))
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out, [synctext.blocked("reload_differs", NAMES, (0,), version=VERSION)])
+        self.assertIsNone(self.snaps.load("slave"))
+        # saved since: verified, the photograph with the slot file as it is now
+        self.set_pair(b_digest="old", pending=recorded)
+        self.save_in_game("slave")
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual(self.snaps.info("slave").save_sha256,
+                         sha(self.slot_bytes["slave"]))
+
+    def test_saved_is_never_lost(self):
+        recorded = dataclasses.replace(self.pending, slot_sha256=sha(self.slot_bytes["slave"]))
+        self.set_pair(b_digest="old", pending=recorded)
+        self.save_in_game("slave")
+        self.verify_env(ts.noisy(self.before, self.noise))
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertNotIn(synctext.WRITE_LOST, self.out)
+        p = self.pair_now()
+        self.assertEqual((p.blocked, p.pending), ("reload_differs", recorded))
+
+    def test_unknown_keeps_todays_order(self):
+        # a slot hash recorded but the slot file unreadable now: today's order ("lost")
+        recorded = dataclasses.replace(self.pending, slot_sha256=sha(self.slot_bytes["slave"]))
+        self.set_pair(b_digest="old", pending=recorded)
+        os.remove(self.slot_path("slave"))
+        self.verify_env(ts.noisy(self.before, self.noise))
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out, [synctext.WRITE_LOST, syncstep.RUN_AGAIN % "esegui"])
+
     def test_no_text_for_a_write_that_cannot_be_checked(self):
         self.assertFalse(hasattr(syncstep, "NOT_VERIFIABLE"))
 
@@ -1167,7 +1257,8 @@ class NascitaTest(SyncStepCase):
         want = bytes(transplant.birth_slave(self.master, self.slave, A, B))
         self.assertEqual(self.game.memory[BASE], want)
         self.assertEqual(self.pair_now().pending,
-                         pair.Pending("slave", "birth_slave", sha(want), 1, VERSION, None))
+                         pair.Pending("slave", "birth_slave", sha(want), 1, VERSION, None,
+                                      slot_sha256=sha(self.slot_bytes["slave"])))
         n = len(verify.diff_ranges(self.slave, want))
         self.assert_said(syncstep.STEP_LINE % ("slave", "birth_slave", n,
                                                sum(hi - lo for lo, hi in verify.diff_ranges(self.slave, want))))
@@ -1180,6 +1271,7 @@ class NascitaTest(SyncStepCase):
         self.assertEqual(len(self.game.writes), 1)
         # saved and reloaded: verifica binds the clubs and photographs the slave
         reloaded = ts.noisy(want, self.noise)
+        self.save_in_game("slave")
         self.out.clear()
         self.env(reloaded, "slave", predumps=self.dumps)
         self.assertEqual(self.run_cmd(["verifica"]), 0)
@@ -1199,8 +1291,10 @@ class NascitaTest(SyncStepCase):
         want_m = bytes(transplant.birth_master(self.master, reloaded, A, B))
         self.assertEqual(self.game.memory[BASE], want_m)
         self.assertEqual(self.pair_now().pending,
-                         pair.Pending("master", "birth_master", sha(want_m), 2, VERSION, None))
+                         pair.Pending("master", "birth_master", sha(want_m), 2, VERSION, None,
+                                      slot_sha256=sha(self.slot_bytes["master"])))
         # saved and reloaded: verifica checks the born pair
+        self.save_in_game("master")
         self.out.clear()
         self.env(ts.noisy(want_m, self.noise), "master", predumps=self.dumps)
         self.assertEqual(self.run_cmd(["verifica"]), 0)

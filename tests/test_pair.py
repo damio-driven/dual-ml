@@ -156,6 +156,30 @@ class PairFileTests(unittest.TestCase):
                 self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
                 os.remove(self.path + ".rotto")
 
+    def test_pending_records_the_slot_sha(self):
+        # M1: the sha256 of the world's slot file when the write was recorded
+        pend = pair.Pending("slave", "loop_slave", "cd" * 32, 12, 5, None, slot_sha256="5a" * 32)
+        p = pair.Pair(a=3, b=7, born=True, pending=pend)
+        pair.save(p, self.path)
+        self.assertEqual(pair.load(self.path), p)
+        with open(self.path, encoding="utf-8") as f:
+            raw = json.load(f)
+        self.assertEqual(raw["pending"]["slot_sha256"], "5a" * 32)
+        # a pending of before the field: no key, not known
+        del raw["pending"]["slot_sha256"]
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        self.assertEqual(pair.load(self.path).pending, dataclasses.replace(pend, slot_sha256=None))
+        self.assertIsNone(pair.Pending("slave", "loop_slave", "cd" * 32, 12, 5, None).slot_sha256)
+        # malformed: the file is set aside
+        for value in (5, ["5a"], True):
+            with self.subTest(value=value):
+                bad = dict(raw, pending=dict(raw["pending"], slot_sha256=value))
+                with open(self.path, "w", encoding="utf-8") as f:
+                    json.dump(bad, f)
+                self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
+                os.remove(self.path + ".rotto")
+
     def test_born_version_round_trip_and_old_files(self):
         p = pair.Pair(a=3, b=7, birth_stage="slave_done", born_version=41)
         pair.save(p, self.path)

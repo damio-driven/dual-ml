@@ -29,7 +29,10 @@ class Pending:
     pair's (decided at write time: `appsync.pending_digest`). `region_sha256`:
     the outside region written after the block in the same transplant (the
     master's tables, kept in `tables_store`), None for none; `region_blocks`:
-    the table blocks it copied, the ones its check compares."""
+    the table blocks it copied, the ones its check compares. `slot_sha256`: the
+    sha256 of `role`'s save slot file when the write was recorded (None: not
+    known, e.g. a pending of before this field); the check tells from it whether
+    the world was saved since (`appsync.saved_since`)."""
     role: str
     recipe: str
     written_sha256: str
@@ -38,6 +41,7 @@ class Pending:
     b_digest: str | None
     region_sha256: str | None = None
     region_blocks: tuple[int, ...] = ()
+    slot_sha256: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -170,7 +174,8 @@ def _pending_from_dict(d) -> Pending:
         raise TypeError("bad pending field")
     return Pending(role, recipe, sha, dump,
                    _opt(d, "version", _is_int), _opt(d, "b_digest", _str),
-                   _opt(d, "region_sha256", _str), _blocks_from(d.get("region_blocks")))
+                   _opt(d, "region_sha256", _str), _blocks_from(d.get("region_blocks")),
+                   _opt(d, "slot_sha256", _str))
 
 
 def _bases_from(raw) -> tuple[tuple[int, str | None], ...]:
