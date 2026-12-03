@@ -143,6 +143,13 @@ def _deadline_day(day: datetime.date) -> bool:
     return (day.month, day.day) in L.DEADLINE_DAYS
 
 
+def deadline_jump(master: bytes, slave: bytes) -> bool:
+    """A jump out of a transfer deadline day: the slave on 31/08 or 31/01 and the master
+    later. `loop_slave` refuses it unless `allow_deadline_jump` (it needs `TIMESTATE`);
+    `steps.slave_step` asks first (F-2). A backward jump raises SyncError."""
+    return _days_jumped(master, slave) > 0 and _deadline_day(blockmap.current_date(slave))
+
+
 def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool = False, *,
                accept_ai_played: bool = False, allow_deadline_jump: bool = False) -> LoopResult:
     """Sec 4.d / 4.e: the slave's block after a loop transplant from the master.
@@ -198,7 +205,7 @@ def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool
     """
     overlay.check_pair(master, slave, a, b)
     days = _days_jumped(master, slave)
-    needs_timestate = days > 0 and _deadline_day(blockmap.current_date(slave))
+    needs_timestate = deadline_jump(master, slave)
     if needs_timestate and not allow_deadline_jump:
         raise SyncError("the slave is on deadline day %s and the master is %d days later: a jump "
                         "out of deadline day needs TIMESTATE, not written here"

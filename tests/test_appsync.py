@@ -743,6 +743,26 @@ class PreflightTest(ControllerTest):
         pre = c.preflight(loaded("master", D(2026, 8, 1)), CURRENT)
         self.assertEqual(pre, appsync.Preflight(syncchain.plan("master", "master", True)))
 
+    def test_a_deadline_day_the_slave_lives_alone_is_a_switch_not_a_refusal(self):
+        # F-2 (stage 19, D4): master at 04/02, the slave on 31/01; the view offers the
+        # slave ("deve passarlo da sola") and the click now only switches to it
+        master, slave = stp.dated(D(2027, 2, 4), D(2027, 1, 31))
+        stp.with_b_players(master, slave)
+        master, slave = bytes(master), bytes(slave)
+        text = synctext.reason(giro.next_move(master, slave, A, B, None), block_names(master))
+        self.assertIn("Il 31/01/2027 la slave deve passarlo da sola", text)
+        self.born()
+        c = self.make(FakeMonitor(master), FakeSnaps(slave=(slave, SHA_S)))
+        self.assertEqual(c.view(loaded("master", D(2027, 2, 4)), CURRENT),
+                         advisor.SyncView(world="slave", text=text, step_needed=False))
+        self.assertEqual(c.preflight(loaded("master", D(2027, 2, 4)), CURRENT),
+                         appsync.Preflight(syncchain.plan("master", "slave", False)))
+        # in the slave: the same advice, nothing to write, no stage
+        c = self.make(FakeMonitor(slave), FakeSnaps(master=(master, SHA_M)))
+        self.assertEqual(c.view(loaded("slave", D(2027, 1, 31)), CURRENT),
+                         advisor.SyncView(world="slave", text=text, step_needed=False))
+        self.assertEqual(c.preflight(loaded("slave", D(2027, 1, 31)), CURRENT), appsync.Preflight(()))
+
     # -- Task 9: the tables with the transplant there ----------------------------------
     def tables_ctl(self, region_sha=SHA_M):
         """The master loaded and photographed (with its region of `region_sha`, None:

@@ -402,6 +402,9 @@ def finding(f: gate.Finding, n: Names) -> str:
                 "non ancora portato nella slave o un riscatto fatto nei menu del gioco. "
                 "Nessuna scrittura: ripristina una copia di sicurezza di prima dell'affare o "
                 "del riscatto." % (n.player(_at(d, 0)), n.club(_at(d, 1, None))))
+    if c == "slave_lives_day":               # (the slave's date,); F-2, stage 19 D4
+        return ("Il %s la slave deve passarlo da sola: per ora non porto nulla dalla master."
+                % _date(_at(d, 0, None)))
     if c == "tables_copied":
         return TABLES_COPIED.format(n=_at(d, 0))
     if c == "tables_not_copied":

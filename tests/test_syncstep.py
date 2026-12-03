@@ -375,6 +375,23 @@ class StatoTest(SyncStepCase):
         self.assertEqual(self.pair_now(), p)
         self.assertFalse(os.path.exists(os.path.join(self.root, "sync")))
 
+    def test_stato_on_a_deadline_day_the_slave_lives_alone(self):
+        # F-2 (stage 19, D4): no `sync_error` beside the advice to advance the slave
+        master, slave = ts.dated(D(2027, 2, 4), D(2027, 1, 31))
+        ts.with_b_players(master, slave)
+        master, slave = bytes(master), bytes(slave)
+        self.set_pair()
+        self.env(slave, "slave", master)
+        self.assertEqual(self.run_cmd(["stato"]), 0)
+        names = synctext.Names("A", "B", {t: c.name for t, c in blockmap.clubs(slave).items()})
+        move = giro.next_move(master, slave, A, B, None)
+        note = gate.Finding("slave_lives_day", gate.NOTE, (D(2027, 1, 31),))
+        self.assertEqual(self.out[-3:], [syncstep.MOVE_LINE % ("slave", synctext.reason(move, names)),
+                                         syncstep.STEP_NOTHING % ("slave", "none"),
+                                         syncstep.FINDING_LINE % ("nota", "slave_lives_day",
+                                                                  synctext.finding(note, names))])
+        self.assertEqual(self.game.writes, [])
+
     def test_stato_without_a_loaded_world(self):
         self.set_pair()
         self.env(slave_go()[1], "slave", statuses=[monitor.Status(monitor.NO_ML)])

@@ -54,6 +54,7 @@ GATE = {
     "loan_end_jump": (gate.STOP, (88, D(2026, 12, 31))),
     "deal_waits_ai_moves": (gate.STOP, (3, 2)),
     "loan_differs": (gate.STOP, (88, B_TOK)),
+    "slave_lives_day": (gate.NOTE, (D(2027, 1, 31),)),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -298,6 +299,14 @@ class TextTest(unittest.TestCase):
         self.assertEqual(T.finding(gate.Finding("b_loan_differs", gate.STOP, (88,)), N),
                          "Sincronizzazione non possibile: nessuna scrittura. Dettaglio tecnico: "
                          "b_loan_differs")              # the old code is gone
+
+    def test_slave_lives_day_text(self):
+        # F-2 (stage 19, D4): the slave's step on a deadline day it lives alone
+        self.assertEqual(T.finding(gate.Finding("slave_lives_day", gate.NOTE, (D(2027, 1, 31),)), N),
+                         "Il 31/01/2027 la slave deve passarlo da sola: per ora non porto nulla "
+                         "dalla master.")
+        self.assertEqual(T.finding(gate.Finding("slave_lives_day", gate.NOTE), N),
+                         "Il ? la slave deve passarlo da sola: per ora non porto nulla dalla master.")
 
     def test_ai_moves_to_undo_text(self):
         # ruling R11: AI moves seen by the slave's step at an equal date
