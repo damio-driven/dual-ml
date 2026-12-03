@@ -8,7 +8,7 @@ import types
 import unittest
 from unittest import mock
 
-from dualml import blockmap, config, menustate, monitor, pair, predump, restoredump, snapshots
+from dualml import backups, blockmap, config, menustate, monitor, pair, predump, restoredump, snapshots
 from dualml import appsync, instance, syncstep, synctext, syncwrite
 from dualml.sync import SyncError, birthcheck, gate, giro, layout, overlay, steps, transplant, verify
 from tests import syncfake
@@ -144,7 +144,7 @@ class SyncStepCase(unittest.TestCase):
 
     def slot_path(self, role):
         world = self.cfg.master if role == "master" else self.cfg.slave
-        return os.path.join(self.save_dir, "ML%08d" % (world.slot - 1))
+        return os.path.join(self.save_dir, backups.slot_filename(world.slot))
 
     def write_slot(self, role, data):
         with open(self.slot_path(role), "wb") as f:

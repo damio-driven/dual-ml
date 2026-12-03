@@ -117,6 +117,30 @@ class BackupTest(unittest.TestCase):
         with open(os.path.join(latest.path, "ML00000000"), "rb") as f:
             self.assertEqual(f.read(), b"roma-2")
 
+    def test_pair_above_slot_ten_touches_only_its_own_files(self):
+        # slots 11 and 12 are ML0000000A / ML0000000B; ML00000010 / ML00000011 (the decimal
+        # names) are really game slots 17 and 18 and must never be copied or replaced
+        def put(name, data):
+            with open(os.path.join(self.save, name), "wb") as f:
+                f.write(data)
+
+        def get(name):
+            with open(os.path.join(self.save, name), "rb") as f:
+                return f.read()
+
+        put("ML0000000A", b"slot-11-a"); put("ML0000000B", b"slot-12-a")
+        put("ML00000010", b"slot-17"); put("ML00000011", b"slot-18")
+        store = backups.BackupStore(self.root, self.save, (11, 12))
+        v = store.create("a")
+        self.assertEqual(set(v.files), {"ML0000000A", "ML0000000B"})
+        self.assertEqual(set(os.listdir(v.path)) - {"meta.json"}, {"ML0000000A", "ML0000000B"})
+        put("ML0000000A", b"slot-11-b"); put("ML0000000B", b"slot-12-b")
+        store.restore(v.number, game_running=False)
+        self.assertEqual((get("ML0000000A"), get("ML0000000B")), (b"slot-11-a", b"slot-12-a"))
+        self.assertEqual((get("ML00000010"), get("ML00000011")), (b"slot-17", b"slot-18"))
+        safety = store.list()[0]
+        self.assertEqual(set(safety.files), {"ML0000000A", "ML0000000B"})
+
     def test_restore_refused_while_game_runs(self):
         self.store.create("a")
         self.write(1, b"roma-2")
