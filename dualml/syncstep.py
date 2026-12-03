@@ -49,10 +49,12 @@ the base, the world the slave last received, is kept next to it: `pair.base_stor
 so the monitor is polled before the step is built and again before the write),
 `region` (monitor.Monitor.read_region: the outside region, found afresh, for
 the photographs and the check of `verifica`; `tabelle` reads and writes the
-region through `game`, as the write gate does) and `window_open`
-(instance.exists: DualML's window holds its single-instance mutex). The window
-keeps the pair in memory and writes coppia.json too: while it is open every
-command but `stato` refuses (one writer at a time).
+region through `game`, as the write gate does) and `acquire` / `release`
+(instance.acquire / instance.release: DualML's single-instance mutex, the one the
+window holds). The window keeps the pair in memory and writes coppia.json too, so
+there is one writer at a time: a command takes the mutex for as long as it runs
+(and refuses when it cannot), except the read-only commands (`_READ_ONLY`); the
+window started while a command runs finds the mutex taken and does not open.
 """
 import dataclasses
 import hashlib
@@ -174,7 +176,8 @@ class Env:
     written: object
     poll: Callable[[], monitor.Status]
     region: Callable[[], tuple[int, bytes] | None]
-    window_open: Callable[[], bool]
+    acquire: Callable[[], object | None]      # the mutex handle; None when someone else holds it
+    release: Callable[[object], None]
 
 
 # -- small helpers -------------------------------------------------------------------
@@ -981,6 +984,7 @@ _RUN = {"stato": _stato, "esegui": _esegui, "verifica": _verifica, "fotografa": 
         "nascita": _nascita, "tabelle": _tabelle}
 
 
+_READ_ONLY = frozenset({"stato"})       # the commands that take no mutex; a later read-only one joins them
 _HOLD_WHEN_BROKEN = ("esegui", "nascita", "tabelle")      # the commands that write; `affare` joins them
 
 
@@ -992,24 +996,37 @@ def run(argv, *, env: Env, out, ask, clock) -> int:
         out(USAGE)
         return 2
     command, flags = parsed
-    if command != "stato" and _young(clock):
+    if command in _READ_ONLY:
+        return _guarded(command, flags, env, out, ask, clock)
+    if _young(clock):
         out(restoredump.AUTO_RUNNING)
         return 1
-    if command != "stato" and _window_open(env):
+    handle = _take(env)
+    if handle is None:
         out(WINDOW_OPEN)
         return 1
+    try:
+        return _guarded(command, flags, env, out, ask, clock)
+    finally:
+        try:
+            env.release(handle)
+        except Exception:
+            pass                           # nothing to do: the process ends with the command
+
+
+def _guarded(command, flags, env: Env, out, ask, clock) -> int:
     if command in _HOLD_WHEN_BROKEN and pair.load_checked(env.pair_path)[1]:
         out(synctext.PAIR_BROKEN)          # a broken pair file: no write until a restore or a forget
         return 1
     return _RUN[command](env, flags, out, ask, clock)
 
 
-def _window_open(env: Env) -> bool:
-    """DualML's window is open; a probe that fails counts as open (fail closed)."""
+def _take(env: Env):
+    """The mutex handle, or None when it is taken or cannot be asked (fail closed)."""
     try:
-        return bool(env.window_open())
+        return env.acquire()
     except Exception:
-        return True
+        return None
 
 
 def main(argv=None) -> int:
@@ -1028,7 +1045,7 @@ def main(argv=None) -> int:
                   predumps=predump.PreDumpStore(os.path.join(APP_DIR, "predump")),
                   backups=store, pair_path=PAIR_PATH,
                   written=pair.WrittenStore(os.path.join(APP_DIR, "sync")), poll=mon.poll,
-                  region=mon.read_region, window_open=instance.exists)
+                  region=mon.read_region, acquire=instance.acquire, release=instance.release)
         return run(argv, env=env, out=print, ask=input, clock=time.time)
     finally:
         mon.close()

@@ -85,6 +85,8 @@ BIRTH_BUTTON = "Fai nascere la coppia"
 BIRTH_HINT = ("Per far nascere la coppia carica la master (slot {slot}) e premi "
               "«Fai nascere la coppia».")
 BIRTH_DONE = "Coppia nata: i due mondi sono uguali, tranne la parte di {b}."
+# the window (or a syncstep command) started while the other holds DualML's mutex
+ALREADY_RUNNING = "DualML è già aperto (la finestra o un comando syncstep): chiudilo prima."
 BIRTH_ALREADY = "La coppia è già nata."
 # a write of the birth whose check after the reload has not run yet (% role, slot)
 BIRTH_PENDING = ("C'è una scrittura nella %s ancora da controllare: carica lo slot %d e premi "

@@ -2,7 +2,7 @@ import unittest
 import uuid
 from unittest import mock
 
-from dualml import app, instance
+from dualml import app, instance, synctext
 
 
 def _name():
@@ -56,7 +56,7 @@ class InstanceTests(unittest.TestCase):
                 mock.patch("dualml.config.load") as load:
             app.main()
         info.assert_called_once_with("Dual Master League",
-                                     "Dual Master League è già aperto.")
+                                     synctext.ALREADY_RUNNING)
         tk_cls.return_value.withdraw.assert_called_once()
         load.assert_not_called()
 

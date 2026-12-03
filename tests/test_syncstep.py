@@ -122,13 +122,22 @@ class SyncStepCase(unittest.TestCase):
         self.snaps = snapshots.SnapshotStore(os.path.join(self.root, "snapshots"))
         self.written = pair.WrittenStore(os.path.join(self.root, "sync"))
         self.log, self.out, self.prompts, self.answers = [], [], [], []
-        self.window = False                      # DualML's window (its instance mutex) not open
-        self.probes = 0
+        self.taken = False                       # someone else (the window) holds the instance mutex
+        self.acquired = 0                        # times the mutex was taken
+        self.released = []                       # handles given back
+        self.held = False
         self.region = (REGION_BASE, REGION)      # what env.region() finds; None: no region
 
-    def window_open(self):
-        self.probes += 1
-        return self.window
+    def acquire(self):
+        if self.taken:
+            return None
+        self.acquired += 1
+        self.held = True
+        return 77
+
+    def release(self, handle):
+        self.released.append(handle)
+        self.held = False
 
     # -- set-up helpers ----------------------------------------------------------
 
@@ -165,7 +174,8 @@ class SyncStepCase(unittest.TestCase):
         self.poll = FakePoll(self.log, statuses or [loaded(role)])
         self.e = syncstep.Env(cfg=self.cfg, game=self.game, snaps=self.snaps, predumps=self.predumps,
                               backups=self.backups, pair_path=self.pair_path, written=self.written,
-                              poll=self.poll, region=lambda: self.region, window_open=self.window_open)
+                              poll=self.poll, region=lambda: self.region, acquire=self.acquire,
+                              release=self.release)
         return self.e
 
     def ask(self, prompt):
@@ -215,17 +225,41 @@ class UsageTest(SyncStepCase):
         self.assertIn("nascita [--si]", syncstep.USAGE)
 
 
-class WindowOpenTest(SyncStepCase):
-    """Ruling F2: one writer of coppia.json at a time: with DualML's window open
-    only `stato` runs."""
+class MutexTest(SyncStepCase):
+    """One writer at a time: a command takes DualML's single-instance mutex (the
+    window's own) while it runs; the commands that only read take none."""
 
-    def test_commands_that_write_refuse_while_the_window_is_open(self):
-        master, slave = slave_go()
-        self.set_pair(b_digest=overlay.club_digest(slave, B))
-        self.env(slave, "slave", master)
-        self.window = True
+    def setUp(self):
+        super().setUp()
+        self.master, self.slave = slave_go()
+        self.set_pair(b_digest=overlay.club_digest(self.slave, B))
+        self.env(self.slave, "slave", self.master)
+
+    def test_command_holds_the_mutex_while_it_runs(self):
+        seen = []
+        real = syncstep._RUN["verifica"]
+
+        def probe(env, flags, say, ask, clock):
+            seen.append((self.held, self.released[:]))
+            return real(env, flags, say, ask, clock)
+        with mock.patch.dict(syncstep._RUN, {"verifica": probe}):
+            self.run_cmd(["verifica"])
+        self.assertEqual(seen, [(True, [])])
+        self.assertEqual((self.acquired, self.released, self.held), (1, [77], False))
+
+    def test_every_command_but_the_read_only_ones_takes_it(self):
+        self.assertEqual(syncstep._READ_ONLY, frozenset({"stato"}))
+        for argv in (["esegui", "--si"], ["verifica"], ["nascita", "--si"], ["fotografa"], ["tabelle"]):
+            with self.subTest(argv=argv):
+                before = self.acquired
+                self.run_cmd(argv)
+                self.assertEqual(self.acquired, before + 1)
+                self.assertFalse(self.held)
+
+    def test_mutex_taken_refuses_the_command(self):
+        self.taken = True
         before = self.pair_now()
-        for argv in (["esegui", "--si"], ["verifica"], ["nascita", "--si"], ["fotografa"]):
+        for argv in (["esegui", "--si"], ["verifica"], ["nascita", "--si"], ["fotografa"], ["tabelle"]):
             with self.subTest(argv=argv):
                 self.log.clear()
                 self.out.clear()
@@ -235,22 +269,47 @@ class WindowOpenTest(SyncStepCase):
                 self.assertEqual(self.pair_now(), before)
         self.assert_no_write()
         self.assertIn("chiudi", syncstep.WINDOW_OPEN.lower())
-        # stato stays allowed
-        self.out.clear()
+        self.assertEqual(self.released, [])                       # nothing was taken, nothing to give back
+
+    def test_stato_needs_no_mutex(self):
+        self.taken = True
         self.assertEqual(self.run_cmd(["stato"]), 0)
         self.assertNotIn(syncstep.WINDOW_OPEN, self.out)
-        self.assertEqual(self.probes, 4)                  # stato does not even look
+        self.assertEqual((self.acquired, self.released), (0, []))
 
-    def test_a_probe_that_fails_refuses(self):
-        master, slave = slave_go()
-        self.set_pair(b_digest=overlay.club_digest(slave, B))
-        self.env(slave, "slave", master)
-        self.e.window_open = mock.Mock(side_effect=OSError("mutex"))
+    def test_mutex_released_after_an_exception(self):
+        def boom(env, flags, say, ask, clock):
+            raise RuntimeError("boom")
+        with mock.patch.dict(syncstep._RUN, {"verifica": boom}):
+            with self.assertRaises(RuntimeError):
+                self.run_cmd(["verifica"])
+        self.assertEqual((self.acquired, self.released, self.held), (1, [77], False))
+
+    def test_mutex_released_after_a_refusal(self):
+        self.write_slot("slave", b"")                     # any refusal path: exit code 1
+        with mock.patch.object(syncstep, "_young", return_value=False),                 mock.patch.dict(syncstep._RUN, {"esegui": lambda *a: 1}):
+            self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual((self.acquired, self.released), (1, [77]))
+
+    def test_mutex_released_when_the_pair_file_is_broken(self):
+        with open(self.pair_path, "w") as f:
+            f.write("{ not json")
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(self.out, [synctext.PAIR_BROKEN])
+        self.assertEqual((self.acquired, self.released), (1, [77]))
+
+    def test_an_acquire_that_fails_refuses(self):
+        self.e.acquire = mock.Mock(side_effect=OSError("mutex"))
         self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
         self.assertEqual(self.out, [syncstep.WINDOW_OPEN])
         self.assert_no_write()
 
-    def test_main_probes_the_window_mutex(self):
+    def test_a_release_that_fails_does_not_change_the_result(self):
+        self.e.release = mock.Mock(side_effect=OSError("close"))
+        with mock.patch.dict(syncstep._RUN, {"verifica": lambda *a: 0}):
+            self.assertEqual(self.run_cmd(["verifica"]), 0)
+
+    def test_main_uses_the_window_mutex(self):
         seen = {}
 
         def run(argv, *, env, out, ask, clock):
@@ -258,7 +317,8 @@ class WindowOpenTest(SyncStepCase):
             return 0
         with mock.patch.object(syncstep.config, "load", return_value=self.cfg),                 mock.patch.object(syncstep.monitor, "Monitor"),                 mock.patch.object(syncstep.backups, "BackupStore"),                 mock.patch.object(syncstep.snapshots, "SnapshotStore"),                 mock.patch.object(syncstep.predump, "PreDumpStore"),                 mock.patch.object(syncstep, "run", side_effect=run):
             self.assertEqual(syncstep.main(["stato"]), 0)
-        self.assertIs(seen["env"].window_open, instance.exists)
+        self.assertIs(seen["env"].acquire, instance.acquire)
+        self.assertIs(seen["env"].release, instance.release)
 
 
 class BlockedDetailTest(unittest.TestCase):

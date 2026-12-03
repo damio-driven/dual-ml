@@ -1703,7 +1703,7 @@ def main() -> None:
         if guard is None:
             root = tk.Tk()
             root.withdraw()
-            messagebox.showinfo("Dual Master League", "Dual Master League è già aperto.")
+            messagebox.showinfo("Dual Master League", synctext.ALREADY_RUNNING)
             root.destroy()
             return
     try:

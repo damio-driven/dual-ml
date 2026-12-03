@@ -4184,3 +4184,13 @@ class BirthChainTest(unittest.TestCase):
         self.drive(a)
         self.assertEqual(self.calls, ["birth_preflight", "do_verify", "do_born"])
         self.assert_ended(a, autoswitch.DONE)
+
+
+class StartMessageTest(unittest.TestCase):
+    def test_window_start_message_names_syncstep(self):
+        self.assertEqual(synctext.ALREADY_RUNNING,
+                         "DualML è già aperto (la finestra o un comando syncstep): chiudilo prima.")
+        with mock.patch.object(app.instance, "acquire", return_value=None),                 mock.patch("tkinter.messagebox.showinfo") as info,                 mock.patch("tkinter.Tk"), mock.patch("dualml.config.load") as load:
+            app.main()
+        info.assert_called_once_with("Dual Master League", synctext.ALREADY_RUNNING)
+        load.assert_not_called()
