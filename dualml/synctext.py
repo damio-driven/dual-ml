@@ -65,6 +65,9 @@ TABLES_NO_REGION = ("Classifiche del gioco non trovate in memoria: non vengono c
 # after any other copy of the tables that wrote nothing, below its own line (ruling R24)
 TABLES_SKIPPED = ("Le classifiche non sono state copiate. Il trapianto è già scritto: salva nel "
                   "gioco e ricarica come sempre.")
+# `syncstep tabelle` over a transplant whose tables are already copied
+TABLES_ALREADY = ("Le classifiche sono già state copiate: salva nel gioco, ricarica e poi esegui "
+                  "«verifica».")
 # a function built and written on the game once: off until its acceptance check
 NOT_PROVEN = ("Questa funzione è stata provata una sola volta sul gioco: resta spenta finché "
               "l'accettazione non la riprova. Per la prova di accettazione: --prova-tabelle.")
@@ -161,7 +164,8 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
 
     `data` per code: `no_snapshot` (club token or name, slot); `reload_differs`
     and `birth_differs` (number of unexpected differences,) with `version` the
-    copy to restore; `tables_differ` () with `version` the copy to restore;
+    copy to restore; `tables_differ` and `tables_unchecked` () with `version`
+    the copy to restore;
     `write_failed` (slot,); `unreadable` (detail,); `not_settled`
     (club token or name,); `cup_hole` (numbers, date, world "master" / "slave");
     the others carry nothing the text needs.
@@ -193,9 +197,13 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
         slot = _at(data, 1)
         return ("Non ho la fotografia aggiornata di %s: carica lo slot %s e salvalo nello "
                 "stesso slot." % (_club_arg(n, _at(data, 0, UNKNOWN_CLUB)), slot))
-    if code == "tables_differ":
+    if code in ("tables_differ", "tables_unchecked"):
         copy = ("la copia n. %d" % version if version is not None
                 else "l'ultima copia di sicurezza")
+        if code == "tables_unchecked":          # ruling R25: the region not found
+            return ("ATTENZIONE: dopo il ricaricamento le classifiche del gioco non si trovano "
+                    "in memoria, quindi quelle scritte non si possono controllare. Non giocare: "
+                    "chiudi il gioco e ripristina %s." % copy)
         return ("ATTENZIONE: dopo il ricaricamento le classifiche della slave non sono quelle "
                 "scritte. Non giocare: chiudi il gioco e ripristina %s." % copy)
     if code in ("reload_differs", "birth_differs"):

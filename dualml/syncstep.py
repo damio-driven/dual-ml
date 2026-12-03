@@ -780,7 +780,11 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
         say(_blocked_text(p, _names(env.cfg)))
         return 1
     pend = p.pending
-    if appsync.tables_due(pend) != appsync.DUE:
+    due = appsync.tables_due(pend)
+    if due == appsync.COPIED:
+        say(synctext.TABLES_ALREADY)
+        return 1
+    if due != appsync.DUE:
         say(TABLES_NOT_NOW)
         return 1
     world = _loaded(env, say)
@@ -912,11 +916,13 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
             return _birth_verified(env, p, pend, written, live, sha, names, say)
         region = env.region()                          # found afresh: its base moves at every load
         if pend.region_sha256 is not None:
-            if appsync.tables_check(pend, pair.tables_store(env.written), region) != "ok":
-                _save_pair(dataclasses.replace(p, blocked="tables_differ",
+            found = appsync.tables_check(pend, pair.tables_store(env.written), region)
+            if found != "ok":
+                code = appsync.TABLES_BLOCKED.get(found, "tables_differ")
+                _save_pair(dataclasses.replace(p, blocked=code,
                                                blocked_detail=appsync.encode_detail((), pend.version)),
                            env, say)
-                say(synctext.blocked("tables_differ", names, (), version=pend.version))
+                say(synctext.blocked(code, names, (), version=pend.version))
                 return 1
         if not _photograph(env, role, live, blockmap.current_date(live), sha, say, region):
             return 1

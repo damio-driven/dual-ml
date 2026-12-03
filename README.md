@@ -538,7 +538,9 @@ dei due salvataggi; il Registro può dire:
   è fatta;
 - "ATTENZIONE: dopo il ricaricamento le classifiche della slave non sono quelle
   scritte. Non giocare: chiudi il gioco e ripristina la copia n. …": la coppia
-  resta ferma finché non ripristini quella copia.
+  resta ferma finché non ripristini quella copia;
+- "ATTENZIONE: dopo il ricaricamento le classifiche del gioco non si trovano in
+  memoria, quindi quelle scritte non si possono controllare. …": come sopra.
 
 ## Ripristino di un dump
 

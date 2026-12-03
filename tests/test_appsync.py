@@ -1522,14 +1522,28 @@ class WriteSideTest(ControllerTest):
         c, out = self.tables_verify_ready(out)
         self.tables_stores()[0].clear()
         self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [text]))
-        # ruling R19: the region not found after the reload (zero or several) blocks
-        # as a differing block, with the copy to restore
+        # ruling R19: the region not found after the reload (zero or several) blocks,
+        # with the copy to restore; ruling R25: with its own code and text
         c, out = self.tables_verify_ready(out)
         self.mon.region = None
-        self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [text]))
+        unchecked = synctext.blocked("tables_unchecked", names(), (), 12)
+        self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [unchecked]))
         p = pair.load(self.pair_path)
         self.assertEqual((p.blocked, p.blocked_detail, p.pending),
-                         ("tables_differ", appsync.encode_detail((), 12), self.pending))
+                         ("tables_unchecked", appsync.encode_detail((), 12), self.pending))
+        self.assertEqual(c.view(self.status(), CURRENT).blocked, unchecked)
+        self.assertIn("non si trovano in memoria", unchecked)
+
+    def test_tables_check_tells_not_found_from_differs(self):
+        _master, _before, out = tables_pair()
+        tables, _before_store = self.tables_stores()
+        pend = pair.Pending("slave", "loop_slave", "0" * 64, 1, 12, None,
+                            region_sha256=tables.save(out), region_blocks=(3, 5, 7))
+        self.assertEqual(appsync.tables_check(pend, tables, (REGION_BASE, out)), "ok")
+        self.assertEqual(appsync.tables_check(pend, tables, None), "not_found")
+        changed = bytearray(out)
+        changed[layout.table_block_off(5)] ^= 0x01
+        self.assertEqual(appsync.tables_check(pend, tables, (REGION_BASE, bytes(changed))), "differs")
 
     def test_do_verify_lost_clears_the_tables_too(self):
         _master, _before, out = tables_pair()

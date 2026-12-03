@@ -100,7 +100,7 @@ class TextTest(unittest.TestCase):
         for code, data in (("no_snapshot", (B_TOK, 2)), ("reload_differs", (3,)),
                            ("write_failed", (2,)), ("unreadable", ("x",)),
                            ("not_settled", (A_TOK,)), ("birth_differs", (3,)),
-                           ("tables_differ", ())):
+                           ("tables_differ", ()), ("tables_unchecked", ())):
             text = T.blocked(code, N, data, 7)
             self.assertTrue(text)
             self.assertNotIn("Dettaglio tecnico: " + code, text)
@@ -443,6 +443,19 @@ class TextTest(unittest.TestCase):
                          "ATTENZIONE: dopo il ricaricamento le classifiche della slave non sono "
                          "quelle scritte. Non giocare: chiudi il gioco e ripristina l'ultima copia "
                          "di sicurezza.")
+        # ruling R25: the region not found after the reload is told apart from a difference
+        self.assertEqual(T.blocked("tables_unchecked", N, (), 12),
+                         "ATTENZIONE: dopo il ricaricamento le classifiche del gioco non si trovano "
+                         "in memoria, quindi quelle scritte non si possono controllare. Non giocare: "
+                         "chiudi il gioco e ripristina la copia n. 12.")
+        self.assertEqual(T.blocked("tables_unchecked", N),
+                         "ATTENZIONE: dopo il ricaricamento le classifiche del gioco non si trovano "
+                         "in memoria, quindi quelle scritte non si possono controllare. Non giocare: "
+                         "chiudi il gioco e ripristina l'ultima copia di sicurezza.")
+        # M3: `syncstep tabelle` once the tables are copied
+        self.assertEqual(T.TABLES_ALREADY,
+                         "Le classifiche sono già state copiate: salva nel gioco, ricarica e poi "
+                         "esegui «verifica».")
         self.assertEqual(T.TRANSPLANT_DONE_TABLES.format(b="Benevento", date="12/09/2026"),
                          "Benevento ha ricevuto il mondo della master al 12/09/2026, classifiche "
                          "comprese.")

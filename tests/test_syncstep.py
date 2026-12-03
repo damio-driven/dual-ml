@@ -877,15 +877,31 @@ class TabelleTest(SyncStepCase):
         p = self.pair_now()
         self.assertEqual((p.blocked, p.pending), ("tables_differ", pend))
         self.assertIsNone(self.snaps.load("slave"))
-        # ruling R19: the region not found after the reload blocks as a differing block
+        # ruling R19: the region not found after the reload blocks; ruling R25: with its
+        # own code and text
         self.set_pair(b_digest="x", pending=pend)
         self.region = None
         self.out.clear()
         self.assertEqual(self.run_cmd(["verifica"]), 1)
-        self.assertEqual(self.out[-1], text)
+        self.assertEqual(self.out[-1], synctext.blocked("tables_unchecked", NAMES, (), pend.version))
         p = self.pair_now()
-        self.assertEqual((p.blocked, p.pending), ("tables_differ", pend))
+        self.assertEqual((p.blocked, p.blocked_detail, p.pending),
+                         ("tables_unchecked", appsync.encode_detail((), pend.version), pend))
         self.assertIsNone(self.snaps.load("slave"))
+
+    def test_tabelle_after_the_copy_says_it_is_done(self):
+        # M3: the tables already copied over this transplant: save, reload, «verifica»
+        game = self.tabelle_env()
+        self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 0)
+        p = self.pair_now()
+        self.out.clear()
+        self.log.clear()
+        self.backups.created.clear()
+        self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
+        self.assertEqual(self.out, [synctext.TABLES_ALREADY])
+        self.assertEqual((self.log, self.backups.created), ([], []))     # nothing read or copied
+        self.assertEqual(len(game.region_writes), 1)
+        self.assertEqual(self.pair_now(), p)
 
 
 class VerificaTest(SyncStepCase):

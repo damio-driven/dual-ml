@@ -233,18 +233,23 @@ def check_pending(pend: pair.Pending, written_store, predumps, live: bytes) -> P
     return PendingCheck(state, written, unexpected)
 
 
+NOT_FOUND = "not_found"
+# the blocked code of each failed `tables_check` (ruling R25)
+TABLES_BLOCKED = {"differs": "tables_differ", NOT_FOUND: "tables_unchecked"}
+
+
 def tables_check(pend: pair.Pending, store, region: tuple[int, bytes] | None) -> str:
     """The check of the tables written with `pend` (`pend.region_sha256` set) after
     the save and reload, for the window and the command line: "ok" when the live
     `region` (as `monitor.Monitor.read_region` gives it, found afresh) equals the
-    written region on every block of `pend.region_blocks`; "differs" when it does
-    not, when no region was found (zero or several: ruling R19, the copy cannot be
-    shown to be in the save), when the written region is gone from `store`
-    (`pair.tables_store`), or when the pending names no block or a block that is not
-    a table block. The bytes outside those blocks are the game's and are not
-    compared."""
+    written region on every block of `pend.region_blocks`; "not_found" when no region
+    was found (zero or several: ruling R19, the copy cannot be shown to be in the
+    save; ruling R25, told apart from a difference); "differs" when it does not
+    equal, when the written region is gone from `store` (`pair.tables_store`), or when
+    the pending names no block or a block that is not a table block. Both block the
+    pair. The bytes outside those blocks are the game's and are not compared."""
     if region is None:
-        return "differs"
+        return NOT_FOUND
     written = store.load(pend.region_sha256) if store is not None else None
     blocks = pend.region_blocks
     if (written is None or not blocks or len(region[1]) != len(written)
@@ -1130,8 +1135,10 @@ class SyncController:
                     return self._birth_verified(role, live, date, sha, written, pend)
                 region = self.mon.read_region()     # found afresh: its base moves at every load
                 if pend.region_sha256 is not None:
-                    if tables_check(pend, pair.tables_store(self.written), region) != "ok":
-                        return FAILED, [self._block_tables_differ(pend)]
+                    found = tables_check(pend, pair.tables_store(self.written), region)
+                    if found != "ok":
+                        return FAILED, [self._block_tables(
+                            TABLES_BLOCKED.get(found, "tables_differ"), pend)]
                 lines = save_photographs(self.snaps, role, live, date, sha, region)
                 digest = pend.b_digest if pend.b_digest is not None else p.b_digest
                 self._set_pair(self._new_base(dataclasses.replace(p, pending=None, b_digest=digest),
@@ -1175,12 +1182,12 @@ class SyncController:
         if store is not None:
             store.clear()
 
-    def _block_tables_differ(self, pend: pair.Pending) -> str:
-        """Block the pair `tables_differ` (the copy of `pend` to restore); its
-        sentence. May raise OSError."""
-        self._set_pair(dataclasses.replace(self.pair, blocked="tables_differ",
+    def _block_tables(self, code: str, pend: pair.Pending) -> str:
+        """Block the pair `code` (`tables_differ` or `tables_unchecked`, the copy of
+        `pend` to restore); its sentence. May raise OSError."""
+        self._set_pair(dataclasses.replace(self.pair, blocked=code,
                                            blocked_detail=encode_detail((), pend.version)))
-        return synctext.blocked("tables_differ", self._names(), (), pend.version)
+        return synctext.blocked(code, self._names(), (), pend.version)
 
     def _block_reload_differs(self, n: int, pend: pair.Pending) -> str:
         """Block the pair `reload_differs` (`n` unexpected differences, the
