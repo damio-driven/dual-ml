@@ -5,6 +5,7 @@ import copy
 import dataclasses
 import datetime
 import pathlib
+import re
 import struct
 import tempfile
 import unittest
@@ -1266,6 +1267,87 @@ class MasterSideTest(unittest.TestCase):
                     deals.master_side(m, None, A, B, d, loan)
                 self.assertEqual(m, bytes(master))
 
+    def refuses(self, master, a, b, d, loan, pattern):
+        """`master_side` raises SyncError matching `pattern` (the named refusal, not a
+        later one), returns nothing and leaves the input block unchanged."""
+        m = bytearray(master)
+        with self.assertRaisesRegex(SyncError, pattern):
+            deals.master_side(m, None, a, b, d, loan)
+        self.assertEqual(m, master)
+
+    def test_refusals_beyond_the_brief(self):
+        # ruling R62: a = b, user club not a, fee not whole, option on another player's
+        # loan, self-swap
+        for name in SIDES:
+            master, d, loan = side_case(name)
+            with self.subTest("a == b", side=name):
+                self.refuses(master, A, A, d, loan, "same club")
+            with self.subTest("the master's user club is not a", side=name):
+                other = bytearray(master)
+                struct.pack_into("<I", other, L.USER_CLUB_OFF, B)
+                self.refuses(other, A, B, d, loan, "user club is 0x%X, not club A" % B)
+            for fee in (20_000_000.0, 1.5, "20000000", True, None):
+                with self.subTest("fee not whole", side=name, fee=fee):
+                    self.refuses(master, A, B, dataclasses.replace(d, fee=fee), loan, "not a whole amount")
+        for owner in ("a", "b"):
+            master, d, loan = side_case("option_" + owner)
+            with self.subTest("option on another player's loan", owner=owner):
+                self.refuses(master, A, B, d, dataclasses.replace(loan, player=loan.player + 1),
+                             "is on player %d, its loan 1 on player %d" % (d.player, loan.player + 1))
+        for player in (A_PLAYER, B_PLAYER):
+            with self.subTest("self-swap", player=player):
+                d = full_deal(deals.SWAP, player=player, other_player=player)
+                self.refuses(deal_world(), A, B, d, None, "swap of player %d with himself" % player)
+
+    def test_wrong_field_types(self):
+        # R62: a field of the wrong type is refused as None is (`_need`), bool never an int
+        world0 = deal_world()
+        cases = []
+        for kind in (deals.SALE_AB, deals.SALE_BA, deals.SWAP):
+            for wage in ("30000000", 30_000_000.0, True):
+                cases.append((kind, "wage", wage))
+            cases.append((kind, "contract_end", "2029-08-31"))
+        for kind in (deals.LOAN_AB, deals.LOAN_BA):
+            cases += [(kind, "loan_end", "2027-06-30"), (kind, "loan_end", 20270630)]
+        for kind in (deals.SALE_BA, deals.LOAN_BA):
+            cases.append((kind, "rows", (NEW_ROWS.dev, NEW_ROWS.hist, NEW_ROWS.points)))
+        cases += [(deals.SWAP, "other_player", str(B_PLAYER)), (deals.SWAP, "other_player", True),
+                  (deals.SWAP, "other_player", float(B_PLAYER)), (deals.SWAP, "other_wage", "60000000"),
+                  (deals.SWAP, "other_wage", False), (deals.SWAP, "other_contract_end", "2030-08-31"),
+                  (deals.SWAP, "other_rows", NEW_ROWS.dev[:4])]
+        for kind, field, value in cases:
+            with self.subTest(kind, field=field, value=value):
+                self.refuses(world0, A, B, full_deal(kind, **{field: value}), None,
+                             r"\): %s is %s" % (field, re.escape(repr(value))))
+        for owner in ("a", "b"):
+            master, d, loan = side_case("option_" + owner)
+            for field, value in (("wage", "40000000"), ("wage", True), ("wage", 4e7),
+                                 ("contract_end", "2029-08-31")):
+                with self.subTest("option " + owner, field=field, value=value):
+                    self.refuses(master, A, B, dataclasses.replace(d, **{field: value}), loan,
+                                 r"\): %s is %s" % (field, re.escape(repr(value))))
+
+    def test_a_remap_that_cannot_place_the_newcomers_raises(self):
+        # ruling R6: `squads.remap` False on any sheet -> SyncError; the branch is out of
+        # reach of today's club_remove / club_add, so a stub returns False on one sheet
+        real = deals.squads.remap
+        master = deal_world()
+        sheets = (("A's sheet", deals.squads.sheet_list_off(master, A), A),
+                  ("the user formation", deals.squads.sheet_list_off(master, None), A),
+                  ("B's sheet", deals.squads.sheet_list_off(master, B), B))
+        for kind in (deals.SALE_AB, deals.SALE_BA, deals.SWAP, deals.LOAN_AB, deals.LOAN_BA):
+            for what, target, club in sheets:
+                with self.subTest(kind, sheet=what):
+                    seen = []
+
+                    def remap(out, off, old, new):
+                        seen.append(off)
+                        return False if off == target else real(out, off, old, new)
+                    with mock.patch.object(deals.squads, "remap", side_effect=remap):
+                        self.refuses(master, A, B, full_deal(kind), None,
+                                     "team sheet list 0x%X of club 0x%X" % (target, club))
+                    self.assertIn(target, seen)
+
     def test_deal_date_must_be_the_masters_date(self):
         for name in SIDES:
             master, d, loan = side_case(name)
@@ -1367,18 +1449,32 @@ def shirts_of(blk) -> tuple[list, list]:
 
 def template_callers(root, names=("master_side",)) -> list[tuple[str, int]]:
     """(path, line) of every call under `root` (*.py) of a function named in `names`
-    whose arguments name `template` (or pass `**`, which could hide it)."""
+    whose arguments name `template` (or pass `**`, which could hide it); and, fail closed,
+    of every other way to reach such a function that a call scan cannot follow: a bare
+    reference that is not the callee of a call (an alias `f = deals.master_side`, an
+    argument of `functools.partial`, a value returned or stored), a string equal to the
+    name (`getattr(deals, "master_side")`), an import of it under another name."""
     hits = []
     for path in sorted(pathlib.Path(root).rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        callees = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
         for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            f = node.func
-            name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
-            if name in names and any(k.arg in ("template", None) for k in node.keywords):
-                hits.append((str(path), node.lineno))
-    return hits
+            if isinstance(node, ast.Call):
+                f = node.func
+                name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+                if name in names and any(k.arg in ("template", None) for k in node.keywords):
+                    hits.append((str(path), node.lineno))
+            elif isinstance(node, (ast.Name, ast.Attribute)):
+                name = node.attr if isinstance(node, ast.Attribute) else node.id
+                if name in names and id(node) not in callees:
+                    hits.append((str(path), node.lineno))
+            elif isinstance(node, ast.Constant):
+                if isinstance(node.value, str) and node.value in names:
+                    hits.append((str(path), node.lineno))
+            elif isinstance(node, ast.ImportFrom):
+                if any(al.name in names and al.asname not in (None, al.name) for al in node.names):
+                    hits.append((str(path), node.lineno))
+    return sorted(hits)
 
 
 class TemplateCallersTest(unittest.TestCase):
@@ -1392,6 +1488,36 @@ class TemplateCallersTest(unittest.TestCase):
                     "deals.master_side(m, s, a, b, d)\n"
                     "deals.master_side(m, s, a, b, d, None, template=(1, 2))\n", encoding="utf-8")
                 self.assertEqual([line for _, line in template_callers(tmp)], [3])
+        tricks = {
+            "alias": "from dualml.sync import deals\n"
+                     "ms = deals.master_side\n"
+                     "ms(m, s, a, b, d, None, template=(1, 2))\n",
+            "partial": "import functools\n"
+                       "from dualml.sync import deals\n"
+                       "f = functools.partial(deals.master_side, template=(1, 2))\n",
+            "getattr": "from dualml.sync import deals\n"
+                       "getattr(deals, \"master_side\")(m, s, a, b, d, None, template=(1, 2))\n",
+            "import as": "from dualml.sync.deals import master_side as ms\n"
+                         "ms(m, s, a, b, d, None, template=(1, 2))\n",
+            "bare name": "from dualml.sync.deals import master_side\n"
+                         "handlers = [master_side]\n",
+        }
+        want = {"alias": [2], "partial": [3], "getattr": [2], "import as": [1], "bare name": [2]}
+        for trick, src in tricks.items():
+            with self.subTest("the scan finds a reference it cannot follow", trick=trick):
+                with tempfile.TemporaryDirectory() as tmp:
+                    pathlib.Path(tmp, "caller.py").write_text(src, encoding="utf-8")
+                    self.assertEqual([line for _, line in template_callers(tmp)], want[trick])
+        with self.subTest("`names` reaches another function"):
+            with tempfile.TemporaryDirectory() as tmp:
+                pathlib.Path(tmp, "caller.py").write_text(
+                    "from dualml.sync import deals\n"
+                    "deals.master_side(m, s, a, b, d)\n"
+                    "deals.slave_side(m, s, a, b, d, template=(1, 2))\n"
+                    "g = deals.slave_side\n", encoding="utf-8")
+                self.assertEqual([line for _, line in template_callers(tmp)], [])
+                self.assertEqual([line for _, line in template_callers(tmp, ("master_side", "slave_side"))],
+                                 [3, 4])
         self.assertEqual(template_callers(pathlib.Path(dualml.__file__).parent), [])
 
 
@@ -1442,6 +1568,7 @@ class GoldenMasterSideTest(unittest.TestCase):
               "deal_s8_loan6": 1_600, "deal_s8_option_m": 32_000, "deal_s18_loan_ba": -1_600,
               "deal_s18_option_m": -24_000}
     SHORT_ROW = {"deal_s8_d2": 27, "deal_s8_d3": 27, "deal_s8_d5": 27, "deal_s18_loan_ba": 5}
+    SHORT_DIFF = {"deal_s8_d2": (6, 27), "deal_s8_d3": (26, 27), "deal_s8_d5": (27,), "deal_s18_loan_ba": (5,)}
     OWN_ROW = {"deal_s8_d2": (12, 12, 12), "deal_s8_d3": (13, 13, 13), "deal_s8_d5": (65, 65, 33),
                "deal_s18_loan_ba": (66, 66, 34)}
 
@@ -1475,7 +1602,7 @@ class GoldenMasterSideTest(unittest.TestCase):
             lo, hi = (L.player_off(slot) + r for r in L.COMP_ENTRIES)
             self.assertNotEqual(w[lo:hi], rule[lo:hi], "%s: entries of %d equal written" % (cid, pid))
             self.assertEqual(out[lo:lo + 12], x[lo:lo + 12])
-            e[lo:hi] = rule[lo:hi]
+            e[lo + 12:hi] = rule[lo + 12:hi]       # entries 0-2: written's (equal to live, measured)
         # the newcomer rows (a)-(d)
         if cid in self.SHORT_ROW:
             slot, pid, _ = movers[-1]
@@ -1486,7 +1613,16 @@ class GoldenMasterSideTest(unittest.TestCase):
             self.assertEqual(usertables.short_place(bytes(s), a), ("free", self.SHORT_ROW[cid]))
             off = L.SHORT_TABLE + 0x18 * self.SHORT_ROW[cid]
             s[off:off + 0x18] = key + bytes([0x1E]) + bytes(0x0F)
-            e[L.SHORT_TABLE:L.STATS_TABLE] = s[L.SHORT_TABLE:L.STATS_TABLE]
+            # written's short table but the rows the rule changes (measured 03/12): the
+            # rule's row, and where the tools wrote elsewhere their row (d2 row 6) or the
+            # leaver's row they reused (d3 row 26), as `remove` frees it
+            short = [slice(L.SHORT_TABLE + 0x18 * k, L.SHORT_TABLE + 0x18 * (k + 1)) for k in range(40)]
+            self.assertEqual(L.SHORT_TABLE + 0x18 * 40, L.STATS_TABLE)
+            differ = tuple(k for k, r in enumerate(short) if s[r] != w[r])
+            self.assertEqual(differ, self.SHORT_DIFF[cid])
+            self.assertIn(self.SHORT_ROW[cid], differ)
+            for k in differ:
+                e[short[k]] = s[short[k]]
             rows = d.other_rows if d.kind == deals.SWAP else d.rows
             for (start, _, _), body, k in zip(L.OWN_ROWS, (rows.dev, rows.hist, rows.points), self.OWN_ROW[cid]):
                 stride, n = next((t[1], t[2]) for t in L.USER_TABLES if t[0] == start)
