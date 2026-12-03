@@ -175,9 +175,16 @@ DAYCAL_OFF = 0x1642A40
 DAYCAL_ENTRY = 0x10
 DAYCAL_COUNT = 365
 DAYCAL_EMPTY = bytes.fromhex("FFFFFFFF" "37000000" "03000000" "FFFFFFFF")
-# Match entry: u16 number, u16 competition, u32 round, u32 2, u32 user token (proven)
+# Match entry: u16 number, u16 competition, u32 round, u32 leg (below), u32 user token (proven)
 DAYCAL_ENTRY_FORMAT = "<HHIII"
-DAYCAL_MATCH_KIND = 2             # the constant u32 2 of a match entry (proven, meaning unknown)
+# Entry +0x08 (the u32 after the round) = (detail record flags >> DAYCAL_LEG_SHIFT) &
+# DAYCAL_LEG_MASK, the flags being the u8 at DETAIL_FLAGS of the match's detail record
+# (not the matchday array): single match 2 (flags 0x20/0x60), first leg of a two-legged
+# tie 0 (0x00/0x40), second leg 1 (0x10/0x50). Seen: 538 blocks of the spike dumps of
+# stages 12, 13, 14 and 17, 23,541 entries, no exception (22,269 single, 636 first legs,
+# 636 second legs); never yet written on the game by the product for a two-legged tie
+DAYCAL_LEG_SHIFT = 4
+DAYCAL_LEG_MASK = 0x3
 DAYCAL_NUMBER_FORMAT = "<H"
 DAYCAL_PLACEHOLDER = 0xFFFF       # number of a cup round not drawn yet; kept by rebuilds (proven)
 

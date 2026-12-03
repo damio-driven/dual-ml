@@ -7,6 +7,7 @@ raises, `out` is as it was: checks run before any write, and
 `keep_club_players`, whose squad check can only run on the copied bytes, puts
 the old bytes back before raising.
 """
+import calendar
 import datetime
 import hashlib
 import struct
@@ -181,6 +182,22 @@ def club_player_differences(out: bytes, source: bytes, other: bytes, club: int) 
     return records, squad_parts_differ(out, source, club)
 
 
+def daycal_index(date: datetime.date) -> int | None:
+    """Index of `date` in the per-day calendar: its day of year in a non-leap year
+    (0-based), so from March on a leap year's dates sit one below their real day of
+    year; None for 29 February, which has no index of its own.
+
+    Seen: the game's own 2027-28 calendars (stage 17, master and slave, 01/07 to
+    27/08/2027) store 28/02/2028 at 58 and 07/03/2028 at 65; the 2026-27 calendars
+    (non-leap years) cannot tell this layout from the real day of year. Not seen:
+    a match dated 29/02 (none of any club in 2027-28) and a season whose July to
+    December lies in a leap year (2028-29)."""
+    if (date.month, date.day) == (2, 29):
+        return None
+    index = date.timetuple().tm_yday - 1
+    return index - 1 if calendar.isleap(date.year) and date.month > 2 else index
+
+
 def rebuild_daycal(out: bytearray, club: int) -> int:
     """Sec 4.e rebuild of the user club's per-day calendar; returns entries changed.
 
@@ -188,13 +205,22 @@ def rebuild_daycal(out: bytearray, club: int) -> int:
     1. Season year `Y` = `standings.season_year` of the block's current date
        (DATE_OFF); the block must be dated.
     2. Every detail record of `club`, played or not, dated 01/07/Y .. 30/06/Y+1
-       gives the entry at the day of year of its own date; in (date, number) order,
-       so a later one overwrites an earlier one at the same index (30/06 of a leap
-       Y+1 and 01/07/Y share index 181: 30/06 wins).
+       gives the entry at `daycal_index` of its own date (the non-leap day of year,
+       as the game stores 2027-28); in (date, number) order, so a later one
+       overwrites an earlier one at the same index. The entry's +0x08 is the leg
+       from the detail's flags (DAYCAL_LEG_SHIFT / DAYCAL_LEG_MASK: 0 first leg,
+       1 second leg, 2 single match).
     3. Every other index keeps a non-empty placeholder (number 0xFFFF) and gets the
        empty entry otherwise.
-    A day of year past the table (31 December of a leap year) is not written, as in
-    `tmtransplant.py:rebuild_daycal`.
+    An index past the table is not written, as in `tmtransplant.py:rebuild_daycal`
+    (the non-leap layout gives none).
+
+    Not seen on the game, so inferred:
+    - a match dated 29 February: it has no index, so nothing is written for it
+      (skipped, no error);
+    - a season that starts in a leap year (2028-29: July to December of a leap
+      year): the non-leap day of year is inferred from 2027-28, where only
+      January to June lay in the leap year.
     """
     _check_user_club(out, club)
     today = blockmap.current_date(out)
@@ -205,11 +231,11 @@ def rebuild_daycal(out: bytearray, club: int) -> int:
     built: dict[int, bytes] = {}
     for d in sorted((d for d in matches.club_details(out, club) if d.date is not None),
                     key=lambda d: (d.date, d.number)):
-        if not first <= d.date < end:
+        index = daycal_index(d.date)
+        if not first <= d.date < end or index is None or index >= L.DAYCAL_COUNT:
             continue
-        index = (d.date - datetime.date(d.date.year, 1, 1)).days
         built[index] = struct.pack(L.DAYCAL_ENTRY_FORMAT, d.number, d.comp, d.round,
-                                   L.DAYCAL_MATCH_KIND, club)
+                                   (d.flags >> L.DAYCAL_LEG_SHIFT) & L.DAYCAL_LEG_MASK, club)
     changed = 0
     for index in range(L.DAYCAL_COUNT):
         off = L.DAYCAL_OFF + index * L.DAYCAL_ENTRY

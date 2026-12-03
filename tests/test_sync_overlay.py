@@ -54,8 +54,9 @@ def day_index(date):
     return (date - D(date.year, 1, 1)).days
 
 
-def match_entry(number, comp, round, club):
-    return struct.pack(layout.DAYCAL_ENTRY_FORMAT, number, comp, round, layout.DAYCAL_MATCH_KIND, club)
+def match_entry(number, comp, round, club, leg=2):
+    """A day-calendar match entry; `leg` 2 = single match, 0 / 1 = first / second leg."""
+    return struct.pack(layout.DAYCAL_ENTRY_FORMAT, number, comp, round, leg, club)
 
 
 def put_agenda(block, index, kind, date, number, comp, opponent):
@@ -584,13 +585,16 @@ class RebuildDaycalTest(unittest.TestCase):
 
     def test_rebuild_daycal_never_writes_index_365(self):
         block = self.block()
-        syncfake.set_date(block, D(2028, 8, 1))                 # season 2028: 31/12/2028 is day 365
+        # season 2028-29 (not reached on the game): 31/12/2028 is real day 365 and
+        # index 364 of the non-leap layout seen in 2027-28
+        syncfake.set_date(block, D(2028, 8, 1))
         off = layout.DAYCAL_OFF + 365 * layout.DAYCAL_ENTRY
         block[off:off + layout.DAYCAL_ENTRY] = bytes(range(0x30, 0x40))   # the bytes after the table
         syncfake.put_detail(block, 380, 0x12, 3, D(2028, 12, 31), B, C)
         before = bytes(block)
         self.assertEqual(day_index(D(2028, 12, 31)), 365)
         overlay.rebuild_daycal(block, B)
+        self.assertEqual(daycal_entry(block, 364), match_entry(380, 0x12, 3, B))
         self.assertEqual(bytes(block[off:off + layout.DAYCAL_ENTRY]), before[off:off + layout.DAYCAL_ENTRY])
         self.assertEqual(bytes(block[off:]), before[off:])
 
@@ -631,14 +635,56 @@ class RebuildDaycalSeasonTest(unittest.TestCase):
         self.assertEqual(overlay.rebuild_daycal(block, B), 1)
         self.assertEqual(daycal_entry(block, 134), layout.DAYCAL_EMPTY)
 
-    def test_leap_year_index_181_goes_to_30_06(self):
+    def test_rebuild_daycal_2027_28_uses_the_non_leap_day_of_year(self):
+        # indices as the game stores them in its own 2027-28 calendars (stage 17,
+        # dumps17 M_first / S_first / M_0827): March 2028 on sits one below the real
+        # day of year, January and February 2028 do not
+        block = self.block(D(2027, 9, 1))
+        cases = ((380, D(2027, 8, 22), 233), (381, D(2027, 12, 30), 363),
+                 (382, D(2028, 1, 3), 2), (383, D(2028, 2, 28), 58),
+                 (384, D(2028, 3, 7), 65), (385, D(2028, 5, 23), 142))
+        for number, date, _ in cases:
+            syncfake.put_detail(block, number, 0x12, number - 380, date, B, C)
+        self.assertEqual(overlay.rebuild_daycal(block, B), len(cases))
+        for number, date, index in cases:
+            with self.subTest(date=date):
+                self.assertEqual(daycal_entry(block, index), match_entry(number, 0x12, number - 380, B))
+        self.assertEqual(day_index(D(2028, 3, 7)), 66)         # the real day of year: not used
+        self.assertEqual(daycal_entry(block, 66), layout.DAYCAL_EMPTY)
+
+    def test_rebuild_daycal_01_07_and_30_06_of_a_leap_year_keep_their_own_index(self):
         block = self.block(D(2027, 9, 1))
         syncfake.put_detail(block, 380, 0x12, 1, D(2027, 7, 1), B, C)
         syncfake.put_detail(block, 381, 0x12, 2, D(2028, 6, 30), C, B)
-        overlay.rebuild_daycal(block, B)
-        self.assertEqual(day_index(D(2027, 7, 1)), 181)
-        self.assertEqual(day_index(D(2028, 6, 30)), 181)
-        self.assertEqual(daycal_entry(block, 181), match_entry(381, 0x12, 2, B))
+        self.assertEqual(overlay.rebuild_daycal(block, B), 2)
+        self.assertEqual(daycal_entry(block, 181), match_entry(380, 0x12, 1, B))
+        self.assertEqual(daycal_entry(block, 180), match_entry(381, 0x12, 2, B))
+
+    def test_rebuild_daycal_writes_the_leg_from_the_detail_flags(self):
+        # as Roma's qualifier #5738 / #5739 in dumps17 M_first (flags 0x00 / 0x10) and
+        # M_0827 (0x40 / 0x50, played); a league match has 0x20 / 0x60
+        block = self.block(D(2027, 9, 1))
+        syncfake.put_detail(block, 5738, 0x1002, 53, D(2027, 8, 19), C, B, played=True)
+        syncfake.set_detail_flags(block, 5738, 0x40)
+        syncfake.put_detail(block, 5739, 0x1002, 53, D(2027, 8, 26), B, C)
+        syncfake.set_detail_flags(block, 5739, 0x10)
+        syncfake.put_detail(block, 932, 0x12, 0, D(2027, 8, 22), B, C)
+        self.assertEqual(overlay.rebuild_daycal(block, B), 3)
+        self.assertEqual(daycal_entry(block, 230), match_entry(5738, 0x1002, 53, B, leg=0))
+        self.assertEqual(daycal_entry(block, 237), match_entry(5739, 0x1002, 53, B, leg=1))
+        self.assertEqual(daycal_entry(block, 233), match_entry(932, 0x12, 0, B, leg=2))
+
+    def test_rebuild_daycal_writes_29_02_nowhere(self):
+        # not observed: no match of any club is dated 29/02/2028 in the game's 2027-28
+        # calendars; the 365-entry layout has no index of its own for that day, so the
+        # match is skipped without a SyncError
+        block = self.block(D(2027, 9, 1))
+        syncfake.put_detail(block, 380, 0x12, 1, D(2028, 2, 28), B, C)
+        syncfake.put_detail(block, 381, 0x12, 2, D(2028, 2, 29), C, B)
+        syncfake.put_detail(block, 382, 0x12, 3, D(2028, 3, 1), B, C)
+        self.assertEqual(overlay.rebuild_daycal(block, B), 2)
+        self.assertEqual(daycal_entry(block, 58), match_entry(380, 0x12, 1, B))
+        self.assertEqual(daycal_entry(block, 59), match_entry(382, 0x12, 3, B))
 
     def test_rebuild_daycal_rejects_undated_block(self):
         block = self.block(D(2027, 1, 3))
@@ -648,18 +694,26 @@ class RebuildDaycalSeasonTest(unittest.TestCase):
 
 
 class RealSeasonDaycalTest(unittest.TestCase):
-    """The season rule changes nothing on three real slaves (spike, read only); the years
-    rule changed 18, 20 and 20 entries there."""
+    """The season rule changes nothing on three real 2026-27 slaves and on five 2027-28
+    worlds whose calendar the game built at its own `Stagione successiva` (stage 17,
+    before any transplant of the new season; spike, read only). The years rule changed
+    18, 20 and 20 entries on the slaves; the real-day-of-year rule changed 18 or 20 in
+    2027-28; the constant leg 2 changed 2 on the masters (Roma's two-legged qualifier)."""
 
-    CASES = (("dumps12", "s18_0103.bin.z", 0x0422013B),             # Benevento, 03/01
-             ("dumps14", "s18_0131_synced_calfix.bin.z", 0x00500016),  # Cagliari, 31/01
-             ("dumps13", "s18_0623.bin.z", 0x00500016))             # Cagliari, 23/06
+    CASES = (("dumps12", "s18_0103.bin.z", 0x0422013B),             # Benevento, 03/01/2027
+             ("dumps14", "s18_0131_synced_calfix.bin.z", 0x00500016),  # Cagliari, 31/01/2027
+             ("dumps13", "s18_0623.bin.z", 0x00500016),             # Cagliari, 23/06/2027
+             ("dumps17", "M_0701_block.bin.z", 0x001F4023),         # master Roma, 01/07/2027
+             ("dumps17", "S_0701_block.bin.z", 0x00500016),         # slave Cagliari, 01/07/2027
+             ("dumps17", "M_first_block.bin.z", 0x001F4023),        # master Roma, 10/07/2027
+             ("dumps17", "S_first_block.bin.z", 0x00500016),        # slave Cagliari, 10/07/2027
+             ("dumps17", "M_0827_block.bin.z", 0x001F4023))         # master Roma, 27/08/2027 (md1)
 
-    def test_rebuild_daycal_changes_nothing_on_real_slaves(self):
+    def test_rebuild_daycal_changes_nothing_on_real_worlds(self):
         spike = real_spike_dir()
         paths = [(spike / d / n, club) for d, n, club in self.CASES] if spike else []
         if not paths or not all(p.is_file() for p, _ in paths):
-            self.skipTest("slave dumps not available")
+            self.skipTest("real dumps not available")
         for path, club in paths:
             with self.subTest(dump=path.name):
                 block = zlib.decompress(path.read_bytes())
