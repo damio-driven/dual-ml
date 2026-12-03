@@ -452,6 +452,9 @@ class TextTest(unittest.TestCase):
         self.assertEqual(T.TABLES_NO_REGION,
                          "Classifiche del gioco non trovate in memoria: non vengono copiate. Il "
                          "trapianto è già scritto: salva nel gioco e ricarica come sempre.")
+        self.assertEqual(T.TABLES_SKIPPED,
+                         "Le classifiche non sono state copiate. Il trapianto è già scritto: salva "
+                         "nel gioco e ricarica come sempre.")
         self.assertEqual(T.NOT_PROVEN,
                          "Questa funzione è stata provata una sola volta sul gioco: resta spenta "
                          "finché l'accettazione non la riprova. Per la prova di accettazione: "

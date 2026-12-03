@@ -3576,6 +3576,26 @@ class SyncChainTest(unittest.TestCase):
         self.assertEqual(self.sender.pressed, [])
         self.assert_ended(a)
 
+    def test_tables_never_started_say_what_to_do(self):
+        # ruling R24 (a): the copy of the tables not made while waiting for the game is a
+        # refusal too: the transplant written waits for its save and reload
+        pre = appsync.Preflight(syncchain.plan("slave", "slave", True, tables_here=True))
+        a = self.chain_app(pre=pre, status=ready("slave"), writes=[("ok", [])])
+        a._start_auto()
+        self.assertEqual(self.calls, ["preflight", "do_write"])
+        for _ in range(6):                        # no refresh at all after the write
+            self.step(a, 10.0)
+        self.assertEqual(self.calls, ["preflight", "do_write"])
+        self.assertEqual(self.chain_lines(a)[-2:], [synctext.write_refusal("menu"),
+                                                    synctext.TABLES_SKIPPED])
+        self.assert_ended(a)
+        # a stage other than the tables: no such line
+        a = self.chain_app(writes=[("ok", [])])
+        a._start_auto()
+        for _ in range(6):
+            self.step(a, 10.0)
+        self.assertNotIn(synctext.TABLES_SKIPPED, self.lines(a))
+
     def test_nothing_to_write_skips_the_reload(self):
         a = self.chain_app(stages=syncchain.plan("master", "master", True), writes=[("nothing", [])])
         a._start_auto()

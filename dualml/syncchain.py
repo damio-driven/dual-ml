@@ -26,11 +26,12 @@ def _step(role, tables=False):
             + (Stage(RELOAD, role), Stage(VERIFY, role)))
 
 
-def plan(loaded, target, step_here, tables_there=False):
+def plan(loaded, target, step_here, tables_there=False, tables_here=False):
     """Stages of a click: a step on the loaded world, then on the target.
     `tables_there`: the step on the target (a world other than the loaded one)
-    is followed by the copy of the master's tables."""
-    stages = _step(loaded) if step_here else ()
+    is followed by the copy of the master's tables; `tables_here`: the step on
+    the loaded world (the slave's transplant) is."""
+    stages = _step(loaded, tables_here) if step_here else ()
     if target != loaded:
         stages += (Stage(SWITCH, target),) + _step(target, tables_there)
     return stages

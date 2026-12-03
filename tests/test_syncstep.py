@@ -769,15 +769,17 @@ class TabelleTest(SyncStepCase):
         game.regions = [None]
         self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
         self.assertEqual(self.out[-1], synctext.TABLES_NO_REGION)         # ruling R22
+        # ruling R24 (a): after a refusal, what to do with the transplant written
+        changed = [synctext.write_refusal("changed"), synctext.TABLES_SKIPPED]
         # ruling R21: moved with the same bytes before the gate's first reading
         game.regions = [(REGION_BASE, self.live_region)] * 2 + [(REGION_BASE + 0x10000, self.live_region)]
         self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
-        self.assertEqual(self.out[-1], synctext.write_refusal("changed"))
+        self.assertEqual(self.out[-2:], changed)
         # moved between the gate's two readings (the copy's read, the check after the word,
         # then the gate's)
         game.regions = [(REGION_BASE, self.live_region)] * 3 + [(REGION_BASE + 0x10000, self.live_region)]
         self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
-        self.assertEqual(self.out[-1], synctext.write_refusal("changed"))
+        self.assertEqual(self.out[-2:], changed)
         game.regions = None
         self.backups.created.clear()
         # reloaded while the command waited for the word: the region moved
@@ -787,14 +789,17 @@ class TabelleTest(SyncStepCase):
             return syncstep.CONFIRM_WORD
         self.assertEqual(syncstep.run(["tabelle", "--prova-tabelle"], env=self.e, out=self.out.append,
                                       ask=reload_meanwhile, clock=lambda: NOW), 1)
-        self.assertEqual(self.out[-1], synctext.write_refusal("changed"))
+        self.assertEqual(self.out[-2:], changed)
         self.assertEqual(self.backups.created, [])           # refused before the gate
         game.regions = None
+        # the word not given
+        self.assertEqual(self.run_cmd(["tabelle", "--prova-tabelle"], answers=["no"]), 1)
+        self.assertEqual(self.out[-2:], [restoredump.CANCELLED, synctext.TABLES_SKIPPED])
         # the master's region photograph of another save
         self.snaps.save_region("master", self.master_region, D(2026, 8, 25), "0" * 64)
         self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
-        self.assertEqual(self.out[-1], synctext.finding(gate.Finding("tables_no_photo", gate.NOTE),
-                                                        NAMES))
+        self.assertEqual(self.out[-2:], [synctext.finding(gate.Finding("tables_no_photo", gate.NOTE),
+                                                          NAMES), synctext.TABLES_SKIPPED])
         self.snaps.save_region("master", self.master_region, D(2026, 8, 25),
                                sha(self.slot_bytes["master"]))
         # the transplant saved and reloaded already
@@ -821,7 +826,7 @@ class TabelleTest(SyncStepCase):
             return create(reason)
         self.backups.create = reload_meanwhile
         self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
-        self.assertEqual(self.out[-1], synctext.write_refusal("changed"))
+        self.assertEqual(self.out[-2:], [synctext.write_refusal("changed"), synctext.TABLES_SKIPPED])
         self.assertEqual(self.backups.created, [syncwrite.BACKUP_REASON])   # inside the gate
         self.assertEqual(game.region_writes, [])
         self.assertNotIn("write_region_ranges", self.log)
@@ -835,6 +840,7 @@ class TabelleTest(SyncStepCase):
         game.region_ok = False
         self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
         self.assertEqual(self.out[-1], synctext.write_refusal("write_failed", slot=SLAVE_SLOT))
+        self.assertNotIn(synctext.TABLES_SKIPPED, self.out)       # blocked: no "salva" here
         self.assertEqual(len(game.region_writes), 1)
         # the pair re-read from disk (the pending with its tables, recorded before the
         # first byte) and blocked
@@ -850,7 +856,8 @@ class TabelleTest(SyncStepCase):
         before = self.pair_now()
         self.backups.exc = OSError("unità assente")
         self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
-        self.assertEqual(self.out[-1], synctext.write_refusal("safety", "unità assente"))
+        self.assertEqual(self.out[-2:], [synctext.write_refusal("safety", "unità assente"),
+                                         synctext.TABLES_SKIPPED])
         self.assertEqual(game.region_writes, [])
         self.assertEqual(game.memory[REGION_BASE], self.live_region)
         self.assertEqual(self.pair_now(), before)

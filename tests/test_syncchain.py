@@ -41,6 +41,39 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(syncchain.plan("slave", "slave", True, tables_there=True),
                          syncchain.plan("slave", "slave", True))
 
+    def test_plan_with_tables_on_the_loaded_slave(self):
+        # ruling R24 (b): the slave's transplant written by a click in the slave
+        stay = syncchain.plan("slave", "slave", True, tables_here=True)
+        self.assertEqual(kinds(stay), [(WRITE, "slave"), (TABLES, "slave"), (RELOAD, "slave"),
+                                       (VERIFY, "slave")])
+        self.assertEqual(kinds(syncchain.plan("slave", "master", True, tables_here=True)), [
+            (WRITE, "slave"), (TABLES, "slave"), (RELOAD, "slave"), (VERIFY, "slave"),
+            (SWITCH, "master"), (WRITE, "master"), (RELOAD, "master"), (VERIFY, "master")])
+        # no step here: nothing to follow
+        self.assertEqual(syncchain.plan("slave", "slave", False, tables_here=True), ())
+        # the same rules of Chain.done: ok and nothing go on to the reload
+        for result in ("ok", "nothing"):
+            with self.subTest(result=result):
+                chain = Chain(stay)
+                chain.done("ok")                           # WRITE slave
+                self.assertEqual(chain.current(), Stage(TABLES, "slave"))
+                chain.done(result)
+                self.assertEqual(chain.current(), Stage(RELOAD, "slave"))
+                chain.done("ok")
+                self.assertTrue(chain.saved_here("slave"))
+                self.assertEqual(chain.current(), Stage(VERIFY, "slave"))
+        # nothing written: no tables, no reload, no check
+        chain = Chain(stay)
+        chain.done("nothing")
+        self.assertTrue(chain.finished())
+        self.assertFalse(chain.failed())
+        # a failed copy ends the chain before the reload
+        chain = Chain(stay)
+        chain.done("ok")
+        chain.done("failed")
+        self.assertTrue(chain.failed())
+        self.assertFalse(chain.saved_here("slave"))
+
     def test_birth_plan_from_scratch(self):
         self.assertEqual(kinds(syncchain.birth_plan("")), [
             (SETTLE, "master"), (SWITCH, "slave"), (SETTLE, "slave"),

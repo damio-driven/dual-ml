@@ -533,6 +533,9 @@ dei due salvataggi; il Registro può dire:
 - "Manca la fotografia delle classifiche della master: nella slave restano
   indietro fino alla prossima giornata.": la copia non si fa, il resto del
   passaggio sì;
+- "Le classifiche non sono state copiate. Il trapianto è già scritto: salva nel
+  gioco e ricarica come sempre.": sotto la riga che dice perché la copia non si
+  è fatta;
 - "ATTENZIONE: dopo il ricaricamento le classifiche della slave non sono quelle
   scritte. Non giocare: chiudi il gioco e ripristina la copia n. …": la coppia
   resta ferma finché non ripristini quella copia.

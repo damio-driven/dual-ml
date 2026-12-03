@@ -1421,13 +1421,18 @@ class App(tk.Tk):
         self._stage_begin()
 
     def _chain_failed(self, message: str | None) -> None:
-        """The chain ends here: no further stage, no key."""
+        """The chain ends here: no further stage, no key. At the copy of the tables,
+        which never ran (`do_tables` says its own outcome), the transplant written
+        waits for its save and reload: `TABLES_SKIPPED` follows (ruling R24)."""
         if self._chain is None:
             return
         self._cancel_auto_job()
         if message:
             self.log(message)
-        if self._chain.current() is not None:
+        stage = self._chain.current()
+        if stage is not None and stage.kind == syncchain.TABLES:
+            self.log(synctext.TABLES_SKIPPED)
+        if stage is not None:
             self._chain.done("failed")
         self._finish_chain()
 

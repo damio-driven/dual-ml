@@ -793,24 +793,28 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
         return 1
     if prova:
         say(PROVA_TABELLE)
+
+    def skipped(line: str | None = None) -> int:
+        # the transplant is written and waits for its save and reload (ruling R24)
+        if line is not None:
+            say(line)
+        say(synctext.TABLES_SKIPPED)
+        return 1
     tables, before = pair.tables_store(env.written), pair.tables_before_store(env.written)
     if tables is None or before is None:
-        say(FILE_FAILED % "nessuna cartella per le classifiche")
-        return 1
+        return skipped(FILE_FAILED % "nessuna cartella per le classifiche")
     names = _names(env.cfg, live)
     try:
         copy = appsync.prepare_tables(env.written.load(pend.written_sha256), live, env.snaps,
                                       _slot_sha(env.cfg, "master"), env.game,
                                       lambda: _slave_block(env))
     except Exception as e:
-        say(synctext.blocked("unreadable", names, (str(e) or type(e).__name__,)))
-        return 1
+        return skipped(synctext.blocked("unreadable", names, (str(e) or type(e).__name__,)))
     if copy.code == "changed":                         # saved and reloaded already
         say(TABLES_NOT_NOW)
         return 1
     if copy.code == "no_photo":
-        say(synctext.finding(gate.Finding("tables_no_photo", gate.NOTE), names))
-        return 1
+        return skipped(synctext.finding(gate.Finding("tables_no_photo", gate.NOTE), names))
     if copy.code == "no_region":
         say(synctext.TABLES_NO_REGION)
         return 1
@@ -823,17 +827,15 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
         say(NOTHING)
         return 0
     if not _confirmed(env, "slave", flags, say, ask, clock):
-        return 1
+        return skipped()
     # the user may have waited: the transplant still live and the region where it was
     # (a reload moves it), right before the gate
     try:
         now, again = env.game.loaded(), env.game.region()
     except Exception as e:
-        say(READ_FAILED % e)
-        return 1
+        return skipped(READ_FAILED % e)
     if now is None or bytes(now[1]) != live or again is None or tuple(again) != tuple(found):
-        say(synctext.write_refusal("changed"))
-        return 1
+        return skipped(synctext.write_refusal("changed"))
 
     def record(version: int | None) -> None:
         sha = tables.save(out)
@@ -844,8 +846,7 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
                                      backups=env.backups, before_write=record, base=found[0],
                                      still_there=copy.still_there)
     except Exception as e:                             # region() / menu(): nothing written
-        say(READ_FAILED % e)
-        return 1
+        return skipped(READ_FAILED % e)
     if got.code == "ok":
         for line in notes:
             say(line)
@@ -857,11 +858,12 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
     if got.code == "no_world":                         # ruling R22: the region's own line
         say(synctext.TABLES_NO_REGION)
         return 1
+    if got.code != "write_failed":
+        return skipped(synctext.write_refusal(got.code, got.detail, slot))
     say(synctext.write_refusal(got.code, got.detail, slot))
-    if got.code == "write_failed":
-        # the pending with its tables stays: a restore clears it
-        _save_pair(dataclasses.replace(pair.load(env.pair_path), blocked="write_failed",
-                                       blocked_detail=appsync.encode_detail((slot,))), env, say)
+    # the pending with its tables stays: a restore clears it
+    _save_pair(dataclasses.replace(pair.load(env.pair_path), blocked="write_failed",
+                                   blocked_detail=appsync.encode_detail((slot,))), env, say)
     return 1
 
 
