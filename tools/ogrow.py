@@ -73,7 +73,8 @@ GRAN = 16
 
 # Per-player user tables of the tail (sync-reference 1.9.3, dealwrite.TABLES)
 TABLES = [
-    (0x1674E38, 0x18, 40, "short row"),
+    # 03/12/2026 offline-5: the short table starts at 0x1674DA8 (40 rows of 0x18, ends at 0x1675168); 0x1674E38 was its row 6
+    (0x1674DA8, 0x18, 40, "short row"),
     (0x1675168, 0x2C, 69, "training settings"),
     # dealwrite.TABLES says 72 rows; rows 72-73 were used in dumps6 (youth
     # intake 2027), the next structures start after 82 rows (0x16C6CE0 and

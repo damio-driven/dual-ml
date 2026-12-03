@@ -88,7 +88,8 @@ BUDGET = 0x16ECC04
 # stage 5 scans of Roma's career; "fill" = first free row / reset in place,
 # "compact" = closed up in squad order
 TABLES = [
-    (0x1674E38, 0x18, 40, "fill"),      # original squad stored in reverse
+    # 03/12/2026 offline-5: the short table starts at 0x1674DA8 (40 rows of 0x18, ends at 0x1675168); 0x1674E38 was its row 6
+    (0x1674DA8, 0x18, 40, "fill"),      # original squad stored in reverse
     (0x1675168, 0x2C, 69, "fill"),
     (0x16BF720, 0x170, 72, "fill"),     # rows 33-64: youth players
     (0x16E8E58, 0xC0, 72, "fill"),      # rows 33-64: youth players
