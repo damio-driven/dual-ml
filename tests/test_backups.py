@@ -27,6 +27,17 @@ class BackupTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             backups.slot_filename(0)
 
+    def test_slot_filename_is_hexadecimal_like_the_game(self):
+        # the game's save folder holds ML00000000 ... ML00000009, ML0000000A ... ML0000000F,
+        # ML00000010 ... ML00000013 for slots 1 to 20
+        for slot, name in ((1, "ML00000000"), (10, "ML00000009"), (11, "ML0000000A"),
+                           (16, "ML0000000F"), (17, "ML00000010"), (20, "ML00000013")):
+            self.assertEqual(backups.slot_filename(slot), name)
+
+    def test_slot_of_filename_round_trips(self):
+        for slot in range(1, 21):
+            self.assertEqual(backups.slot_of_filename(backups.slot_filename(slot)), slot)
+
     def test_create_and_list(self):
         v = self.store.create("manuale")
         self.assertEqual((v.number, v.reason), (1, "manuale"))

@@ -98,9 +98,16 @@ class RestoreNotStarted(OSError):
 
 
 def slot_filename(slot: int) -> str:
+    """The game's save file of a slot: slot - 1 in hexadecimal, upper case
+    (slot 11 is ML0000000A, slot 17 is ML00000010)."""
     if slot < 1:
         raise ValueError("slot must be >= 1")
-    return "ML%08d" % (slot - 1)
+    return "ML%08X" % (slot - 1)
+
+
+def slot_of_filename(name: str) -> int:
+    """The slot of a save file name built like slot_filename."""
+    return int(name[2:], 16) + 1
 
 
 @dataclasses.dataclass(frozen=True)

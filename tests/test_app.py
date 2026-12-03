@@ -1766,6 +1766,26 @@ class AutoSwitchTest(unittest.TestCase):
         a.refresh()
         self.assert_halted_by_stray(a, 6)
 
+    def test_foreign_file_in_hex_slot_halts(self):
+        a = self.running_app()
+        self.write_save("ML0000000A", b"y")            # slot 11
+        a.refresh()
+        self.assert_halted_by_stray(a, 11)
+
+    def test_foreign_file_in_last_hex_letter_slot_halts(self):
+        a = self.running_app()
+        self.write_save("ML0000000F", b"y")            # slot 16
+        self.write_save("ML00000010", b"y")            # slot 17
+        a.refresh()
+        self.assert_halted_by_stray(a, 16)
+
+    def test_slot_file_pattern_follows_the_game_names(self):
+        for name in ("ML00000000", "ML00000009", "ML0000000A", "ML0000000F", "ML00000010",
+                     "ML00000013"):
+            self.assertTrue(app._SLOT_FILE.fullmatch(name))
+        for name in ("ML0000000a", "ML0000000G", "ML0000004", "ML00000001.tmp"):
+            self.assertIsNone(app._SLOT_FILE.fullmatch(name))
+
     def test_registered_slots_and_other_files_raise_no_alarm(self):
         a = self.running_app()
         self.write_save("ML00000000", b"m" * 30)

@@ -77,7 +77,7 @@ WRITE_READY_TIMEOUT = 60.0
 # LEARN: a slot of unknown content)
 _BIRTH_SWITCH_STOPS = (advisor.WRONG_SLOT, advisor.FOREIGN, advisor.BLIND, advisor.OLD_SAVE,
                        advisor.UNREGISTERED, advisor.BLOCKED, advisor.WAIT, advisor.LEARN)
-_SLOT_FILE = re.compile(r"ML\d{8}", re.ASCII)   # a slot file of the game (fullmatch)
+_SLOT_FILE = re.compile(r"ML[0-9A-F]{8}", re.ASCII)   # a slot file of the game (fullmatch; hexadecimal)
 STATE_RETRY_TICKS = 30   # ticks between two attempts to write the state file after a failure
 DASH = "—"
 SAVING_TEXT = "Salvataggio in corso…"
@@ -1141,7 +1141,7 @@ class App(tk.Tk):
         written = [name for name, sig in now.items() if self._stray_base.get(name) != sig]
         if not written:
             return None
-        return min(int(name[2:]) for name in written) + 1
+        return min(backups.slot_of_filename(name) for name in written)
 
     def _check_stray(self) -> None:
         """From refresh only, while a run goes on: a stray save stops the run."""
