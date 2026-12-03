@@ -64,8 +64,8 @@ from dataclasses import dataclass
 from . import (appsync, backups, blockmap, config, instance, monitor, pair, predump, restoredump,
                snapshots, synctext)
 from . import syncwrite
-from .sync import (SyncError, birthcheck, bmatches, clubs, gate, giro, layout as L, proven, standings,
-                   steps, transplant, verify)
+from .sync import (SyncError, birthcheck, bmatches, clubs, gate, giro, layout as L, proven, steps,
+                   transplant, verify)
 
 APP_DIR = restoredump.APP_DIR
 LOCK_PATH = restoredump.LOCK_PATH
@@ -756,20 +756,18 @@ def _birth_verified(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes, 
     return _born_check(env, rest, written, slave, pend.version, names, say)
 
 
-def _master_region(env: Env) -> bytes | None:
-    """The master's region photograph, only when it belongs to the master's slot
-    file as it is now (the photograph the transplant used)."""
-    found = env.snaps.load_region("master")
-    sha = _slot_sha(env.cfg, "master")
-    if found is None or sha is None or found[1].save_sha256 != sha:
-        return None
-    return found[0]
+def _slave_block(env: Env) -> bytes | None:
+    """The slave's block after a fresh poll, None (nothing said) unless the slave is
+    loaded and readable: `appsync.prepare_tables`' reading right before the write."""
+    world = _loaded(env, lambda _line: None)
+    return world[1] if world is not None and world[0] == "slave" else None
 
 
 def _tabelle(env: Env, flags, say, ask, clock) -> int:
     """The master's tables copied into the slave over the transplant `esegui` has
     just written (its pending "loop_slave", the written block still live, no
-    tables yet), as the window's stage TABLES; then save, reload, `verifica`."""
+    tables yet), as the window's stage TABLES, with its checks
+    (`appsync.prepare_tables`); then save, reload, `verifica`."""
     prova = PROVA_TABELLE_FLAG in flags
     if not prova and not proven.TABLE_COPY:
         say(synctext.NOT_PROVEN)
@@ -782,8 +780,7 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
         say(_blocked_text(p, _names(env.cfg)))
         return 1
     pend = p.pending
-    if (pend is None or pend.role != "slave" or pend.recipe != steps.LOOP_SLAVE
-            or pend.region_sha256 is not None):
+    if appsync.tables_due(pend) != appsync.DUE:
         say(TABLES_NOT_NOW)
         return 1
     world = _loaded(env, say)
@@ -800,24 +797,25 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
     if tables is None or before is None:
         say(FILE_FAILED % "nessuna cartella per le classifiche")
         return 1
-    if env.written.load(pend.written_sha256) != live:          # saved and reloaded already
-        say(TABLES_NOT_NOW)
-        return 1
     names = _names(env.cfg, live)
-    master = _master_region(env)
-    if master is None:
-        say(synctext.finding(gate.Finding("tables_no_photo", gate.NOTE), names))
-        return 1
     try:
-        found = env.game.region()
-        if found is None:
-            say(synctext.TABLES_NO_REGION)
-            return 1
-        out, verdicts = standings.copy_tables(master, found[1])
+        copy = appsync.prepare_tables(env.written.load(pend.written_sha256), live, env.snaps,
+                                      _slot_sha(env.cfg, "master"), env.game,
+                                      lambda: _slave_block(env))
     except Exception as e:
         say(synctext.blocked("unreadable", names, (str(e) or type(e).__name__,)))
         return 1
-    copied, missing, notes = appsync.table_notes(verdicts, names)
+    if copy.code == "changed":                         # saved and reloaded already
+        say(TABLES_NOT_NOW)
+        return 1
+    if copy.code == "no_photo":
+        say(synctext.finding(gate.Finding("tables_no_photo", gate.NOTE), names))
+        return 1
+    if copy.code == "no_region":
+        say(synctext.TABLES_NO_REGION)
+        return 1
+    found, out = copy.found, copy.out
+    copied, missing, notes = appsync.table_notes(copy.verdicts, names)
     say(TABLES_LINE % (len(copied), missing))
     if not copied:
         for line in notes:
@@ -843,7 +841,8 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
             pend, region_sha256=sha, region_blocks=copied)), env.pair_path)
     try:
         got = syncwrite.write_region(env.game, found[1], out, role="slave", copy_store=before,
-                                     backups=env.backups, before_write=record, base=found[0])
+                                     backups=env.backups, before_write=record, base=found[0],
+                                     still_there=copy.still_there)
     except Exception as e:                             # region() / menu(): nothing written
         say(READ_FAILED % e)
         return 1

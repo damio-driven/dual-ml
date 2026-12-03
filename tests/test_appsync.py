@@ -1290,9 +1290,10 @@ class WriteSideTest(ControllerTest):
         self.assertIn("(111 competizioni)", n)
         # the region in the game is the one the rule writes, byte for byte
         self.assertEqual(self.game.memory[REGION_BASE], written)
-        # the region read for the copy, then the gate's two readings
+        # the region read for the copy, then the gate's two readings and (ruling R23) the
+        # slave polled again right before the write
         self.assertEqual(self.log, ["poll", "region", "region", "menu", "backup create", "region", "menu",
-                                    "write_region_ranges", "read_region"])
+                                    "poll", "write_region_ranges", "read_region"])
         copied = sorted(v.index for v in standings.plan_copy(master_region, live_region)
                         if v.verdict == standings.COPY)
         self.assertEqual(len(copied), 111)
@@ -1389,6 +1390,25 @@ class WriteSideTest(ControllerTest):
             self.assertEqual(c.do_tables(loaded("slave"), CURRENT),
                              ("failed", [synctext.write_refusal("no_world")]))
         self.assert_no_region_write(live_region)
+
+    def test_do_tables_block_reloaded_inside_the_gate_writes_no_region_byte(self):
+        # ruling R23: the slave's own save reloaded after the safety copy gives back the
+        # same region at the same base, but not the transplant
+        master_region, live_region, _out = tables_pair()
+        c = self.tables_ready(master_region, live_region)
+        create = self.backups.create
+
+        def reload_meanwhile(reason):
+            self.game.memory[BASE] = stp.noisy(self.slave, self.noise)
+            return create(reason)
+        self.backups.create = reload_meanwhile
+        with mock.patch.object(proven, "TABLE_COPY", True):
+            got = c.do_tables(self.status(), CURRENT)
+        self.assertEqual(got, ("failed", [synctext.write_refusal("changed")]))
+        self.assert_no_region_write(live_region)
+        # the slave polled again right before the write, after the gate's second reading
+        self.assertEqual(self.log, ["poll", "region", "region", "menu", "backup create", "region",
+                                    "menu", "poll"])
 
     def test_do_tables_write_failed_blocks_the_pair(self):
         master_region, live_region, _out = tables_pair()

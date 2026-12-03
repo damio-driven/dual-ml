@@ -30,6 +30,7 @@ interface (`MonitorGame` is the real one, tests pass a fake):
     read_region(base)                 the region read back, None if unreadable
                                       or no longer at `base`
 """
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from . import blockmap, blockwrite, menustate
@@ -196,15 +197,19 @@ def region_ranges(expected: bytes, out: bytes) -> list[tuple[int, int]] | None:
 
 
 def write_region(game, expected: bytes, out: bytes, *, role: str, copy_store, backups,
-                 before_write=None, base: int | None = None) -> Outcome:
+                 before_write=None, base: int | None = None,
+                 still_there: Callable[[], bool] | None = None) -> Outcome:
     """Write into the game's outside region the whole table blocks where `out`
     (`standings.copy_tables`' region) differs from `expected`, the live region
     it was made from. `copy_store`: the store of the whole region before the
     write (`pair.tables_before_store`, `sync\\tabelle_prima.bin.z`); `backups`:
     backups.BackupStore; `before_write(version)`: the caller's intent record,
     None for none; `base`: the base of the reading `expected` was taken from
-    (ruling R21), None for none. The order of `write_block`; nothing is written unless every
-    step before the write passed:
+    (ruling R21), None for none; `still_there()`: True while the loaded world's block
+    is still the transplant the tables complete (ruling R23: a reload of the slave's
+    own save may give back the same region at the same base), None for no such check.
+    The order of `write_block`; nothing is written unless every step before the write
+    passed:
 
     1. `out` and `expected` are whole regions (REGION_SIZE, magic), `role` is
        "slave" (the tables go from the master into the slave only), and `out`
@@ -218,15 +223,15 @@ def write_region(game, expected: bytes, out: bytes, *, role: str, copy_store, ba
     5. safety copies: the whole region, then a version of the save files; any
        exception: "safety";
     6. the region and the menu read again: same base and bytes, else "changed";
-       menu ready, else "menu";
+       menu ready, else "menu"; then `still_there()`: False gives "changed";
     6b. `before_write(version)`; any exception: "safety", nothing written;
     7. one write of the blocks, then one read-back of the region at that base:
        "ok" when it equals `out`; a false return, an exception or another
        read-back: "write_failed".
 
-    Exceptions of `game.region()` and `game.menu()` are not caught: they leave
-    the game unwritten. `Outcome.dump` is always None (the region's copy has no
-    number)."""
+    Exceptions of `game.region()`, `game.menu()` and `still_there()` are not
+    caught: they leave the game unwritten. `Outcome.dump` is always None (the
+    region's copy has no number)."""
     if (not _whole_region(expected) or not _whole_region(out) or role != "slave"):
         return Outcome(False, False, "bad_block")
     expected, out = bytes(expected), bytes(out)
@@ -264,6 +269,9 @@ def write_region(game, expected: bytes, out: bytes, *, role: str, copy_store, ba
         return Outcome(False, False, "changed", "", n, nbytes, None, version)
     if not _menu_ready(game.menu()):
         return Outcome(False, False, "menu", "", n, nbytes, None, version)
+    # the region outlives a reload of the slave's own save: the block tells (ruling R23)
+    if still_there is not None and still_there() is not True:
+        return Outcome(False, False, "changed", "", n, nbytes, None, version)
 
     if before_write is not None:
         try:

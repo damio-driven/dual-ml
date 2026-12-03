@@ -16,6 +16,7 @@ reload, `do_write` / `do_verify` of a pair not born run the two birth recipes,
 import dataclasses
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from dualml import (advisor, blockmap, config, monitor, pair, syncchain, synctext, syncwrite,
@@ -272,6 +273,72 @@ def table_notes(verdicts, names: synctext.Names) -> tuple[tuple[int, ...], int, 
     if missing:
         notes.append(synctext.finding(gate.Finding("tables_not_copied", gate.NOTE, (missing,)), names))
     return copied, missing, notes
+
+
+# The copy of the master's tables, shared by the window's stage TABLES
+# (`SyncController.do_tables`) and `syncstep tabelle` (one set of checks for both).
+DUE, COPIED = "due", "copied"
+
+
+def tables_due(pend: pair.Pending | None) -> str:
+    """Whether the pending write waits for the master's tables: DUE when it is the
+    slave's transplant ("loop_slave") with no tables yet, COPIED when its tables are
+    already written, "" when there is no transplant to complete."""
+    if pend is None or pend.role != "slave" or pend.recipe != steps.LOOP_SLAVE:
+        return ""
+    return DUE if pend.region_sha256 is None else COPIED
+
+
+def master_region(snaps, sha: str | None) -> bytes | None:
+    """The master's region photograph, only when it belongs to the master's save file
+    `sha` (the save file of the master photograph the transplant used)."""
+    info = snaps.region_info("master")
+    if info is None or sha is None or info.save_sha256 != sha:
+        return None
+    found = snaps.load_region("master")
+    if found is None or found[1].save_sha256 != sha:
+        return None
+    return found[0]
+
+
+@dataclass(frozen=True)
+class TableCopy:
+    """What `prepare_tables` found. `code`: "" (ready), "changed" (the live block is
+    not the transplant written), "no_photo" (no region photograph of the master's
+    save file), "no_region" (the slave's region not found). Ready: `found` the live
+    region (base, bytes) the copy was made from, `out` the region to write,
+    `verdicts` the copy rule's, `still_there` the check `syncwrite.write_region`
+    makes right before the write (ruling R23)."""
+    code: str
+    found: tuple[int, bytes] | None = None
+    out: bytes | None = None
+    verdicts: tuple = ()
+    still_there: Callable[[], bool] | None = None
+
+
+def prepare_tables(written: bytes | None, live: bytes, snaps, master_sha: str | None, game,
+                   reread: Callable[[], bytes | None]) -> TableCopy:
+    """The checks before a copy of the master's tables, once the slave is loaded with
+    a transplant waiting for them (`tables_due`): `live`, the slave's block read now,
+    is `written`, the transplant written (else "changed": saved and reloaded, or
+    changed, since); the master's region photograph belongs to its save file
+    `master_sha` (`master_region`, else "no_photo"); `game.region()` finds the
+    slave's region (else "no_region"). Then the copy rule (`standings.copy_tables`).
+    `still_there()`: `reread()`, the slave's block after a fresh poll (None when the
+    slave is no longer loaded), is still `written`. Raises what the reads raise."""
+    if written is None or live != written:
+        return TableCopy("changed")
+    master = master_region(snaps, master_sha)
+    if master is None:
+        return TableCopy("no_photo")
+    found = game.region()
+    if found is None:
+        return TableCopy("no_region")
+    out, verdicts = standings.copy_tables(master, found[1])
+
+    def still_there() -> bool:
+        return reread() == written
+    return TableCopy("", found, out, tuple(verdicts), still_there)
 
 
 def _other(role: str) -> str:
@@ -600,17 +667,6 @@ class SyncController:
         block, region = self.snaps.info("master"), self.snaps.region_info("master")
         return block is not None and region is not None and region.save_sha256 == block.save_sha256
 
-    def _master_region(self, sha: str | None) -> bytes | None:
-        """The master's region photograph, only when it belongs to the save file
-        in its slot now (`sha`), as the master photograph the transplant used."""
-        info = self.snaps.region_info("master")
-        if info is None or sha is None or info.save_sha256 != sha:
-            return None
-        found = self.snaps.load_region("master")
-        if found is None or found[1].save_sha256 != sha:
-            return None
-        return found[0]
-
     def _pending_plan(self, pend: pair.Pending, loaded: str, live: bytes) -> Preflight:
         if pend.role != loaded:
             return Preflight((), stop=self._pending_elsewhere(pend))
@@ -734,9 +790,11 @@ class SyncController:
         belong to the master's save file in `current`, and the live region of the
         slave, through `syncwrite.write_region`. Only while `proven.TABLE_COPY` is
         on; only over the transplant just written (the pending "loop_slave" of the
-        slave, its block still live, no tables yet). The written region and the
-        pending's `region_sha256` / `region_blocks` reach the disk inside the gate,
-        before the first byte. "ok": the notes `tables_copied` and, when some
+        slave, its block still live, no tables yet: `prepare_tables`, whose
+        `still_there` the gate runs again right before the write). The written
+        region and the pending's `region_sha256` / `region_blocks` reach the disk
+        inside the gate, before the first byte. "ok": the notes `tables_copied` and,
+        when some
         tables have no place in the slave, `tables_not_copied`. "nothing": no
         table to copy, or no region photograph of the master (`tables_no_photo`):
         the chain goes on to the reload. "failed": nothing written, the pair as it
@@ -752,29 +810,31 @@ class SyncController:
             return FAILED, [self._blocked_text()]
         if self.broken:
             return FAILED, [synctext.PAIR_BROKEN]
-        if (not p.born or pend is None or pend.role != "slave" or pend.recipe != steps.LOOP_SLAVE
-                or pend.region_sha256 is not None):
+        if not p.born or tables_due(pend) != DUE:
             return FAILED, [self._error("no transplant to complete with the tables")]
         tables, before = pair.tables_store(self.written), pair.tables_before_store(self.written)
         if tables is None or before is None:
             return FAILED, [self._error("no folder for the tables")]
         slot, names = self._world("slave").slot, self._names()
+
+        def reread() -> bytes | None:
+            return self.mon.read_loaded_block() if self._polled("slave") else None
         try:
             if not self._polled("slave"):
                 return FAILED, [synctext.write_refusal("no_world")]
-            written = self.written.load(pend.written_sha256)
-            if written is None or self._read_live() != written:   # not the transplant just written
-                return FAILED, [synctext.write_refusal("changed")]
-            master = self._master_region(current.get("master"))
-            if master is None:
-                return NOTHING, [synctext.finding(gate.Finding("tables_no_photo", gate.NOTE), names)]
-            found = self.game.region()
-            if found is None:
-                return FAILED, [synctext.TABLES_NO_REGION]
-            out, verdicts = standings.copy_tables(master, found[1])
+            # not the transplant just written: "changed"
+            copy = prepare_tables(self.written.load(pend.written_sha256), self._read_live(),
+                                  self.snaps, current.get("master"), self.game, reread)
         except Exception as e:
             return FAILED, [self._error(str(e) or type(e).__name__)]
-        copied, _missing, notes = table_notes(verdicts, names)
+        if copy.code == "changed":
+            return FAILED, [synctext.write_refusal("changed")]
+        if copy.code == "no_photo":
+            return NOTHING, [synctext.finding(gate.Finding("tables_no_photo", gate.NOTE), names)]
+        if copy.code == "no_region":
+            return FAILED, [synctext.TABLES_NO_REGION]
+        found, out = copy.found, copy.out
+        copied, _missing, notes = table_notes(copy.verdicts, names)
 
         def record(version: int | None) -> None:
             sha = tables.save(out)
@@ -784,8 +844,9 @@ class SyncController:
             self.pair, self._key = new, None
         try:
             got = syncwrite.write_region(self.game, found[1], out, role="slave", copy_store=before,
-                                         backups=self.backups, before_write=record, base=found[0])
-        except Exception as e:              # region() / menu(): nothing was written
+                                         backups=self.backups, before_write=record, base=found[0],
+                                         still_there=copy.still_there)
+        except Exception as e:              # region() / menu() / still_there(): nothing was written
             return FAILED, [self._error(str(e) or type(e).__name__)]
         if got.code == "ok":
             return OK, notes

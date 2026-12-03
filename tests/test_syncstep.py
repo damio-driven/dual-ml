@@ -810,6 +810,51 @@ class TabelleTest(SyncStepCase):
         self.assertEqual(self.out[-1], syncstep.TABLES_NOT_NOW)
         self.assertEqual(game.region_writes, [])
 
+    def test_tabelle_block_reloaded_inside_the_gate_writes_no_region_byte(self):
+        # ruling R23: the slave's own save reloaded after the safety copy gives back the
+        # same region at the same base, but not the transplant
+        game = self.tabelle_env()
+        create = self.backups.create
+
+        def reload_meanwhile(reason):
+            game.loads = [(BASE, ts.noisy(self.slave, [layout.POINTER[0] + 2]))]
+            return create(reason)
+        self.backups.create = reload_meanwhile
+        self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
+        self.assertEqual(self.out[-1], synctext.write_refusal("changed"))
+        self.assertEqual(self.backups.created, [syncwrite.BACKUP_REASON])   # inside the gate
+        self.assertEqual(game.region_writes, [])
+        self.assertNotIn("write_region_ranges", self.log)
+        self.assertEqual(game.memory[REGION_BASE], self.live_region)
+        self.assertEqual(self.pair_now().pending, self.block_pending)
+        # the slave polled and its block read again after the gate's second reading
+        self.assertEqual(self.log[-5:], ["backup create", "region", "menu", "poll", "loaded"])
+
+    def test_tabelle_write_failed_blocks_the_pair(self):
+        game = self.tabelle_env()
+        game.region_ok = False
+        self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
+        self.assertEqual(self.out[-1], synctext.write_refusal("write_failed", slot=SLAVE_SLOT))
+        self.assertEqual(len(game.region_writes), 1)
+        # the pair re-read from disk (the pending with its tables, recorded before the
+        # first byte) and blocked
+        p = self.pair_now()
+        self.assertEqual((p.blocked, p.blocked_detail),
+                         ("write_failed", appsync.encode_detail((SLAVE_SLOT,))))
+        self.assertEqual(p.pending, dataclasses.replace(self.block_pending,
+                                                        region_sha256=sha(self.out_region),
+                                                        region_blocks=(3, 5, 7)))
+
+    def test_tabelle_safety_failure_leaves_the_pair(self):
+        game = self.tabelle_env()
+        before = self.pair_now()
+        self.backups.exc = OSError("unità assente")
+        self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
+        self.assertEqual(self.out[-1], synctext.write_refusal("safety", "unità assente"))
+        self.assertEqual(game.region_writes, [])
+        self.assertEqual(game.memory[REGION_BASE], self.live_region)
+        self.assertEqual(self.pair_now(), before)
+
     def test_verifica_checks_the_copied_blocks(self):
         game = self.tabelle_env()
         self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 0)

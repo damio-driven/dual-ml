@@ -588,6 +588,34 @@ class WriteRegionTest(unittest.TestCase):
                                      copy_store=self.copies, backups=self.backups, base=REGION_BASE)
         self.assertEqual(got.code, "ok")
 
+    def test_block_reloaded_after_the_safety_copy_is_changed(self):
+        # ruling R23: a reload of the slave's own save gives back the same region at the
+        # same base; the transplant is gone: checked right before the write
+        answers = [False]
+
+        def still_there():
+            self.log.append("still_there")
+            return answers[0]
+
+        def record(version):
+            self.log.append("before_write")
+        got = syncwrite.write_region(self.game(), self.expected, self.out, role="slave",
+                                     copy_store=self.copies, backups=self.backups,
+                                     before_write=record, base=REGION_BASE, still_there=still_there)
+        self.assert_refused(got, "changed")
+        self.assertEqual(self.log, ["region", "menu", "copy save", "backup create", "region", "menu",
+                                    "still_there"])
+        # still there: the intent record and the write follow
+        answers[0] = True
+        self.log.clear()
+        got = syncwrite.write_region(self.game(), self.expected, self.out, role="slave",
+                                     copy_store=self.copies, backups=self.backups,
+                                     before_write=record, base=REGION_BASE, still_there=still_there)
+        self.assertEqual(got.code, "ok")
+        self.assertEqual(self.log, ["region", "menu", "copy save", "backup create", "region", "menu",
+                                    "still_there", "before_write", "write_region_ranges",
+                                    "read_region"])
+
     def test_region_not_found(self):
         got = self.write(self.game(regions=[None]))
         self.assert_refused(got, "no_world")
