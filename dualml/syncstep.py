@@ -53,12 +53,17 @@ region through `game`, as the write gate does) and `acquire` / `release`
 (instance.acquire / instance.release: DualML's single-instance mutex, the one the
 window holds). The window keeps the pair in memory and writes coppia.json too, so
 there is one writer at a time: a command takes the mutex for as long as it runs
-(and refuses when it cannot), except the read-only commands (`_READ_ONLY`); the
-window started while a command runs finds the mutex taken and does not open.
+(and refuses when it cannot), except the read-only commands (`_READ_ONLY`), which
+read the pair through `pair.peek` (it never renames a file); the window started
+while a command runs finds the mutex taken and does not open.
+
+A pair file held (coppia.json.rotto on disk) or not readable now is told first by
+every command (`synctext.PAIR_BROKEN` / `synctext.PAIR_UNREADABLE`); the commands
+that hold the mutex then refuse, `stato` and `misura` show what they can without
+a pair. A file that cannot be read now is never set aside.
 """
 import dataclasses
 import hashlib
-import json
 import os
 import statistics
 import sys
@@ -122,9 +127,11 @@ PROVA_KEPT = "partite n. %s: resta il risultato della slave (prova di accettazio
 # after WRITE_LOST: the command line never writes again by itself (% the command)
 RUN_AGAIN = "Per rifare la scrittura: python -m dualml.syncstep %s"
 START_FAILED = "Impossibile avviare: %s"
-# ruling F2: one writer of coppia.json at a time
-WINDOW_OPEN = ("La finestra di DualML è aperta: chiudila prima di usare questo comando "
-               "(solo «stato» e «misura» funzionano con la finestra aperta).")
+# ruling F2: one writer of coppia.json at a time (the mutex taken by the window or by
+# another command)
+WINDOW_OPEN = ("DualML è già in uso (la finestra aperta o un altro comando syncstep): chiudi la "
+               "finestra o aspetta che il comando finisca. Con la finestra aperta funzionano solo "
+               "«stato» e «misura».")
 # `tabelle` (acceptance check T-1)
 PROVA_TABELLE = ("PROVA DI ACCETTAZIONE (--prova-tabelle): la copia delle classifiche è ancora "
                  "spenta nella finestra. Solo su copie di prova, mai sulla carriera vera.")
@@ -266,6 +273,29 @@ def _new_base(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes) -> pai
 
 def _club(names: synctext.Names, role: str) -> str:
     return names.a if role == "master" else names.b
+
+
+def _hold_text(state: str, detail: str) -> str:
+    """The text of a pair file that holds every write (`pair.peek` / `pair.load_state`
+    states): set aside or not valid, PAIR_BROKEN; not readable now, PAIR_UNREADABLE;
+    "" when the pair is known (read, or no file yet)."""
+    if state in (pair.HELD, pair.INVALID):
+        return synctext.PAIR_BROKEN
+    if state == pair.UNREADABLE:
+        return synctext.PAIR_UNREADABLE.format(detail=detail)
+    return ""
+
+
+def _load(env: Env, say) -> pair.Pair | None:
+    """The pair file for a command that holds the mutex (`pair.load_state`: a file whose
+    content is not a pair is set aside); None (its text said) when it is held or cannot
+    be read now: never an empty pair standing for one not known."""
+    p, state, detail, _reset = pair.load_state(env.pair_path)
+    hold = _hold_text(state, detail)
+    if hold:
+        say(hold)
+        return None
+    return p
 
 
 def _blocked_text(p: pair.Pair, names: synctext.Names) -> str:
@@ -470,7 +500,13 @@ def _step_lines(role: str, live: bytes, step: steps.Step, names: synctext.Names,
 # -- commands ---------------------------------------------------------------------------
 
 def _stato(env: Env, flags, say, ask, clock) -> int:
-    p = pair.load(env.pair_path)
+    """Read only, no mutex (the window may be open and writing coppia.json): the pair
+    through `pair.peek`, which never renames. A pair file held or not readable is told
+    first; then the worlds, and nothing that needs the pair."""
+    p, state, detail = pair.peek_detail(env.pair_path)
+    hold = _hold_text(state, detail)
+    if hold:
+        say(hold)
     world = _loaded(env, say)
     if world is None:
         return 1
@@ -483,7 +519,9 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
         return 1
     names = _names(env.cfg, live, photo)
     say(PHOTO_LINE % (other, _club(names, other), _date(blockmap.current_date(photo))))
-    if not _born(p, env.cfg):
+    if hold:                                           # the pair is not known: never "not born"
+        return 0
+    if p is None or not _born(p, env.cfg):
         say(NOT_BORN)
         return 0
     if p.blocked:
@@ -506,27 +544,15 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     return 0
 
 
-def _read_pair_only(path: str) -> pair.Pair | None:
-    """The pair file read without ever touching it (`pair.load` sets a broken file aside);
-    None when it is missing, held broken or unreadable."""
-    if os.path.exists(path + ".rotto"):
-        return None
-    try:
-        with open(path, "r", encoding="utf-8-sig") as f:
-            return pair._pair_from_dict(json.load(f))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return None
-
-
 def _ms(values: list[float]) -> tuple[float, float]:
     """(median, maximum) of `values`, seconds to milliseconds."""
     return statistics.median(values) * 1000, max(values) * 1000
 
 
-def _measure_compute(env: Env, role: str, live: bytes) -> float | None:
+def _measure_compute(env: Env, role: str, live: bytes, p: pair.Pair | None) -> float | None:
     """Seconds of one `view`-equivalent computation (the other world's photograph, the
-    turn, the step); None when the pair gives nothing to compute. Writes nothing."""
-    p = _read_pair_only(env.pair_path)
+    turn, the step) for the pair `p` (`pair.peek`'s, None: no file); None when the pair
+    gives nothing to compute. Writes nothing."""
     if p is None or not _born(p, env.cfg) or p.blocked or p.pending is not None:
         return None
     other = _other(role)
@@ -550,8 +576,13 @@ def _misura(env: Env, flags, say, ask, clock) -> int:
     runs first), a read of the live block (and its fingerprint) and of the outside
     region, one computation; the median and the maximum of each, and whether poll +
     block read + key, what each check of the window costs on its own thread, is within
-    the window's threshold."""
+    the window's threshold. No mutex: the pair through `pair.peek` (never renames); a pair
+    file held or not readable is told first, and the computation is not measured."""
     count = next(int(f.split("=")[1]) for f in flags if f.startswith(VOLTE_FLAG + "="))
+    p, state, detail = pair.peek_detail(env.pair_path)
+    hold = _hold_text(state, detail)
+    if hold:
+        say(hold)
     world = _loaded(env, say)
     if world is None:
         return 1
@@ -589,8 +620,11 @@ def _misura(env: Env, flags, say, ask, clock) -> int:
         say(synctext.MISURA_REGION % _ms(regions))
     if missing:
         say(synctext.MISURA_REGION_MISSING)
-    spent = _measure_compute(env, role, live)
-    say(synctext.MISURA_NO_COMPUTE if spent is None else synctext.MISURA_COMPUTE % _ms([spent]))
+    if hold:
+        say(synctext.MISURA_NO_PAIR)
+    else:
+        spent = _measure_compute(env, role, live, p)
+        say(synctext.MISURA_NO_COMPUTE if spent is None else synctext.MISURA_COMPUTE % _ms([spent]))
     check = [p + r + k for p, r, k in zip(polls, reads, keys)]
     median, worst = statistics.median(check), max(check)
     ok = median <= synctext.MISURA_MEDIAN_MAX and worst <= synctext.MISURA_WORST_MAX
@@ -611,7 +645,9 @@ def _save_pair(p: pair.Pair, env: Env, say) -> bool:
 
 def _esegui(env: Env, flags, say, ask, clock) -> int:
     prova = PROVA_FLAG in flags
-    p = pair.load(env.pair_path)
+    p = _load(env, say)
+    if p is None:
+        return 1
     if not _born(p, env.cfg):
         say(NOT_BORN)
         return 1
@@ -733,7 +769,9 @@ def _nascita(env: Env, flags, say, ask, clock) -> int:
     check bound the pair, the master (its photograph, taken after a load and a
     save, must still be the live block except reload noise; then
     `transplant.birth_master` on the born slave's photograph)."""
-    p = pair.load(env.pair_path)
+    p = _load(env, say)
+    if p is None:
+        return 1
     if p.born:
         say(synctext.BIRTH_ALREADY)
         return 1
@@ -883,7 +921,9 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
     if not prova and not proven.TABLE_COPY:
         say(synctext.NOT_PROVEN)
         return 1
-    p = pair.load(env.pair_path)
+    p = _load(env, say)
+    if p is None:
+        return 1
     if not _born(p, env.cfg):
         say(NOT_BORN)
         return 1
@@ -952,10 +992,14 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
     if now is None or bytes(now[1]) != live or again is None or tuple(again) != tuple(found):
         return skipped(synctext.write_refusal("changed"))
 
+    recorded = []                                      # the pair with its tables, once on disk
+
     def record(version: int | None) -> None:
         sha = tables.save(out)
-        pair.save(dataclasses.replace(p, pending=dataclasses.replace(
-            pend, region_sha256=sha, region_blocks=copied)), env.pair_path)
+        new = dataclasses.replace(p, pending=dataclasses.replace(
+            pend, region_sha256=sha, region_blocks=copied))
+        pair.save(new, env.pair_path)
+        recorded.append(new)
     try:
         got = syncwrite.write_region(env.game, found[1], out, role="slave", copy_store=before,
                                      backups=env.backups, before_write=record, base=found[0],
@@ -976,14 +1020,17 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
     if got.code != "write_failed":
         return skipped(synctext.write_refusal(got.code, got.detail, slot))
     say(synctext.write_refusal(got.code, got.detail, slot))
-    # the pending with its tables stays: a restore clears it
-    _save_pair(dataclasses.replace(pair.load(env.pair_path), blocked="write_failed",
+    # the pending with its tables stays: a restore clears it. The pair blocked is the one
+    # recorded before the first byte, never one read again (a failed read is no pair)
+    _save_pair(dataclasses.replace(recorded[-1] if recorded else p, blocked="write_failed",
                                    blocked_detail=appsync.encode_detail((slot,))), env, say)
     return 1
 
 
 def _verifica(env: Env, flags, say, ask, clock) -> int:
-    p = pair.load(env.pair_path)
+    p = _load(env, say)
+    if p is None:
+        return 1
     if p.blocked:                                      # a failed write keeps its pending: only a restore clears it
         say(_blocked_text(p, _names(env.cfg)))
         return 1
@@ -1067,7 +1114,9 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
 
 
 def _fotografa(env: Env, flags, say, ask, clock) -> int:
-    p = pair.load(env.pair_path)
+    p = _load(env, say)
+    if p is None:
+        return 1
     if p.pending is not None:
         say(PENDING_FIRST % p.pending.role)
         return 1
@@ -1090,8 +1139,10 @@ _RUN = {"stato": _stato, "esegui": _esegui, "verifica": _verifica, "fotografa": 
         "nascita": _nascita, "tabelle": _tabelle, "misura": _misura}
 
 
-_READ_ONLY = frozenset({"stato", "misura"})       # the commands that take no mutex; a later read-only one joins them
-_HOLD_WHEN_BROKEN = ("esegui", "nascita", "tabelle")      # the commands that write; `affare` joins them
+# the commands that take no mutex and write nothing (they read the pair through
+# `pair.peek`); a later read-only one joins them. Every other command holds the mutex and
+# refuses while the pair file is held or not readable (M-2)
+_READ_ONLY = frozenset({"stato", "misura"})
 
 
 def run(argv, *, env: Env, out, ask, clock) -> int:
@@ -1121,8 +1172,10 @@ def run(argv, *, env: Env, out, ask, clock) -> int:
 
 
 def _guarded(command, flags, env: Env, out, ask, clock) -> int:
-    if command in _HOLD_WHEN_BROKEN and pair.load_checked(env.pair_path)[1]:
-        out(synctext.PAIR_BROKEN)          # a broken pair file: no write until a restore or a forget
+    """A command that holds the mutex first reads the pair file (`_load`): held or not
+    readable now, its text and a refusal before anything is read from the game or
+    written. `stato` and `misura` tell it themselves and go on (`pair.peek`)."""
+    if command not in _READ_ONLY and _load(env, out) is None:
         return 1
     return _RUN[command](env, flags, out, ask, clock)
 

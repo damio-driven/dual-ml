@@ -15,6 +15,7 @@ from dualml import (advisor, appsync, blockmap, config, menustate, monitor, pair
 from dualml.sync import (SyncError, birthcheck, gate, giro, layout, overlay, proven, standings, steps,
                          transplant)
 from tests import golden, syncfake
+from tests import test_pair as pair_t
 from tests import test_sync_aimoves as aimoves_t
 from tests import test_sync_birth as birth_t
 from tests import test_syncstep as sstep
@@ -484,6 +485,40 @@ class ControllerTest(unittest.TestCase):
                 self.assertEqual((self.make().broken, self.make().notice), (False, ""))
         self.assertTrue(os.path.exists(rotto + ".1"))
         self.assertTrue(os.path.exists(rotto + ".2"))            # the second gets the next number
+
+    def test_a_pair_file_that_cannot_be_read_now_holds_this_run_only(self):
+        # R30: an OSError on open is no broken file: not renamed, the run held in memory
+        p = self.born(b_digest="ab" * 32)
+        before = pair_t.folder_state(self.dir)
+        with pair_t.unreadable(self.pair_path):
+            c = self.make()
+        unreadable = synctext.PAIR_UNREADABLE.format(detail="[Errno 13] file in uso da un altro processo")
+        self.assertEqual((c.pair, c.broken, c.notice), (pair.Pair(), True, unreadable))
+        self.assertIn("non si legge ([Errno 13] file in uso", c.notice)
+        self.assertEqual(c.do_write(loaded("master"), frozenset(), CURRENT), ("failed", [unreadable]))
+        self.assertEqual(c.birth_preflight(loaded("master"), CURRENT),
+                         appsync.Preflight((), stop=unreadable))
+        with mock.patch.object(proven, "TABLE_COPY", True):
+            self.assertEqual(c.do_tables(loaded("slave"), CURRENT), ("failed", [unreadable]))
+        # no restore may write a pair made from the failed read: refused, nothing written
+        with self.assertRaises(OSError):
+            c.restored(5)
+        self.assertEqual((c.broken, c.notice), (True, unreadable))
+        self.assertEqual(pair_t.folder_state(self.dir), before)          # the file not touched
+        self.assertFalse(os.path.exists(self.pair_path + ".rotto"))
+        # the next start reads the file again
+        fresh = self.make()
+        self.assertEqual((fresh.pair, fresh.broken, fresh.notice), (p, False, ""))
+
+    def test_forget_ends_the_hold_of_an_unreadable_file(self):
+        # a new registration: nothing about the old pair holds, so its file may be replaced
+        self.born()
+        with pair_t.unreadable(self.pair_path):
+            c = self.make()
+        self.assertTrue(c.broken)
+        c.forget()
+        self.assertEqual((c.broken, c.notice, c.pair), (False, "", pair.Pair()))
+        self.assertEqual(pair.load_checked(self.pair_path), (pair.Pair(), False))
 
     def test_window_logs_the_digest_reset_once(self):
         # an old pair file: the digest is dropped and the notice is set for the window's one log

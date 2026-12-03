@@ -225,17 +225,84 @@ def _pair_from_dict(d) -> Pair:
                 bases=_bases_from(d.get("bases")))
 
 
+# The states of a pair file (`peek`, `load_state`).
+OK = "ok"                  # read, a valid pair
+MISSING = "missing"        # no file: no pair yet
+HELD = "held"              # a <path>.rotto is on disk: whatever <path> holds does not count
+UNREADABLE = "unreadable"  # opening or reading it failed now (OSError): not known, not touched
+INVALID = "invalid"        # read, and not a valid pair (malformed JSON, a wrong type, an entry)
+
+
+def _read(path: str) -> tuple[Pair | None, str, str, bool]:
+    """(pair, state, detail, reset) of the pair file; never renames or writes
+    anything. `pair` only with OK; `detail` the error of UNREADABLE or INVALID;
+    `reset`: a stored `b_digest` was dropped because the file has no `digest_unit`."""
+    if os.path.exists(path + ".rotto"):          # the hold outlives the run that set it
+        return None, HELD, "", False
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return None, MISSING, "", False
+    except UnicodeDecodeError as e:              # read, and not text: content, not access
+        return None, INVALID, str(e), False
+    except OSError as e:                         # a sharing or permission error: not now
+        return None, UNREADABLE, str(e) or type(e).__name__, False
+    try:
+        raw = json.loads(text)
+        p = _pair_from_dict(raw)
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        return None, INVALID, str(e) or type(e).__name__, False
+    reset = (isinstance(raw, dict) and raw.get("digest_unit") != DIGEST_UNIT
+             and raw.get("b_digest") is not None)
+    return p, OK, "", reset
+
+
+def peek(path: str) -> tuple[Pair | None, str]:
+    """The pair file as it is, for a reader that holds no right to change it (a
+    command that runs with the window open): (the pair, OK) when it reads, else
+    (None, MISSING / HELD / UNREADABLE / INVALID). Never renames, never writes:
+    an INVALID file is left where it is."""
+    p, state, _detail, _reset = _read(path)
+    return p, state
+
+
+def peek_detail(path: str) -> tuple[Pair | None, str, str]:
+    """`peek`, and the error of an UNREADABLE or INVALID file ("" otherwise), for
+    the text that tells it."""
+    p, state, detail, _reset = _read(path)
+    return p, state, detail
+
+
+def load_state(path: str) -> tuple[Pair, str, str, bool]:
+    """The pair file for its one writer (the window, or a command that holds the
+    mutex): (pair, state, detail, reset), the pair empty unless OK. Only content
+    that was read and is not a valid pair is set aside as <path>.rotto (state
+    HELD from then on); a file that cannot be opened or read now (UNREADABLE) is
+    not touched: the caller holds the pair for its run only, and the next start
+    reads the file again. `reset`: as `load_full`."""
+    p, state, detail, reset = _read(path)
+    if state == INVALID:
+        try:
+            os.replace(path, path + ".rotto")
+        except OSError:
+            pass
+        return Pair(), HELD, detail, False
+    return (p if p is not None else Pair()), state, detail, reset
+
+
 def load(path: str) -> Pair:
-    """Read the pair file. A missing file gives an empty Pair. An unreadable or
-    malformed file is renamed to <path>.rotto and gives an empty Pair."""
+    """Read the pair file. A missing file gives an empty Pair. A malformed file
+    is renamed to <path>.rotto and gives an empty Pair; one that cannot be read
+    now gives an empty Pair and stays where it is (`load_state`)."""
     return load_checked(path)[0]
 
 
 def load_checked(path: str) -> tuple[Pair, bool]:
-    """`load`, and whether the pair is broken: the file was there but unreadable
-    or malformed (set aside as <path>.rotto), or such a <path>.rotto is still
-    there from an earlier run, whatever <path> holds now. The caller then knows
-    the empty Pair stands for a state that is not known."""
+    """`load`, and whether the pair is held: the file was malformed (set aside as
+    <path>.rotto), or such a <path>.rotto is still there from an earlier run,
+    whatever <path> holds now, or the file cannot be read now (not touched). The
+    caller then knows the empty Pair stands for a state that is not known."""
     p, broken, _reset = load_full(path)
     return p, broken
 
@@ -256,23 +323,8 @@ def clear_broken(path: str) -> None:
 def load_full(path: str) -> tuple[Pair, bool, bool]:
     """`load_checked`, and whether a stored `b_digest` was dropped because the file
     has no `digest_unit` (the caller tells the user the squad check is redone)."""
-    if os.path.exists(path + ".rotto"):          # the hold outlives the run that set it
-        return Pair(), True, False
-    if not os.path.exists(path):
-        return Pair(), False, False
-    try:
-        with open(path, "r", encoding="utf-8-sig") as f:
-            raw = json.load(f)
-        p = _pair_from_dict(raw)
-        reset = (isinstance(raw, dict) and raw.get("digest_unit") != DIGEST_UNIT
-                 and raw.get("b_digest") is not None)
-        return p, False, reset
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        try:
-            os.replace(path, path + ".rotto")
-        except OSError:
-            pass
-        return Pair(), True, False
+    p, state, _detail, reset = load_state(path)
+    return p, state in (HELD, UNREADABLE), reset
 
 
 def save(p: Pair, path: str) -> None:

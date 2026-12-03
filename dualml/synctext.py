@@ -110,11 +110,21 @@ PENDING_NOT_CHECKED = "C'è una scrittura nella %s ancora da controllare: non sc
 NOT_RELOADED = ("Il mondo scritto non risulta salvato e ricaricato: nessun controllo. "
                 "Premi di nuovo «Esegui passaggio».")
 PAIR_SAVE_FAILED = "Impossibile aggiornare lo stato della coppia: %s"
-# coppia.json found broken at the start: logged once, and no switch until a restore
-# or a new registration
-PAIR_BROKEN = ("Il file della coppia (coppia.json) era rovinato ed è stato messo da parte come "
-               "coppia.json.rotto: lo stato della coppia non è noto. Nessun passaggio finché non "
-               "ripristini una copia di sicurezza (a gioco chiuso) o registri un altro club.")
+# coppia.json set aside as coppia.json.rotto (its content is not a pair), or such a file
+# still on disk: logged once by the window, told first by every syncstep command; no
+# write until a restore or a new registration (ruling R30: what each way out costs)
+PAIR_BROKEN = ("ATTENZIONE: il file della coppia (coppia.json) non era leggibile ed è stato messo "
+               "da parte come coppia.json.rotto. Finché è così DualML non scrive nulla. Dalla "
+               "finestra di DualML puoi ripristinare una copia di sicurezza (a gioco chiuso) o "
+               "registrare altri club, ma in entrambi i casi la coppia di adesso finisce: a "
+               "stagione iniziata non si può far rinascere. Se invece vuoi tenerla: chiudi DualML, "
+               "guarda coppia.json.rotto e, se è a posto, rinominalo in coppia.json (un coppia.json "
+               "messo accanto non conta finché esiste il file .rotto).")
+# coppia.json could not be opened or read now (ruling R30): not set aside, the run held in
+# memory, the next start reads it again ({detail}: the system's error)
+PAIR_UNREADABLE = ("ATTENZIONE: il file della coppia (coppia.json) in questo momento non si legge "
+                   "({detail}). DualML non scrive nulla finché non lo legge: chiudi DualML e "
+                   "riaprilo. Il file non è stato toccato.")
 # a pair file written before the digest unit changed: its squad digest was dropped; logged once
 DIGEST_RESET = ("Il controllo della rosa di {b} va rifatto dopo l'aggiornamento: alla prossima "
                 "visita alla master DualML la riporta di nuovo.")
@@ -430,6 +440,8 @@ MISURA_REGION_MISSING = "Lettura della zona delle classifiche: zona delle classi
 MISURA_COMPUTE = "Calcolo del consiglio: mediana %.1f ms, massimo %.1f ms (una volta)."
 MISURA_NO_COMPUTE = ("Calcolo del consiglio: non misurato (la coppia non è nata, o è ferma, "
                      "o manca la fotografia dell'altro mondo).")
+# the pair file held (.rotto on disk), not valid or not readable now (M-2)
+MISURA_NO_PAIR = "Calcolo del consiglio: non misurato (il file della coppia non è disponibile)."
 MISURA_VERDICT = ("Lettura del gioco a ogni controllo: sondaggio + lettura + impronta, mediana "
                   "%.1f ms, massimo %.1f ms: %s (soglia: mediana %d ms, massimo %d ms).")
 MISURA_WITHIN = "entro la soglia"

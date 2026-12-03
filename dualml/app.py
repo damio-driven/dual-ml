@@ -922,7 +922,9 @@ class App(tk.Tk):
         pair it described is not known. With no controller, a born
         pair or a pair no birth touched: ""."""
         if self.sync is not None and getattr(self.sync, "broken", False) is True:
-            return synctext.PAIR_BROKEN       # coppia.json was broken: the pair is not known
+            # coppia.json set aside, or not readable now (R30): the pair is not known
+            hold = getattr(self.sync, "hold", "")
+            return hold if isinstance(hold, str) and hold else synctext.PAIR_BROKEN
         p = getattr(self.sync, "pair", None) if self.sync is not None else None
         if not isinstance(p, pair.Pair) or p.born:
             return ""
@@ -1668,6 +1670,14 @@ class App(tk.Tk):
     def _do_restore(self, number: int, only, title: str, done: str | None) -> None:
         """Shared by Ripristina and Recupera slot: refuse while the game runs,
         run the restore, report the outcome in the log and a message box."""
+        if self.sync is not None and getattr(self.sync, "unreadable", False) is True:
+            # R30: coppia.json does not read now; the pair after a restore would be made
+            # from that failed read and written over the file: refused, saves untouched
+            hold = getattr(self.sync, "hold", "")
+            msg = hold if isinstance(hold, str) and hold else synctext.PAIR_BROKEN
+            self.log(msg)
+            messagebox.showwarning(title, msg)
+            return
         # NO_ACCESS means the game is running but cannot be inspected
         running = self.mon.game_running() or (
             self._status is not None and self._status.state == monitor.NO_ACCESS)

@@ -488,11 +488,27 @@ class TextTest(unittest.TestCase):
         self.assertEqual((T.MISURA_WITHIN, T.MISURA_OVER), ("entro la soglia", "oltre la soglia"))
 
     def test_broken_pair_file_message(self):
+        # R30: what each way out costs, and the one that keeps the pair
         self.assertEqual(T.PAIR_BROKEN,
-                         "Il file della coppia (coppia.json) era rovinato ed è stato messo da parte "
-                         "come coppia.json.rotto: lo stato della coppia non è noto. Nessun passaggio "
-                         "finché non ripristini una copia di sicurezza (a gioco chiuso) o registri "
-                         "un altro club.")
+                         "ATTENZIONE: il file della coppia (coppia.json) non era leggibile ed è "
+                         "stato messo da parte come coppia.json.rotto. Finché è così DualML non "
+                         "scrive nulla. Dalla finestra di DualML puoi ripristinare una copia di "
+                         "sicurezza (a gioco chiuso) o registrare altri club, ma in entrambi i casi "
+                         "la coppia di adesso finisce: a stagione iniziata non si può far rinascere. "
+                         "Se invece vuoi tenerla: chiudi DualML, guarda coppia.json.rotto e, se è a "
+                         "posto, rinominalo in coppia.json (un coppia.json messo accanto non conta "
+                         "finché esiste il file .rotto).")
+
+    def test_unreadable_pair_file_message(self):
+        self.assertEqual(T.PAIR_UNREADABLE.format(detail="file in uso"),
+                         "ATTENZIONE: il file della coppia (coppia.json) in questo momento non si "
+                         "legge (file in uso). DualML non scrive nulla finché non lo legge: chiudi "
+                         "DualML e riaprilo. Il file non è stato toccato.")
+
+    def test_misura_without_a_pair_says_so(self):
+        self.assertEqual(T.MISURA_NO_PAIR,
+                         "Calcolo del consiglio: non misurato (il file della coppia non è "
+                         "disponibile).")
 
     def test_birth_window_messages(self):
         self.assertEqual(T.BIRTH_ALREADY, "La coppia è già nata.")

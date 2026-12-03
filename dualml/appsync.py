@@ -405,9 +405,17 @@ class SyncController:
         self.base = pair.base_store(written)
         # M6: a broken coppia.json is no silent "not born": `notice` is the line the
         # window logs once, and `broken` holds every switch until a restore or a
-        # new registration (the pair it described is not known)
-        self.pair, self.broken, reset = pair.load_full(pair_path)
-        self.notice = synctext.PAIR_BROKEN if self.broken else ""
+        # new registration (the pair it described is not known). R30: a file that
+        # cannot be read now (`unreadable`) is not set aside: the hold lives in memory
+        # for this run only (the same refusals; no restore either, which would write a
+        # pair made from the failed read), and the next start reads the file again.
+        # `hold`: the text of the hold, "" when there is none
+        self.pair, state, detail, reset = pair.load_state(pair_path)
+        self.broken = state in (pair.HELD, pair.UNREADABLE)
+        self.unreadable = state == pair.UNREADABLE
+        self.hold = (synctext.PAIR_UNREADABLE.format(detail=detail) if self.unreadable
+                     else synctext.PAIR_BROKEN if self.broken else "")
+        self.notice = self.hold
         if reset:                  # an old pair file: its squad digest was dropped
             self.notice = synctext.DIGEST_RESET.format(b=self._names().b)
         self._key = None
@@ -444,17 +452,25 @@ class SyncController:
         self._settle = self._birth_written = None
         self._set_pair(pair.forget(self.pair))
         pair.clear_broken(self.pair_path)      # after the save: a crash between keeps the hold
-        self.broken, self.notice = False, ""
+        self._end_hold()
 
     def restored(self, version: int | None = None, partial: bool = False) -> None:
         """A restore of backup `version` (None: not known) succeeded; `partial`: only
         one slot was restored («Recupera slot»). The base follows it
-        (`pair.after_restore`, with the newest backup listed now)."""
+        (`pair.after_restore`, with the newest backup listed now). A pair file that
+        could not be read at the start (`unreadable`): OSError, nothing written (the
+        pair in memory is not the one on disk; the window refuses the restore before)."""
+        if self.unreadable:
+            raise OSError(self.hold)
         self._settle = self._birth_written = None
         self._set_pair(pair.after_restore(self.pair, version, newest_backup(self.backups),
                                           partial=partial))
         pair.clear_broken(self.pair_path)      # after the save: a crash between keeps the hold
-        self.broken, self.notice = False, ""
+        self._end_hold()
+
+    def _end_hold(self) -> None:
+        self.broken = self.unreadable = False
+        self.hold = self.notice = ""
 
     # -- read side -------------------------------------------------------------
     def _world(self, role: str) -> config.World:
@@ -757,7 +773,7 @@ class SyncController:
         if p.pending is not None:           # never a second write over an unverified one
             return FAILED, [synctext.PENDING_NOT_CHECKED % p.pending.role]
         if self.broken:
-            return FAILED, [synctext.PAIR_BROKEN]
+            return FAILED, [self.hold]
         if not p.born:
             return self._birth_write(role, current)
         if p.a is None or p.b is None:
@@ -873,7 +889,7 @@ class SyncController:
         if p.blocked:
             return FAILED, [self._blocked_text()]
         if self.broken:
-            return FAILED, [synctext.PAIR_BROKEN]
+            return FAILED, [self.hold]
         if not p.born or tables_due(pend) != DUE:
             return FAILED, [self._error("no transplant to complete with the tables")]
 
@@ -1016,7 +1032,7 @@ class SyncController:
                                                      None, False).text)
         p = self.pair
         if self.broken:                     # what the broken file described is not known
-            return Preflight((), stop=synctext.PAIR_BROKEN)
+            return Preflight((), stop=self.hold)
         if p.born:
             return Preflight((), stop=synctext.BIRTH_ALREADY)
         if p.blocked:

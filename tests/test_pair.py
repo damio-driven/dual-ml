@@ -18,11 +18,109 @@ def _full():
         blocked="reload_differs", blocked_detail="detail", base_sha256="12" * 32)
 
 
+_REAL_OPEN = open
+
+
+def unreadable(path: str, error: OSError | None = None):
+    """A patch of `pair`'s `open`: opening `path` raises `error` (a sharing violation by
+    default), every other file opens as usual. The file itself is not touched."""
+    error = error or PermissionError(13, "file in uso da un altro processo")
+
+    def fake_open(file, *args, **kwargs):
+        if os.path.abspath(str(file)) == os.path.abspath(path):
+            raise error
+        return _REAL_OPEN(file, *args, **kwargs)
+    return mock.patch.object(pair, "open", side_effect=fake_open, create=True)
+
+
+def folder_state(folder: str) -> dict:
+    """{name: bytes} of every file in `folder`: a call that changes nothing leaves it equal."""
+    out = {}
+    for name in sorted(os.listdir(folder)):
+        full = os.path.join(folder, name)
+        if os.path.isfile(full):
+            with _REAL_OPEN(full, "rb") as f:
+                out[name] = f.read()
+        else:
+            out[name] = None
+    return out
+
+
 class PairFileTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = os.path.join(self.tmp.name, "coppia.json")
+
+    # -- R30: a file that cannot be read now is not set aside ---------------------------
+    def test_an_oserror_on_open_does_not_rename(self):
+        p = _full()
+        pair.save(p, self.path)
+        before = folder_state(self.tmp.name)
+        with unreadable(self.path):
+            self.assertEqual(pair.load_full(self.path), (pair.Pair(), True, False))   # held
+            self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
+            got, state, detail, reset = pair.load_state(self.path)
+            self.assertEqual((got, state, reset), (pair.Pair(), pair.UNREADABLE, False))
+            self.assertIn("file in uso", detail)
+        self.assertEqual(folder_state(self.tmp.name), before)        # not renamed, not touched
+        self.assertEqual(pair.load_checked(self.path), (p, False))     # the next start reads it
+
+    def test_an_oserror_on_read_does_not_rename(self):
+        pair.save(_full(), self.path)
+        before = folder_state(self.tmp.name)
+
+        class Failing:
+            def __enter__(self): return self
+            def __exit__(self, *exc): return False
+            def read(self, *a): raise OSError(5, "errore di I/O")
+        with mock.patch.object(pair, "open", return_value=Failing(), create=True):
+            self.assertEqual(pair.load_state(self.path)[1], pair.UNREADABLE)
+            self.assertEqual(pair.load_full(self.path), (pair.Pair(), True, False))
+        self.assertEqual(folder_state(self.tmp.name), before)
+
+    def test_load_state_sets_aside_only_content_that_is_not_a_pair(self):
+        self.assertEqual(pair.load_state(self.path), (pair.Pair(), pair.MISSING, "", False))
+        p = _full()
+        pair.save(p, self.path)
+        self.assertEqual(pair.load_state(self.path), (p, pair.OK, "", False))
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("{rotto")
+        got, state, _detail, _reset = pair.load_state(self.path)
+        self.assertEqual((got, state), (pair.Pair(), pair.HELD))
+        self.assertFalse(os.path.exists(self.path))
+        self.assertTrue(os.path.exists(self.path + ".rotto"))
+        self.assertEqual(pair.load_state(self.path)[:2], (pair.Pair(), pair.HELD))
+
+    def test_peek_tells_five_states_and_touches_nothing(self):
+        def peek():
+            before = folder_state(self.tmp.name)
+            got = pair.peek(self.path)
+            self.assertEqual(folder_state(self.tmp.name), before)   # byte for byte, file and folder
+            return got
+        self.assertEqual(peek(), (None, pair.MISSING))
+        p = _full()
+        pair.save(p, self.path)
+        self.assertEqual(peek(), (p, pair.OK))
+        with unreadable(self.path):
+            self.assertEqual(peek(), (None, pair.UNREADABLE))
+        for bad in ("{rotto", "[1, 2]", '{"born": 1}', "\udcff".encode("utf-8", "surrogatepass")):
+            with self.subTest(bad=bad):
+                with open(self.path, "wb") as f:
+                    f.write(bad.encode("utf-8") if isinstance(bad, str) else bad)
+                self.assertEqual(peek(), (None, pair.INVALID))         # never renamed by peek
+                self.assertTrue(os.path.exists(self.path))
+                self.assertFalse(os.path.exists(self.path + ".rotto"))
+        pair.save(p, self.path)
+        with open(self.path + ".rotto", "w", encoding="utf-8") as f:
+            f.write("{rotto")
+        self.assertEqual(peek(), (None, pair.HELD))                    # a good file beside it: still held
+        self.assertEqual(pair.peek_detail(self.path), (None, pair.HELD, ""))
+        with unreadable(self.path, OSError(5, "errore di I/O")):
+            os.remove(self.path + ".rotto")
+            got, state, detail = pair.peek_detail(self.path)
+        self.assertEqual((got, state), (None, pair.UNREADABLE))
+        self.assertIn("errore di I/O", detail)
 
     def test_round_trip_all_fields(self):
         p = _full()

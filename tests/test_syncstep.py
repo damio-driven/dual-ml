@@ -12,6 +12,7 @@ from dualml import blockmap, config, menustate, monitor, pair, predump, restored
 from dualml import appsync, instance, syncstep, synctext, syncwrite
 from dualml.sync import SyncError, birthcheck, gate, giro, layout, overlay, steps, transplant, verify
 from tests import syncfake
+from tests import test_pair as pair_t
 from tests import test_sync_aimoves as aimoves_t
 from tests import test_sync_birth as birth_t
 from tests import test_sync_loop as loop
@@ -973,6 +974,19 @@ class TabelleTest(SyncStepCase):
                                                         region_sha256=sha(self.out_region),
                                                         region_blocks=(3, 5, 7)))
 
+    def test_tabelle_write_failed_never_reads_the_pair_file_again(self):
+        # R30: the pair blocked is the one recorded before the first byte, never one made
+        # from a read of coppia.json that failed (an empty pair over the real one)
+        game = self.tabelle_env()
+        game.region_ok = False
+        with mock.patch.object(syncstep.pair, "load", return_value=pair.Pair()):
+            self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
+        p = self.pair_now()
+        self.assertEqual((p.born, p.blocked), (True, "write_failed"))
+        self.assertEqual(p.pending, dataclasses.replace(self.block_pending,
+                                                        region_sha256=sha(self.out_region),
+                                                        region_blocks=(3, 5, 7)))
+
     def test_tabelle_safety_failure_leaves_the_pair(self):
         game = self.tabelle_env()
         before = self.pair_now()
@@ -1498,6 +1512,116 @@ class FotografaTest(SyncStepCase):
         self.out.clear()
         self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
         self.assertEqual(self.out, [syncstep.NOT_BORN])
+
+
+class PairHoldTest(SyncStepCase):
+    """R30 and M-2: a pair file held (`.rotto` on disk) or not readable now is told first
+    by every command; the ones that take the mutex then refuse, `stato` and `misura`
+    show what they can without a pair; no command renames a file it could not read."""
+    WRITERS = (["esegui", "--si"], ["nascita", "--si"], ["tabelle", "--si", "--prova-tabelle"],
+               ["verifica"], ["fotografa"])
+
+    def setUp(self):
+        super().setUp()
+        self.master, self.slave = slave_go()
+        self.born = self.set_pair(b_digest=overlay.club_digest(self.slave, B))
+        self.env(self.slave, "slave", self.master)
+        self.e.perf = FakeClock(0.01)
+
+    def hold_with_rotto(self):
+        with open(self.pair_path + ".rotto", "w", encoding="utf-8") as f:
+            f.write("{rotto")
+
+    def refused(self, text, argv):
+        self.env(self.slave, "slave", self.master)
+        self.log.clear()
+        self.out.clear()
+        before = pair_t.folder_state(self.root)
+        snaps = pair_t.folder_state(os.path.join(self.root, "snapshots"))
+        self.assertEqual(self.run_cmd(argv), 1)
+        self.assertEqual(self.out, [text])
+        self.assertEqual(self.log, [])                     # nothing read from the game
+        self.assert_no_write()
+        self.assertEqual(pair_t.folder_state(self.root), before)
+        self.assertEqual(pair_t.folder_state(os.path.join(self.root, "snapshots")), snaps)
+
+    def test_every_writer_refuses_while_held(self):
+        self.hold_with_rotto()
+        for argv in self.WRITERS:
+            with self.subTest(argv=argv):
+                self.refused(synctext.PAIR_BROKEN, argv)
+
+    def test_every_writer_refuses_a_file_that_cannot_be_read_now(self):
+        text = synctext.PAIR_UNREADABLE.format(detail="[Errno 13] file in uso da un altro processo")
+        with pair_t.unreadable(self.pair_path):
+            for argv in self.WRITERS:
+                with self.subTest(argv=argv):
+                    self.refused(text, argv)
+        self.assertFalse(os.path.exists(self.pair_path + ".rotto"))     # not set aside
+        self.assertEqual(self.pair_now(), self.born)                    # the next run reads it
+
+    def test_stato_tells_the_hold_and_never_says_not_born(self):
+        cases = {"held": synctext.PAIR_BROKEN, "invalid": synctext.PAIR_BROKEN,
+                 "unreadable": synctext.PAIR_UNREADABLE.format(
+                     detail="[Errno 13] file in uso da un altro processo")}
+        for case, text in cases.items():
+            with self.subTest(case=case):
+                self.set_pair(b_digest=overlay.club_digest(self.slave, B))
+                if case == "held":
+                    self.hold_with_rotto()
+                elif case == "invalid":
+                    with open(self.pair_path, "w", encoding="utf-8") as f:
+                        f.write("{ non json")
+                before = pair_t.folder_state(self.root)
+                self.out.clear()
+                if case == "unreadable":
+                    with pair_t.unreadable(self.pair_path):
+                        code = self.run_cmd(["stato"])
+                else:
+                    code = self.run_cmd(["stato"])
+                self.assertEqual(code, 0)
+                self.assertEqual(self.out, [
+                    text, syncstep.IN_GAME % ("slave", "B", "25/08/2026"),
+                    syncstep.PHOTO_LINE % ("master", "A", "25/08/2026")])
+                self.assertNotIn(syncstep.NOT_BORN, self.out)
+                self.assertEqual(pair_t.folder_state(self.root), before)   # `stato` renames nothing
+                if case == "held":
+                    os.remove(self.pair_path + ".rotto")
+
+    def test_misura_measures_without_a_pair(self):
+        self.hold_with_rotto()
+        before = pair_t.folder_state(self.root)
+        self.assertEqual(self.run_cmd(["misura", "--volte", "2"]), 0)
+        self.assertEqual(self.out, [
+            synctext.PAIR_BROKEN,
+            synctext.MISURA_POLL % (10.0, 10.0),
+            synctext.MISURA_READ % (10.0, 10.0, 2),
+            synctext.MISURA_KEY % (10.0, 10.0),
+            synctext.MISURA_REGION % (10.0, 10.0),
+            synctext.MISURA_NO_PAIR,
+            synctext.MISURA_VERDICT % (30.0, 30.0, synctext.MISURA_WITHIN, 250, 1000)])
+        self.assertEqual(pair_t.folder_state(self.root), before)
+        os.remove(self.pair_path + ".rotto")
+        self.out.clear()
+        with pair_t.unreadable(self.pair_path):
+            self.assertEqual(self.run_cmd(["misura", "--volte", "1"]), 0)
+        self.assertEqual(self.out[0], synctext.PAIR_UNREADABLE.format(
+            detail="[Errno 13] file in uso da un altro processo"))
+        self.assertIn(synctext.MISURA_NO_PAIR, self.out)
+        self.assert_no_write()
+
+    def test_misura_reads_the_pair_through_peek(self):
+        self.assertFalse(hasattr(syncstep, "_read_pair_only"))
+        with mock.patch.object(syncstep.pair, "peek_detail", wraps=pair.peek_detail) as peek:
+            self.assertEqual(self.run_cmd(["misura", "--volte", "1"]), 0)
+        peek.assert_called_once_with(self.pair_path)
+        self.assertIn(synctext.MISURA_COMPUTE % (10.0, 10.0), self.out)
+
+    def test_window_open_text(self):
+        self.assertEqual(syncstep.WINDOW_OPEN,
+                         "DualML è già in uso (la finestra aperta o un altro comando syncstep): "
+                         "chiudi la finestra o aspetta che il comando finisca. Con la finestra "
+                         "aperta funzionano solo «stato» e «misura».")
 
 
 

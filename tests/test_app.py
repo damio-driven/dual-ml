@@ -3176,6 +3176,27 @@ class SyncWindowTest(unittest.TestCase):
             a._run_restore(7)
         self.assertEqual(sync.names(), [])
 
+    def test_no_restore_while_the_pair_file_cannot_be_read(self):
+        # R30: the pair held for this run because coppia.json does not read now: a restore
+        # would write a pair made from that failed read; refused, the saves not touched
+        text = synctext.PAIR_UNREADABLE.format(detail="file in uso")
+        sync = FakeSync()
+        sync.broken, sync.unreadable, sync.hold = True, True, text
+        store = PanelStore(7)
+        a = self.make(monitor.Status(monitor.NO_GAME), store=store, sync=sync)
+        with mock.patch("tkinter.messagebox.showwarning") as warn, \
+                mock.patch("tkinter.messagebox.showinfo") as info:
+            a._run_restore(7)
+        self.assertEqual((store.restored, sync.names()), ([], []))
+        warn.assert_called_once_with("Ripristina", text)
+        info.assert_not_called()
+        self.assertIn(text, self.logs(a))
+        # a pair file set aside as .rotto: the restore stays a way out
+        sync.unreadable, sync.hold = False, synctext.PAIR_BROKEN
+        with mock.patch("tkinter.messagebox.showinfo"):
+            a._run_restore(7)
+        self.assertEqual(sync.names(), ["restored"])
+
     def test_controller_errors_are_logged(self):
         class Broken(FakeSync):
             def forget(self): raise OSError("disco")
@@ -4177,6 +4198,15 @@ class BirthChainTest(unittest.TestCase):
         a.sync.broken = True
         a.refresh()
         self.assert_held(a, synctext.PAIR_BROKEN)
+
+    def test_unreadable_pair_file_holds_with_its_own_text(self):
+        # R30: coppia.json not readable now: the same hold, the text of the controller
+        text = synctext.PAIR_UNREADABLE.format(detail="file in uso")
+        self.sync = None
+        a = self.old_app(pair.Pair())
+        a.sync.broken, a.sync.unreadable, a.sync.hold = True, True, text
+        a.refresh()
+        self.assert_held(a, text)
 
     def test_the_controller_notice_is_logged_once_at_start(self):
         class Noticed(BirthSync):
