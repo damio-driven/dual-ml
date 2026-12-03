@@ -288,14 +288,51 @@ def common_refusals(master: bytes, slave: bytes, a: int, b: int, b_digest: str |
     return out
 
 
+def _squad_slot(block: bytes, club: int, player: int) -> int:
+    """The slot of `player` from his entry in `club`'s squad list; SyncError when he is
+    not in it (never guessed)."""
+    for slot, pid in clubs.squad(block, club):
+        if pid == player:
+            return slot
+    raise SyncError("player %d is not in the squad of club 0x%X" % (player, club))
+
+
 def newcomer_refusals(master: bytes, slave: bytes, a: int, b: int, deal: Deal,
                       loan: Deal | None = None) -> list[str]:
-    """The refusals about the world that receives a newcomer: the slave for `sale_ab`,
-    `loan_ab` and A's player of a `swap`; the master for `sale_ba`, `loan_ba` and B's
-    player; an `option` brings no newcomer. None yet: this reads no table.
+    """The refusals about the world that receives a newcomer, in this order, each listed
+    once: `table_full` (rulings R43 part 1, R49: `usertables.missing_tables` of the
+    receiving block and club is not empty; the short table by R48) and
+    `newcomer_has_rows` (ruling R52: `usertables.rows_of` finds the newcomer's (slot, id)
+    already keyed in a user table of the receiving world).
 
-    Task 11 (R49) adds `table_full` here: R43 part 1, R48 for the short table."""
-    return []
+    The receiving worlds: the slave, club `b`, for `sale_ab` and `loan_ab`; the master,
+    club `a`, for `sale_ba` and `loan_ba`; both for a `swap` (A's player arrives in the
+    slave, B's player in the master); none for an `option`. A swap's world is judged on a
+    copy after `usertables.remove` of the player who leaves it (B's player in the slave,
+    A's in the master), the order of the master side and of `dlwrite slave`: leavers
+    first, so the newcomer takes the freed rows. A player's slot is read from his club's
+    squad list: A's player in the master, B's player in the slave; SyncError when he is
+    not there. The blocks are never changed."""
+    if deal.kind == OPTION:
+        return []
+    a_player = deal.player if deal.kind in (SALE_AB, LOAN_AB, SWAP) else None
+    b_player = deal.other_player if deal.kind == SWAP else (
+        deal.player if deal.kind in (SALE_BA, LOAN_BA) else None)
+    a_slot = None if a_player is None else _squad_slot(master, a, a_player)
+    b_slot = None if b_player is None else _squad_slot(slave, b, b_player)
+    arrivals = []          # (receiving block, club, newcomer (slot, id), leaver (slot, id))
+    if a_player is not None:
+        arrivals.append((slave, b, (a_slot, a_player), None if b_player is None else (b_slot, b_player)))
+    if b_player is not None:
+        arrivals.append((master, a, (b_slot, b_player), None if a_player is None else (a_slot, a_player)))
+    full = kept = False
+    for block, club, newcomer, leaver in arrivals:
+        if leaver is not None:
+            block = bytearray(block)
+            usertables.remove(block, *leaver)
+        full = full or bool(usertables.missing_tables(block, club))
+        kept = kept or bool(usertables.rows_of(block, *newcomer))
+    return ["table_full"] * full + ["newcomer_has_rows"] * kept
 
 
 def refusals(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None, pair_busy: bool,

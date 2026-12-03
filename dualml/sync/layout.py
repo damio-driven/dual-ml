@@ -40,6 +40,42 @@ COMP_CARD_MASK = 0x003F           # bits 0-5 of a value count cards (seen once, 
 COMP_EMPTY = (0xFFFF, 0)          # empty entry FF FF 00 00 (measured, offline-6)
 # Money: a stored amount x MONEY_UNIT = yen (proven)
 MONEY_UNIT = 12500
+BUDGET_OFF = 0x16ECC04            # i32 budget of the user club, in MONEY_UNIT (proven, sec 1.9.3)
+
+# User club tables, sec 1.9.3: (start of row 0, stride, rows, rule). Each row starts with
+# its key, u32 slot then u32 player id. Rules: "fill" = a newcomer takes the first free
+# row, a leaver's row is reset in place; "status" = the row is kept, +STATUS_REL the
+# status; "compact" = kept closed up in squad order (a newcomer appended, a leaver's row
+# closed up); "short" = the short table, ruling R48 (`usertables.short_place`).
+# Offsets and rules proven (sec 1.9.3), except: the short table's origin, measured in every
+# dump (O-5, offline-5-report.md sec 1, 6; verified independently 03/12) - sec 1.9.3's
+# 0x1674E38 is its row 6, and its 40 rows end where statistics row 0 begins;
+# 0x16BF720 / 0x16E8E58 with 82 rows seen (stage 11 sec 7: free keys through row 81 in four
+# dumps; the game used up to row 76, offline-5 sec 6). Rows 72-81 were never written from
+# outside: the spike tools stopped at 72 (never port that bound). 0x16EE864 measured.
+# 0x17B5AB4: 40 rows as the plan; offline-5 infers 64 (rows 40-63 held no key in 15 dumps
+# read 03/12): never read or written past 40
+USER_TABLES = ((0x1674DA8, 0x18, 40, "short"), (0x1675168, 0x2C, 69, "fill"),
+               (0x16BF720, 0x170, 82, "fill"), (0x16E8E58, 0xC0, 82, "fill"),
+               (0x16EE864, 0x34, 40, "fill"), (0x1719B94, 0x15FC, 40, "fill"),
+               (0x17B5AB4, 0x10, 40, "status"), (0x181C1C0, 0x18, 40, "fill"),
+               (0x1872FB0, 0x6C, 40, "compact"), (0x187458C, 0x6C, 40, "compact"),
+               (0x1875B68, 0x6C, 40, "compact"))
+SHORT_TABLE = 0x1674DA8           # the short table, 40 rows of 0x18 (measured, every dump: O-5)
+STATS_TABLE = 0x1675168           # statistics table; a newcomer's row is zeroed (proven offset, sec 1.9.3)
+CONTRACTS_TABLE = 0x181C1C0       # contracts: key, 8 x 0, date4, 4 x 0 as the tools wrote it (proven offset)
+ROW_FREE_KEYS = ((0xFFFF, 0), (0, 0))   # keys of a free row; the first one the game's (proven)
+# Status table: u8 at row +STATUS_REL; bought, loaned in, left (sold / exchanged), empty row (proven)
+STATUS_REL = 0x0C
+STATUS_BOUGHT, STATUS_LOAN_IN, STATUS_LEFT, STATUS_EMPTY = 0xC1, 0xC2, 0xC3, 0xC7
+# A player's own rows, which travel with him (stage 11 sec 10): (table, body start, body
+# end) relative to the row: development, history, training points (proven offsets; the copy
+# run B -> A once, stage 18 sec 3.1, screens equal: seen once)
+OWN_ROWS = ((0x16BF720, 0x08, 0x170), (0x16E8E58, 0x08, 0xC0), (0x16EE864, 0x08, 0x34))
+# +0x08 of a newcomer's short row, the rest of the body zero: the recipe that ran (stage 8,
+# real rows of the table, held: seen). The game gave 0x1E to a loan in and 0x28 to a buy
+# (dump, three cases, offline-5 sec 2); the recipe's value stays
+NEWCOMER_SHORT = 0x1E
 # Record boundary, sec 1.2 (stage 11, seen on screen: 150/150 ability values of 6 players,
 # and the club-B return of two switches): the last 0x2D bytes of the stride of slot s,
 # P(s)+0x14F..+0x17B, are player s+1's (his 25 ability values and his current age).

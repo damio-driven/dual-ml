@@ -39,7 +39,8 @@ def put_entries(block: bytearray, slot: int, entries) -> None:
 def world(user: int, date: D, b: int = B, mates: dict | None = None) -> bytearray:
     """A block of `user` at `date`, clubs A and `b`: the deal's player of A (slot 100)
     and of `b` (slot 200), each with his club's entries, and `mates[club]` club-mates
-    (5 by default) from slot 101 / 201 on."""
+    (5 by default) from slot 101 / 201 on; each club's squad list holds its players.
+    The user tables are zero: every row free."""
     mates = {A: 5, b: 5} if mates is None else mates
     blk = syncfake.blank_block()
     syncfake.put_club(blk, A, "Club A")
@@ -47,10 +48,33 @@ def world(user: int, date: D, b: int = B, mates: dict | None = None) -> bytearra
     syncfake.set_user(blk, user)
     syncfake.set_date(blk, date)
     for club, slot, pid in ((A, A_SLOT, A_PLAYER), (b, B_SLOT, B_PLAYER)):
+        squad = []
         for i in range(1 + mates.get(club, 0)):
             syncfake.put_player(blk, slot + i, pid + i, club)
             put_entries(blk, slot + i, OWN + PART[club])
+            squad.append((slot + i, pid + i))
+        syncfake.put_squad(blk, club, squad)
     return blk
+
+
+POINTS_TABLE = 0x16EE864          # a user table of rule "fill", 40 rows
+STATUS_TABLE = 0x17B5AB4
+
+
+def fill_table(blk: bytearray, start: int = POINTS_TABLE, keep=None) -> None:
+    """Key every row of user table `start` (no free row left); `keep` = (row, (slot, id))
+    keys that row with that player instead."""
+    s, stride, n, _ = next(t for t in L.USER_TABLES if t[0] == start)
+    for k in range(n):
+        struct.pack_into("<II", blk, s + stride * k, 7000 + k, 700000 + k)
+    if keep is not None:
+        struct.pack_into("<II", blk, s + stride * keep[0], *keep[1])
+
+
+def keep_status_row(blk: bytearray, slot: int, pid: int) -> None:
+    """A status row kept for (slot, pid), C3 (a former player: R52)."""
+    struct.pack_into("<II", blk, STATUS_TABLE + 0x10 * 5, slot, pid)
+    blk[STATUS_TABLE + 0x10 * 5 + L.STATUS_REL] = L.STATUS_LEFT
 
 
 def pair_at(date: D, b: int = B, mates: dict | None = None, slave_date: D | None = None):
@@ -351,6 +375,10 @@ class RefusalsTest(unittest.TestCase):
         other_date = pair_at(SUMMER, slave_date=D(2026, 8, 11))
         autumn = pair_at(D(2026, 11, 18))                     # outside any window
         loan = loan_with_option(option_fee=None)
+        full_slave = bytearray(self.slave)
+        fill_table(full_slave)
+        kept_slave = bytearray(self.slave)
+        keep_status_row(kept_slave, A_SLOT, A_PLAYER)
         one = {
             "kind_not_proven": dict(d=sale, enabled=ALL - {"sale_ab"}),
             "term_not_proven": dict(d=deal(deals.SALE_AB, release_fee=1)),
@@ -364,6 +392,10 @@ class RefusalsTest(unittest.TestCase):
                                          digest=overlay.club_digest(short[1], B)),
             "no_option": dict(d=option_of(loan), loan=loan, master=autumn[0], slave=autumn[1],
                               digest=overlay.club_digest(autumn[1], B)),
+            "table_full": dict(d=sale, slave=bytes(full_slave),
+                               digest=overlay.club_digest(full_slave, B)),
+            "newcomer_has_rows": dict(d=sale, slave=bytes(kept_slave),
+                                      digest=overlay.club_digest(kept_slave, B)),
         }
         for code, kw in one.items():
             with self.subTest(code):
@@ -378,13 +410,17 @@ class RefusalsTest(unittest.TestCase):
         # everything at once, in the documented order: a sale (club entries) ...
         order = ["kind_not_proven", "term_not_proven", "pair_busy", "dates_differ",
                  "b_not_returned", "window_closed"]
-        closed_short = (bytes(world(A, D(2026, 9, 10), mates={A: 5, B: 3})),
-                        bytes(world(B, D(2026, 9, 11), mates={A: 5, B: 3})))
+        closed_short = (world(A, D(2026, 9, 10), mates={A: 5, B: 3}),
+                        world(B, D(2026, 9, 11), mates={A: 5, B: 3}))
+        for blk in closed_short:            # R49, R52: every world full, the newcomer kept
+            fill_table(blk)
+            keep_status_row(blk, A_SLOT, A_PLAYER)
+        closed_short = tuple(bytes(blk) for blk in closed_short)
         got = self.refuse(deal(deals.SALE_AB, release_fee=1), master=closed_short[0],
                           slave=closed_short[1], digest="00" * 32, busy=True, enabled=frozenset())
-        self.assertEqual(got, order + ["club_entries_unknown"])
+        self.assertEqual(got, order + ["club_entries_unknown", "table_full", "newcomer_has_rows"])
         # ... and an option on 18/11 (its loan without an option), which never asks the club
-        # entries and is not refused window_closed (R51)
+        # entries, brings no newcomer and is not refused window_closed (R51)
         got = self.refuse(option_of(loan, release_fee=1), master=closed_short[0],
                           slave=closed_short[1], digest="00" * 32, busy=True, enabled=frozenset(),
                           loan=loan)
@@ -401,12 +437,87 @@ class RefusalsTest(unittest.TestCase):
                 self.assertEqual(deals.refusals(master, slave, A, B, overlay.club_digest(slave, B),
                                                 False, d, ALL, frozenset()), [])
 
-    def test_newcomer_refusals_is_the_extension_point(self):
+    def newcomer(self, kind, master=None, slave=None):
+        loan = loan_with_option() if kind == deals.OPTION else None
+        d = option_of(loan) if loan else deal(kind)
+        return deals.newcomer_refusals(bytes(master or self.master), bytes(slave or self.slave),
+                                       A, B, d, loan)
+
+    def test_newcomer_refusals_table_full(self):
+        # R49: free tables for every kind: nothing
         for kind in deals.KINDS:
-            with self.subTest(kind):
-                loan = loan_with_option() if kind == deals.OPTION else None
-                d = option_of(loan) if loan else deal(kind)
-                self.assertEqual(deals.newcomer_refusals(self.master, self.slave, A, B, d, loan), [])
+            with self.subTest(kind, tables="free"):
+                self.assertEqual(self.newcomer(kind), [])
+        full_m, full_s = bytearray(self.master), bytearray(self.slave)
+        fill_table(full_m)
+        fill_table(full_s, 0x1875B68)
+        # the receiving world only: the slave for A -> B, the master for B -> A
+        for kind, want_m, want_s in ((deals.SALE_AB, [], ["table_full"]), (deals.LOAN_AB, [], ["table_full"]),
+                                     (deals.SALE_BA, ["table_full"], []), (deals.LOAN_BA, ["table_full"], []),
+                                     (deals.OPTION, [], [])):
+            with self.subTest(kind, full="master"):
+                self.assertEqual(self.newcomer(kind, master=full_m), want_m)
+            with self.subTest(kind, full="slave"):
+                self.assertEqual(self.newcomer(kind, slave=full_s), want_s)
+            with self.subTest(kind, full="both"):
+                self.assertEqual(self.newcomer(kind, master=full_m, slave=full_s),
+                                 ["table_full"] if kind != deals.OPTION else [])
+        # a short table of 40 rows of unknown kind (keys that are no player) is full too
+        alien = bytearray(self.slave)
+        for k in range(40):
+            alien[L.SHORT_TABLE + 0x18 * k:L.SHORT_TABLE + 0x18 * k + 8] = bytes.fromhex("e6fc4bed00009eb8")
+        self.assertEqual(self.newcomer(deals.SALE_AB, slave=alien), ["table_full"])
+        # a swap: each world judged after the removal of its leaver (B's player in the
+        # slave, A's player in the master); table_full listed once
+        freed_m, freed_s = bytearray(self.master), bytearray(self.slave)
+        fill_table(freed_m, keep=(17, (A_SLOT, A_PLAYER)))
+        fill_table(freed_s, keep=(3, (B_SLOT, B_PLAYER)))
+        wrong_m, wrong_s = bytearray(self.master), bytearray(self.slave)
+        fill_table(wrong_m, keep=(17, (A_SLOT + 1, A_PLAYER + 1)))   # a club-mate, not the leaver
+        fill_table(wrong_s, keep=(3, (B_SLOT + 1, B_PLAYER + 1)))
+        for name, master, slave, want in (("freed by both leavers", freed_m, freed_s, []),
+                                          ("master still full", wrong_m, freed_s, ["table_full"]),
+                                          ("slave still full", freed_m, wrong_s, ["table_full"]),
+                                          ("both still full", full_m, full_s, ["table_full"])):
+            with self.subTest("swap", case=name):
+                self.assertEqual(self.newcomer(deals.SWAP, master=master, slave=slave), want)
+
+    def test_newcomer_refusals_newcomer_has_rows(self):
+        # R52: the newcomer already keyed in a user table of the receiving world
+        kept_m, kept_s = bytearray(self.master), bytearray(self.slave)
+        keep_status_row(kept_m, B_SLOT, B_PLAYER)        # B's player, a former player of A
+        keep_status_row(kept_s, A_SLOT, A_PLAYER)        # A's player, a former player of B
+        for kind, want_m, want_s in ((deals.SALE_AB, [], ["newcomer_has_rows"]),
+                                     (deals.LOAN_AB, [], ["newcomer_has_rows"]),
+                                     (deals.SALE_BA, ["newcomer_has_rows"], []),
+                                     (deals.LOAN_BA, ["newcomer_has_rows"], []),
+                                     (deals.SWAP, ["newcomer_has_rows"], ["newcomer_has_rows"]),
+                                     (deals.OPTION, [], [])):
+            with self.subTest(kind, kept="master"):
+                self.assertEqual(self.newcomer(kind, master=kept_m), want_m)
+            with self.subTest(kind, kept="slave"):
+                self.assertEqual(self.newcomer(kind, slave=kept_s), want_s)
+        # after table_full, each listed once
+        both = bytearray(kept_s)
+        fill_table(both)
+        self.assertEqual(self.newcomer(deals.SALE_AB, slave=both), ["table_full", "newcomer_has_rows"])
+        both_m = bytearray(kept_m)
+        fill_table(both_m)
+        self.assertEqual(self.newcomer(deals.SWAP, master=both_m, slave=both),
+                         ["table_full", "newcomer_has_rows"])
+
+    def test_newcomer_refusals_player_not_in_his_squad_raises(self):
+        # the slot of a moving player is read from his club's squad list, never guessed
+        for kind, world_name, club in ((deals.SALE_AB, "master", A), (deals.SALE_BA, "slave", B),
+                                       (deals.SWAP, "master", A), (deals.SWAP, "slave", B)):
+            with self.subTest(kind, world=world_name):
+                blocks = {"master": bytearray(self.master), "slave": bytearray(self.slave)}
+                syncfake.put_squad(blocks[world_name], club, [])
+                with self.assertRaises(SyncError):
+                    deals.newcomer_refusals(bytes(blocks["master"]), bytes(blocks["slave"]), A, B,
+                                            deal(kind))
+
+    def test_newcomer_refusals_is_the_extension_point(self):
         sale = deal(deals.SALE_AB)
         with mock.patch.object(deals, "newcomer_refusals", return_value=["table_full"]) as nr:
             self.assertEqual(self.refuse(sale), ["table_full"])
