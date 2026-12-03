@@ -1,17 +1,22 @@
 """Task 10: the deal model, its functions, and the preconditions of a deal between
 the two user clubs (`dualml.sync.deals`)."""
+import ast
+import copy
 import dataclasses
 import datetime
+import pathlib
 import struct
+import tempfile
 import unittest
 import zlib
 from unittest import mock
 
 from dualml import blockmap
-from dualml.sync import SyncError, deals, layout as L, overlay, proven, usertables
+from dualml.sync import SyncError, clubs, deals, layout as L, overlay, proven, usertables
 from dualml.sync.deals import Deal
 from tests import golden, syncfake
 from tests.test_sync_turns import SPIKE_ENV, real_spike_dir
+from tests.test_sync_usertables import TOOLS_SPOT, rows_keyed, where
 
 D = datetime.date
 A = 0x001F4023                    # AS Roma
@@ -749,6 +754,868 @@ class RealClubEntriesTest(unittest.TestCase):
                 self.assertEqual(set(found), {(0x4F, 0x0340), (0x17, 0x0280)})
                 self.assertEqual(found, entries)
                 self.assertEqual(deals._club_mate(block, W, ()), (slot, count))
+
+
+# -- Task 12: the master side of a deal ------------------------------------------------
+
+EMPTY = L.COMP_EMPTY
+NEW_ROWS = usertables.OwnRows(dev=bytes([0xD1]) * 0x168, hist=bytes([0xD2]) * 0xB8,
+                              points=bytes([0xD3]) * 0x2C)
+AUTUMN = D(2026, 11, 18)
+ROLE = 2                          # every role byte of the synthetic team sheets
+JOINED, CONTRACT, WAGE_UNITS = D(2025, 7, 1), D(2028, 8, 31), 1000
+SHORT_FIRST = 10                  # the short row of A's i-th player is row 10 + i
+BUDGET0 = 100_000
+
+
+def put_sheet(blk: bytearray, token: int | None, values) -> None:
+    """Team sheet of `token` (None: the user formation, entry 731): its index field, its
+    squad-index list and its role bytes (`ROLE`)."""
+    index = L.USER_SHEET if token is None else token & L.CLUB_INDEX_MASK
+    entry = L.SHEET_OFF + index * L.SHEET_STRIDE
+    struct.pack_into("<I", blk, entry + L.SHEET_INDEX, index)
+    values = list(values)
+    lst = bytes(values) + bytes([L.LIST_EMPTY]) * (L.SQUAD_MAX - len(values))
+    blk[entry + L.SHEET_LIST_REL:entry + L.SHEET_LIST_REL + L.SQUAD_MAX] = lst
+    for lo, hi in L.SHEET_ROLES_REL:
+        blk[entry + lo:entry + hi] = bytes([ROLE]) * (hi - lo)
+
+
+def sheet_of(blk: bytes, token: int | None) -> tuple[list[int], list[int]]:
+    """(the squad-index list less its 0xFF tail, the role bytes) of a team sheet."""
+    index = L.USER_SHEET if token is None else token & L.CLUB_INDEX_MASK
+    entry = L.SHEET_OFF + index * L.SHEET_STRIDE
+    lst = list(blk[entry + L.SHEET_LIST_REL:entry + L.SHEET_LIST_REL + L.SQUAD_MAX])
+    while lst and lst[-1] == L.LIST_EMPTY:
+        lst.pop()
+    return lst, [blk[entry + r] for lo, hi in L.SHEET_ROLES_REL for r in range(lo, hi)]
+
+
+def table_body(ti: int, i: int, stride: int) -> bytes:
+    """The recognisable body of A's i-th player in user table number `ti`."""
+    return bytes([0x10 + 8 * ti + i]) * (stride - 8)
+
+
+def deal_world(date: D = SUMMER, mates: dict | None = None) -> bytearray:
+    """`world(A, date)` made ready for `master_side`: shirts 1.. of both clubs; the team
+    sheets of A, B and the user formation (index fields, lists 0..n-1, role bytes `ROLE`);
+    every player on no loan (+0x13C FF FF 00 00, +0x11A 0) with a joined date, contract
+    end and wage; A's user tables: every row free (status rows C7) but A's players', who
+    hold row i of every table (short row `SHORT_FIRST` + i, status C1), with
+    `table_body`; budget `BUDGET0` units."""
+    mates = {A: 5, B: 5} if mates is None else mates
+    blk = world(A, date, B, mates)
+    for club, first in ((A, A_SLOT), (B, B_SLOT)):
+        n = 1 + mates.get(club, 0)
+        struct.pack_into("<%dH" % n, blk, L.club_off(club) + L.SHIRTS_REL, *range(1, n + 1))
+        put_sheet(blk, club, range(n))
+        for i in range(n):
+            p = L.player_off(first + i)
+            blk[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + 4] = bytes.fromhex("FFFF0000")
+            struct.pack_into("<I", blk, p + L.PLAYER_PREV_CLUB, 0xFFFFFFFF)
+            struct.pack_into("<HBB", blk, p + L.PLAYER_JOINED, JOINED.year, JOINED.month, JOINED.day)
+            struct.pack_into("<HBB", blk, p + L.PLAYER_CONTRACT_END, CONTRACT.year, CONTRACT.month,
+                             CONTRACT.day)
+            struct.pack_into("<I", blk, p + L.PLAYER_WAGE, WAGE_UNITS)
+            blk[p + L.PLAYER_FLAGS] = 0x81
+            blk[p + L.PLAYER_DEAL_BYTE] = 0x12
+    put_sheet(blk, None, range(1 + mates.get(A, 0)))
+    for start, stride, n, rule in L.USER_TABLES:
+        for k in range(n):
+            struct.pack_into("<II", blk, start + stride * k, *L.ROW_FREE_KEYS[0])
+            if rule == "status":
+                blk[start + stride * k + L.STATUS_REL] = L.STATUS_EMPTY
+    for i in range(1 + mates.get(A, 0)):
+        for ti, (start, stride, n, rule) in enumerate(L.USER_TABLES):
+            off = start + stride * (SHORT_FIRST + i if rule == "short" else i)
+            struct.pack_into("<II", blk, off, A_SLOT + i, A_PLAYER + i)
+            if rule == "status":
+                blk[off + L.STATUS_REL] = L.STATUS_BOUGHT
+            else:
+                blk[off + 8:off + stride] = table_body(ti, i, stride)
+    struct.pack_into("<i", blk, L.BUDGET_OFF, BUDGET0)
+    return blk
+
+
+def loaned_world(owner: str) -> bytearray:
+    """`deal_world` at `AUTUMN` after a loan with option (`loan_with_option`, ending
+    31/12/2026): owner "a" - A's player at B (B's list, +0x130 A, +0x11A 1), his status row
+    C2; owner "b" - B's player at A (A's list, +0x130 B, +0x11A 1), his rows in A's tables
+    at row 20 (short row 30), status C2."""
+    blk = deal_world(AUTUMN)
+    if owner == "a":
+        slot, pid, at, frm = A_SLOT, A_PLAYER, B, A
+        syncfake.put_squad(blk, A, [(A_SLOT + i, A_PLAYER + i) for i in range(1, 6)])
+        syncfake.put_squad(blk, B, [(B_SLOT + i, B_PLAYER + i) for i in range(6)] + [(slot, pid)])
+        blk[STATUS_TABLE + L.STATUS_REL] = L.STATUS_LOAN_IN
+    else:
+        slot, pid, at, frm = B_SLOT, B_PLAYER, A, B
+        syncfake.put_squad(blk, A, [(A_SLOT + i, A_PLAYER + i) for i in range(6)] + [(slot, pid)])
+        syncfake.put_squad(blk, B, [(B_SLOT + i, B_PLAYER + i) for i in range(1, 6)])
+        for ti, (start, stride, n, rule) in enumerate(L.USER_TABLES):
+            off = start + stride * (30 if rule == "short" else 20)
+            struct.pack_into("<II", blk, off, slot, pid)
+            if rule == "status":
+                blk[off + L.STATUS_REL] = L.STATUS_LOAN_IN
+            else:
+                blk[off + 8:off + stride] = bytes([0xE0 + ti]) * (stride - 8)
+    p = L.player_off(slot)
+    struct.pack_into("<I", blk, p + L.PLAYER_CLUB_FIELD, at)
+    struct.pack_into("<I", blk, p + L.PLAYER_PREV_CLUB, frm)
+    struct.pack_into("<HBB", blk, p + L.PLAYER_LOAN_END, 2026, 12, 31)
+    blk[p + L.PLAYER_LOAN_FLAG] = 1
+    return blk
+
+
+def full_deal(kind: str, **kw) -> Deal:
+    """`deal(kind)` with every field its branch writes: wage 30 M and end 31/08/2029 of a
+    sale, the newcomer's rows `NEW_ROWS`, a swap's B side 60 M and 31/08/2030."""
+    base = {}
+    if kind in (deals.SALE_AB, deals.SALE_BA, deals.SWAP):
+        base.update(wage=30_000_000, contract_end=D(2029, 8, 31))
+    if kind in (deals.SALE_BA, deals.LOAN_BA):
+        base["rows"] = NEW_ROWS
+    if kind == deals.SWAP:
+        base.update(other_wage=60_000_000, other_contract_end=D(2030, 8, 31), other_rows=NEW_ROWS)
+    base.update(kw)
+    return deal(kind, **base)
+
+
+SIDES = ("sale_ab", "sale_ba", "swap", "loan_ab", "loan_ba", "option_a", "option_b")
+
+
+def side_case(name: str):
+    """(master, deal, loan) of a synthetic case: a kind, or an option of owner a / b."""
+    if name.startswith("option"):
+        owner = name[-1]
+        loan = loan_with_option(deals.LOAN_AB if owner == "a" else deals.LOAN_BA)
+        return loaned_world(owner), option_of(loan), loan
+    return deal_world(), full_deal(name), None
+
+
+def budget(blk: bytes) -> int:
+    return struct.unpack_from("<i", blk, L.BUDGET_OFF)[0]
+
+
+def rec(blk: bytes, slot: int, rel: int, fmt: str = "<I"):
+    return struct.unpack_from(fmt, blk, L.player_off(slot) + rel)[0]
+
+
+def rec_date(blk: bytes, slot: int, rel: int):
+    return bytes(blk[L.player_off(slot) + rel:L.player_off(slot) + rel + 4])
+
+
+def date4(d: D) -> bytes:
+    return struct.pack("<HBB", d.year, d.month, d.day)
+
+
+class MoveEntriesTest(unittest.TestCase):
+    def test_move_entries_keeps_shared_clears_old_adds_new(self):
+        blk = syncfake.blank_block()
+        slot = 50
+        # entry 3 old, entry 4 shared with card bits 2, entry 5 empty, entry 6 old
+        put_entries(blk, slot, OWN + [(0x73, 0x0300), (0x12, 0x0342), None, (0x7A, 0x0280)])
+        before = bytes(blk)
+        new = ((0x12, 0x0340), (0x18, 0x0280), (0x02, 0x02C0))
+        self.assertIsNone(deals.move_entries(blk, slot, new))
+        got = deals._entries(blk, slot)
+        self.assertEqual(got[:3], OWN)                                   # entries 0-2 untouched
+        self.assertEqual(got[3:], [(0x18, 0x0280), (0x12, 0x0342), (0x02, 0x02C0), EMPTY] + [EMPTY] * 8)
+        lo, hi = L.COMP_ENTRIES
+        changed = syncfake.diff_ranges(before, bytes(blk))
+        p = L.player_off(slot)
+        self.assertTrue(all(p + lo + 12 <= s and e <= p + hi for s, e in changed), changed)
+        # too few empty entries: 12 shared codes held, a 13th to add
+        held = [(c, 0x0280) for c in range(1, 13)]
+        put_entries(blk, slot, OWN + held)
+        before = bytes(blk)
+        with self.assertRaises(SyncError):
+            deals.move_entries(blk, slot, held + [(0x13, 0x0280)])
+        self.assertEqual(bytes(blk), before)
+        # the same 12 codes: nothing to add, nothing changes
+        deals.move_entries(blk, slot, held)
+        self.assertEqual(bytes(blk), before)
+
+
+class MasterSideTest(unittest.TestCase):
+    def run_side(self, name, **kw):
+        master, d, loan = side_case(name)
+        return master, d, loan, deals.master_side(bytes(master), None, A, B, d, loan, **kw)
+
+    def check_record(self, master, out, slot, *, club, prev, sale, d, wage=None, end=None,
+                     deal_byte=0):
+        p = L.player_off(slot)
+        self.assertEqual(rec(out, slot, L.PLAYER_CLUB_FIELD), club)
+        self.assertEqual(rec(out, slot, L.PLAYER_PREV_CLUB), prev)
+        self.assertEqual(out[p + L.PLAYER_FLAGS], master[p + L.PLAYER_FLAGS] | 0x30)
+        self.assertEqual(out[p + L.PLAYER_DEAL_BYTE], master[p + L.PLAYER_DEAL_BYTE] | deal_byte)
+        if sale:
+            self.assertEqual(rec_date(out, slot, L.PLAYER_JOINED), date4(d.date))
+            self.assertEqual(rec_date(out, slot, L.PLAYER_CONTRACT_END), date4(end))
+            self.assertEqual(rec(out, slot, L.PLAYER_WAGE), wage // L.MONEY_UNIT)
+            self.assertEqual(rec_date(out, slot, L.PLAYER_LOAN_END), bytes.fromhex("FFFF0000"))
+            self.assertEqual(out[p + L.PLAYER_LOAN_FLAG], 0)
+        else:
+            self.assertEqual(rec_date(out, slot, L.PLAYER_LOAN_END), date4(d.loan_end))
+            self.assertEqual(out[p + L.PLAYER_LOAN_FLAG], 1)
+            for rel in (L.PLAYER_JOINED, L.PLAYER_CONTRACT_END, L.PLAYER_WAGE):   # unchanged
+                self.assertEqual(rec(out, slot, rel), rec(master, slot, rel))
+
+    def check_entries(self, master, out, slot, club_part):
+        got = deals._entries(out, slot)
+        self.assertEqual(got[:3], deals._entries(master, slot)[:3])
+        self.assertEqual(deals._club_part(got), club_part)
+
+    def expect_tables(self, master, steps) -> bytes:
+        e = bytearray(master)
+        for op, *args in steps:
+            getattr(usertables, op)(e, *args)
+        return bytes(e)
+
+    def check_tables(self, out, expected):
+        for start, stride, n, _ in L.USER_TABLES:
+            self.assertEqual(out[start:start + stride * n], expected[start:start + stride * n], hex(start))
+
+    def test_each_kind_and_branch(self):
+        a_players = [(A_SLOT + i, A_PLAYER + i) for i in range(6)]
+        b_players = [(B_SLOT + i, B_PLAYER + i) for i in range(6)]
+        a_out, b_out = (A_SLOT, A_PLAYER), (B_SLOT, B_PLAYER)
+        tpl0, tpl1 = (A_SLOT, A_PLAYER), (A_SLOT + 1, A_PLAYER + 1)
+        removed, roles_down = [0, 1, 2, 3, 4], [ROLE - 1] * 7
+        for name in SIDES:
+            with self.subTest(name):
+                master, d, loan, out = self.run_side(name)
+                self.assertIsInstance(out, bytearray)
+                units = d.fee // L.MONEY_UNIT
+                if name in ("sale_ab", "loan_ab"):
+                    sale = name == "sale_ab"
+                    self.check_record(master, out, A_SLOT, club=B, prev=A, sale=sale, d=d, wage=d.wage,
+                                      end=d.contract_end, deal_byte=0x40 if sale else 0x41)
+                    self.check_entries(master, out, A_SLOT, PART[B])
+                    self.assertEqual(clubs_of(out), (a_players[1:], b_players + [a_out]))
+                    self.assertEqual(shirts_of(out), ([2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6, 7]))
+                    self.assertEqual(sheet_of(out, A), (removed, roles_down))
+                    self.assertEqual(sheet_of(out, None), (removed, roles_down))
+                    self.assertEqual(sheet_of(out, B), (list(range(7)), [ROLE] * 7))
+                    self.check_tables(out, self.expect_tables(
+                        master, [("remove" if sale else "loan_out", A_SLOT, A_PLAYER)]))
+                    self.assertEqual(budget(out), BUDGET0 + units)
+                elif name in ("sale_ba", "loan_ba"):
+                    sale = name == "sale_ba"
+                    self.check_record(master, out, B_SLOT, club=A, prev=B, sale=sale, d=d, wage=d.wage,
+                                      end=d.contract_end)
+                    self.check_entries(master, out, B_SLOT, PART[A])
+                    self.assertEqual(clubs_of(out), (a_players + [b_out], b_players[1:]))
+                    self.assertEqual(shirts_of(out), ([1, 2, 3, 4, 5, 6, 7], [2, 3, 4, 5, 6]))
+                    self.assertEqual(sheet_of(out, A), (list(range(7)), [ROLE] * 7))
+                    self.assertEqual(sheet_of(out, None), (list(range(7)), [ROLE] * 7))
+                    self.assertEqual(sheet_of(out, B), (removed, roles_down))
+                    status = L.STATUS_BOUGHT if sale else L.STATUS_LOAN_IN
+                    self.check_tables(out, self.expect_tables(
+                        master, [("add", B_SLOT, B_PLAYER, NEW_ROWS, status, d.date, A, tpl0)]))
+                    self.assertEqual(budget(out), BUDGET0 - units)
+                elif name == "swap":
+                    self.check_record(master, out, A_SLOT, club=B, prev=A, sale=True, d=d, wage=d.wage,
+                                      end=d.contract_end, deal_byte=0x40)
+                    self.check_record(master, out, B_SLOT, club=A, prev=B, sale=True, d=d,
+                                      wage=d.other_wage, end=d.other_contract_end)
+                    self.check_entries(master, out, A_SLOT, PART[B])
+                    self.check_entries(master, out, B_SLOT, PART[A])
+                    self.assertEqual(clubs_of(out), (a_players[1:] + [b_out], b_players[1:] + [a_out]))
+                    # B gives A's player shirt 7 while its own still holds 1; A gives B's player 1
+                    self.assertEqual(shirts_of(out), ([2, 3, 4, 5, 6, 1], [2, 3, 4, 5, 6, 7]))
+                    for token in (A, None, B):
+                        self.assertEqual(sheet_of(out, token), (list(range(6)), roles_down))
+                    self.check_tables(out, self.expect_tables(
+                        master, [("remove", A_SLOT, A_PLAYER),
+                                 ("add", B_SLOT, B_PLAYER, NEW_ROWS, L.STATUS_BOUGHT, d.date, A, tpl1)]))
+                    self.assertEqual(budget(out), BUDGET0 - units)
+                else:
+                    owner_a = name == "option_a"
+                    slot = A_SLOT if owner_a else B_SLOT
+                    p = L.player_off(slot)
+                    self.assertEqual(rec_date(out, slot, L.PLAYER_LOAN_END), bytes.fromhex("FFFF0000"))
+                    self.assertEqual(out[p + L.PLAYER_LOAN_FLAG], 0)
+                    self.assertEqual(rec_date(out, slot, L.PLAYER_JOINED), date4(d.date))
+                    self.assertEqual(rec_date(out, slot, L.PLAYER_CONTRACT_END), date4(d.contract_end))
+                    self.assertEqual(rec(out, slot, L.PLAYER_WAGE), d.wage // L.MONEY_UNIT)
+                    for rel in (L.PLAYER_CLUB_FIELD, L.PLAYER_PREV_CLUB):
+                        self.assertEqual(rec(out, slot, rel), rec(master, slot, rel))
+                    for blk_range in ((p + L.COMP_ENTRIES[0], p + L.COMP_ENTRIES[1]),
+                                      (p + L.PLAYER_FLAGS, p + L.PLAYER_FLAGS + 1),
+                                      (p + L.PLAYER_DEAL_BYTE, p + L.PLAYER_DEAL_BYTE + 1)):
+                        self.assertEqual(out[slice(*blk_range)], master[slice(*blk_range)])
+                    self.assertEqual(clubs_of(out), clubs_of(master))
+                    self.assertEqual(shirts_of(out), shirts_of(master))
+                    for token in (A, None, B):
+                        self.assertEqual(sheet_of(out, token), sheet_of(master, token))
+                    if owner_a:
+                        self.check_tables(out, self.expect_tables(master, [("remove", slot, A_PLAYER)]))
+                        self.assertEqual(budget(out), BUDGET0 + units)
+                    else:
+                        self.check_tables(out, self.expect_tables(
+                            master, [("set_status", slot, B_PLAYER, L.STATUS_BOUGHT)]))
+                        self.assertEqual(usertables.rows_of(out, slot, B_PLAYER),
+                                         usertables.rows_of(master, slot, B_PLAYER))
+                        self.assertEqual(budget(out), BUDGET0 - units)
+
+    def test_swap_cash_paid_by_b(self):
+        master = deal_world()
+        d = full_deal(deals.SWAP, fee=-50_000_000)
+        out = deals.master_side(bytes(master), None, A, B, d)
+        self.assertEqual(budget(out) - BUDGET0, 4_000)
+        self.assertEqual((rec(out, A_SLOT, L.PLAYER_CLUB_FIELD), rec(out, B_SLOT, L.PLAYER_CLUB_FIELD)), (B, A))
+
+    def test_swap_newcomer_takes_the_freed_rows(self):
+        # R49: A's fill table 0x16EE864 has no free row until A's player leaves
+        master = deal_world()
+        fill_table(master, keep=None)
+        for i in range(6):                       # A's players keep their rows 0-5
+            struct.pack_into("<II", master, POINTS_TABLE + 0x34 * i, A_SLOT + i, A_PLAYER + i)
+        self.assertEqual(usertables.missing_tables(bytes(master), A), [POINTS_TABLE])
+        d = full_deal(deals.SWAP)
+        out = deals.master_side(bytes(master), None, A, B, d)
+        for start, stride, n, rule in L.USER_TABLES:
+            if rule == "fill":
+                held = [k for k in range(n) if struct.unpack_from("<II", master, start + stride * k) == (A_SLOT, A_PLAYER)]
+                now = [k for k in range(n) if struct.unpack_from("<II", out, start + stride * k) == (B_SLOT, B_PLAYER)]
+                self.assertEqual(now, held, hex(start))
+        # the same world in the reversed order (newcomer first): table_full
+        rev = bytearray(master)
+        with self.assertRaises(SyncError) as e:
+            usertables.add(rev, B_SLOT, B_PLAYER, NEW_ROWS, L.STATUS_BOUGHT, d.date, A,
+                           (A_SLOT + 1, A_PLAYER + 1))
+        self.assertTrue(str(e.exception).startswith("table_full"), str(e.exception))
+
+    def test_loan_ab_ending_30_06_writes_that_end(self):
+        d = deal(deals.LOAN_AB, months=12, loan_end=D(2027, 6, 30))
+        out = deals.master_side(bytes(deal_world()), None, A, B, d)
+        self.assertEqual(rec_date(out, A_SLOT, L.PLAYER_LOAN_END), date4(D(2027, 6, 30)))
+
+    def test_option_owner_b_sets_c1_and_charges_a(self):
+        master, d, loan = side_case("option_b")
+        out = deals.master_side(bytes(master), None, A, B, d, loan)
+        status = STATUS_TABLE + 0x10 * 20
+        self.assertEqual((master[status + L.STATUS_REL], out[status + L.STATUS_REL]),
+                         (L.STATUS_LOAN_IN, L.STATUS_BOUGHT))
+        for start, stride, n, rule in L.USER_TABLES:           # A's rows unchanged
+            if rule != "status":
+                self.assertEqual(out[start:start + stride * n], master[start:start + stride * n], hex(start))
+        self.assertEqual(budget(out), BUDGET0 - d.fee // L.MONEY_UNIT)
+        p = L.player_off(B_SLOT)
+        self.assertEqual(out[p + L.PLAYER_LOAN_FLAG], 0)
+        self.assertEqual(rec_date(out, B_SLOT, L.PLAYER_LOAN_END), bytes.fromhex("FFFF0000"))
+
+    def test_option_clears_the_loan_flag(self):
+        for name, slot in (("option_a", A_SLOT), ("option_b", B_SLOT)):
+            with self.subTest(name):
+                master, d, loan = side_case(name)
+                p = L.player_off(slot)
+                self.assertEqual(master[p + L.PLAYER_LOAN_FLAG], 1)
+                out = deals.master_side(bytes(master), None, A, B, d, loan)
+                self.assertEqual(out[p + L.PLAYER_LOAN_FLAG], 0)
+                self.assertEqual(rec_date(out, slot, L.PLAYER_LOAN_END), bytes.fromhex("FFFF0000"))
+
+    def test_terms_raise_until_they_have_a_recipe(self):
+        for name in SIDES:
+            master, d, loan = side_case(name)
+            for term in deals.TERMS:
+                with self.subTest(name, term=term):
+                    with self.assertRaises(SyncError) as e:
+                        deals.master_side(bytes(master), None, A, B, dataclasses.replace(d, **{term: 1}), loan)
+                    self.assertEqual(str(e.exception), "terms")
+
+    def test_no_usable_club_mate_raises_and_writes_nothing(self):
+        # the receiving club has 4 players besides the deal's
+        for name, short in (("sale_ab", B), ("loan_ab", B), ("sale_ba", A), ("loan_ba", A),
+                            ("swap", A), ("swap", B)):
+            with self.subTest(name, short=hex(short)):
+                d = full_deal(name)
+                first = A_PLAYER if short == A else B_PLAYER     # the club's player of slot 100 / 200
+                besides = 4 - (0 if first in deals._moving(d) else 1)
+                master = deal_world(mates={short: besides, (B if short == A else A): 5})
+                m, before = bytes(master), bytes(master)
+                with self.assertRaises(SyncError) as e:
+                    deals.master_side(m, None, A, B, d)
+                self.assertEqual(str(e.exception), "club_entries")
+                self.assertEqual(m, before)
+
+    def r48_world(self) -> bytearray:
+        """`deal_world` with 34 more players of A (slots 1000-1033, A's entries, not in
+        the list), keyed in the short rows besides A's own: 40 own short rows."""
+        master = deal_world()
+        free = [k for k in range(40) if not SHORT_FIRST <= k < SHORT_FIRST + 6]
+        for j, k in enumerate(free):
+            syncfake.put_player(master, 1000 + j, 90000 + j, A)
+            put_entries(master, 1000 + j, OWN + PART[A])
+            master[L.player_off(1000 + j) + L.PLAYER_LOAN_END:L.player_off(1000 + j) + L.PLAYER_LOAN_END + 4] = \
+                bytes.fromhex("FFFF0000")
+            struct.pack_into("<II", master, L.SHORT_TABLE + 0x18 * k, 1000 + j, 90000 + j)
+        self.assertEqual(usertables.short_kinds(bytes(master), A), ["own"] * 40)
+        return master
+
+    def test_sale_ba_with_40_own_short_rows_raises(self):
+        master = bytes(self.r48_world())
+        with self.assertRaises(SyncError) as e:
+            deals.master_side(master, None, A, B, full_deal(deals.SALE_BA))
+        self.assertIn("0x1674DA8", str(e.exception))
+        self.assertTrue(str(e.exception).startswith("table_full"))
+
+    def test_sale_ba_with_a_full_short_table_overwrites_a_market_row(self):
+        master = self.r48_world()
+        # rows 3 and 7: B's players 6001 and 6002 (no status row): market rows
+        for k, i in ((3, 1), (7, 2)):
+            struct.pack_into("<II", master, L.SHORT_TABLE + 0x18 * k, B_SLOT + i, B_PLAYER + i)
+        struct.pack_into("<II", master, L.STATS_TABLE + 0x2C * 30, B_SLOT + 1, B_PLAYER + 1)
+        kinds = usertables.short_kinds(bytes(master), A)
+        self.assertEqual([k for k, v in enumerate(kinds) if v == "market"], [3, 7])
+        out = deals.master_side(bytes(master), None, A, B, full_deal(deals.SALE_BA))
+        off = L.SHORT_TABLE + 0x18 * 3
+        self.assertEqual(struct.unpack_from("<II", out, off), (B_SLOT, B_PLAYER))
+        self.assertEqual(out[off + 8:off + 0x18], bytes([0x1E]) + bytes(15))
+        self.assertEqual(struct.unpack_from("<II", out, L.SHORT_TABLE + 0x18 * 7), (B_SLOT + 2, B_PLAYER + 2))
+        self.assertEqual(usertables.rows_of(out, B_SLOT + 1, B_PLAYER + 1), [L.STATS_TABLE])
+        self.assertEqual(out[L.STATS_TABLE + 0x2C * 30:L.STATS_TABLE + 0x2C * 31],
+                         master[L.STATS_TABLE + 0x2C * 30:L.STATS_TABLE + 0x2C * 31])
+
+    def test_newcomer_with_rows_is_refused(self):
+        # R52: a kept status row of B's player in A's tables; R59: B's player himself a
+        # market row of A's short table
+        kept = deal_world()
+        struct.pack_into("<II", kept, STATUS_TABLE + 0x10 * 30, B_SLOT, B_PLAYER)
+        kept[STATUS_TABLE + 0x10 * 30 + L.STATUS_REL] = L.STATUS_LEFT
+        market = deal_world()
+        struct.pack_into("<II", market, L.SHORT_TABLE + 0x18 * 4, B_SLOT, B_PLAYER)
+        market[L.SHORT_TABLE + 0x18 * 4 + 8] = 0x14
+        self.assertEqual(usertables.short_kinds(bytes(market), A)[4], "market")
+        for name, master in (("kept status row", kept), ("market row", market)):
+            for kind in (deals.SALE_BA, deals.LOAN_BA, deals.SWAP):
+                with self.subTest(name, kind=kind):
+                    m = bytes(master)
+                    with self.assertRaises(SyncError) as e:
+                        deals.master_side(m, None, A, B, full_deal(kind))
+                    self.assertTrue(str(e.exception).startswith("newcomer_has_rows"), str(e.exception))
+                    self.assertEqual(m, bytes(master))
+
+    def spells_body(self, blk, slot, pid) -> bytes:
+        start, stride, n, _ = next(t for t in L.USER_TABLES if t[0] == 0x1719B94)
+        [off] = [start + stride * k for k in range(n)
+                 if struct.unpack_from("<II", blk, start + stride * k) == (slot, pid)]
+        return bytes(blk[off + 8:off + stride])
+
+    def test_template(self):
+        # R58: None = template_of(master, A, the deal's players); a given one is used as given
+        master = bytes(deal_world())
+        for kind in (deals.SALE_BA, deals.LOAN_BA, deals.SWAP):
+            d = full_deal(kind)
+            with self.subTest(kind, template=None):
+                tpl = usertables.template_of(master, A, deals._moving(d))
+                self.assertNotIn(tpl[1], deals._moving(d))       # never the deal's own players
+                out = deals.master_side(master, None, A, B, d)
+                self.assertEqual(self.spells_body(out, B_SLOT, B_PLAYER), self.spells_body(master, *tpl))
+                if kind == deals.SWAP:
+                    self.assertEqual(tpl, (A_SLOT + 1, A_PLAYER + 1))
+                    self.assertNotEqual(self.spells_body(out, B_SLOT, B_PLAYER),
+                                        self.spells_body(master, A_SLOT, A_PLAYER))
+            with self.subTest(kind, template="given"):
+                given = (A_SLOT + 3, A_PLAYER + 3)
+                out = deals.master_side(master, None, A, B, d, template=given)
+                self.assertEqual(self.spells_body(out, B_SLOT, B_PLAYER), self.spells_body(master, *given))
+
+    def test_preconditions(self):
+        def moved(blk, slot, club):
+            struct.pack_into("<I", blk, L.player_off(slot) + L.PLAYER_CLUB_FIELD, club)
+        cases = []
+        for kind, slot, club in ((deals.SALE_AB, A_SLOT, A), (deals.LOAN_AB, A_SLOT, A),
+                                 (deals.SALE_BA, B_SLOT, B), (deals.LOAN_BA, B_SLOT, B),
+                                 (deals.SWAP, A_SLOT, A), (deals.SWAP, B_SLOT, B)):
+            wrong = deal_world()
+            moved(wrong, slot, A if club == B else B)
+            absent = deal_world()
+            pid = A_PLAYER if club == A else B_PLAYER
+            syncfake.put_squad(absent, club, [e for e in clubs_squad(absent, club) if e[1] != pid])
+            cases += [("%s %d at the wrong club" % (kind, slot), wrong, full_deal(kind), None),
+                      ("%s %d not in the list" % (kind, slot), absent, full_deal(kind), None)]
+        for owner in ("a", "b"):
+            master, d, loan = side_case("option_" + owner)
+            slot = A_SLOT if owner == "a" else B_SLOT
+            no_loan = bytearray(master)
+            no_loan[L.player_off(slot) + L.PLAYER_LOAN_END:L.player_off(slot) + L.PLAYER_LOAN_END + 4] = \
+                bytes.fromhex("FFFF0000")
+            other_owner = bytearray(master)
+            struct.pack_into("<I", other_owner, L.player_off(slot) + L.PLAYER_PREV_CLUB, 0x00500016)
+            cases += [("option %s without its loan" % owner, master, d, None),
+                      ("option %s with a sale for loan" % owner, master, d, deal(deals.SALE_AB, number=1)),
+                      ("option %s with another loan" % owner, master, d, dataclasses.replace(loan, number=7)),
+                      ("option %s on no running loan" % owner, no_loan, d, loan),
+                      ("option %s of another owner" % owner, other_owner, d, loan),
+                      ("option %s wage None" % owner, master, dataclasses.replace(d, wage=None), loan),
+                      ("option %s end None" % owner, master, dataclasses.replace(d, contract_end=None), loan)]
+        world0 = deal_world()
+        for kind, field in ((deals.SALE_AB, "wage"), (deals.SALE_AB, "contract_end"),
+                            (deals.SALE_BA, "wage"), (deals.SALE_BA, "contract_end"), (deals.SALE_BA, "rows"),
+                            (deals.SWAP, "wage"), (deals.SWAP, "contract_end"), (deals.SWAP, "other_player"),
+                            (deals.SWAP, "other_wage"), (deals.SWAP, "other_contract_end"),
+                            (deals.SWAP, "other_rows"), (deals.LOAN_AB, "loan_end"),
+                            (deals.LOAN_BA, "loan_end"), (deals.LOAN_BA, "rows")):
+            cases.append(("%s %s None" % (kind, field), world0, full_deal(kind, **{field: None}), None))
+        for name, master, d, loan in cases:
+            with self.subTest(name):
+                m = bytes(master)
+                with self.assertRaises(SyncError):
+                    deals.master_side(m, None, A, B, d, loan)
+                self.assertEqual(m, bytes(master))
+
+    def test_deal_date_must_be_the_masters_date(self):
+        for name in SIDES:
+            master, d, loan = side_case(name)
+            for days in (-1, 1):
+                with self.subTest(name, days=days):
+                    m, d2 = bytearray(master), dataclasses.replace(d, date=d.date + datetime.timedelta(days))
+                    with self.assertRaises(SyncError):
+                        deals.master_side(m, None, A, B, d2, loan)
+                    self.assertEqual(m, master)
+
+    def test_a_moving_player_on_loan_raises(self):
+        for kind, slot in ((deals.SALE_AB, A_SLOT), (deals.SALE_BA, B_SLOT), (deals.LOAN_AB, A_SLOT),
+                           (deals.LOAN_BA, B_SLOT), (deals.SWAP, A_SLOT), (deals.SWAP, B_SLOT)):
+            for how in ("+0x13C", "+0x11A"):
+                with self.subTest(kind, slot=slot, how=how):
+                    master = deal_world()
+                    p = L.player_off(slot)
+                    if how == "+0x13C":
+                        struct.pack_into("<HBB", master, p + L.PLAYER_LOAN_END, 2027, 6, 30)
+                    else:
+                        master[p + L.PLAYER_LOAN_FLAG] = 1
+                    m = bytes(master)
+                    with self.assertRaises(SyncError):
+                        deals.master_side(m, None, A, B, full_deal(kind))
+                    self.assertEqual(m, bytes(master))
+
+    def test_slave_is_not_read(self):
+        class Poison:
+            def __getattribute__(self, name):
+                raise AssertionError("the slave was read (%s)" % name)
+        slave = bytes(world(B, SUMMER))
+        other = bytes(syncfake.blank_block())
+        for name in SIDES:
+            with self.subTest(name):
+                master, d, loan = side_case(name)
+                m = bytes(master)
+                got = deals.master_side(m, None, A, B, d, loan)
+                for s in (slave, other, Poison()):
+                    self.assertEqual(deals.master_side(m, s, A, B, d, loan), got)
+
+    def test_master_side_never_mutates_its_inputs(self):
+        cases = [(name, *side_case(name)) for name in SIDES]
+        r48 = self.r48_world()
+        cases.append(("raise in add (table_full)", r48, full_deal(deals.SALE_BA), None))
+        cases.append(("raise before any write (date)", deal_world(), full_deal(deals.SALE_AB, date=SUMMER + datetime.timedelta(1)), None))
+        for name, master, d, loan in cases:
+            with self.subTest(name):
+                m = bytearray(master)
+                s = bytearray(world(B, SUMMER))
+                before = (bytes(m), bytes(s), copy.deepcopy(d), copy.deepcopy(loan), d.rows)
+                try:
+                    deals.master_side(m, s, A, B, d, loan)
+                except SyncError:
+                    self.assertTrue(name.startswith("raise"), name)
+                self.assertEqual((bytes(m), bytes(s), d, loan, d.rows), before)
+
+    def allowed(self) -> list[tuple[int, int]]:
+        out = []
+        for slot in (A_SLOT, B_SLOT):
+            p = L.player_off(slot)
+            out += [(p + 0xC0, p + 0x100), (p + 0x108, p + 0x10D), (p + 0x117, p + 0x118),
+                    (p + 0x11A, p + 0x11B), (p + 0x12C, p + 0x140)]
+        for club in (A, B):
+            out += [(L.club_off(club) + lo, L.club_off(club) + hi) for lo, hi in L.SQUAD_PARTS_REL]
+        for index in (A & L.CLUB_INDEX_MASK, B & L.CLUB_INDEX_MASK, L.USER_SHEET):
+            entry = L.SHEET_OFF + index * L.SHEET_STRIDE
+            out.append((entry + L.SHEET_LIST_REL, entry + L.SHEET_STRIDE))
+        out += [(s, s + st * n) for s, st, n, _ in L.USER_TABLES]
+        out.append((L.BUDGET_OFF, L.BUDGET_OFF + 4))
+        return out
+
+    def test_master_side_writes_only_the_named_regions(self):
+        allowed = self.allowed()
+        for name in SIDES:
+            with self.subTest(name):
+                master, d, loan = side_case(name)
+                out = deals.master_side(bytes(master), None, A, B, d, loan)
+                changed = syncfake.diff_ranges(bytes(master), bytes(out))
+                self.assertTrue(changed)
+                bad = [(hex(s), e - s) for s, e in changed
+                       if not any(lo <= s and e <= hi for lo, hi in allowed)]
+                self.assertEqual(bad, [])
+
+
+def clubs_squad(blk, club):
+    return clubs.squad(bytes(blk), club)
+
+
+def clubs_of(blk) -> tuple[list, list]:
+    return clubs_squad(blk, A), clubs_squad(blk, B)
+
+
+def shirts_of(blk) -> tuple[list, list]:
+    return tuple(list(struct.unpack_from("<%dH" % len(clubs_squad(blk, c)), blk, L.club_off(c) + L.SHIRTS_REL))
+                 for c in (A, B))
+
+
+# -- R58: no product caller passes a template -------------------------------------------
+
+def template_callers(root, names=("master_side",)) -> list[tuple[str, int]]:
+    """(path, line) of every call under `root` (*.py) of a function named in `names`
+    whose arguments name `template` (or pass `**`, which could hide it)."""
+    hits = []
+    for path in sorted(pathlib.Path(root).rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            f = node.func
+            name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+            if name in names and any(k.arg in ("template", None) for k in node.keywords):
+                hits.append((str(path), node.lineno))
+    return hits
+
+
+class TemplateCallersTest(unittest.TestCase):
+    def test_no_product_caller_passes_a_template(self):
+        import dualml
+        with self.subTest("the scan finds such a call"):
+            with tempfile.TemporaryDirectory() as tmp:
+                pathlib.Path(tmp, "sub").mkdir()
+                pathlib.Path(tmp, "sub", "caller.py").write_text(
+                    "from dualml.sync import deals\n"
+                    "deals.master_side(m, s, a, b, d)\n"
+                    "deals.master_side(m, s, a, b, d, None, template=(1, 2))\n", encoding="utf-8")
+                self.assertEqual([line for _, line in template_callers(tmp)], [3])
+        self.assertEqual(template_callers(pathlib.Path(dualml.__file__).parent), [])
+
+
+# -- goldens (manifest deal_master) ----------------------------------------------------
+
+def golden_day(v):
+    return None if v is None else D.fromisoformat(v)
+
+
+def golden_deal(c: dict, x: bytes, slave: bytes | None) -> tuple[Deal, Deal | None]:
+    """The `Deal` (and its loan) of a `deal_master` case, dated `live_before`'s date; the
+    newcomer's rows from the case's slave."""
+    g = c["deal"]
+    date = blockmap.current_date(x)
+    fields = dict(kind=g["kind"], date=date, player=g["player"], fee=g["fee"], wage=g["wage"],
+                  contract_end=golden_day(g["contract_end"]), loan_end=golden_day(g["loan_end"]),
+                  months=g.get("months"), other_player=g["other_player"], other_wage=g["other_wage"],
+                  other_contract_end=golden_day(g["other_contract_end"]))
+    if g["kind"] == deals.OPTION:
+        lo = g["loan"]
+        # the loan's own date is not in the manifest; master_side never reads it
+        loan = Deal(number=1, kind=lo["kind"], date=date, player=lo["player"], fee=lo["fee"],
+                    months=lo["months"], loan_end=golden_day(lo["loan_end"]),
+                    option_fee=lo["option_fee"], option_wage=lo["option_wage"],
+                    option_end=golden_day(lo["option_end"]), state="done")
+        return Deal(number=2, of_deal=1, **fields), loan
+    newcomer = g["other_player"] if g["kind"] == deals.SWAP else (
+        g["player"] if g["kind"] in (deals.SALE_BA, deals.LOAN_BA) else None)
+    if newcomer is not None:
+        slot = deals._squad_slot(x, c["b"], newcomer)
+        rows = usertables.own_rows(slave, slot, newcomer)
+        fields["other_rows" if g["kind"] == deals.SWAP else "rows"] = rows
+    return Deal(number=1, **fields), None
+
+
+def golden_template(x: bytes, tid: int) -> tuple[int, int]:
+    found = {struct.unpack_from("<II", x, s + st * k) for s, st, n, _ in L.USER_TABLES for k in range(n)
+             if struct.unpack_from("<II", x, s + st * k)[1] == tid}
+    assert len(found) == 1, found
+    return found.pop()
+
+
+class GoldenMasterSideTest(unittest.TestCase):
+    """`master_side` on the 11 `deal_master` goldens against `written`, outside the
+    stated exceptions (R47's entries, the O-5 short-table rule, R37's newcomer rows)."""
+    BUDGET = {"deal_s8_d1": 48_000, "deal_s8_d2": -20_000, "deal_s8_d3": -8_000, "deal_s8_d4": 4_000,
+              "deal_s8_d5": -2_400, "deal_s11_franca": 40_000, "deal_s13_loan": 1_600,
+              "deal_s8_loan6": 1_600, "deal_s8_option_m": 32_000, "deal_s18_loan_ba": -1_600,
+              "deal_s18_option_m": -24_000}
+    SHORT_ROW = {"deal_s8_d2": 27, "deal_s8_d3": 27, "deal_s8_d5": 27, "deal_s18_loan_ba": 5}
+    OWN_ROW = {"deal_s8_d2": (12, 12, 12), "deal_s8_d3": (13, 13, 13), "deal_s8_d5": (65, 65, 33),
+               "deal_s18_loan_ba": (66, 66, 34)}
+
+    def run_case(self, cid: str, slave_none: bool = False):
+        c = golden.case(cid)
+        x, w = golden.load(c["live_before"]), golden.load(c["written"])
+        slave = golden.load(c["slave"]) if c["slave"] else None
+        d, loan = golden_deal(c, x, slave)
+        tpl = golden_template(x, c["template"]) if c["template"] else None
+        out = deals.master_side(x, None if slave_none else slave, c["a"], c["b"], d, loan, template=tpl)
+        return c, x, w, d, loan, out
+
+    def check(self, cid: str):
+        c, x, w, d, loan, out = self.run_case(cid)
+        a, b = c["a"], c["b"]
+        e = bytearray(w)
+        # entries range of each moved player (R47): the rule on live_before's record
+        moving = deals._moving(d)
+        movers = []
+        if d.kind in (deals.SALE_AB, deals.LOAN_AB, deals.SWAP):
+            movers.append((deals._squad_slot(x, a, d.player), d.player, b))
+        if d.kind in (deals.SALE_BA, deals.LOAN_BA):
+            movers.append((deals._squad_slot(x, b, d.player), d.player, a))
+        if d.kind == deals.SWAP:
+            movers.append((deals._squad_slot(x, b, d.other_player), d.other_player, a))
+        rule = bytearray(x)
+        for slot, pid, club in movers:
+            self.assertEqual(rec(x, slot, L.PLAYER_PREV_CLUB), 0xFFFFFFFF)     # measured 03/12
+            deals.move_entries(rule, slot, deals.club_entries(x, club, moving))
+        for slot, pid, club in movers:
+            lo, hi = (L.player_off(slot) + r for r in L.COMP_ENTRIES)
+            self.assertNotEqual(w[lo:hi], rule[lo:hi], "%s: entries of %d equal written" % (cid, pid))
+            self.assertEqual(out[lo:lo + 12], x[lo:lo + 12])
+            e[lo:hi] = rule[lo:hi]
+        # the newcomer rows (a)-(d)
+        if cid in self.SHORT_ROW:
+            slot, pid, _ = movers[-1]
+            key = struct.pack("<II", slot, pid)
+            s = bytearray(x)
+            if d.kind == deals.SWAP:
+                usertables.remove(s, movers[0][0], movers[0][1])
+            self.assertEqual(usertables.short_place(bytes(s), a), ("free", self.SHORT_ROW[cid]))
+            off = L.SHORT_TABLE + 0x18 * self.SHORT_ROW[cid]
+            s[off:off + 0x18] = key + bytes([0x1E]) + bytes(0x0F)
+            e[L.SHORT_TABLE:L.STATS_TABLE] = s[L.SHORT_TABLE:L.STATS_TABLE]
+            rows = d.other_rows if d.kind == deals.SWAP else d.rows
+            for (start, _, _), body, k in zip(L.OWN_ROWS, (rows.dev, rows.hist, rows.points), self.OWN_ROW[cid]):
+                stride, n = next((t[1], t[2]) for t in L.USER_TABLES if t[0] == start)
+                self.assertEqual(rows_keyed(out, start, slot, pid), [k], hex(start))
+                e[start + stride * k:start + stride * (k + 1)] = key + body
+            [k] = rows_keyed(out, L.STATS_TABLE, slot, pid)
+            stats = slice(L.STATS_TABLE + 0x2C * k, L.STATS_TABLE + 0x2C * (k + 1))
+            # (c) key + zeros (R37); it happens to equal written in d2, d3, d5 only (measured)
+            self.assertEqual(w[stats] == key + bytes(0x24), cid != "deal_s18_loan_ba")
+            e[stats] = key + bytes(0x24)
+            if cid == "deal_s18_loan_ba":            # (d) the tools' write at the old origin
+                self.assertNotEqual(w[TOOLS_SPOT[0]:TOOLS_SPOT[1]], x[TOOLS_SPOT[0]:TOOLS_SPOT[1]])
+                e[TOOLS_SPOT[0]:TOOLS_SPOT[1]] = x[TOOLS_SPOT[0]:TOOLS_SPOT[1]]
+        if cid == "deal_s8_option_m":                # Morucci's +0x11A: 1 written, 0 now
+            p = L.player_off(1201)
+            self.assertEqual((w[p + L.PLAYER_LOAN_FLAG], out[p + L.PLAYER_LOAN_FLAG]), (1, 0))
+            e[p + L.PLAYER_LOAN_FLAG] = 0
+        self.assertEqual(budget(out) - budget(x), self.BUDGET[cid])
+        diffs = syncfake.diff_ranges(bytes(e), bytes(out))
+        self.assertEqual(diffs, [], "%s: %s" % (cid, [(where(lo), hi - lo) for lo, hi in diffs[:12]]))
+
+    @golden.needs("deal_s8_d1")
+    def test_deal_s8_d1(self):
+        self.check("deal_s8_d1")
+
+    @golden.needs("deal_s8_d2")
+    def test_deal_s8_d2(self):
+        self.check("deal_s8_d2")
+
+    @golden.needs("deal_s8_d3")
+    def test_deal_s8_d3(self):
+        self.check("deal_s8_d3")
+
+    @golden.needs("deal_s8_d4")
+    def test_deal_s8_d4(self):
+        self.check("deal_s8_d4")
+
+    @golden.needs("deal_s8_d5")
+    def test_deal_s8_d5(self):
+        self.check("deal_s8_d5")
+
+    @golden.needs("deal_s11_franca")
+    def test_deal_s11_franca(self):
+        self.check("deal_s11_franca")
+
+    @golden.needs("deal_s13_loan")
+    def test_deal_s13_loan(self):
+        self.check("deal_s13_loan")
+
+    @golden.needs("deal_s8_loan6")
+    def test_deal_s8_loan6(self):
+        self.check("deal_s8_loan6")
+
+    @golden.needs("deal_s8_option_m")
+    def test_deal_s8_option_m(self):
+        self.check("deal_s8_option_m")
+
+    @golden.needs("deal_s18_loan_ba")
+    def test_deal_s18_loan_ba(self):
+        self.check("deal_s18_loan_ba")
+
+    @golden.needs("deal_s18_option_m")
+    def test_deal_s18_option_m(self):
+        self.check("deal_s18_option_m")
+
+    def test_the_manifest_template_on_goldens(self):
+        # R58: the product's template (template_of: squad position 0) is not the tools'
+        # 106671; measured 03/12 (Task 12) where that changes the block: nowhere in d2, d3,
+        # d5 (the two templates' bodies are equal where they are copied), one byte of
+        # Mannini's 0x1719B94 row in deal_s18_loan_ba
+        for cid, want in (("deal_s8_d2", []), ("deal_s8_d3", []), ("deal_s8_d5", []),
+                          ("deal_s18_loan_ba", [(0x174871D, 0x174871E)])):
+            with self.subTest(cid):
+                if not golden.available(cid):
+                    self.skipTest("golden case %s not available" % cid)
+                c, x, _, d, loan, out = self.run_case(cid)
+                self.assertEqual(usertables.template_of(x, c["a"], deals._moving(d)), (1174, 117373))
+                self.assertEqual(golden_template(x, c["template"]), (1182, 106671))
+                plain = deals.master_side(x, None, c["a"], c["b"], d, loan)
+                self.assertEqual(syncfake.diff_ranges(bytes(out), bytes(plain)), want)
+
+    def test_slave_is_not_read_on_goldens(self):
+        for cid in ("deal_s8_d2", "deal_s18_loan_ba"):
+            with self.subTest(cid):
+                if not golden.available(cid):
+                    self.skipTest("golden case %s not available" % cid)
+                with_slave = self.run_case(cid)[-1]
+                self.assertEqual(self.run_case(cid, slave_none=True)[-1], with_slave)
+
+
+# -- real data: the game's own moves (R47) ----------------------------------------------
+
+class RealMoveEntriesTest(unittest.TestCase):
+    """`club_entries` + `move_entries` against the game's own moves (spike dumps read in
+    place): entries 0-2 byte-equal, 3-14 set-equal; byte-equality as measured."""
+
+    def check(self, folder, pre_name, post_name, slot, club, read, byte_equal):
+        spike = real_spike_dir()
+        paths = [spike / folder / (n + ".bin.z") for n in (pre_name, post_name)] if spike else []
+        if not paths or not all(p.is_file() for p in paths):
+            self.skipTest("spike dumps not found (set %s)" % SPIKE_ENV)
+        pre, post = (zlib.decompress(p.read_bytes()) for p in paths)
+        pid = rec(pre, slot, L.PLAYER_ID)
+        self.assertEqual(rec(post, slot, L.PLAYER_ID), pid)
+        self.assertNotEqual(rec(pre, slot, L.PLAYER_CLUB_FIELD), club)
+        self.assertEqual(rec(post, slot, L.PLAYER_CLUB_FIELD), club)
+        entries = deals.club_entries(pre, club, {pid})
+        self.assertEqual(entries, read)
+        out = bytearray(pre)
+        deals.move_entries(out, slot, entries)
+        got, want = deals._entries(out, slot), deals._entries(post, slot)
+        self.assertEqual(got[:3], want[:3])
+        self.assertEqual(sorted(deals._club_part(got)), sorted(deals._club_part(want)))
+        self.assertEqual(got == want, byte_equal)
+
+    def test_entries_as_the_game_into_club_b(self):
+        # De Schutter, Benevento: rule 52:0340 18:0280, the game 18:0280 52:0340
+        self.check("dumps10", "N_S21_pre", "N_S_0124", 10399, B, ((0x52, 0x0340), (0x18, 0x0280)), False)
+
+    def test_entries_as_the_game_into_club_a(self):
+        roma = ((0x12, 0x0340), (0x18, 0x0280), (0x03, 0x02C0))
+        for folder, pre, post, slot, read, equal in (
+                ("dumps5", "A1_pre", "A1_post", 734, roma, True),              # Mina
+                ("dumps5", "C1_pre", "C1_info", 733, roma, True),              # Zé Pedro
+                ("dumps5", "E1_pre", "E1_post", 739, roma, True),              # Sugawara
+                ("dumps18", "P2_pre", "P2_move", 10335,                         # Barry
+                 ((0x12, 0x0340), (0x18, 0x0280), (0x02, 0x02C0)), False)):
+            with self.subTest(pre):
+                self.check(folder, pre, post, slot, A, read, equal)
 
 
 if __name__ == "__main__":

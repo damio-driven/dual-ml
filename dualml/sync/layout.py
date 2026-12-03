@@ -29,6 +29,18 @@ PLAYER_LOAN_FLAG = 0x11A          # u8, 1 = on loan; the contracts screen reads 
 # u8 that the spike's deal writes or-ed with 0x40 (sale) and 0x41 (loan out): measured
 # (stage 8, tools\dlwrite.py), meaning unknown; written only as the once-run recipe
 PLAYER_DEAL_BYTE = 0x117
+# The codes a deal between the two user clubs or-s into the record, as the spike's recipe
+# did (tools\dlwrite.py do_sell, tools\dealwrite.py do_buy; measured in the stage-8 and
+# stage-18 written dumps; meanings unknown, written only as that recipe ran on the game):
+# into PLAYER_FLAGS (+0x10C) at every move between the clubs (measured)
+PLAYER_FLAGS_DEAL = 0x30
+# into PLAYER_DEAL_BYTE (+0x117) at a sale A -> B and at a loan out A -> B; nothing at
+# B -> A (measured)
+DEAL_BYTE_SALE = 0x40
+DEAL_BYTE_LOAN = 0x41
+# PLAYER_LOAN_END (date4) of a player on no loan, FF FF 00 00 (proven, sec 2.1; the
+# recipe's NOLOAN, tools\dlwrite.py)
+LOAN_END_NONE = bytes.fromhex("FFFF0000")
 # Competition entries of the player record, half-open record range: 15 entries of 4 bytes,
 # u16 competition code then u16 value, little-endian (measured in dumps, offline-6-report.md
 # sec 1-3). Read by `deals.club_entries`; never written from outside on the game (P-10)

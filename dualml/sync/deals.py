@@ -2,8 +2,9 @@
 the competition entries of a receiving club, and the reasons a deal is refused.
 
 Pure: nothing here opens a file, a process or a window, and no function mutates
-its inputs. What cannot be decided safely raises `SyncError`; a refusal is a stable
-English code (its Italian text is Task 14's). The writes of a deal are Tasks 12-13.
+its inputs except the documented `out` of `move_entries`. What cannot be decided safely raises `SyncError`; a refusal is a stable
+English code (its Italian text is Task 14's). The writes of a deal are Tasks 12-13:
+`master_side` (the master's write) and `move_entries` here.
 
 Money is in yen. A deal maps to one function (`FUNCTIONS`), the unit of the
 switches in `proven`; the offer fields besides fee, wage and years are `TERMS`.
@@ -15,7 +16,7 @@ import struct
 from typing import Collection, Sequence
 
 from dualml import blockmap
-from dualml.sync import SyncError, check_size, clubs, layout as L, overlay, usertables
+from dualml.sync import SyncError, check_size, clubs, layout as L, overlay, squads, usertables
 
 SALE_AB, SALE_BA, SWAP, LOAN_AB, LOAN_BA, OPTION = (
     "sale_ab", "sale_ba", "swap", "loan_ab", "loan_ba", "option")
@@ -253,6 +254,45 @@ def club_entries(block: bytes, club: int, leave_out: Collection[int] = ()) -> tu
                  for code, value in _club_part(_entries(block, slot)))
 
 
+def move_entries(out: bytearray, slot: int, entries: Sequence[tuple[int, int]]) -> None:
+    """Move the competition entries of the player in `slot` to his new club's `entries`
+    (`club_entries` of the receiving club; ruling R47); mutates `out`.
+
+    Entries 0-2 (`COMP_OWN`, the player's own) are untouched. In entries 3-14 an entry
+    whose code is in `entries` stays as it is, value and card bits; every other non-empty
+    entry (code != 0xFFFF) becomes `COMP_EMPTY`, leaving a hole, as the game leaves them.
+    Then each code of `entries` not held in entries 3-14 goes into the first empty entry
+    from entry 3, with the value `entries` gives. SyncError, `out` unchanged, when there are
+    not enough empty entries or an entry of `entries` is not a (code, value) pair of u16
+    with a code other than 0xFFFF."""
+    # the rule follows the game's own moves (offline-6-report.md sec 1, dump). Never
+    # written from outside on the game; the old recipe (Roma's `03:02C0` appended, nothing
+    # cleared) held on screen in 5 + 5 runs
+    check_size(out, "out")
+    empty = L.COMP_EMPTY[0]
+    for e in entries:
+        if not (len(e) == 2 and all(_is_int(v) and 0 <= v <= 0xFFFF for v in e) and e[0] != empty):
+            raise SyncError("competition entry %r is not a (code, value) pair" % (e,))
+    keep = {code for code, _ in entries}
+    new = _entries(out, slot)
+    for i in range(L.COMP_OWN, len(new)):
+        if new[i][0] != empty and new[i][0] not in keep:
+            new[i] = L.COMP_EMPTY
+    held = {code for code, _ in new[L.COMP_OWN:] if code != empty}
+    for code, value in entries:
+        if code in held:
+            continue
+        free = next((i for i in range(L.COMP_OWN, len(new)) if new[i][0] == empty), None)
+        if free is None:
+            raise SyncError("player slot %d has no empty competition entry for code 0x%X"
+                            % (slot, code))
+        new[free] = (code, value)
+        held.add(code)
+    off = L.player_off(slot) + L.COMP_ENTRIES[0]
+    for i, (code, value) in enumerate(new):
+        struct.pack_into("<HH", out, off + 4 * i, code, value)
+
+
 def _moving(deal: Deal) -> frozenset[int]:
     return frozenset(p for p in (deal.player, deal.other_player) if p is not None)
 
@@ -376,4 +416,242 @@ def refusals(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None, 
     if not out:
         # ruling R60: the tables are worth reading only for a deal that can otherwise be made
         out += newcomer_refusals(master, slave, a, b, deal, loan)
+    return out
+
+
+# -- the master side of a deal (Task 12) ------------------------------------------------
+
+@dataclasses.dataclass(frozen=True)
+class _Move:
+    """A player of the deal who changes club in the master, from `leaves` to `joins`: a
+    sale (`wage_units`, `contract_end`) or a loan (`loan_end`); `rows` for a newcomer
+    into A."""
+    slot: int
+    player: int
+    leaves: int
+    joins: int
+    wage_units: int | None
+    contract_end: datetime.date | None
+    loan_end: datetime.date | None
+    rows: usertables.OwnRows | None
+
+
+def _date4(date: datetime.date) -> bytes:
+    return struct.pack("<HBB", date.year, date.month, date.day)
+
+
+def _need(deal: Deal, value, what: str):
+    """`value` of the field `what`; SyncError when it is None or not of its type (never
+    written from None)."""
+    kind = {"rows": usertables.OwnRows, "other_rows": usertables.OwnRows}.get(what)
+    if kind is None:
+        kind = int if what in ("wage", "other_wage", "other_player") else datetime.date
+    if value is None or not isinstance(value, kind) or isinstance(value, bool):
+        raise SyncError("deal %r (%s): %s is %r" % (deal.number, deal.kind, what, value))
+    return value
+
+
+def _wage_units(deal: Deal, wage: int, what: str) -> int:
+    """`wage // MONEY_UNIT`, as `dlwrite` writes +0x12C; SyncError outside a u32."""
+    units = wage // L.MONEY_UNIT
+    if not 0 <= units <= 0xFFFFFFFF:
+        raise SyncError("deal %r (%s): %s %d is not a u32 in units" % (deal.number, deal.kind, what, wage))
+    return units
+
+
+def _slot_at(block: bytes, club: int, player: int) -> int:
+    """The slot of `player` from his entry in `club`'s squad list; SyncError when he is
+    not in it, when the slot holds another id, or when his record is not at `club`."""
+    slot = _squad_slot(block, club, player)
+    if slot >= L.PLAYER_COUNT or clubs.player_id(block, slot) != player:
+        raise SyncError("the squad entry of player %d in club 0x%X names slot %d, which "
+                        "holds another player" % (player, club, slot))
+    if clubs.player_club(block, slot) != club:
+        raise SyncError("player %d is in the squad of club 0x%X, his record at club 0x%X"
+                        % (player, club, clubs.player_club(block, slot)))
+    return slot
+
+
+def _on_loan(block: bytes, slot: int) -> bool:
+    """The record shows a running loan: +0x13C not `LOAN_END_NONE` (the recipe's
+    `has_loan`) or +0x11A = 1."""
+    p = L.player_off(slot)
+    return (bytes(block[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + L.DATE4_SIZE]) != L.LOAN_END_NONE
+            or block[p + L.PLAYER_LOAN_FLAG] == 1)
+
+
+def _moves(master: bytes, a: int, b: int, deal: Deal) -> list[_Move]:
+    """The players a sale, loan or swap moves, in the order they are written (a swap:
+    A's player, then B's); every field the branch writes checked, every slot read from
+    the squad list of the club he leaves. SyncError when a field is None, a player is
+    not where the kind says, or his record already shows a running loan (ruling R61 (5))."""
+    k = deal.kind
+    specs = []      # (player, leaves, joins, wage field, contract field, loan field, rows field)
+    if k in (SALE_AB, SWAP):
+        specs.append((deal.player, a, b, "wage", "contract_end", None, None))
+    if k == LOAN_AB:
+        specs.append((deal.player, a, b, None, None, "loan_end", None))
+    if k == SALE_BA:
+        specs.append((deal.player, b, a, "wage", "contract_end", None, "rows"))
+    if k == LOAN_BA:
+        specs.append((deal.player, b, a, None, None, "loan_end", "rows"))
+    if k == SWAP:
+        specs.append((_need(deal, deal.other_player, "other_player"), b, a, "other_wage",
+                      "other_contract_end", None, "other_rows"))
+    if len({s[0] for s in specs}) != len(specs):
+        raise SyncError("deal %r: a swap of player %d with himself" % (deal.number, deal.player))
+    moves = []
+    for player, leaves, joins, wage, end, loan_end, rows in specs:
+        units = None if wage is None else _wage_units(deal, _need(deal, getattr(deal, wage), wage), wage)
+        slot = _slot_at(master, leaves, player)
+        if _on_loan(master, slot):
+            raise SyncError("player %d is on a running loan: no deal moves him" % player)
+        moves.append(_Move(
+            slot, player, leaves, joins, units,
+            None if end is None else _need(deal, getattr(deal, end), end),
+            None if loan_end is None else _need(deal, getattr(deal, loan_end), loan_end),
+            None if rows is None else _need(deal, getattr(deal, rows), rows)))
+    return moves
+
+
+def _write_move(out: bytearray, m: _Move, date: datetime.date, b: int) -> None:
+    """The record writes of one move (`tools\\dlwrite.py do_sell`, `dealwrite.do_buy`)."""
+    p = L.player_off(m.slot)
+    struct.pack_into("<I", out, p + L.PLAYER_CLUB_FIELD, m.joins)
+    struct.pack_into("<I", out, p + L.PLAYER_PREV_CLUB, m.leaves)
+    out[p + L.PLAYER_FLAGS] |= L.PLAYER_FLAGS_DEAL
+    if m.loan_end is None:
+        out[p + L.PLAYER_JOINED:p + L.PLAYER_JOINED + L.DATE4_SIZE] = _date4(date)
+        out[p + L.PLAYER_CONTRACT_END:p + L.PLAYER_CONTRACT_END + L.DATE4_SIZE] = _date4(m.contract_end)
+        struct.pack_into("<I", out, p + L.PLAYER_WAGE, m.wage_units)
+        if m.joins == b:
+            out[p + L.PLAYER_DEAL_BYTE] |= L.DEAL_BYTE_SALE
+    else:
+        out[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + L.DATE4_SIZE] = _date4(m.loan_end)
+        out[p + L.PLAYER_LOAN_FLAG] = 1
+        if m.joins == b:
+            out[p + L.PLAYER_DEAL_BYTE] |= L.DEAL_BYTE_LOAN
+
+
+def _option_side(master: bytes, a: int, b: int, deal: Deal, loan: Deal | None) -> bytearray:
+    """The exercise of a buy option in the master (`tools\\dlwrite.py exercise`)."""
+    if loan is None or loan.kind not in LOANS or loan.number != deal.of_deal:
+        raise SyncError("option %r without its loan" % (deal.number,))
+    if loan.player != deal.player:
+        raise SyncError("option %r is on player %r, its loan %r on player %r"
+                        % (deal.number, deal.player, loan.number, loan.player))
+    units = _wage_units(deal, _need(deal, deal.wage, "wage"), "wage")
+    end = _need(deal, deal.contract_end, "contract_end")
+    owner, borrower = (a, b) if loan.kind == LOAN_AB else (b, a)
+    slot = _slot_at(master, borrower, deal.player)
+    p = L.player_off(slot)
+    if struct.unpack_from("<I", master, p + L.PLAYER_PREV_CLUB)[0] != owner:
+        raise SyncError("player %d is not on loan from club 0x%X" % (deal.player, owner))
+    if blockmap.date_at(master, p + L.PLAYER_LOAN_END) is None:
+        # the recipe's own refusal, "not on loan" (`cmd_exercise`)
+        raise SyncError("player %d is not on loan: +0x13C holds no loan end" % deal.player)
+    out = bytearray(master)
+    out[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + L.DATE4_SIZE] = L.LOAN_END_NONE
+    # +0x11A = 1 marks "on loan": the game's own loan return clears it, and the user's
+    # contracts screen leaves out a player who still has it (stage 8 sec 4: Morucci)
+    out[p + L.PLAYER_LOAN_FLAG] = 0
+    out[p + L.PLAYER_JOINED:p + L.PLAYER_JOINED + L.DATE4_SIZE] = _date4(deal.date)
+    out[p + L.PLAYER_CONTRACT_END:p + L.PLAYER_CONTRACT_END + L.DATE4_SIZE] = _date4(end)
+    struct.pack_into("<I", out, p + L.PLAYER_WAGE, units)
+    if owner == a:
+        usertables.remove(out, slot, deal.player)                     # A's kept rows, C3
+        usertables.budget_add(out, deal.fee)
+    else:
+        usertables.set_status(out, slot, deal.player, L.STATUS_BOUGHT)   # C2 -> C1, rows stay
+        usertables.budget_add(out, -deal.fee)
+    return out
+
+
+def master_side(master: bytes, slave: bytes | None, a: int, b: int, deal: Deal,
+                loan: Deal | None = None, *, template: tuple[int, int] | None = None) -> bytearray:
+    """The master's write of `deal` between the user club `a` and club `b`: a new block,
+    a copy of `master` with the deal written, as `tools\\dlwrite.py` `sell` / `buy` /
+    `swap` / `exercise` ran it on the game (sec 4.i, column "Master (A user, B AI)"),
+    except the newcomer's own rows (from `deal.rows` / `deal.other_rows`, never a
+    template) and the competition entries (`move_entries`, ruling R47).
+
+    - `sale_ab` / `loan_ab`: A's player to B; `sale_ba` / `loan_ba`: B's player to A;
+      `swap`: the whole `sale_ab` part of `player`, then the `sale_ba` part of
+      `other_player` (ruling R49: the newcomer takes the rows the leaver freed).
+      Record: +0xFC the new club, +0x130 the old one, +0x10C |= `PLAYER_FLAGS_DEAL`;
+      a sale +0x138 `deal.date`, +0x108 its contract end, +0x12C its wage // unit, into B
+      +0x117 |= `DEAL_BYTE_SALE`; a loan +0x13C `deal.loan_end`, +0x11A = 1, into B
+      +0x117 |= `DEAL_BYTE_LOAN`. His entries moved to the new club's (`club_entries`
+      of the receiving club, the deal's players left out, read before any write). The
+      player leaves the old club's squad list for the new one's (lowest free shirt);
+      the team sheets of the clubs whose list changed, and A's user formation, are
+      remapped. A's user tables: `usertables.remove` (sale into B), `loan_out` (loan
+      into B), `add` with `STATUS_BOUGHT` / `STATUS_LOAN_IN` (into A; `template`, or
+      when None `usertables.template_of(master, a, the deal's players)`: ruling R58).
+      Budget: + `deal.fee` for A -> B, - `deal.fee` for B -> A and a swap.
+    - `option` (`loan` = its loan, `loan_of`): +0x13C `LOAN_END_NONE`, +0x11A = 0,
+      +0x138 date, +0x108 `deal.contract_end`, +0x12C wage; club, +0x130, entries and
+      lists unchanged. Owner A: `usertables.remove`, budget + fee; owner B:
+      `usertables.set_status` C1, A's rows kept, budget - fee.
+
+    `slave` is never read: it keeps the plan's call shape (ruling R61 (2)). Returns the
+    block only; the market row `usertables.add` may overwrite (R48) is not returned
+    (R61 (4)). No window is checked (R51; the deal carries its own `loan_end`).
+
+    Fail closed, `master` never changed and nothing returned: SyncError when a term is
+    set ("terms": no term has a write recipe), `deal.date` is not the master's date
+    (R61 (3)), the master's user club is not `a`, a field the branch writes is None, a
+    player is not where the kind says (record club and squad list), a moving player's
+    record already shows a running loan (R61 (5)), an option has not its loan or its
+    player is not on that loan, `club_entries` cannot tell a receiving club's entries,
+    and whatever `squads` and `usertables` raise (a full or duplicate squad, a missing
+    or doubled row, `table_full …`, `newcomer_has_rows …`), their messages unchanged; a
+    team-sheet remap that cannot place the newcomers (ruling R6)."""
+    check_size(master, "master block")
+    if deal.kind not in KINDS:
+        raise SyncError("unknown deal kind %r" % (deal.kind,))
+    if terms_of(deal):
+        raise SyncError("terms")
+    if a == b:
+        raise SyncError("club A and club B are the same club 0x%X" % a)
+    if blockmap.user_club_token(master) != a:
+        raise SyncError("the master's user club is 0x%X, not club A 0x%X"
+                        % (blockmap.user_club_token(master), a))
+    today = blockmap.current_date(master)
+    if today is None or deal.date != today:
+        raise SyncError("deal %r is dated %s, the master is at %s" % (deal.number, deal.date, today))
+    if not _is_int(deal.fee):
+        raise SyncError("deal %r: fee %r is not a whole amount" % (deal.number, deal.fee))
+    if deal.kind == OPTION:
+        return _option_side(master, a, b, deal, loan)
+    # every read that can refuse comes before the first byte is written
+    moves = _moves(master, a, b, deal)
+    moving = _moving(deal)
+    entries = [club_entries(master, m.joins, moving) for m in moves]
+    if template is None and any(m.rows is not None for m in moves):
+        template = usertables.template_of(master, a, moving)
+    sheets = {a: (squads.sheet_list_off(master, a), squads.sheet_list_off(master, None)),
+              b: (squads.sheet_list_off(master, b),)}
+    old = {club: clubs.squad(master, club) for club in (a, b)}
+    out = bytearray(master)
+    for m, codes in zip(moves, entries):
+        _write_move(out, m, deal.date, b)
+        move_entries(out, m.slot, codes)
+        squads.club_remove(out, m.leaves, m.player)
+        squads.club_add(out, m.joins, m.slot, m.player)
+        if m.joins == b:
+            (usertables.remove if m.loan_end is None else usertables.loan_out)(out, m.slot, m.player)
+        else:
+            status = L.STATUS_BOUGHT if m.loan_end is None else L.STATUS_LOAN_IN
+            usertables.add(out, m.slot, m.player, m.rows, status, deal.date, a, template)
+    usertables.budget_add(out, deal.fee if deal.kind in (SALE_AB, LOAN_AB) else -deal.fee)
+    for club in (a, b):
+        new = clubs.squad(out, club)
+        if new == old[club]:
+            continue
+        for off in sheets[club]:
+            if not squads.remap(out, off, old[club], new):
+                raise SyncError("team sheet list 0x%X of club 0x%X: the newcomers cannot be "
+                                "placed (the kept players are not a prefix of the new list)"
+                                % (off, club))
     return out
