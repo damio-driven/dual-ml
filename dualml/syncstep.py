@@ -981,6 +981,9 @@ _RUN = {"stato": _stato, "esegui": _esegui, "verifica": _verifica, "fotografa": 
         "nascita": _nascita, "tabelle": _tabelle}
 
 
+_HOLD_WHEN_BROKEN = ("esegui", "nascita", "tabelle")      # the commands that write; `affare` joins them
+
+
 def run(argv, *, env: Env, out, ask, clock) -> int:
     """0 done, 1 refused or failed, 2 wrong usage. `out(line)` prints a line, `ask(prompt)`
     reads an answer, `clock()` gives the wall-clock time of `auto.lock`."""
@@ -994,6 +997,9 @@ def run(argv, *, env: Env, out, ask, clock) -> int:
         return 1
     if command != "stato" and _window_open(env):
         out(WINDOW_OPEN)
+        return 1
+    if command in _HOLD_WHEN_BROKEN and pair.load_checked(env.pair_path)[1]:
+        out(synctext.PAIR_BROKEN)          # a broken pair file: no write until a restore or a forget
         return 1
     return _RUN[command](env, flags, out, ask, clock)
 

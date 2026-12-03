@@ -428,6 +428,7 @@ class SyncController:
         """The registration changed: nothing about the old pair holds."""
         self._settle = self._birth_written = None
         self._set_pair(pair.forget(self.pair))
+        pair.clear_broken(self.pair_path)      # after the save: a crash between keeps the hold
         self.broken, self.notice = False, ""
 
     def restored(self, version: int | None = None, partial: bool = False) -> None:
@@ -437,6 +438,7 @@ class SyncController:
         self._settle = self._birth_written = None
         self._set_pair(pair.after_restore(self.pair, version, newest_backup(self.backups),
                                           partial=partial))
+        pair.clear_broken(self.pair_path)      # after the save: a crash between keeps the hold
         self.broken, self.notice = False, ""
 
     # -- read side -------------------------------------------------------------

@@ -1401,6 +1401,36 @@ class FotografaTest(SyncStepCase):
         self.assertEqual(self.out, [syncstep.SLOT_UNREADABLE % MASTER_SLOT])
         self.assertIsNone(self.snaps.load("master"))
 
+    def test_syncstep_refuses_while_broken(self):
+        # Task 20: a .rotto beside the pair file (a restart, or a file just found broken)
+        # stops every command that writes; nothing is written, nothing renamed or deleted
+        master, slave = slave_go()
+        self.set_pair()
+        with open(self.pair_path + ".rotto", "w", encoding="utf-8") as f:
+            f.write("{rotto")
+        for argv in (["esegui", "--si"], ["nascita", "--si"], ["tabelle", "--si"]):
+            with self.subTest(argv=argv):
+                self.env(slave, "slave", master)
+                self.out.clear()
+                code = self.run_cmd(argv)
+                self.assertEqual((code, self.out), (1, [synctext.PAIR_BROKEN]))
+                self.assert_no_write()
+        self.assertEqual(os.listdir(self.root).count("coppia.json.rotto"), 1)
+        # a file found broken now is set aside, and holds the same way
+        os.remove(self.pair_path + ".rotto")
+        with open(self.pair_path, "w", encoding="utf-8") as f:
+            f.write("{non json")
+        self.env(slave, "slave", master)
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(self.out, [synctext.PAIR_BROKEN])
+        self.assertTrue(os.path.exists(self.pair_path + ".rotto"))
+        # until a forget: then the commands answer for the pair again
+        pair.clear_broken(self.pair_path)
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(self.out, [syncstep.NOT_BORN])
+
 
 if __name__ == "__main__":
     unittest.main()

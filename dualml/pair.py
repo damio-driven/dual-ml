@@ -232,16 +232,32 @@ def load(path: str) -> Pair:
 
 
 def load_checked(path: str) -> tuple[Pair, bool]:
-    """`load`, and whether the file was there but unreadable or malformed (set
-    aside as <path>.rotto): the caller then knows the empty Pair stands for a
-    state that is not known."""
+    """`load`, and whether the pair is broken: the file was there but unreadable
+    or malformed (set aside as <path>.rotto), or such a <path>.rotto is still
+    there from an earlier run, whatever <path> holds now. The caller then knows
+    the empty Pair stands for a state that is not known."""
     p, broken, _reset = load_full(path)
     return p, broken
+
+
+def clear_broken(path: str) -> None:
+    """End the hold of a broken pair file (a restore or a forget): <path>.rotto is
+    renamed to <path>.rotto.<n>, n the first free number from 1. Never deleted, so
+    the user can still look at it. Nothing to do when there is no such file."""
+    rotto = path + ".rotto"
+    if not os.path.exists(rotto):
+        return
+    n = 1
+    while os.path.exists("%s.%d" % (rotto, n)):
+        n += 1
+    os.replace(rotto, "%s.%d" % (rotto, n))
 
 
 def load_full(path: str) -> tuple[Pair, bool, bool]:
     """`load_checked`, and whether a stored `b_digest` was dropped because the file
     has no `digest_unit` (the caller tells the user the squad check is redone)."""
+    if os.path.exists(path + ".rotto"):          # the hold outlives the run that set it
+        return Pair(), True, False
     if not os.path.exists(path):
         return Pair(), False, False
     try:

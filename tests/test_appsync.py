@@ -443,6 +443,25 @@ class ControllerTest(unittest.TestCase):
         # a good file or none: nothing to tell
         self.assertEqual((self.make().broken, self.make().notice), (False, ""))
 
+    def test_rotto_on_disk_holds_after_restart_and_forget_and_restore_clear_it(self):
+        # Task 20: the .rotto file holds across restarts, until a forget or a restore
+        rotto = self.pair_path + ".rotto"
+        for end in ("forget", "restored"):
+            with self.subTest(end=end):
+                with open(rotto, "w", encoding="utf-8") as f:
+                    f.write("{non json")
+                c = self.make()                                  # a restart: no coppia.json
+                self.assertEqual((c.pair, c.broken, c.notice),
+                                 (pair.Pair(), True, synctext.PAIR_BROKEN))
+                self.assertEqual(c.do_write(loaded("master"), frozenset(), CURRENT),
+                                 ("failed", [synctext.PAIR_BROKEN]))
+                getattr(c, end)()
+                self.assertEqual((c.broken, c.notice), (False, ""))
+                self.assertFalse(os.path.exists(rotto))          # renamed, not deleted
+                self.assertEqual((self.make().broken, self.make().notice), (False, ""))
+        self.assertTrue(os.path.exists(rotto + ".1"))
+        self.assertTrue(os.path.exists(rotto + ".2"))            # the second gets the next number
+
     def test_window_logs_the_digest_reset_once(self):
         # an old pair file: the digest is dropped and the notice is set for the window's one log
         self.born(b_digest="ab" * 32)
@@ -1909,6 +1928,27 @@ class BirthTest(ControllerTest):
                          pair.Pending("master", "birth_master", sha(want_m), 2, 12, None,
                                       slot_sha256=SHA_M))
         self.assertEqual(pair.load(self.pair_path).born_version, 12)   # the slave's, kept
+
+    def test_birth_without_a_new_copy_records_the_newest_version(self):
+        # Task 20: the save files already had their copy (n. 7): the birth's copy is that one
+        c = self.ctl()
+        self.photo("master", self.master)
+        st = self.load(c, "slave", self.slave)
+        self.backups.none = True
+        self.backups.list = lambda: [types.SimpleNamespace(number=n) for n in (7, 6)]
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT)[0], "ok")
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.pending.version, p.born_version), (7, 7))
+
+    def test_restore_of_that_version_forgets_the_pair(self):
+        c = self.ctl()
+        self.photo("master", self.master)
+        st = self.load(c, "slave", self.slave)
+        self.backups.none = True
+        self.backups.list = lambda: [types.SimpleNamespace(number=n) for n in (7, 6)]
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT)[0], "ok")
+        c.restored(7)                       # the files before the birth: the pair goes
+        self.assertEqual((c.pair, pair.load(self.pair_path)), (pair.Pair(), pair.Pair()))
 
     def test_a_slave_birth_with_nothing_to_write_stores_the_base(self):
         # I1: the live slave already holds its birth block: it is the base, with the

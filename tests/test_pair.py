@@ -71,7 +71,35 @@ class PairFileTests(unittest.TestCase):
             f.write("{rotto")
         self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
         self.assertTrue(os.path.exists(self.path + ".rotto"))
-        self.assertEqual(pair.load_checked(self.path), (pair.Pair(), False))     # set aside once
+        self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))      # the hold stays
+
+    def test_rotto_on_disk_holds_after_restart(self):
+        # Task 20: a restart finds no coppia.json but the .rotto beside it: still broken
+        with open(self.path + ".rotto", "w", encoding="utf-8") as f:
+            f.write("{rotto")
+        self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
+        self.assertEqual(pair.load_full(self.path), (pair.Pair(), True, False))
+        # whatever the path holds: a good file does not lift the hold, and stays where it is
+        pair.save(_full(), self.path)
+        self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
+        self.assertEqual(pair.load(self.path), pair.Pair())
+        self.assertEqual(pair.load_checked(self.path)[1], True)
+        with open(self.path + ".rotto", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "{rotto")                 # never touched or deleted
+
+    def test_clear_broken_renames_to_the_first_free_number(self):
+        pair.clear_broken(self.path)                             # nothing there: nothing to do
+        self.assertEqual(os.listdir(self.tmp.name), [])
+        for n, text in enumerate(("one", "two", "three"), 1):
+            with open(self.path + ".rotto", "w", encoding="utf-8") as f:
+                f.write(text)
+            pair.clear_broken(self.path)
+            self.assertFalse(os.path.exists(self.path + ".rotto"))
+            self.assertEqual(pair.load_checked(self.path), (pair.Pair(), False))
+            with open("%s.rotto.%d" % (self.path, n), encoding="utf-8") as f:
+                self.assertEqual(f.read(), text)
+        self.assertEqual(sorted(os.listdir(self.tmp.name)),
+                         ["coppia.json.rotto.1", "coppia.json.rotto.2", "coppia.json.rotto.3"])
 
     def test_old_pair_file_drops_the_digest(self):
         # no `digest_unit`: written before 2851dc3, the digests are stale by construction
