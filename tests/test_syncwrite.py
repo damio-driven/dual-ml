@@ -573,6 +573,21 @@ class WriteRegionTest(unittest.TestCase):
         self.assert_refused(got, "changed")
         self.assertEqual((self.log, self.copies.saved), (["region"], []))
 
+    def test_region_moved_with_the_same_bytes_is_changed(self):
+        # ruling R21: the caller's reading was at REGION_BASE; the gate finds the same
+        # bytes elsewhere (a reload) at its first reading
+        got = syncwrite.write_region(self.game(regions=[(REGION_BASE + 0x10000, self.expected)]),
+                                     self.expected, self.out, role="slave", copy_store=self.copies,
+                                     backups=self.backups, base=REGION_BASE)
+        self.assert_refused(got, "changed")
+        self.assertEqual(self.log, ["region"])
+        self.assertEqual((self.copies.saved, self.backups.created), ([], []))
+        # the same base: written
+        self.log.clear()
+        got = syncwrite.write_region(self.game(), self.expected, self.out, role="slave",
+                                     copy_store=self.copies, backups=self.backups, base=REGION_BASE)
+        self.assertEqual(got.code, "ok")
+
     def test_region_not_found(self):
         got = self.write(self.game(regions=[None]))
         self.assert_refused(got, "no_world")

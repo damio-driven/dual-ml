@@ -59,6 +59,9 @@ TABLES_NOT_COPIED = ("{n} classifiche della master non hanno un posto nella slav
 TABLES_NO_PHOTO = ("Manca la fotografia delle classifiche della master: nella slave restano "
                    "indietro fino alla prossima giornata.")
 WRITING_TABLES = "Copio le classifiche della master nella slave…"
+# the region not found before its write (ruling R22; the gate's code stays "no_world")
+TABLES_NO_REGION = ("Classifiche del gioco non trovate in memoria: non vengono copiate. Il "
+                    "trapianto è già scritto: salva nel gioco e ricarica come sempre.")
 # a function built and written on the game once: off until its acceptance check
 NOT_PROVEN = ("Questa funzione è stata provata una sola volta sul gioco: resta spenta finché "
               "l'accettazione non la riprova. Per la prova di accettazione: --prova-tabelle.")

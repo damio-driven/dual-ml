@@ -1349,7 +1349,14 @@ class WriteSideTest(ControllerTest):
         other = bytearray(live_region)
         other[layout.table_block_off(3) + 0x100] ^= 0xFF
         cases = {
-            "not found": ({"regions": [None]}, synctext.write_refusal("no_world")),
+            # ruling R22: the region's own line, at the copy's read and at the gate's
+            "not found": ({"regions": [None]}, synctext.TABLES_NO_REGION),
+            "not found by the gate": ({"regions": [(REGION_BASE, live_region), None]},
+                                      synctext.TABLES_NO_REGION),
+            # ruling R21: moved with the same bytes before the gate's first reading
+            "moved before the gate": ({"regions": [(REGION_BASE, live_region),
+                                                   (REGION_BASE + 0x10000, live_region)]},
+                                      synctext.write_refusal("changed")),
             "moved": ({"regions": [(REGION_BASE, live_region)] * 2 + [(REGION_BASE + 0x10000, live_region)]},
                       synctext.write_refusal("changed")),
             "changed after the copy": ({"regions": [(REGION_BASE, live_region)] * 2
@@ -1438,12 +1445,14 @@ class WriteSideTest(ControllerTest):
         c, out = self.tables_verify_ready(out)
         self.tables_stores()[0].clear()
         self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [text]))
-        # the region not found after the reload: no verdict, the pending kept
+        # ruling R19: the region not found after the reload (zero or several) blocks
+        # as a differing block, with the copy to restore
         c, out = self.tables_verify_ready(out)
         self.mon.region = None
-        result, _lines = c.do_verify(self.status(), CURRENT)
+        self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [text]))
         p = pair.load(self.pair_path)
-        self.assertEqual((result, p.pending, p.blocked), ("failed", self.pending, ""))
+        self.assertEqual((p.blocked, p.blocked_detail, p.pending),
+                         ("tables_differ", appsync.encode_detail((), 12), self.pending))
 
     def test_do_verify_lost_clears_the_tables_too(self):
         _master, _before, out = tables_pair()

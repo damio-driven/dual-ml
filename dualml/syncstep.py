@@ -127,7 +127,6 @@ TABLES_NOT_NOW = ("Le classifiche si copiano subito dopo il trapianto nella slav
                   "python -m dualml.syncstep esegui con la slave caricata, poi "
                   "python -m dualml.syncstep tabelle.")
 TABLES_LINE = "Classifiche della master: %d da copiare, %d senza posto nella slave."
-TABLES_NOT_FOUND = "Classifiche del gioco non trovate in memoria: nessun controllo, riprova."
 
 YES_FLAG = "--si"
 PROVA_FLAG = "--prova-passi-6-7"
@@ -812,7 +811,7 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
     try:
         found = env.game.region()
         if found is None:
-            say(synctext.write_refusal("no_world"))
+            say(synctext.TABLES_NO_REGION)
             return 1
         out, verdicts = standings.copy_tables(master, found[1])
     except Exception as e:
@@ -844,7 +843,7 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
             pend, region_sha256=sha, region_blocks=copied)), env.pair_path)
     try:
         got = syncwrite.write_region(env.game, found[1], out, role="slave", copy_store=before,
-                                     backups=env.backups, before_write=record)
+                                     backups=env.backups, before_write=record, base=found[0])
     except Exception as e:                             # region() / menu(): nothing written
         say(READ_FAILED % e)
         return 1
@@ -856,6 +855,9 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
     if got.code == "nothing":
         say(NOTHING)
         return 0
+    if got.code == "no_world":                         # ruling R22: the region's own line
+        say(synctext.TABLES_NO_REGION)
+        return 1
     say(synctext.write_refusal(got.code, got.detail, slot))
     if got.code == "write_failed":
         # the pending with its tables stays: a restore clears it
@@ -909,11 +911,7 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
             return _birth_verified(env, p, pend, written, live, sha, names, say)
         region = env.region()                          # found afresh: its base moves at every load
         if pend.region_sha256 is not None:
-            tables = appsync.tables_check(pend, pair.tables_store(env.written), region)
-            if tables == "unreadable":
-                say(TABLES_NOT_FOUND)
-                return 1
-            if tables != "ok":
+            if appsync.tables_check(pend, pair.tables_store(env.written), region) != "ok":
                 _save_pair(dataclasses.replace(p, blocked="tables_differ",
                                                blocked_detail=appsync.encode_detail((), pend.version)),
                            env, say)

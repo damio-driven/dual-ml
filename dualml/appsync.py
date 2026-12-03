@@ -237,12 +237,13 @@ def tables_check(pend: pair.Pending, store, region: tuple[int, bytes] | None) ->
     the save and reload, for the window and the command line: "ok" when the live
     `region` (as `monitor.Monitor.read_region` gives it, found afresh) equals the
     written region on every block of `pend.region_blocks`; "differs" when it does
-    not, or when the written region is gone from `store` (`pair.tables_store`) or
-    the pending names no block or a block that is not a table block; "unreadable"
-    when no region was found. The bytes outside those blocks are the game's and are
-    not compared."""
+    not, when no region was found (zero or several: ruling R19, the copy cannot be
+    shown to be in the save), when the written region is gone from `store`
+    (`pair.tables_store`), or when the pending names no block or a block that is not
+    a table block. The bytes outside those blocks are the game's and are not
+    compared."""
     if region is None:
-        return "unreadable"
+        return "differs"
     written = store.load(pend.region_sha256) if store is not None else None
     blocks = pend.region_blocks
     if (written is None or not blocks or len(region[1]) != len(written)
@@ -769,7 +770,7 @@ class SyncController:
                 return NOTHING, [synctext.finding(gate.Finding("tables_no_photo", gate.NOTE), names)]
             found = self.game.region()
             if found is None:
-                return FAILED, [synctext.write_refusal("no_world")]
+                return FAILED, [synctext.TABLES_NO_REGION]
             out, verdicts = standings.copy_tables(master, found[1])
         except Exception as e:
             return FAILED, [self._error(str(e) or type(e).__name__)]
@@ -783,13 +784,15 @@ class SyncController:
             self.pair, self._key = new, None
         try:
             got = syncwrite.write_region(self.game, found[1], out, role="slave", copy_store=before,
-                                         backups=self.backups, before_write=record)
+                                         backups=self.backups, before_write=record, base=found[0])
         except Exception as e:              # region() / menu(): nothing was written
             return FAILED, [self._error(str(e) or type(e).__name__)]
         if got.code == "ok":
             return OK, notes
         if got.code == "nothing":           # no COPY block: only the tables without a place
             return NOTHING, notes
+        if got.code == "no_world":          # ruling R22: the region's own line
+            return FAILED, [synctext.TABLES_NO_REGION]
         lines = [synctext.write_refusal(got.code, got.detail, slot)]
         if got.wrote:                       # write_failed: the game's memory may have changed
             lines += self._block_write_failed(slot)
@@ -1056,10 +1059,7 @@ class SyncController:
                     return self._birth_verified(role, live, date, sha, written, pend)
                 region = self.mon.read_region()     # found afresh: its base moves at every load
                 if pend.region_sha256 is not None:
-                    tables = tables_check(pend, pair.tables_store(self.written), region)
-                    if tables == "unreadable":
-                        return FAILED, [self._error("tables region not found after the reload")]
-                    if tables != "ok":
+                    if tables_check(pend, pair.tables_store(self.written), region) != "ok":
                         return FAILED, [self._block_tables_differ(pend)]
                 lines = save_photographs(self.snaps, role, live, date, sha, region)
                 digest = pend.b_digest if pend.b_digest is not None else p.b_digest

@@ -449,6 +449,9 @@ class TextTest(unittest.TestCase):
         self.assertEqual(T.transplant_done(N, D(2026, 9, 12), tables=True),
                          "Benevento ha ricevuto il mondo della master al 12/09/2026, classifiche "
                          "comprese.")
+        self.assertEqual(T.TABLES_NO_REGION,
+                         "Classifiche del gioco non trovate in memoria: non vengono copiate. Il "
+                         "trapianto è già scritto: salva nel gioco e ricarica come sempre.")
         self.assertEqual(T.NOT_PROVEN,
                          "Questa funzione è stata provata una sola volta sul gioco: resta spenta "
                          "finché l'accettazione non la riprova. Per la prova di accettazione: "

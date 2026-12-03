@@ -768,7 +768,11 @@ class TabelleTest(SyncStepCase):
         game = self.tabelle_env()
         game.regions = [None]
         self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
-        self.assertEqual(self.out[-1], synctext.write_refusal("no_world"))
+        self.assertEqual(self.out[-1], synctext.TABLES_NO_REGION)         # ruling R22
+        # ruling R21: moved with the same bytes before the gate's first reading
+        game.regions = [(REGION_BASE, self.live_region)] * 2 + [(REGION_BASE + 0x10000, self.live_region)]
+        self.assertEqual(self.run_cmd(["tabelle", "--si", "--prova-tabelle"]), 1)
+        self.assertEqual(self.out[-1], synctext.write_refusal("changed"))
         # moved between the gate's two readings (the copy's read, the check after the word,
         # then the gate's)
         game.regions = [(REGION_BASE, self.live_region)] * 3 + [(REGION_BASE + 0x10000, self.live_region)]
@@ -821,12 +825,15 @@ class TabelleTest(SyncStepCase):
         p = self.pair_now()
         self.assertEqual((p.blocked, p.pending), ("tables_differ", pend))
         self.assertIsNone(self.snaps.load("slave"))
-        # the region not found after the reload: no verdict, nothing changed
+        # ruling R19: the region not found after the reload blocks as a differing block
         self.set_pair(b_digest="x", pending=pend)
         self.region = None
         self.out.clear()
         self.assertEqual(self.run_cmd(["verifica"]), 1)
-        self.assertEqual((self.pair_now().pending, self.pair_now().blocked), (pend, ""))
+        self.assertEqual(self.out[-1], text)
+        p = self.pair_now()
+        self.assertEqual((p.blocked, p.pending), ("tables_differ", pend))
+        self.assertIsNone(self.snaps.load("slave"))
 
 
 class VerificaTest(SyncStepCase):

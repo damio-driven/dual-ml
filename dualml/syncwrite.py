@@ -196,13 +196,14 @@ def region_ranges(expected: bytes, out: bytes) -> list[tuple[int, int]] | None:
 
 
 def write_region(game, expected: bytes, out: bytes, *, role: str, copy_store, backups,
-                 before_write=None) -> Outcome:
+                 before_write=None, base: int | None = None) -> Outcome:
     """Write into the game's outside region the whole table blocks where `out`
     (`standings.copy_tables`' region) differs from `expected`, the live region
     it was made from. `copy_store`: the store of the whole region before the
     write (`pair.tables_before_store`, `sync\\tabelle_prima.bin.z`); `backups`:
     backups.BackupStore; `before_write(version)`: the caller's intent record,
-    None for none. The order of `write_block`; nothing is written unless every
+    None for none; `base`: the base of the reading `expected` was taken from
+    (ruling R21), None for none. The order of `write_block`; nothing is written unless every
     step before the write passed:
 
     1. `out` and `expected` are whole regions (REGION_SIZE, magic), `role` is
@@ -210,8 +211,8 @@ def write_region(game, expected: bytes, out: bytes, *, role: str, copy_store, ba
        differs from `expected` only in whole table blocks k < TABLE_BLOCKS_WRITABLE
        that the copy rule writes (`region_ranges`), else "bad_block";
     2. the game has one region, else "no_world"; its directory lists a season
-       (ruling R18), else "no_world"; it is `expected` byte for byte, else
-       "changed";
+       (ruling R18), else "no_world"; it is at `base` when one is given and is
+       `expected` byte for byte, else "changed";
     3. the menu is ready, else "menu";
     4. no differing block: "nothing", with no copy made;
     5. safety copies: the whole region, then a version of the save files; any
@@ -236,11 +237,12 @@ def write_region(game, expected: bytes, out: bytes, *, role: str, copy_store, ba
     found = game.region()
     if found is None:
         return Outcome(False, False, "no_world")
-    base, live = found
-    if not _whole_region(live) or not _played_seasons(live):
+    if not _whole_region(found[1]) or not _played_seasons(found[1]):
         return Outcome(False, False, "no_world")
-    if live != expected:
+    # a reload moves the region: same bytes elsewhere are not the region read
+    if (base is not None and found[0] != base) or found[1] != expected:
         return Outcome(False, False, "changed")
+    base = found[0]
     if not _menu_ready(game.menu()):
         return Outcome(False, False, "menu")
 
