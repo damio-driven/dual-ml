@@ -397,11 +397,11 @@ def finding(f: gate.Finding, n: Names) -> str:
                 "della master ha spostato giocatori di %s. Nessuna scrittura: ripristina la "
                 "copia di sicurezza di prima che l'affare fosse scritto nella master."
                 % (_at(d, 0), n.b))
-    if c == "b_loan_differs":                # (player,); ruling R66 (2)
+    if c == "loan_differs":                  # (player, owner club); rulings R66 (2), R67
         return ("Il prestito di %s da %s non è uguale nella master e nella slave: un affare "
                 "non ancora portato nella slave o un riscatto fatto nei menu del gioco. "
-                "Nessuna scrittura: ripristina l'ultima copia di sicurezza."
-                % (n.player(_at(d, 0)), n.b))
+                "Nessuna scrittura: ripristina una copia di sicurezza di prima dell'affare o "
+                "del riscatto." % (n.player(_at(d, 0)), n.club(_at(d, 1, None))))
     if c == "tables_copied":
         return TABLES_COPIED.format(n=_at(d, 0))
     if c == "tables_not_copied":

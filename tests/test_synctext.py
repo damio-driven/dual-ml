@@ -53,7 +53,7 @@ GATE = {
     "loan_end_waits": (gate.NOTE, (88, D(2026, 12, 31))),
     "loan_end_jump": (gate.STOP, (88, D(2026, 12, 31))),
     "deal_waits_ai_moves": (gate.STOP, (3, 2)),
-    "b_loan_differs": (gate.STOP, (88,)),
+    "loan_differs": (gate.STOP, (88, B_TOK)),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -278,17 +278,26 @@ class TextTest(unittest.TestCase):
                          "Il prestito di Giulio Vinciati finiva il 31/12/2026: la master ha già "
                          "passato quella data, la slave no. Nessuna scrittura: ripristina l'ultima "
                          "copia di sicurezza.")
-        # ruling R66 (3) and (2)
+        # ruling R66 (3); rulings R66 (2), R67 (2)-(3): one code for both owners
         self.assertEqual(f("deal_waits_ai_moves"),
                          "L'affare n. 3 è scritto nella master e aspetta la slave, ma intanto la IA "
                          "della master ha spostato giocatori di Benevento. Nessuna scrittura: "
                          "ripristina la copia di sicurezza di prima che l'affare fosse scritto nella "
                          "master.")
-        self.assertEqual(f("b_loan_differs"),
+        self.assertEqual(f("loan_differs"),
                          "Il prestito di Giulio Vinciati da Benevento non è uguale nella master e "
                          "nella slave: un affare non ancora portato nella slave o un riscatto fatto "
-                         "nei menu del gioco. Nessuna scrittura: ripristina l'ultima copia di "
-                         "sicurezza.")
+                         "nei menu del gioco. Nessuna scrittura: ripristina una copia di sicurezza "
+                         "di prima dell'affare o del riscatto.")
+        owner_a = gate.Finding("loan_differs", gate.STOP, (88, A_TOK))
+        self.assertEqual(T.finding(owner_a, N),
+                         "Il prestito di Giulio Vinciati da Milan non è uguale nella master e "
+                         "nella slave: un affare non ancora portato nella slave o un riscatto fatto "
+                         "nei menu del gioco. Nessuna scrittura: ripristina una copia di sicurezza "
+                         "di prima dell'affare o del riscatto.")
+        self.assertEqual(T.finding(gate.Finding("b_loan_differs", gate.STOP, (88,)), N),
+                         "Sincronizzazione non possibile: nessuna scrittura. Dettaglio tecnico: "
+                         "b_loan_differs")              # the old code is gone
 
     def test_ai_moves_to_undo_text(self):
         # ruling R11: AI moves seen by the slave's step at an equal date

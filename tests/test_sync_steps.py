@@ -609,6 +609,47 @@ class DealMasterStepTest(unittest.TestCase):
         self.assertEqual((step.recipe, step.block, step.verdict.kind, step.b_digest), ("deal", None, gate.STOP, None))
         self.assertEqual([f.code for f in step.verdict.findings], ["sync_error"])
 
+    def exercised_in_the_slave(self, owner):
+        """`deal_pair(owner)` (a loan with option, done) whose option the slave exercised in
+        the game's menus: the player's +0x11A 0 and loan end none in the slave only."""
+        master, slave = deal_pair(owner)
+        slot = dl.A_SLOT if owner == "a" else dl.B_SLOT
+        p = layout.player_off(slot)
+        slave[p + layout.PLAYER_LOAN_FLAG] = 0
+        slave[p + layout.PLAYER_LOAN_END:p + layout.PLAYER_LOAN_END + 4] = layout.LOAN_END_NONE
+        loan = dataclasses.replace(option_deals(owner)[0], state="done")
+        return bytes(master), bytes(slave), [loan]
+
+    def test_master_step_stops_a_loan_that_differs_before_the_return(self):
+        # R67 (1): an owner-A option exercised in the slave's menus (A's player at B): the
+        # return would copy the slave's record into the master (GO, digest stamped) and
+        # leave A's tables and budget as they were; it stops, nothing written, no digest.
+        # The same check sees an owner-B option exercised there (one rule, both owners)
+        for owner, player, club in (("a", dl.A_PLAYER, A), ("b", dl.B_PLAYER, B)):
+            with self.subTest(owner):
+                m0, s0, pending = self.exercised_in_the_slave(owner)
+                with mock.patch.object(returnb, "return_b", side_effect=AssertionError("returned")), \
+                        mock.patch.object(deals, "master_side", side_effect=AssertionError("deal written")):
+                    step = steps.master_step(m0, s0, A, B, None, pending)
+                self.assertEqual(step, steps.Step("none", None, gate.verdict(
+                    [gate.Finding("loan_differs", gate.STOP, (player, club))])))
+                # the same loan untouched: the step as before (no stop)
+                master, slave = deal_pair(owner)
+                step = steps.master_step(bytes(master), bytes(slave), A, B, None, pending)
+                self.assertNotEqual(step.verdict.kind, gate.STOP)
+                self.assertNotIn("loan_differs", [f.code for f in step.verdict.findings])
+
+    def test_master_step_does_not_check_loans_across_dates(self):
+        # R67: as R66 (2), no loan check on a date jump (master later or behind)
+        for days in (3, -3):
+            with self.subTest(days=days):
+                m0, s0, pending = self.exercised_in_the_slave("a")
+                m = bytearray(m0)
+                syncfake.set_date(m, DEAL_DAY + datetime.timedelta(days))
+                with mock.patch.object(gate, "loans_differ", side_effect=AssertionError("checked")):
+                    step = steps.master_step(bytes(m), s0, A, B, None, pending)
+                self.assertNotIn("loan_differs", [f.code for f in step.verdict.findings])
+
 
 class DealSlaveStepTest(unittest.TestCase):
     def step(self, master, slave, pending, base=None):
@@ -666,7 +707,7 @@ class DealSlaveStepTest(unittest.TestCase):
         # R66 (2): the master holds the option, the slave's step has no `master_written`
         # record of it (none, or still `new`), or it was exercised in the game's menus
         after, slave, d, every = written_pair("b")
-        stop = gate.Finding("b_loan_differs", gate.STOP, (dl.B_PLAYER,))
+        stop = gate.Finding("loan_differs", gate.STOP, (dl.B_PLAYER, B))
         for name, pending in (("no deal record", ()),
                               ("the option still new", [every[0], dataclasses.replace(d, state="new")]),
                               ("the loan only", [every[0]])):
@@ -707,7 +748,7 @@ class DealSlaveStepTest(unittest.TestCase):
                 m[layout.player_off(slot) + offset:layout.player_off(slot) + offset + len(value)] = value
                 step = self.step(bytes(m), s0, [d])
                 self.assertEqual((step.block, step.verdict.kind), (None, gate.STOP))
-                self.assertIn(gate.Finding("b_loan_differs", gate.STOP, (player,)), step.verdict.findings)
+                self.assertIn(gate.Finding("loan_differs", gate.STOP, (player, B)), step.verdict.findings)
 
     def test_slave_step_writes_option_owner_b_after_the_transplant(self):
         after, slave, d, every = written_pair("b")

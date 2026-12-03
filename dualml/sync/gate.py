@@ -207,29 +207,40 @@ def _b_squad_by_ids(master: bytes, slave: bytes, b: int, explained: frozenset[in
     return all(master[base + lo:base + hi] == slave[base + lo:base + hi] for lo, hi in _SQUAD_REST_REL)
 
 
-def _loaned_by(block: bytes, slot: int, b: int) -> bool:
-    """Whether the record of `slot` is a player club B has loaned out: at another club,
-    owner (+0x130) B, and +0x11A 1 or a loan end other than none."""
+def _loan_owner(block: bytes, slot: int, a: int, b: int) -> int | None:
+    """The owner club of the loan the record of `slot` holds, when it is one of the two
+    loans the gate compares: a player club B has loaned out (owner +0x130 B, at another
+    club; ruling R66 (2)) or a player of club B on loan from club A (owner A, at B;
+    ruling R67 (1)); a loan = +0x11A 1 or a loan end other than none. Else None."""
     p = L.player_off(slot)
-    return (clubs.player_club(block, slot) != b
-            and struct.unpack_from("<I", block, p + L.PLAYER_PREV_CLUB)[0] == b
-            and (block[p + L.PLAYER_LOAN_FLAG] == 1
-                 or block[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + 4] != L.LOAN_END_NONE))
+    owner = struct.unpack_from("<I", block, p + L.PLAYER_PREV_CLUB)[0]
+    if owner not in (a, b):
+        return None
+    club = clubs.player_club(block, slot)
+    if (club == b) != (owner == a):
+        return None
+    on_loan = (block[p + L.PLAYER_LOAN_FLAG] == 1
+               or block[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + 4] != L.LOAN_END_NONE)
+    return owner if on_loan else None
 
 
 _LOAN_FIELDS = ((L.PLAYER_PREV_CLUB, 4), (L.PLAYER_LOAN_END, 4), (L.PLAYER_LOAN_FLAG, 1))
 
 
-def b_loans_differ(master: bytes, slave: bytes, b: int, explained: frozenset[int] = frozenset()) -> list[Finding]:
-    """Ruling R66 (2), at the same date: every player club B has loaned out in either
-    world (`_loaned_by`) and not in `explained` must have the same id, owner (+0x130),
-    loan end (+0x13C) and loan byte (+0x11A) in the master as in the slave; else one stop
-    `b_loan_differs` (player, as the slave has him). This sees an owner-B option the step
-    was not told of and an option exercised in the game's menus: the player is at
-    another club in both worlds, so no squad or club-B record shows it."""
+def loans_differ(master: bytes, slave: bytes, a: int, b: int,
+                 explained: frozenset[int] = frozenset()) -> list[Finding]:
+    """Rulings R66 (2) and R67 (1), at the same date only (the callers' duty): every
+    loan of `_loan_owner` in either world, its player not in `explained`, must have the
+    same id, owner (+0x130), loan end (+0x13C) and loan byte (+0x11A) in the master as in
+    the slave; else one stop `loan_differs` (player as the slave has him, the owner club
+    of the slave's loan, else of the master's). This sees an option the step was not told
+    of and an option exercised in the game's menus: an owner-B loan is at another club
+    in both worlds, so no squad or club-B record shows it; an owner-A loan at B would be
+    copied into the master by the return."""
     found = []
     for slot in range(L.PLAYER_COUNT):
-        if not (_loaned_by(master, slot, b) or _loaned_by(slave, slot, b)):
+        owner_m, owner_s = _loan_owner(master, slot, a, b), _loan_owner(slave, slot, a, b)
+        if owner_m is None and owner_s is None:
             continue
         pid_m, pid_s = clubs.player_id(master, slot), clubs.player_id(slave, slot)
         if pid_m in explained or pid_s in explained:
@@ -237,7 +248,7 @@ def b_loans_differ(master: bytes, slave: bytes, b: int, explained: frozenset[int
         p = L.player_off(slot)
         if pid_m != pid_s or any(master[p + off:p + off + n] != slave[p + off:p + off + n]
                                  for off, n in _LOAN_FIELDS):
-            found.append(Finding("b_loan_differs", STOP, (pid_s,)))
+            found.append(Finding("loan_differs", STOP, (pid_s, owner_s if owner_s is not None else owner_m)))
     return found
 
 
@@ -272,8 +283,9 @@ def check_loop(master: bytes, slave: bytes, a: int, b: int, r: LoopResult, keep_
     less the explained leavers plus the explained newcomers, and every player outside
     `explained` with his entry, shirt and order, the count byte and the other squad-part
     bytes as the slave has them, else `b_not_returned`. Empty: the check as before, byte
-    for byte. At the same date also `b_loans_differ` (ruling R66 (2)): the loan fields of
-    every player B has loaned out, the explained ones left out.
+    for byte. At the same date also `loans_differ` (rulings R66 (2), R67 (1)): the loan
+    fields of every player B has loaned out and of every B player on loan from A, the
+    explained ones left out.
     `keep_b` is the `keep_b_players` the loop ran with. `ai_played_b_matches` and
     `needs_timestate` are never set without the core's flags, which product code
     does not pass; they are classified all the same (fail closed). `recomputed`
@@ -336,5 +348,5 @@ def check_loop(master: bytes, slave: bytes, a: int, b: int, r: LoopResult, keep_
         squad_differs = overlay.squad_parts_differ(master, slave, b) if by_ids is None else not by_ids
         if differ or squad_differs:
             found.append(Finding("b_not_returned", STOP, tuple(differ)))
-        found += b_loans_differ(master, slave, b, explained)
+        found += loans_differ(master, slave, a, b, explained)
     return found

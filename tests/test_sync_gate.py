@@ -583,7 +583,10 @@ class ExplainedGateTest(unittest.TestCase):
         stops.append(("77 and 78 swapped, shirts with them", m, s, frozenset({90})))
         m, s = sold()
         syncfake.put_squad(m, B, [(5, 77), (6, 78), (9, 90), (5, 77)])
-        stops.append(("77 twice: the count byte", m, s, frozenset({90})))
+        stops.append(("77 twice", m, s, frozenset({90})))
+        m, s = sold()
+        syncfake.put_squad(m, B, [(5, 77), (6, 78), (9, 90), (9, 90)])
+        stops.append(("the newcomer twice: the count byte (R67 (4))", m, s, frozenset({90})))
         for rel in (0x294, 0x295, 0x299, 0x2EA, 0x2EB):
             m, s = sold()
             m[club + rel] ^= 0x07
@@ -634,7 +637,7 @@ class BLoansGateTest(unittest.TestCase):
                         master, slave = self.loaned(club)
                         blk = master if world == "master" else slave
                         blk[off:off + len(value)] = value
-                        stop = ("b_loan_differs", gate.STOP, (self.PLAYER,))
+                        stop = ("loan_differs", gate.STOP, (self.PLAYER, B))
                         self.assertEqual(self.check(master, slave), [stop])
                         # an explained player (a delivered deal) is left out; nothing on a jump
                         self.assertEqual(self.check(master, slave, frozenset({self.PLAYER})), [])
@@ -647,7 +650,52 @@ class BLoansGateTest(unittest.TestCase):
         p = layout.player_off(self.SLOT)
         master[p + layout.PLAYER_LOAN_FLAG] = 0
         master[p + layout.PLAYER_LOAN_END:p + layout.PLAYER_LOAN_END + 4] = layout.LOAN_END_NONE
-        self.assertEqual(self.check(master, slave), [("b_loan_differs", gate.STOP, (self.PLAYER,))])
+        self.assertEqual(self.check(master, slave), [("loan_differs", gate.STOP, (self.PLAYER, B))])
+
+    def test_a_loan_seen_by_its_end_alone(self):
+        # R67 (4): +0x11A 0 in both worlds, a loan end other than none: still B's loan out
+        master, slave = self.loaned(C)
+        p = layout.player_off(self.SLOT)
+        for blk in (master, slave):
+            blk[p + layout.PLAYER_LOAN_FLAG] = 0
+        self.assertEqual(self.check(master, slave), [])
+        struct.pack_into("<HBB", master, p + layout.PLAYER_LOAN_END, 2027, 1, 31)
+        self.assertEqual(self.check(master, slave), [("loan_differs", gate.STOP, (self.PLAYER, B))])
+
+    def a_loan_to_b(self):
+        """A's player 91 (slot 7) at B on loan from A until 30/06/2027, in both worlds."""
+        master, slave = pair()
+        with_b_players(master, slave)
+        for blk in (master, slave):
+            p = layout.player_off(7)
+            syncfake.put_player(blk, 7, 91, B)
+            struct.pack_into("<I", blk, p + layout.PLAYER_PREV_CLUB, A)
+            blk[p + layout.PLAYER_LOAN_FLAG] = 1
+            struct.pack_into("<HBB", blk, p + layout.PLAYER_LOAN_END, 2027, 6, 30)
+            syncfake.put_squad(blk, B, [(5, 77), (6, 78), (7, 91)])
+        return master, slave
+
+    def test_a_loan_from_a_that_differs_stops(self):
+        # R67 (1): the mirror for B's players on loan from A (one code, the owner A)
+        self.assertEqual(self.check(*self.a_loan_to_b()), [])
+        p = layout.player_off(7)
+        exercised = ((p + layout.PLAYER_LOAN_FLAG, b"\x00"), (p + layout.PLAYER_LOAN_END, layout.LOAN_END_NONE))
+        edits = (("exercised in the menus", exercised),
+                 ("loan end", ((p + layout.PLAYER_LOAN_END, b"\xeb\x07\x01\x1f"),)),
+                 ("owner", ((p + layout.PLAYER_PREV_CLUB, struct.pack("<I", C)),)))
+        for world in ("master", "slave"):
+            for name, writes in edits:
+                with self.subTest(world=world, edit=name):
+                    master, slave = self.a_loan_to_b()
+                    blk = slave if world == "slave" else master
+                    for off, value in writes:
+                        blk[off:off + len(value)] = value
+                    found = self.check(master, slave)
+                    self.assertIn(("loan_differs", gate.STOP, (91, A)), found)
+                    self.assertEqual(self.check(master, slave, frozenset({91})), [])
+                    syncfake.set_date(master, D(2026, 8, 4))
+                    self.assertEqual(self.check(master, slave, days=3), [])
+        self.assertEqual(gate.loans_differ(*self.a_loan_to_b(), A, B), [])
 
     def test_no_loan_of_b_no_check(self):
         # a player whose owner is another club, or B's previous player on no loan

@@ -101,7 +101,10 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
     Ruling R40 (`aimoves.loan_ends`): before the classification, a loan ending between
     the two dates (and shown ended in the later world, R66 (5)) leaves its player out
     with a note when the slave is later, and stops
-    `loan_end_jump` when the master is later.
+    `loan_end_jump` when the master is later. Ruling R67 (1): at the same date, before
+    `return_b`, `gate.loans_differ` (B's loans out and B's players on loan from A, both
+    worlds' loan fields equal) - a difference stops with nothing written and no digest.
+    R40 acts only across two dates and this check only at one date: they never meet.
 
     `base`: the world the slave last received (`pair.Pair.base_sha256`), None when
     not known. Before any recipe, club B's squads of the three worlds are classified
@@ -159,6 +162,12 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
                 notes += _ai_undone(moves)
                 if partial:
                     notes.append(gate.Finding("ai_sheet_partial", gate.NOTE, (b,)))
+        if dm == ds:
+            # R67 (1): before the return copies B's records, the loans between the clubs
+            # (R66 (2)'s and their mirror) must agree; else a stop, nothing written
+            differ = gate.loans_differ(start, slave, a, b, deals.explained(pending_deals))
+            if differ:
+                return _stop(NONE, differ)
         if dm > ds:
             recipe = PLACE_CUP
             block, placed, not_placed = returnb.place_cup_winners(master, slave, a, b)
@@ -199,7 +208,8 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
     before the loop. On the loop's block `deals.slave_side` writes B's user side of
     them (its notes `deal_received` join the findings), then `gate.check_loop` runs with
     exactly their players explained (ruling R63 (1); at the same date it also compares
-    the loan fields of B's loaned-out players, R66 (2)). A `master_written` deal whose
+    the loan fields of B's loaned-out players and of B's players on loan from A, R66 (2),
+    R67 (1)). A `master_written` deal whose
     `slave_version` is set is delivered the same way (ruling R54). Ruling R40: a loan
     ending between the two dates with the master later stops `loan_end_jump`.
 
