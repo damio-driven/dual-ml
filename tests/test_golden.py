@@ -19,6 +19,8 @@ REQUIRED = [
     "deal_s8_slave", "deal_s11_rows",
     "tables_copy_s14", "tables_skip_s13",
     "season_t3_s13",
+    "deal_s8_loan6", "deal_s8_option_m", "deal_s8_slave_loans", "deal_s8_option_s",
+    "deal_s18_loan_ba", "deal_s18_option_m", "deal_s18_option_s",
 ]
 DUMP_CASES = [c for c in REQUIRED if not c.startswith("stops_")]
 BLOCK_KINDS = ("block", "undo", "deal_master", "deal_slave", "season")
@@ -32,6 +34,8 @@ KIND_KEYS = {
 }
 DEAL_KEYS = {"kind", "player", "fee", "wage", "contract_end", "loan_end", "other_player",
              "other_wage", "other_contract_end"}
+DEAL_OPTIONAL_KEYS = {"months", "option_fee", "option_wage", "option_end", "loan"}
+DEAL_KINDS = ("sale_ab", "sale_ba", "swap", "loan_ab", "loan_ba", "option")
 REGION_SIZE = 0x3B0000
 ROLES = ("master", "slave", "live_before", "written", "reloaded")
 
@@ -57,13 +61,51 @@ class ManifestTest(unittest.TestCase):
                 if kind == "undo":
                     self.assertIsInstance(c["same_league"], bool)
                 if kind == "deal_master":
-                    self.assertEqual(set(c["deal"]), DEAL_KEYS)
-                    self.assertIn(c["deal"]["kind"],
-                                  ("sale_ab", "sale_ba", "swap", "loan_ab", "loan_ba"))
+                    self.check_deal(c["deal"])
                 if kind == "deal_slave":
-                    self.assertTrue(c["rows_from"])
+                    self.assertIsInstance(c["rows_from"], dict)
+                    if "deals" in c:
+                        self.assertIsInstance(c["deals"], list)
+                        self.assertTrue(c["deals"])
+                        for d in c["deals"]:
+                            self.check_deal(d)
+                    if not c["rows_from"]:       # {} only when every deal moves no rows
+                        self.assertIn("deals", c)
+                        self.assertTrue(all(d["kind"] == "option" for d in c["deals"]))
                 if kind == "region":
                     self.assertTrue(c["verdicts"])
+
+    def check_deal(self, d, nested=False):
+        """A deal object: every DEAL_KEYS key, only the optional keys besides; `loan` only
+        on an `option`, itself a loan with its option set and no `loan` of its own."""
+        self.assertIsInstance(d, dict)
+        self.assertLessEqual(DEAL_KEYS, set(d))
+        self.assertLessEqual(set(d), DEAL_KEYS | DEAL_OPTIONAL_KEYS)
+        self.assertIn(d["kind"], DEAL_KINDS)
+        if nested:
+            self.assertIn(d["kind"], ("loan_ab", "loan_ba"))
+            self.assertNotIn("loan", d)
+            for key in ("option_fee", "option_wage", "option_end"):
+                self.assertIsNotNone(d.get(key), key)
+        elif "loan" in d:
+            self.assertEqual(d["kind"], "option")
+            self.check_deal(d["loan"], nested=True)
+
+    def test_check_deal_refuses_what_the_manifest_must_not_hold(self):
+        loan = {k: None for k in DEAL_KEYS} | {"kind": "loan_ab", "player": 1, "fee": 1,
+                                               "option_fee": 1, "option_wage": 1, "option_end": "x"}
+        option = {k: None for k in DEAL_KEYS} | {"kind": "option", "player": 1, "fee": 1, "loan": loan}
+        self.check_deal(option)
+        for name, bad in (("a key missing", {k: v for k, v in option.items() if k != "wage"}),
+                          ("an unknown key", option | {"date": "2026-10-03"}),
+                          ("an unknown kind", option | {"kind": "transfer"}),
+                          ("a loan on a sale", option | {"kind": "sale_ab"}),
+                          ("a loan that is no loan", option | {"loan": loan | {"kind": "swap"}}),
+                          ("a loan without its option", option | {"loan": loan | {"option_end": None}}),
+                          ("a loan with a loan", option | {"loan": loan | {"loan": loan}})):
+            with self.subTest(name):
+                with self.assertRaises(AssertionError):
+                    self.check_deal(bad)
 
     def test_swap_roles(self):
         """D3: 179091 goes A -> B on his terms at B; 184019 goes B -> A on his terms at A."""

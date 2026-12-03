@@ -4135,6 +4135,287 @@
     "s13_T3_written": "3424fc803657d4067baba5b4d781e0ffa3ec94459cab8db755c6d6c8f56dd8df",
     "s13_s18_0710_T3_reload": "1969851281081059ca20314e937a928f23a17d64bac90e4d838a414e72bb77d0"
    }
+  },
+  {
+   "id": "deal_s8_loan6",
+   "kind": "deal_master",
+   "source": "stage-8 report section 4 step 1 (Mora, 6-month loan from 03/10)",
+   "tool": "dlwrite.py sell 170711 0422013b --loan-end 31/12/2026 --fee 20000000",
+   "live_before": "s8_L1_pre",
+   "written": "s8_L1_written",
+   "slave": null,
+   "a": 2048035,
+   "b": 69337403,
+   "deal": {
+    "kind": "loan_ab",
+    "player": 170711,
+    "fee": 20000000,
+    "wage": null,
+    "contract_end": null,
+    "loan_end": "2026-12-31",
+    "other_player": null,
+    "other_wage": null,
+    "other_contract_end": null,
+    "months": 6
+   },
+   "template": null,
+   "sha256": {
+    "s8_L1_pre": "fe0b3631d67611122b3fa7a441df7d916ad73c08d96ac7e6cf794e52f488a70f",
+    "s8_L1_written": "4c908fd1c7cdfb386ba4d176fd9c5bd206da8b4e8d6208a39d05eea883d794a9"
+   }
+  },
+  {
+   "id": "deal_s8_option_m",
+   "kind": "deal_master",
+   "source": "stage-8 report section 4 step 5 (Morucci's option exercised, owner A)",
+   "tool": "dlwrite.py exercise 182082 --fee 400000000 --wage 40000000 --end 31/08/2029",
+   "live_before": "s8_L5_pre",
+   "written": "s8_L5_written",
+   "slave": null,
+   "a": 2048035,
+   "b": 69337403,
+   "deal": {
+    "kind": "option",
+    "player": 182082,
+    "fee": 400000000,
+    "wage": 40000000,
+    "contract_end": "2029-08-31",
+    "loan_end": null,
+    "other_player": null,
+    "other_wage": null,
+    "other_contract_end": null,
+    "loan": {
+     "kind": "loan_ab",
+     "player": 182082,
+     "fee": 20000000,
+     "wage": null,
+     "contract_end": null,
+     "loan_end": "2026-12-31",
+     "other_player": null,
+     "other_wage": null,
+     "other_contract_end": null,
+     "months": 6,
+     "option_fee": 400000000,
+     "option_wage": 40000000,
+     "option_end": "2029-08-31"
+    }
+   },
+   "template": null,
+   "sha256": {
+    "s8_L5_pre": "7ad7253d558cd52bf5ca2066f60b0896671baf33459532bf5c8efd0f2c1d3199",
+    "s8_L5_written": "911964edf72a6403b8fd2a44c8f7ca3fa5b815682f0a631cade06f335fa55600"
+   }
+  },
+  {
+   "id": "deal_s8_slave_loans",
+   "kind": "deal_slave",
+   "source": "stage-8 report section 4 step 2 (the two loans brought to the slave)",
+   "tool": "dlwrite.py slave dumps8\\L_M_loans_reload --budget -40000000 --template 131142",
+   "live_before": "s8_L3_pre",
+   "written": "s8_L3_written",
+   "master": "s8_L_M_loans_reload",
+   "a": 2048035,
+   "b": 69337403,
+   "deals": [
+    {
+     "kind": "loan_ab",
+     "player": 170711,
+     "fee": 20000000,
+     "wage": null,
+     "contract_end": null,
+     "loan_end": "2026-12-31",
+     "other_player": null,
+     "other_wage": null,
+     "other_contract_end": null,
+     "months": 6
+    },
+    {
+     "kind": "loan_ab",
+     "player": 182082,
+     "fee": 20000000,
+     "wage": null,
+     "contract_end": null,
+     "loan_end": "2026-12-31",
+     "other_player": null,
+     "other_wage": null,
+     "other_contract_end": null,
+     "months": 6
+    }
+   ],
+   "rows_from": {
+    "170711": "s8_L1_pre",
+    "182082": "s8_L1_pre"
+   },
+   "template": 131142,
+   "sha256": {
+    "s8_L_M_loans_reload": "9ca1232f0c58fdf42a17f40edb5eab0f534c3c1ccb648cdd85a6ebb2f5a9b966",
+    "s8_L3_pre": "d5437c023e72ae2c1813f5b7d320ca23ddb20570e5a69f570cdc659b10662333",
+    "s8_L3_written": "be8989bc36e40dc12038a5777f366bac20ac9805ed21bfe71ad15850529920aa",
+    "s8_L1_pre": "fe0b3631d67611122b3fa7a441df7d916ad73c08d96ac7e6cf794e52f488a70f"
+   }
+  },
+  {
+   "id": "deal_s8_option_s",
+   "kind": "deal_slave",
+   "source": "stage-8 report section 4 step 6 (Morucci's option brought to the slave)",
+   "tool": "dlwrite.py slave dumps8\\L5_written --budget -400000000",
+   "live_before": "s8_L6_pre",
+   "written": "s8_L6_written",
+   "master": "s8_L5_written",
+   "a": 2048035,
+   "b": 69337403,
+   "deals": [
+    {
+     "kind": "option",
+     "player": 182082,
+     "fee": 400000000,
+     "wage": 40000000,
+     "contract_end": "2029-08-31",
+     "loan_end": null,
+     "other_player": null,
+     "other_wage": null,
+     "other_contract_end": null,
+     "loan": {
+      "kind": "loan_ab",
+      "player": 182082,
+      "fee": 20000000,
+      "wage": null,
+      "contract_end": null,
+      "loan_end": "2026-12-31",
+      "other_player": null,
+      "other_wage": null,
+      "other_contract_end": null,
+      "months": 6,
+      "option_fee": 400000000,
+      "option_wage": 40000000,
+      "option_end": "2029-08-31"
+     }
+    }
+   ],
+   "rows_from": {},
+   "template": null,
+   "sha256": {
+    "s8_L5_written": "911964edf72a6403b8fd2a44c8f7ca3fa5b815682f0a631cade06f335fa55600",
+    "s8_L6_pre": "a7662bd1ea44d1a278270168601897f6e9ce87e2929492ca6e93f71ae27cb647",
+    "s8_L6_written": "4de5feb14e8f854c4ce2eb4282b009ea628bcec30e6c957cdfa61e3fdedca732"
+   }
+  },
+  {
+   "id": "deal_s18_loan_ba",
+   "kind": "deal_master",
+   "source": "stage-18 report section 3.1 step 2 (Mannini, loan B -> A to 31/12; pwrows.py copied his own rows afterwards)",
+   "tool": "dlwrite.py buy 166143 --loan-end 31/12/2026 --fee 20000000 --template 106671",
+   "live_before": "s18_L1_mannini_pre",
+   "written": "s18_L1_mannini_written",
+   "slave": "s18_S3_0827",
+   "a": 2048035,
+   "b": 69337403,
+   "deal": {
+    "kind": "loan_ba",
+    "player": 166143,
+    "fee": 20000000,
+    "wage": null,
+    "contract_end": null,
+    "loan_end": "2026-12-31",
+    "other_player": null,
+    "other_wage": null,
+    "other_contract_end": null,
+    "months": 6
+   },
+   "template": 106671,
+   "sha256": {
+    "s18_S3_0827": "658b59c42e01ed35d4fc19ac10261b10e02ccb09273061d4c0d184d462a487bc",
+    "s18_L1_mannini_pre": "951ce6c161783b8bb2c29bcf03bd73f2129135c5a5310393dcb3f6a41a75536f",
+    "s18_L1_mannini_written": "c06d8cbac2c1429b02d5522d37b92e021d8c66d2e5c3a3264aa88b22ef70b9b6"
+   }
+  },
+  {
+   "id": "deal_s18_option_m",
+   "kind": "deal_master",
+   "source": "stage-18 report section 3.1 step 7 (Pierozzi's option exercised, owner B: borrower side)",
+   "tool": "dlwrite.py exercise 147211 --fee 300000000 --wage 30000000 --end 31/08/2029",
+   "live_before": "s18_M3_ex_pre",
+   "written": "s18_M3_ex_written",
+   "slave": null,
+   "a": 2048035,
+   "b": 69337403,
+   "deal": {
+    "kind": "option",
+    "player": 147211,
+    "fee": 300000000,
+    "wage": 30000000,
+    "contract_end": "2029-08-31",
+    "loan_end": null,
+    "other_player": null,
+    "other_wage": null,
+    "other_contract_end": null,
+    "loan": {
+     "kind": "loan_ba",
+     "player": 147211,
+     "fee": 20000000,
+     "wage": null,
+     "contract_end": null,
+     "loan_end": "2026-12-31",
+     "other_player": null,
+     "other_wage": null,
+     "other_contract_end": null,
+     "months": 6,
+     "option_fee": 300000000,
+     "option_wage": 30000000,
+     "option_end": "2029-08-31"
+    }
+   },
+   "template": null,
+   "sha256": {
+    "s18_M3_ex_pre": "5bec7c82127ee646b69aafd921aae4d63d70617be7e3605741acc3bcac584e8b",
+    "s18_M3_ex_written": "78433b8d1fde99d3a143a0fd9e7f553912169d7bf4a0c97ff5216cb02b4e21b8"
+   }
+  },
+  {
+   "id": "deal_s18_option_s",
+   "kind": "deal_slave",
+   "source": "stage-18 report section 3.1 step 8 (owner side on the slave's own state, then the transplant of 18/11)",
+   "tool": "dlwrite.py exercise 147211 --fee 300000000 --wage 30000000 --end 31/08/2029, then dlwrite.py slave M3_option_reload",
+   "live_before": "s18_S3_ex_pre",
+   "written": "s18_S3_tr1118_written",
+   "master": "s18_M3_option_reload",
+   "a": 2048035,
+   "b": 69337403,
+   "deals": [
+    {
+     "kind": "option",
+     "player": 147211,
+     "fee": 300000000,
+     "wage": 30000000,
+     "contract_end": "2029-08-31",
+     "loan_end": null,
+     "other_player": null,
+     "other_wage": null,
+     "other_contract_end": null,
+     "loan": {
+      "kind": "loan_ba",
+      "player": 147211,
+      "fee": 20000000,
+      "wage": null,
+      "contract_end": null,
+      "loan_end": "2026-12-31",
+      "other_player": null,
+      "other_wage": null,
+      "other_contract_end": null,
+      "months": 6,
+      "option_fee": 300000000,
+      "option_wage": 30000000,
+      "option_end": "2029-08-31"
+     }
+    }
+   ],
+   "rows_from": {},
+   "template": null,
+   "sha256": {
+    "s18_M3_option_reload": "4545b93fcebe7fc28d2cac0c13ed35cb28cc40b42d28f8a0e4064d70a487fbea",
+    "s18_S3_ex_pre": "d8c52f7a1a81c6724a92238f2064322dd8e7aa12b186635a51da5afcb759701b",
+    "s18_S3_tr1118_written": "38dae57ffb77cea9b2a388b83256d17cf30f145cabc27b1143a746f392dd8beb"
+   }
   }
  ]
 }

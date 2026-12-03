@@ -10,6 +10,9 @@ import tempfile
 
 from dualml import blockmap, snapshots
 from dualml.sync import layout as L
+# by name: a class-body annotation `deals.Deal` would read the field `deals` (Python 3.13)
+from dualml.sync.deals import KINDS as DEAL_KINDS, STATES as DEAL_STATES, Deal
+from dualml.sync.usertables import OwnRows
 
 BIRTH_STAGES = ("", "slave_done")
 WRITTEN_NAME = "scritto.bin.z"
@@ -72,6 +75,10 @@ class Pair:
     # restore landing there finds no base. Files of before R10: () (their base,
     # with no version, holds until a restore).
     bases: tuple[tuple[int, str | None], ...] = ()
+    # the deals between the two clubs the user recorded (Task 10), and the number of
+    # the next one; files of before the deals: () and 1
+    deals: tuple[Deal, ...] = ()
+    next_deal: int = 1
 
 
 def forget(p: Pair) -> Pair:
@@ -125,7 +132,10 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
     `partial` (one slot restored, «Recupera slot»; ruling R16): the other world was
     not restored, so when an entry of `version` or later is dropped the restored
     worlds may belong to two bases: no base (the current one and the entry at
-    `newest` None, markers kept). When none is dropped the base stays."""
+    `newest` None, markers kept). When none is dropped the base stays.
+
+    The deals and `next_deal` pass through unchanged whenever the pair is kept (ruling
+    R50); R41's deal rule (drop or roll back a deal by version) is Task 14's."""
     if version is not None and p.born_version is not None and version <= p.born_version:
         return Pair()
     base, bases = None, ()
@@ -139,7 +149,7 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
             bases = tuple(e for e in bases if e[0] < newest) + ((newest, base),)
     return Pair(a=p.a, b=p.b, born=p.born, born_on=p.born_on,
                 birth_stage=p.birth_stage if p.born else "", born_version=p.born_version,
-                base_sha256=base, bases=bases)
+                base_sha256=base, bases=bases, deals=p.deals, next_deal=p.next_deal)
 
 
 def _is_int(v) -> bool:
@@ -196,6 +206,89 @@ def _bases_from(raw) -> tuple[tuple[int, str | None], ...]:
     return tuple(out)
 
 
+_ISO_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_HEX_RE = re.compile(r"(?:[0-9a-fA-F]{2})*")
+_DEAL_INTS = ("wage", "months", "other_player", "other_wage", "option_fee", "option_wage",
+              "of_deal", "release_fee", "bonus_appearance", "bonus_win", "bonus_clean_sheet",
+              "solidarity", "master_version", "slave_version")
+_DEAL_DATES = ("contract_end", "loan_end", "other_contract_end", "option_end")
+_ROW_KEYS = ("dev", "hist", "points")
+
+
+def _iso_date(v) -> datetime.date:
+    """A date written as YYYY-MM-DD; anything else raises TypeError or ValueError."""
+    if not (_str(v) and _ISO_RE.fullmatch(v)):
+        raise TypeError("a date must be YYYY-MM-DD")
+    return datetime.date.fromisoformat(v)
+
+
+def _rows_from(raw) -> OwnRows | None:
+    """`OwnRows` from {"dev": hex, "hist": hex, "points": hex}, or None. The lengths
+    are not checked here (Task 11's `layout.OWN_ROWS`)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise TypeError("rows must be an object")
+    parts = []
+    for key in _ROW_KEYS:
+        v = raw[key]
+        if not (_str(v) and _HEX_RE.fullmatch(v)):
+            raise TypeError("bad hex in rows")
+        parts.append(bytes.fromhex(v))
+    return OwnRows(*parts)
+
+
+def _rows_to_dict(rows: OwnRows | None) -> dict | None:
+    return None if rows is None else {key: getattr(rows, key).hex() for key in _ROW_KEYS}
+
+
+def _deal_from_dict(d) -> Deal:
+    if not isinstance(d, dict):
+        raise TypeError("a deal must be an object")
+    number, kind, player, fee, state = d["number"], d["kind"], d["player"], d["fee"], d["state"]
+    if not (_is_int(number) and _is_int(player) and _is_int(fee)):
+        raise TypeError("bad deal number, player or fee")
+    if not (_str(kind) and kind in DEAL_KINDS and _str(state) and state in DEAL_STATES):
+        raise TypeError("bad deal kind or state")
+    fields = {key: _opt(d, key, _is_int) for key in _DEAL_INTS}
+    for key in _DEAL_DATES:
+        v = d.get(key)
+        fields[key] = None if v is None else _iso_date(v)
+    return Deal(number=number, kind=kind, date=_iso_date(d["date"]), player=player, fee=fee,
+                rows=_rows_from(d.get("rows")), other_rows=_rows_from(d.get("other_rows")),
+                state=state, **fields)
+
+
+def _deals_from(d: dict) -> tuple[tuple[Deal, ...], int]:
+    """(deals, next_deal) of a pair file; a file without the keys: ((), 1). A deal or a
+    counter that is not well formed raises (the file becomes .rotto): numbers must be
+    distinct positive ints below `next_deal`, `next_deal` an int of at least 1."""
+    next_deal = d["next_deal"] if "next_deal" in d else 1
+    raw = d["deals"] if "deals" in d else []
+    if not (_is_int(next_deal) and next_deal >= 1):
+        raise TypeError("next_deal must be an int of at least 1")
+    if not isinstance(raw, list):
+        raise TypeError("deals must be a list")
+    found = tuple(_deal_from_dict(e) for e in raw)
+    numbers = [x.number for x in found]
+    if len(set(numbers)) != len(numbers) or not all(0 < n < next_deal for n in numbers):
+        raise TypeError("deal numbers must be distinct, positive and below next_deal")
+    return found, next_deal
+
+
+def _deal_to_dict(x: Deal) -> dict:
+    """Every field of `x`: dates in ISO, `OwnRows` as three hex strings, None as null."""
+    out = {}
+    for f in dataclasses.fields(Deal):
+        v = getattr(x, f.name)
+        if isinstance(v, datetime.date):
+            v = v.isoformat()
+        elif f.name in ("rows", "other_rows"):
+            v = _rows_to_dict(v)
+        out[f.name] = v
+    return out
+
+
 def _pair_from_dict(d) -> Pair:
     if not isinstance(d, dict):
         raise TypeError("pair must be an object")
@@ -215,6 +308,7 @@ def _pair_from_dict(d) -> Pair:
         digest = None
         if pend is not None:
             pend = dataclasses.replace(pend, b_digest=None)
+    deals, next_deal = _deals_from(d)
     return Pair(a=_opt(d, "a", _is_int), b=_opt(d, "b", _is_int), born=born,
                 born_on=None if born_on is None else datetime.date.fromisoformat(born_on),
                 birth_stage=stage, b_digest=digest,
@@ -222,7 +316,7 @@ def _pair_from_dict(d) -> Pair:
                 blocked=blocked, blocked_detail=detail,
                 born_version=_opt(d, "born_version", _is_int),
                 base_sha256=_opt(d, "base_sha256", _str),
-                bases=_bases_from(d.get("bases")))
+                bases=_bases_from(d.get("bases")), deals=deals, next_deal=next_deal)
 
 
 # The states of a pair file (`peek`, `load_state`).
@@ -339,6 +433,7 @@ def save(p: Pair, path: str) -> None:
         "born_version": p.born_version, "digest_unit": p.digest_unit,
         "base_sha256": p.base_sha256,
         "bases": [[v, sha] for v, sha in p.bases],
+        "deals": [_deal_to_dict(x) for x in p.deals], "next_deal": p.next_deal,
     }
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".dualml-", suffix=".tmp")
     try:

@@ -11,8 +11,35 @@ PLAYER_COUNT = 26475
 PLAYER_ID = 0x00                  # u32 player id (proven)
 PLAYER_CLUB_FIELD = 0xFC          # u32 club token (proven)
 # u8 volatile at load, excused as a whole byte after a reload (sec 6): bits 6-7 per the
-# reference (proven), bits 3-5 seen changing instead after a date jump (175 players)
+# reference (proven), bits 3-5 seen changing instead after a date jump (175 players).
+# Not the same byte as PLAYER_FLAGS (+0x10C, the transfer / loan / release flags)
 PLAYER_FLAGS_REL = 0x113
+# Fields of a deal between the two user clubs, sec 2.1 (proven): u32 wage in MONEY_UNIT,
+# u32 previous club / owner of a loan, date4 joined, date4 loan end (FF FF 00 00 = none),
+# date4 contract end
+PLAYER_WAGE = 0x12C
+PLAYER_PREV_CLUB = 0x130
+PLAYER_JOINED = 0x138
+PLAYER_LOAN_END = 0x13C
+PLAYER_CONTRACT_END = 0x108
+# u8 flags, sec 2.1 (proven): bits 0-5 the transfer / loan / release flags, bits 6-7 the
+# appearances (PLAYER_TIME_MASKS). Not the same byte as PLAYER_FLAGS_REL (+0x113, volatile)
+PLAYER_FLAGS = 0x10C
+PLAYER_LOAN_FLAG = 0x11A          # u8, 1 = on loan; the contracts screen reads it (proven, sec 2.1; stage 8 sec 4)
+# u8 that the spike's deal writes or-ed with 0x40 (sale) and 0x41 (loan out): measured
+# (stage 8, tools\dlwrite.py), meaning unknown; written only as the once-run recipe
+PLAYER_DEAL_BYTE = 0x117
+# Competition entries of the player record, half-open record range: 15 entries of 4 bytes,
+# u16 competition code then u16 value, little-endian (measured in dumps, offline-6-report.md
+# sec 1-3). Read by `deals.club_entries`; never written from outside on the game (P-10)
+COMP_ENTRIES = (0xC0, 0xFC)
+# Entries 0-2 (+0xC0..+0xCB) are the player's own, the rest his current club's: measured
+# (1 change in 417 AI moves, offline-6 sec 1); that the boundary is always 3 is inferred
+COMP_OWN = 3
+COMP_CARD_MASK = 0x003F           # bits 0-5 of a value count cards (seen once, stage 10 sec 3)
+COMP_EMPTY = (0xFFFF, 0)          # empty entry FF FF 00 00 (measured, offline-6)
+# Money: a stored amount x MONEY_UNIT = yen (proven)
+MONEY_UNIT = 12500
 # Record boundary, sec 1.2 (stage 11, seen on screen: 150/150 ability values of 6 players,
 # and the club-B return of two switches): the last 0x2D bytes of the stride of slot s,
 # P(s)+0x14F..+0x17B, are player s+1's (his 25 ability values and his current age).
@@ -220,6 +247,21 @@ DEADLINE_DAYS = ((8, 31), (1, 31))
 PERIOD_LAST_DAYS = ((12, 31), (1, 31), (8, 31))
 # Season end (sec 5 predictor, measured: a fixed stop); the season change is not synced
 SEASON_LAST_DAY = (6, 30)
+# Transfer windows by date, ((first month, day), (last month, day)): summer, then winter
+# (inferred, sec 5 "Transfer window"; read only)
+WINDOWS = (((7, 1), (8, 31)), ((1, 1), (1, 31)))
+# Loan end of a loan made in a window: (window, months) -> ((month, day) of the end, years
+# after the deal's year). Summer: the game's own loan screens (stage 5 sec 1, shots5\c15:
+# 6 months -> 31/12/2026, 1 year -> 30/06/2027 for a deal on 31/08/2026; seen). Winter:
+# the game's own loan screens on 03/01/2027 (P-1, stage 18 sec 1, shots18\P1_loan6,
+# P1_loan12: 6 months -> 30/06/2027, 1 year -> 31/12/2027; seen once)
+LOAN_ENDS = {("summer", 6): ((12, 31), 0), ("summer", 12): ((6, 30), 1),
+             ("winter", 6): ((6, 30), 0), ("winter", 12): ((12, 31), 0)}
+# Contract end of a transfer: 31/08 of (the deal's year + years); seen in the summer (stage 5
+# sec 1, stage 18 sec 2.1: 01/08/2026 + 1 -> 31/08/2027), seen once in January (stage 18
+# sec 1: 03/01/2027 + 1 -> 31/08/2028, + 2 -> 31/08/2029). From the year of the deal's
+# date, never from the season's start year: in January that would be one year short
+CONTRACT_END = (8, 31)
 
 CLUB_INDEX_MASK = 0x3FFF
 

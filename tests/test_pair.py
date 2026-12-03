@@ -7,6 +7,8 @@ import unittest
 from unittest import mock
 
 from dualml import blockmap, pair
+from dualml.sync.deals import Deal
+from dualml.sync.usertables import OwnRows
 
 
 def _full():
@@ -340,6 +342,144 @@ class PairFileTests(unittest.TestCase):
 
     def test_forget_gives_empty_pair(self):
         self.assertEqual(pair.forget(_full()), pair.Pair())
+
+
+def _every_field_deal() -> Deal:
+    """A deal with every field set once (values that no other field shares)."""
+    return Deal(number=4, kind="swap", date=datetime.date(2026, 8, 10), player=179091,
+                fee=-50_000_000, wage=50_000_000, contract_end=datetime.date(2029, 8, 31),
+                months=6, loan_end=datetime.date(2026, 12, 31), other_player=184019,
+                other_wage=60_000_000, other_contract_end=datetime.date(2030, 8, 31),
+                option_fee=400_000_000, option_wage=40_000_000,
+                option_end=datetime.date(2028, 8, 31), of_deal=2, release_fee=1_000_000,
+                bonus_appearance=12_500, bonus_win=25_000, bonus_clean_sheet=37_500,
+                solidarity=10, rows=OwnRows(b"\x01\x02", b"\xab", b""),
+                other_rows=OwnRows(b"\xff" * 3, b"\x00", b"\x10\x20"), state="master_written",
+                master_version=41, slave_version=42)
+
+
+class DealsInThePairFileTests(unittest.TestCase):
+    """Task 10: the deals between the two clubs and their counter in coppia.json."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "coppia.json")
+
+    def with_deals(self):
+        plain = Deal(2, "loan_ab", datetime.date(2026, 10, 3), 170711, 20_000_000)
+        return pair.Pair(a=3, b=7, born=True, deals=(plain, _every_field_deal()), next_deal=5)
+
+    def raw(self):
+        pair.save(self.with_deals(), self.path)
+        with open(self.path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_pair_round_trip_with_deals_and_rows(self):
+        p = self.with_deals()
+        pair.save(p, self.path)
+        self.assertEqual(pair.load_checked(self.path), (p, False))
+        raw = self.raw()
+        self.assertEqual(raw["next_deal"], 5)
+        plain, full = raw["deals"]
+        self.assertEqual(set(full), {f.name for f in dataclasses.fields(Deal)})
+        self.assertEqual(set(plain), set(full))                # every field, null where not set
+        self.assertEqual((plain["rows"], plain["other_rows"], plain["state"], plain["master_version"]),
+                         (None, None, "new", None))
+        self.assertEqual(full["rows"], {"dev": "0102", "hist": "ab", "points": ""})
+        self.assertEqual(full["other_rows"], {"dev": "ffffff", "hist": "00", "points": "1020"})
+        self.assertEqual((full["date"], full["contract_end"], full["option_end"]),
+                         ("2026-08-10", "2029-08-31", "2028-08-31"))
+        self.assertEqual((full["master_version"], full["slave_version"], full["fee"]),
+                         (41, 42, -50_000_000))
+        self.assertEqual(pair.Pair(), pair.Pair(deals=(), next_deal=1))
+
+    def test_old_pair_file_without_deals_loads_with_none(self):
+        raw = self.raw()
+        del raw["deals"], raw["next_deal"]                    # a file of before the deals
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        p = pair.load(self.path)
+        self.assertEqual((p.deals, p.next_deal), ((), 1))
+        self.assertEqual(p, dataclasses.replace(self.with_deals(), deals=(), next_deal=1))
+
+    def test_malformed_deal_is_rotto(self):
+        raw = self.raw()
+        full = raw["deals"][1]
+
+        def deal(**kw):
+            return [raw["deals"][0], dict(full, **kw)]
+        cases = {
+            "deals not a list": dict(deals={"4": full}),
+            "deals a string": dict(deals="x"),
+            "a deal not an object": dict(deals=[5]),
+            "number a string": dict(deals=deal(number="4")),
+            "player a float": dict(deals=deal(player=1.5)),
+            "fee missing": dict(deals=[raw["deals"][0], {k: v for k, v in full.items() if k != "fee"}]),
+            "kind missing": dict(deals=[raw["deals"][0], {k: v for k, v in full.items() if k != "kind"}]),
+            "wage a string": dict(deals=deal(wage="1")),
+            "months a bool": dict(deals=deal(months=True)),
+            "master_version a string": dict(deals=deal(master_version="41")),
+            "slave_version a float": dict(deals=deal(slave_version=4.0)),
+            "rows a string": dict(deals=deal(rows="0102")),
+            "rows without points": dict(deals=deal(rows={"dev": "01", "hist": "02"})),
+            "rows with a number": dict(deals=deal(rows={"dev": 1, "hist": "02", "points": ""})),
+            "kind unknown": dict(deals=deal(kind="transfer")),
+            "state unknown": dict(deals=deal(state="pending")),
+            "state a number": dict(deals=deal(state=1)),
+            "date missing": dict(deals=deal(date=None)),
+            "date not ISO": dict(deals=deal(date="10/08/2026")),
+            "date basic ISO": dict(deals=deal(date="20260810")),
+            "date not a day": dict(deals=deal(date="2026-02-30")),
+            "loan_end a number": dict(deals=deal(loan_end=20261231)),
+            "other_contract_end not ISO": dict(deals=deal(other_contract_end="2030-8-31")),
+            "hex odd": dict(deals=deal(rows={"dev": "abc", "hist": "", "points": ""})),
+            "hex not hex": dict(deals=deal(other_rows={"dev": "zz", "hist": "", "points": ""})),
+            "hex with a space": dict(deals=deal(rows={"dev": "01 02", "hist": "", "points": ""})),
+            "number zero": dict(deals=deal(number=0)),
+            "number negative": dict(deals=deal(number=-4)),
+            "number twice": dict(deals=deal(number=2)),
+            "number at next_deal": dict(deals=deal(number=5)),
+            "number above next_deal": dict(deals=deal(number=9)),
+            "number a bool": dict(deals=[dict(raw["deals"][0], number=True)]),
+            "next_deal zero": dict(next_deal=0, deals=[]),
+            "next_deal negative": dict(next_deal=-1, deals=[]),
+            "next_deal a string": dict(next_deal="5"),
+            "next_deal a bool": dict(next_deal=True, deals=[]),
+            "next_deal a float": dict(next_deal=5.0),
+            "next_deal null": dict(next_deal=None),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                with open(self.path, "w", encoding="utf-8") as f:
+                    json.dump(dict(raw, **change), f)
+                self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
+                self.assertTrue(os.path.exists(self.path + ".rotto"))
+                os.remove(self.path + ".rotto")
+        # the same file without the change loads (the cases above are what breaks it)
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        self.assertEqual(pair.load_checked(self.path), (self.with_deals(), False))
+
+    def test_after_restore_carries_the_deals_unchanged(self):
+        # R50: R41's deal rule (drop or roll back by version) is Task 14's; until then
+        # every restore that keeps the pair keeps the deals and the counter as they are
+        p = dataclasses.replace(self.with_deals(), born_version=10, birth_stage="slave_done")
+        p = pair.with_base(pair.with_base(p, S1, 20), S2, 30)
+        for version, newest, partial in ((None, None, False), (35, None, False), (30, 40, False),
+                                         (25, 40, True), (11, None, True), (None, None, True)):
+            with self.subTest(version=version, newest=newest, partial=partial):
+                r = pair.after_restore(p, version, newest, partial)
+                self.assertTrue(r.born)
+                self.assertEqual((r.deals, r.next_deal), (p.deals, 5))
+        half = dataclasses.replace(p, born=False)            # a pair not born: kept too
+        self.assertEqual(pair.after_restore(half, 50).deals, p.deals)
+        # the copy before the birth, and a forget: nothing of the pair holds
+        for version in (10, 3):
+            with self.subTest(version=version):
+                self.assertEqual(pair.after_restore(p, version), pair.Pair())
+        self.assertEqual(pair.forget(p), pair.Pair())
+        self.assertEqual((pair.Pair().deals, pair.Pair().next_deal), ((), 1))
 
 
 S1, S2, S3, S4 = "11" * 32, "22" * 32, "33" * 32, "44" * 32
