@@ -224,11 +224,15 @@ class PendingCheck:
     "reload_not_saved" (the slot file did not change since the write, and the
     block looks reloaded as written: not proven saved), "reload_reverted" (the slot
     file changed and the block is the one from before the write: reloaded without
-    it, then saved), "reload_differs" for every other difference; "" otherwise."""
+    it, then saved), "reload_differs" for every other difference; "" otherwise.
+    `notes`: with "verified" or "differs", the known changes of the game's load the
+    check accepted (`verify.reload_notes`, ruling R65), for the caller to report;
+    they never change the state or the code."""
     state: str
     written: bytes | None
     unexpected: tuple = ()
     code: str = ""
+    notes: tuple = ()
 
 
 def saved_since(pend: pair.Pending, slot_sha: str | None) -> bool | None:
@@ -260,6 +264,8 @@ def check_pending(pend: pair.Pending, written_store, predumps, live: bytes,
     state = steps.pending_state(written, before, live, saved)
     if state == "lost" and found is None:            # M3: never "lost" without the predump
         state = "differs"
+    if state == "verified":
+        return PendingCheck(state, written, notes=verify.reload_notes(written, live))
     if state != "differs":
         return PendingCheck(state, written)
     unexpected = tuple(verify.unexpected_after_reload(written, live))
@@ -269,7 +275,7 @@ def check_pending(pend: pair.Pending, written_store, predumps, live: bytes,
     elif (saved is True and found is not None        # (B) the block from before, saved since
           and not verify.unexpected_after_reload(before, live)):
         code = RELOAD_REVERTED
-    return PendingCheck(state, written, unexpected, code)
+    return PendingCheck(state, written, unexpected, code, verify.reload_notes(written, live))
 
 
 def reload_stop(check: PendingCheck) -> tuple[str, tuple]:

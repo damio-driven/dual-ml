@@ -162,6 +162,33 @@ def club_player_ranges(block_a: bytes, block_b: bytes, club: int) -> list[Range]
     return clubs.player_ranges(club, clubs.club_player_slots(block_a, block_b, club))
 
 
+# Ruling R65 (F-1, stage-19 analysis D3): the value the game's load gives byte
+# L.TIME_STATE_STOP_BYTE_OFF of a block whose time-state date is not its date (4 of 4 loads)
+TIME_STATE_RESET_VALUE = 0x1D
+# the note of that accepted change (`reload_notes`)
+TIME_STATE_RESET = "time_state_reset"
+
+
+def _time_state_reset(written: bytes, reloaded: bytes) -> bool:
+    """Ruling R65: byte `L.TIME_STATE_STOP_BYTE_OFF` changed by the reload to
+    `TIME_STATE_RESET_VALUE` while the written block's time-state date
+    (`L.TIME_STATE_DATE_OFF`) differs from its own date (`L.DATE_OFF`): the state a
+    jump transplant leaves (it keeps the slave's time state)."""
+    off = L.TIME_STATE_STOP_BYTE_OFF
+    t, d = L.TIME_STATE_DATE_OFF, L.DATE_OFF
+    return (written[t:t + L.DATE4_SIZE] != written[d:d + L.DATE4_SIZE]
+            and reloaded[off] == TIME_STATE_RESET_VALUE and written[off] != reloaded[off])
+
+
+def reload_notes(written: bytes, reloaded: bytes) -> tuple[str, ...]:
+    """The known changes of the game's load that `unexpected_after_reload` accepts and
+    the caller should report (never a stop): `TIME_STATE_RESET` (ruling R65). Raises
+    SyncError for a block that is not whole."""
+    check_size(written, "written block")
+    check_size(reloaded, "reloaded block")
+    return (TIME_STATE_RESET,) if _time_state_reset(written, reloaded) else ()
+
+
 def unexpected_after_reload(written: bytes, reloaded: bytes,
                             also_allowed: Iterable[Range] = ()) -> list[Range]:
     """Differing ranges between a written block and its reload that sec 6 does not expect.
@@ -170,12 +197,19 @@ def unexpected_after_reload(written: bytes, reloaded: bytes,
     list area of at most one club's team-sheet entry (`sheet_off + 0x220` to the entry end,
     which also covers the role bytes).
     When the lists of more than one entry differ, none of them is expected.
+    Ruling R65: byte `L.TIME_STATE_STOP_BYTE_OFF`, only when the written block's
+    time-state date differs from its date and the reload holds `TIME_STATE_RESET_VALUE`
+    there (`reload_notes` names it for the caller); in every other case it is judged
+    as any byte.
     `also_allowed`: half-open ranges the caller expects to differ as well (meant
     differences of its recipe); they are excused before the team-sheet rule.
     """
     check_size(written, "written block")
     check_size(reloaded, "reloaded block")
-    return drop_reload_noise(_subtract(diff_ranges(written, reloaded), also_allowed))
+    allowed = list(also_allowed)
+    if _time_state_reset(written, reloaded):
+        allowed.append((L.TIME_STATE_STOP_BYTE_OFF, L.TIME_STATE_STOP_BYTE_OFF + 1))
+    return drop_reload_noise(_subtract(diff_ranges(written, reloaded), allowed))
 
 
 def outside_overlay(master: bytes, slave: bytes, a: int, b: int,

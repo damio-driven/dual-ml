@@ -245,6 +245,14 @@ DATE4_SIZE = 4                    # date4 = u16 year, u8 month, u8 day (sec 0)
 YEAR_OFF = 0x1642A2E              # u16 year; no longer the rebuild's `Y` (that is the season of DATE_OFF, sec 1.9.2)
 USER_CLUB_OFF = 0x1642A3C         # u32; 0xFFFFFFFF = main-menu template
 
+# Time state, sec 1.9.5 (stage 19 analysis, D3; ruling R65). TIME_STATE_DATE_OFF: a date4
+# of the time state; a jump transplant keeps the slave's, so it stays behind DATE_OFF
+# (measured, stages 10, 13, 19). TIME_STATE_STOP_BYTE_OFF: a u8 of the current stop's
+# record (meaning unknown; 0x1D during an advance); the game's load sets it to 0x1D when
+# TIME_STATE_DATE_OFF differs from DATE_OFF (measured 4 of 4 loads). Read only
+TIME_STATE_DATE_OFF = 0x1789488   # date4
+TIME_STATE_STOP_BYTE_OFF = 0x17894AA
+
 # Per-day calendar of the user club, sec 1.9.2 (proven)
 DAYCAL_OFF = 0x1642A40
 DAYCAL_ENTRY = 0x10

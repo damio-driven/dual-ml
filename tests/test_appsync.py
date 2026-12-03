@@ -13,7 +13,7 @@ from unittest import mock
 from dualml import (advisor, appsync, blockmap, config, menustate, monitor, pair, predump, snapshots,
                     syncchain, synctext, worldstate)
 from dualml.sync import (SyncError, birthcheck, gate, giro, layout, overlay, proven, standings, steps,
-                         transplant)
+                         transplant, verify)
 from tests import golden, syncfake
 from tests import test_pair as pair_t
 from tests import test_sync_aimoves as aimoves_t
@@ -1303,6 +1303,37 @@ class WriteSideTest(ControllerTest):
         self.written.clear()
         check = appsync.check_pending(pend, self.written, dumps, as_written, False)
         self.assertEqual((check.state, check.code), ("differs", "reload_differs"))
+
+    def test_check_pending_names_the_time_state_reset(self):
+        # R65 (F-1): the load's reset of byte 0x17894AA (time-state date behind the block's
+        # date, reloaded 0x1D) is accepted and named in `notes`; the outcome is as without it
+        w = self.written_block
+        byte = layout.TIME_STATE_STOP_BYTE_OFF
+        self.assertNotEqual(w[layout.TIME_STATE_DATE_OFF:layout.TIME_STATE_DATE_OFF + 4],
+                            w[layout.DATE_OFF:layout.DATE_OFF + 4])
+        self.assertNotEqual(w[byte], 0x1D)
+        self.pending_ready(w)
+        pend, dumps = self.pending, self.predumps
+        player = layout.player_off(5) + 0x30
+
+        def reset(block):
+            out = bytearray(block)
+            out[byte] = 0x1D
+            return bytes(out)
+
+        as_written = stp.noisy(w, self.noise)
+        check = appsync.check_pending(pend, self.written, dumps, reset(as_written), True)
+        self.assertEqual((check.state, check.code, check.notes), ("verified", "", (verify.TIME_STATE_RESET,)))
+        check = appsync.check_pending(pend, self.written, dumps, as_written, True)
+        self.assertEqual((check.state, check.notes), ("verified", ()))
+        with_player = reset(stp.noisy(w, self.noise + [player]))
+        check = appsync.check_pending(pend, self.written, dumps, with_player, True)
+        self.assertEqual((check.state, check.code, check.unexpected, check.notes),
+                         ("differs", "reload_differs", ((player, player + 1),), (verify.TIME_STATE_RESET,)))
+        # the window: GO as without the reset
+        c = self.pending_ready(reset(as_written))
+        self.assertEqual(c.do_verify(self.status(), CURRENT),
+                         ("ok", [synctext.transplant_done(names(), D(2026, 8, 25))]))
 
     def test_unknown_keeps_todays_order(self):
         # no slot hash recorded (a pending of before M1), or none read now: today's order

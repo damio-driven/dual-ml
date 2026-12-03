@@ -106,6 +106,133 @@ class AfterReloadTest(unittest.TestCase):
             verify.unexpected_after_reload(self.base, self.base[:-1])
 
 
+def put_date4(block: bytearray, off: int, year: int, month: int, day: int) -> None:
+    struct.pack_into("<HBB", block, off, year, month, day)
+
+
+class TimeStateResetTest(unittest.TestCase):
+    """Ruling R65 (F-1, D3): the game's load sets byte `0x17894AA` to `0x1D` when the
+    time-state date `0x1789488` is behind the block's date (a jump transplant's state).
+    Accepted only then, only that byte, only that value; the caller is told (a note)."""
+
+    BYTE = L.TIME_STATE_STOP_BYTE_OFF
+
+    def block(self, behind: bool, value: int) -> bytearray:
+        out = bytearray(syncfake.blank_block())
+        put_date4(out, L.DATE_OFF, 2027, 2, 4)
+        put_date4(out, L.TIME_STATE_DATE_OFF, 2027, 2, 1 if behind else 4)
+        out[self.BYTE] = value
+        return out
+
+    def reload(self, written: bytes, value: int, *also: int) -> bytes:
+        out = bytearray(written)
+        out[self.BYTE] = value
+        for off in also:
+            out[off] ^= 1
+        return bytes(out)
+
+    def test_offsets(self):
+        self.assertEqual((L.TIME_STATE_DATE_OFF, L.TIME_STATE_STOP_BYTE_OFF), (0x1789488, 0x17894AA))
+
+    def test_dates_differ_and_0x1d_is_accepted_with_a_note(self):
+        for before in (0x06, 0x2D, 0x14, 0x00):
+            with self.subTest(before=before):
+                written = bytes(self.block(True, before))
+                reloaded = self.reload(written, 0x1D)
+                self.assertEqual(verify.unexpected_after_reload(written, reloaded), [])
+                self.assertEqual(verify.reload_notes(written, reloaded), (verify.TIME_STATE_RESET,))
+
+    def test_dates_differ_and_another_value_is_unexpected(self):
+        written = bytes(self.block(True, 0x06))
+        for value in (0x1C, 0x1E, 0x14, 0x00, 0xFF):
+            with self.subTest(value=value):
+                reloaded = self.reload(written, value)
+                self.assertEqual(verify.unexpected_after_reload(written, reloaded),
+                                 [(self.BYTE, self.BYTE + 1)])
+                self.assertEqual(verify.reload_notes(written, reloaded), ())
+
+    def test_dates_equal_and_0x1d_is_unexpected(self):
+        written = bytes(self.block(False, 0x06))
+        reloaded = self.reload(written, 0x1D)
+        self.assertEqual(verify.unexpected_after_reload(written, reloaded), [(self.BYTE, self.BYTE + 1)])
+        self.assertEqual(verify.reload_notes(written, reloaded), ())
+
+    def test_other_bytes_stay_unexpected(self):
+        """The neighbours (the stop record `0x17894A8..0x17894C4`) and a far byte."""
+        written = bytes(self.block(True, 0x06))
+        for other in (self.BYTE - 2, self.BYTE - 1, self.BYTE + 1, self.BYTE + 2,
+                      L.TIME_STATE_DATE_OFF + 0x20, L.TIME_STATE_DATE_OFF + 0x3A, L.TAIL[0] + 8):
+            with self.subTest(other=hex(other)):
+                reloaded = self.reload(written, 0x1D, other)
+                self.assertEqual(verify.unexpected_after_reload(written, reloaded), [(other, other + 1)])
+                self.assertEqual(verify.reload_notes(written, reloaded), (verify.TIME_STATE_RESET,))
+        # the time-state date itself changed by the reload: unexpected (never excused)
+        reloaded = self.reload(written, 0x1D, L.TIME_STATE_DATE_OFF + 3)
+        self.assertEqual(verify.unexpected_after_reload(written, reloaded),
+                         [(L.TIME_STATE_DATE_OFF + 3, L.TIME_STATE_DATE_OFF + 4)])
+
+    def test_byte_unchanged_is_nothing(self):
+        for behind, value in ((True, 0x1D), (True, 0x06), (False, 0x1D), (False, 0x06)):
+            with self.subTest(behind=behind, value=value):
+                written = bytes(self.block(behind, value))
+                reloaded = self.reload(written, value)
+                self.assertEqual(verify.unexpected_after_reload(written, reloaded), [])
+                self.assertEqual(verify.reload_notes(written, reloaded), ())
+
+    def test_only_the_written_blocks_dates_count(self):
+        """The rule reads the written block (the state the transplant left), not the reload."""
+        written = bytes(self.block(False, 0x06))
+        reloaded = bytearray(self.reload(written, 0x1D))
+        put_date4(reloaded, L.DATE_OFF, 2027, 2, 5)
+        got = verify.unexpected_after_reload(written, bytes(reloaded))
+        self.assertIn((self.BYTE, self.BYTE + 1), got)
+        self.assertEqual(verify.reload_notes(written, bytes(reloaded)), ())
+
+
+class RealJumpReloadTest(unittest.TestCase):
+    """R65 on the game's own reloads (stage-19 analysis sec 2), skipped without the spike
+    folder (`DUALML_SPIKE` or its place under the repo root). Jump pairs: the written
+    block (date 04/02/2027, time-state date 01/02, byte `0x06`) and its reload (`0x1D`).
+    Controls: same-date pairs of stage 19 (no note)."""
+
+    JUMPS = (("dumps19", "J_s_0201_jump_scritto", "J_s_0204_jump_reload"),
+             ("dumps19", "J_s_0201_jump2_scritto", "J_s_0204_jump2_reload"),
+             ("dumps19", "J_s_0201_jump2_scritto", "J_s_twice1"),
+             ("dumps13", "s18_0204_synced_cal_written", "s18_0204_retry_load"))
+    SAME_DATE = (("dumps19", "J2_s_0103_scritto", "J2_s_0103_reload"),
+                 ("dumps19", "J_m_0103_w1_scritto", "J_m_0103_w1_reload"))
+
+    @classmethod
+    def setUpClass(cls):
+        from tests.test_sync_turns import real_spike_dir
+        spike = real_spike_dir()
+        names = {(d, n) for d, *pair in cls.JUMPS + cls.SAME_DATE for n in pair}
+        paths = {k: spike / k[0] / (k[1] + ".bin.z") for k in names} if spike else {}
+        if not paths or not all(p.is_file() for p in paths.values()):
+            raise unittest.SkipTest("stage-19 / stage-13 jump dumps not available")
+        cls.paths = paths
+
+    def load(self, folder: str, name: str) -> bytes:
+        import zlib
+        return zlib.decompress(self.paths[(folder, name)].read_bytes())
+
+    def test_jump_reloads_are_clean_with_the_note(self):
+        for folder, w, r in self.JUMPS:
+            with self.subTest(written=w, reloaded=r):
+                written, reloaded = self.load(folder, w), self.load(folder, r)
+                b = L.TIME_STATE_STOP_BYTE_OFF
+                self.assertEqual((written[b], reloaded[b]), (0x06, 0x1D))
+                self.assertEqual(verify.unexpected_after_reload(written, reloaded), [])
+                self.assertEqual(verify.reload_notes(written, reloaded), (verify.TIME_STATE_RESET,))
+
+    def test_same_date_reloads_stay_clean_without_a_note(self):
+        for folder, w, r in self.SAME_DATE:
+            with self.subTest(written=w, reloaded=r):
+                written, reloaded = self.load(folder, w), self.load(folder, r)
+                self.assertEqual(verify.unexpected_after_reload(written, reloaded), [])
+                self.assertEqual(verify.reload_notes(written, reloaded), ())
+
+
 class OutsideOverlayTest(unittest.TestCase):
     def setUp(self):
         block = syncfake.blank_block()
