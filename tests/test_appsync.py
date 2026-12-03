@@ -115,6 +115,26 @@ class ControllerTest(unittest.TestCase):
             cfg(), pair_path=self.pair_path, written=pair.WrittenStore(os.path.join(self.dir, "sync")),
             snaps=self.snaps, predumps=object(), backups=object(), mon=self.mon, game=object())
 
+    def test_view_records_timings(self):
+        self.born()
+        c = self.make(FakeMonitor(bytes(syncfake.blank_block())), FakeSnaps(slave=(b"s", SHA_S)))
+        ticks = iter(i * 0.5 for i in range(1, 100))
+        c.clock = lambda: next(ticks)
+        self.assertEqual(c.timings, {"read": [], "key": [], "compute": []})
+        with mock.patch.object(appsync.SyncController, "_compute", return_value="out"):
+            self.assertEqual(c.view(loaded("master"), CURRENT), "out")
+            self.assertEqual(c.timings, {"read": [0.5], "key": [0.5], "compute": [0.5]})
+            c.view(loaded("master"), CURRENT)               # cached: read + key again, no compute
+        self.assertEqual(c.timings, {"read": [0.5, 0.5], "key": [0.5, 0.5], "compute": [0.5]})
+        self.assertEqual(self.mon.reads, 2)                 # timing adds no read
+
+    def test_timings_keep_the_last_200(self):
+        c = self.make()
+        for i in range(250):
+            c._time("read", float(i))
+        self.assertEqual(c.timings["read"], [float(i) for i in range(50, 250)])
+        self.assertEqual((c.timings["key"], c.timings["compute"]), ([], []))
+
     def test_not_born_gives_none(self):
         c = self.make()
         self.assertIsNone(c.view(loaded("master"), CURRENT))

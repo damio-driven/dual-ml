@@ -415,3 +415,20 @@ def refusal(r, n: Names) -> str:
         return ("Struttura del salvataggio non riconosciuta: la coppia non può nascere. "
                 "Dettaglio tecnico: %s" % _at(d, 0, ""))
     return _error(c)
+
+
+# -- `syncstep misura` (Task 22): what a window check costs on the game ---------------------
+# threshold: the window polls on its own thread; above it the window visibly stutters
+MISURA_MEDIAN_MAX = 0.25         # seconds, median of block read + key
+MISURA_WORST_MAX = 1.0           # seconds, the slowest
+MISURA_READ = "Lettura del blocco: mediana %.1f ms, massimo %.1f ms (%d letture)."
+MISURA_KEY = "Impronta del blocco: mediana %.1f ms, massimo %.1f ms."
+MISURA_REGION = "Lettura della zona delle classifiche: mediana %.1f ms, massimo %.1f ms."
+MISURA_REGION_MISSING = "Lettura della zona delle classifiche: zona delle classifiche non trovata."
+MISURA_COMPUTE = "Calcolo del consiglio: mediana %.1f ms, massimo %.1f ms (una volta)."
+MISURA_NO_COMPUTE = ("Calcolo del consiglio: non misurato (la coppia non è nata, o è ferma, "
+                     "o manca la fotografia dell'altro mondo).")
+MISURA_VERDICT = ("Lettura del blocco + impronta, a ogni controllo della finestra: mediana %.1f ms, "
+                  "massimo %.1f ms: %s (soglia: mediana %d ms, massimo %d ms).")
+MISURA_WITHIN = "entro la soglia"
+MISURA_OVER = "oltre la soglia"

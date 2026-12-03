@@ -16,6 +16,7 @@ reload, `do_write` / `do_verify` of a pair not born run the two birth recipes,
 import dataclasses
 import hashlib
 import json
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -137,6 +138,9 @@ def pending_pair(p: pair.Pair, role: str, step: steps.Step, sha: str, dump: int,
     if step.recipe == BIRTH_SLAVE:
         new = dataclasses.replace(new, born_version=version)
     return new
+
+
+TIMINGS_KEPT = 200          # `SyncController.timings`: the last this many of each
 
 
 class _ReadFailed(Exception):
@@ -408,6 +412,11 @@ class SyncController:
             self.notice = synctext.DIGEST_RESET.format(b=self._names().b)
         self._key = None
         self._view: advisor.SyncView | None = None
+        # cost of a check (Task 22): seconds of `read` (the live block), `key` (its
+        # fingerprint) and `compute` (giro + steps), the last TIMINGS_KEPT of each;
+        # `clock` is replaceable so tests need no real time
+        self.clock: Callable[[], float] = time.perf_counter
+        self.timings: dict[str, list[float]] = {"read": [], "key": [], "compute": []}
         # birth: (role, block) read at the start of a settle; (the master's
         # written block, the copy made before it) kept from its check to do_born
         self._settle: tuple[str, bytes] | None = None
@@ -481,6 +490,11 @@ class SyncController:
             raise _ReadFailed(READ_FAILED)
         return live
 
+    def _time(self, what: str, seconds: float) -> None:
+        kept = self.timings[what]
+        kept.append(seconds)
+        del kept[:-TIMINGS_KEPT]
+
     def view(self, status, current: dict[str, str | None]) -> advisor.SyncView | None:
         """What the pair says now; None when the pair is not born.
 
@@ -511,22 +525,31 @@ class SyncController:
                                         text=synctext.PENDING_LOAD % p.pending.role)
             return advisor.SyncView(blocked=self._pending_elsewhere(p.pending))
         try:
+            t0 = self.clock()
             live = self._read_live() if loaded is not None else None
+            t1 = self.clock()
             key = (getattr(status, "role", None), getattr(status, "date", None),
                    current.get("master"), current.get("slave"), p,
                    matches_fingerprint(live) if live is not None else None)
+            t2 = self.clock()
+            if live is not None:          # a check that read the block: what it cost
+                self._time("read", t1 - t0)
+                self._time("key", t2 - t1)
         except _ReadFailed as e:
             return self._unreadable(str(e))
         except Exception as e:
             return self._unreadable(str(e) or type(e).__name__)
         if key == self._key:
             return self._view
+        t0 = self.clock()
         try:
             out = self._compute(loaded, live, current)
         except _ReadFailed as e:
+            self._time("compute", self.clock() - t0)
             return self._unreadable(str(e))
         except Exception as e:
             out = self._unreadable(str(e) or type(e).__name__)
+        self._time("compute", self.clock() - t0)
         self._key, self._view = key, out
         return out
 

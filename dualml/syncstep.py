@@ -58,7 +58,9 @@ window started while a command runs finds the mutex taken and does not open.
 """
 import dataclasses
 import hashlib
+import json
 import os
+import statistics
 import sys
 import time
 from collections.abc import Callable
@@ -77,7 +79,7 @@ PAIR_PATH = os.path.join(APP_DIR, "coppia.json")
 
 # Italian lines of this command line only (the sync's own texts live in synctext).
 USAGE = ("Uso: python -m dualml.syncstep stato | esegui [--si] [--prova-passi-6-7] | verifica "
-         "| fotografa | nascita [--si] | tabelle [--si] [--prova-tabelle]")
+         "| fotografa | nascita [--si] | tabelle [--si] [--prova-tabelle] | misura [--volte N]")
 NASCITA_SLAVE_FIRST = ("La coppia nasce prima nella slave: carica lo slot %d, poi: "
                        "python -m dualml.syncstep nascita")
 NASCITA_MASTER = ("La slave è nata: ora carica la master (slot %d), poi: "
@@ -122,7 +124,7 @@ RUN_AGAIN = "Per rifare la scrittura: python -m dualml.syncstep %s"
 START_FAILED = "Impossibile avviare: %s"
 # ruling F2: one writer of coppia.json at a time
 WINDOW_OPEN = ("La finestra di DualML è aperta: chiudila prima di usare questo comando "
-               "(solo «stato» funziona con la finestra aperta).")
+               "(solo «stato» e «misura» funzionano con la finestra aperta).")
 # `tabelle` (acceptance check T-1)
 PROVA_TABELLE = ("PROVA DI ACCETTAZIONE (--prova-tabelle): la copia delle classifiche è ancora "
                  "spenta nella finestra. Solo su copie di prova, mai sulla carriera vera.")
@@ -135,7 +137,9 @@ YES_FLAG = "--si"
 PROVA_FLAG = "--prova-passi-6-7"
 PROVA_TABELLE_FLAG = "--prova-tabelle"
 _COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG), "verifica": (), "fotografa": (),
-             "nascita": (YES_FLAG,), "tabelle": (YES_FLAG, PROVA_TABELLE_FLAG)}
+             "nascita": (YES_FLAG,), "tabelle": (YES_FLAG, PROVA_TABELLE_FLAG), "misura": ()}
+VOLTE_FLAG = "--volte"
+MISURA_DEFAULT = 20
 
 # Italian names of the block's regions for the `verifica` listing; the first match wins
 # (the pointer, the date unit, the day calendar and the agenda lie inside the tail).
@@ -178,6 +182,7 @@ class Env:
     region: Callable[[], tuple[int, bytes] | None]
     acquire: Callable[[], object | None]      # the mutex handle; None when someone else holds it
     release: Callable[[object], None]
+    perf: Callable[[], float] = time.perf_counter    # `misura`'s clock; tests pass a fake
 
 
 # -- small helpers -------------------------------------------------------------------
@@ -188,6 +193,13 @@ def _parse(argv) -> tuple[str, frozenset[str]] | None:
     if not args or args[0] not in _COMMANDS:
         return None
     flags = args[1:]
+    if args[0] == "misura":               # `--volte N`: carried as the one flag "--volte=N"
+        if not flags:
+            return "misura", frozenset({"%s=%d" % (VOLTE_FLAG, MISURA_DEFAULT)})
+        if len(flags) == 2 and flags[0] == VOLTE_FLAG and flags[1].isascii() and flags[1].isdigit() \
+                and int(flags[1]) >= 1:
+            return "misura", frozenset({"%s=%d" % (VOLTE_FLAG, int(flags[1]))})
+        return None
     if len(set(flags)) != len(flags) or any(f not in _COMMANDS[args[0]] for f in flags):
         return None
     return args[0], frozenset(flags)
@@ -491,6 +503,94 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     say(MOVE_BLOCKED % text if move.blocked else MOVE_LINE % (move.world, text))
     for line in _step_lines(role, live, step, names):
         say(line)
+    return 0
+
+
+def _read_pair_only(path: str) -> pair.Pair | None:
+    """The pair file read without ever touching it (`pair.load` sets a broken file aside);
+    None when it is missing, held broken or unreadable."""
+    if os.path.exists(path + ".rotto"):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            return pair._pair_from_dict(json.load(f))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _ms(values: list[float]) -> tuple[float, float]:
+    """(median, maximum) of `values`, seconds to milliseconds."""
+    return statistics.median(values) * 1000, max(values) * 1000
+
+
+def _measure_compute(env: Env, role: str, live: bytes) -> float | None:
+    """Seconds of one `view`-equivalent computation (the other world's photograph, the
+    turn, the step); None when the pair gives nothing to compute. Writes nothing."""
+    p = _read_pair_only(env.pair_path)
+    if p is None or not _born(p, env.cfg) or p.blocked or p.pending is not None:
+        return None
+    other = _other(role)
+    sha = _slot_sha(env.cfg, other)                 # the window has it from its own poll: not timed
+    t0 = env.perf()
+    try:
+        found = env.snaps.load(other)
+        if found is None or sha is None or found[1].save_sha256 != sha:
+            return None
+        photo = found[0]
+        master, slave = (live, photo) if role == "master" else (photo, live)
+        giro.next_move(master, slave, p.a, p.b, p.b_digest)
+        _step(role, live, photo, p, False, _base(env, p))
+    except Exception:
+        return None
+    return env.perf() - t0
+
+
+def _misura(env: Env, flags, say, ask, clock) -> int:
+    """Read only: N reads of the live block (and its fingerprint) and of the outside
+    region, one computation; the median and the maximum of each, and whether block read
+    + key is within the window's threshold."""
+    count = next(int(f.split("=")[1]) for f in flags if f.startswith(VOLTE_FLAG + "="))
+    world = _loaded(env, say)
+    if world is None:
+        return 1
+    role, live = world
+    reads, keys, regions, missing = [], [], [], False
+    for _ in range(count):
+        try:
+            t0 = env.perf()
+            found = env.game.loaded()
+            t1 = env.perf()
+            if found is None:
+                say(READ_FAILED % monitor.NO_ML)
+                return 1
+            appsync.matches_fingerprint(found[1])
+            t2 = env.perf()
+            reads.append(t1 - t0)
+            keys.append(t2 - t1)
+            t0 = env.perf()
+            region = env.region()
+            t1 = env.perf()
+        except Exception as e:
+            say(READ_FAILED % e)
+            return 1
+        if region is None:
+            missing = True
+        else:
+            regions.append(t1 - t0)
+    say(synctext.MISURA_READ % (*_ms(reads), count))
+    say(synctext.MISURA_KEY % _ms(keys))
+    if regions:
+        say(synctext.MISURA_REGION % _ms(regions))
+    if missing:
+        say(synctext.MISURA_REGION_MISSING)
+    spent = _measure_compute(env, role, live)
+    say(synctext.MISURA_NO_COMPUTE if spent is None else synctext.MISURA_COMPUTE % _ms([spent]))
+    both = [r + k for r, k in zip(reads, keys)]
+    median, worst = statistics.median(both), max(both)
+    ok = median <= synctext.MISURA_MEDIAN_MAX and worst <= synctext.MISURA_WORST_MAX
+    say(synctext.MISURA_VERDICT % (median * 1000, worst * 1000,
+                                   synctext.MISURA_WITHIN if ok else synctext.MISURA_OVER,
+                                   synctext.MISURA_MEDIAN_MAX * 1000, synctext.MISURA_WORST_MAX * 1000))
     return 0
 
 
@@ -981,10 +1081,10 @@ def _fotografa(env: Env, flags, say, ask, clock) -> int:
 
 
 _RUN = {"stato": _stato, "esegui": _esegui, "verifica": _verifica, "fotografa": _fotografa,
-        "nascita": _nascita, "tabelle": _tabelle}
+        "nascita": _nascita, "tabelle": _tabelle, "misura": _misura}
 
 
-_READ_ONLY = frozenset({"stato"})       # the commands that take no mutex; a later read-only one joins them
+_READ_ONLY = frozenset({"stato", "misura"})       # the commands that take no mutex; a later read-only one joins them
 _HOLD_WHEN_BROKEN = ("esegui", "nascita", "tabelle")      # the commands that write; `affare` joins them
 
 

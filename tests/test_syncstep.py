@@ -248,7 +248,7 @@ class MutexTest(SyncStepCase):
         self.assertEqual((self.acquired, self.released, self.held), (1, [77], False))
 
     def test_every_command_but_the_read_only_ones_takes_it(self):
-        self.assertEqual(syncstep._READ_ONLY, frozenset({"stato"}))
+        self.assertEqual(syncstep._READ_ONLY, frozenset({"stato", "misura"}))
         for argv in (["esegui", "--si"], ["verifica"], ["nascita", "--si"], ["fotografa"], ["tabelle"]):
             with self.subTest(argv=argv):
                 before = self.acquired
@@ -276,6 +276,14 @@ class MutexTest(SyncStepCase):
         self.assertEqual(self.run_cmd(["stato"]), 0)
         self.assertNotIn(syncstep.WINDOW_OPEN, self.out)
         self.assertEqual((self.acquired, self.released), (0, []))
+
+    def test_misura_needs_no_mutex(self):
+        """Ruling R28: `misura` only reads, so it takes no mutex (and runs with the window open)."""
+        self.taken = True
+        self.assertEqual(self.run_cmd(["misura"]), 0)
+        self.assertNotIn(syncstep.WINDOW_OPEN, self.out)
+        self.assertEqual((self.acquired, self.released), (0, []))
+        self.assert_no_write()
 
     def test_mutex_released_after_an_exception(self):
         def boom(env, flags, say, ask, clock):
@@ -1491,6 +1499,104 @@ class FotografaTest(SyncStepCase):
         self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
         self.assertEqual(self.out, [syncstep.NOT_BORN])
 
+
+
+class FakeClock:
+    """`perf`: every call is `step` seconds after the one before; no real time."""
+    def __init__(self, step):
+        self.step, self.now = step, 0.0
+
+    def __call__(self):
+        self.now += self.step
+        return self.now
+
+
+class MisuraTest(SyncStepCase):
+    def setUp(self):
+        super().setUp()
+        self.master, self.slave = slave_go()
+        self.set_pair(b_digest=overlay.club_digest(self.slave, B))
+        self.env(self.slave, "slave", self.master)
+
+    def snapshot_state(self):
+        with open(self.pair_path, "rb") as f:
+            raw = f.read()
+        return (self.pair_now(), raw, sorted(os.listdir(self.root)))
+
+    def test_misura_prints_median_and_max(self):
+        self.e.perf = FakeClock(0.01)
+        before = self.snapshot_state()
+        self.assertEqual(self.run_cmd(["misura", "--volte", "3"]), 0)
+        self.assertEqual(self.out, [
+            synctext.MISURA_READ % (10.0, 10.0, 3),
+            synctext.MISURA_KEY % (10.0, 10.0),
+            synctext.MISURA_REGION % (10.0, 10.0),
+            synctext.MISURA_COMPUTE % (10.0, 10.0),
+            synctext.MISURA_VERDICT % (20.0, 20.0, synctext.MISURA_WITHIN, 250, 1000)])
+        self.assert_no_write()
+        self.assertEqual(self.snapshot_state(), before)
+
+    def test_misura_says_over_the_threshold(self):
+        self.e.perf = FakeClock(0.6)                # read + key = 1.2 s: over on both
+        self.assertEqual(self.run_cmd(["misura", "--volte", "2"]), 0)
+        self.assertIn(synctext.MISURA_OVER, self.out[-1])
+        self.assertNotIn(synctext.MISURA_WITHIN, self.out[-1])
+
+    def test_misura_a_slow_maximum_alone_is_over(self):
+        # per read: t0, t1 (read took `r`), t2 (key took 0.01), region t0, t1; then compute t0, t1
+        steps_ = []
+        for r in (0.01, 0.01, 1.5):                    # the median is fine, the maximum is not
+            steps_ += [0.0, r, 0.01, 0.0, 0.01]
+        steps_ += [0.0, 0.01]
+        total, ticks = 0.0, []
+        for d in steps_:
+            total += d
+            ticks.append(total)
+        it = iter(ticks)
+        self.e.perf = lambda: next(it)
+        self.run_cmd(["misura", "--volte", "3"])
+        self.assertIn(synctext.MISURA_OVER, self.out[-1])
+        self.assertIn("mediana 20.0 ms, massimo 1510.0 ms", self.out[-1])
+
+    def test_misura_default_is_20_reads(self):
+        self.e.perf = FakeClock(0.001)
+        self.run_cmd(["misura"])
+        self.assertEqual(self.out[0], synctext.MISURA_READ % (1.0, 1.0, 20))
+
+    def test_misura_usage(self):
+        for argv in (["misura", "--volte"], ["misura", "--volte", "0"], ["misura", "--volte", "x"],
+                     ["misura", "--volte", "-1"], ["misura", "3"], ["misura", "--si"]):
+            with self.subTest(argv=argv):
+                self.out.clear()
+                self.assertEqual(self.run_cmd(argv), 2)
+                self.assertEqual(self.out, [syncstep.USAGE])
+
+    def test_misura_region_not_found_is_a_result(self):
+        self.region = None
+        self.e.perf = FakeClock(0.01)
+        self.assertEqual(self.run_cmd(["misura", "--volte", "2"]), 0)
+        self.assertIn(synctext.MISURA_REGION_MISSING, self.out)
+        self.assertFalse(any(line.startswith("Lettura della zona") and "mediana" in line
+                             for line in self.out))
+
+    def test_misura_without_a_world_loaded_says_so(self):
+        self.env(self.slave, "slave", self.master, statuses=[monitor.Status(monitor.NO_GAME)])
+        self.assertEqual(self.run_cmd(["misura"]), 1)
+
+    def test_misura_with_no_pair_leaves_the_compute_unmeasured(self):
+        os.remove(self.pair_path)
+        self.e.perf = FakeClock(0.01)
+        self.assertEqual(self.run_cmd(["misura", "--volte", "1"]), 0)
+        self.assertIn(synctext.MISURA_NO_COMPUTE, self.out)
+        self.assertFalse(os.path.exists(self.pair_path))
+
+    def test_misura_does_not_set_a_broken_pair_file_aside(self):
+        with open(self.pair_path, "w") as f:
+            f.write("{ not json")
+        self.e.perf = FakeClock(0.01)
+        self.assertEqual(self.run_cmd(["misura", "--volte", "1"]), 0)
+        self.assertTrue(os.path.exists(self.pair_path))
+        self.assertFalse(os.path.exists(self.pair_path + ".rotto"))
 
 if __name__ == "__main__":
     unittest.main()
