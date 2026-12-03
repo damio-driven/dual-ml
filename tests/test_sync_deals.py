@@ -8,7 +8,7 @@ import zlib
 from unittest import mock
 
 from dualml import blockmap
-from dualml.sync import SyncError, deals, layout as L, overlay, proven
+from dualml.sync import SyncError, deals, layout as L, overlay, proven, usertables
 from dualml.sync.deals import Deal
 from tests import golden, syncfake
 from tests.test_sync_turns import SPIKE_ENV, real_spike_dir
@@ -418,13 +418,60 @@ class RefusalsTest(unittest.TestCase):
         closed_short = tuple(bytes(blk) for blk in closed_short)
         got = self.refuse(deal(deals.SALE_AB, release_fee=1), master=closed_short[0],
                           slave=closed_short[1], digest="00" * 32, busy=True, enabled=frozenset())
-        self.assertEqual(got, order + ["club_entries_unknown", "table_full", "newcomer_has_rows"])
+        # R60: with earlier refusals the tables are not read: table_full and
+        # newcomer_has_rows are left out although both worlds hold them
+        self.assertEqual(got, order + ["club_entries_unknown"])
         # ... and an option on 18/11 (its loan without an option), which never asks the club
         # entries, brings no newcomer and is not refused window_closed (R51)
         got = self.refuse(option_of(loan, release_fee=1), master=closed_short[0],
                           slave=closed_short[1], digest="00" * 32, busy=True, enabled=frozenset(),
                           loan=loan)
         self.assertEqual(got, order[:-1] + ["no_option"])
+        # the newcomer's codes, which appear together only when nothing earlier refuses, in
+        # their order: table_full, then newcomer_has_rows
+        both = bytearray(self.slave)
+        fill_table(both)
+        keep_status_row(both, A_SLOT, A_PLAYER)
+        self.assertEqual(self.refuse(sale, slave=bytes(both), digest=overlay.club_digest(both, B)),
+                         ["table_full", "newcomer_has_rows"])
+        # one earlier refusal is enough to leave them out (R60)
+        self.assertEqual(self.refuse(sale, slave=bytes(both), digest=overlay.club_digest(both, B),
+                                     busy=True), ["pair_busy"])
+
+    def test_refusals_with_a_stale_slave_give_b_not_returned(self):
+        # R60, Task 11 review M1: B's player absent from B's squad list on the slave (the
+        # slave moved on since the recorded digest) gives the b_not_returned line, not the
+        # SyncError of his slot; the slot stays read from B's own world
+        stale = bytearray(self.slave)
+        syncfake.put_squad(stale, B, [(B_SLOT + i, B_PLAYER + i) for i in range(1, 6)])
+        self.assertNotEqual(overlay.club_digest(stale, B), self.digest)
+        for kind in (deals.SALE_BA, deals.LOAN_BA, deals.SWAP):
+            with self.subTest(kind):
+                self.assertEqual(self.refuse(deal(kind), slave=bytes(stale)), ["b_not_returned"])
+                with self.assertRaises(SyncError):          # newcomer_refusals alone still raises
+                    deals.newcomer_refusals(self.master, bytes(stale), A, B, deal(kind))
+
+    def test_newcomer_who_is_a_market_row_of_the_receiving_club_is_refused(self):
+        # R59: R52 as worded; a newcomer keyed in the receiving club's short table as a
+        # market row (a player of the other club, no status row) is refused
+        # newcomer_has_rows, although R48 would overwrite a market row; blocks unchanged
+        for kind, side, club, newcomer in ((deals.SALE_AB, "slave", B, (A_SLOT, A_PLAYER)),
+                                           (deals.LOAN_AB, "slave", B, (A_SLOT, A_PLAYER)),
+                                           (deals.SALE_BA, "master", A, (B_SLOT, B_PLAYER)),
+                                           (deals.LOAN_BA, "master", A, (B_SLOT, B_PLAYER))):
+            with self.subTest(kind):
+                blocks = {"master": bytearray(self.master), "slave": bytearray(self.slave)}
+                struct.pack_into("<II", blocks[side], L.SHORT_TABLE + 0x18 * 4, *newcomer)
+                blocks[side][L.SHORT_TABLE + 0x18 * 4 + 8] = 0x14
+                self.assertEqual(usertables.short_kinds(bytes(blocks[side]), club)[4], "market")
+                before = {k: bytes(v) for k, v in blocks.items()}
+                self.assertEqual(deals.newcomer_refusals(blocks["master"], blocks["slave"], A, B,
+                                                         deal(kind)), ["newcomer_has_rows"])
+                self.assertEqual(self.refuse(deal(kind), master=bytes(blocks["master"]),
+                                             slave=bytes(blocks["slave"]),
+                                             digest=overlay.club_digest(blocks["slave"], B)),
+                                 ["newcomer_has_rows"])
+                self.assertEqual({k: bytes(v) for k, v in blocks.items()}, before)
 
     def test_no_loan_end_unknown_for_a_12_month_january_loan(self):
         master, slave = pair_at(D(2027, 1, 15))
@@ -527,14 +574,15 @@ class RefusalsTest(unittest.TestCase):
                         bytes(world(B, D(2026, 9, 11), mates={A: 5, B: 3})))
         order =["kind_not_proven", "term_not_proven", "pair_busy", "dates_differ",
                  "b_not_returned", "window_closed"]
+        # R60: with earlier refusals newcomer_refusals is not asked; those are returned
         for d, lo, want in ((deal(deals.SALE_AB, release_fee=1), None, order + ["club_entries_unknown"]),
                             (option_of(loan, release_fee=1), loan, order[:-1] + ["no_option"])):
             with self.subTest(d.kind):
                 with mock.patch.object(deals, "newcomer_refusals", return_value=["table_full"]) as nr:
                     got = self.refuse(d, master=closed_short[0], slave=closed_short[1],
                                       digest="00" * 32, busy=True, enabled=frozenset(), loan=lo)
-                    self.assertEqual(nr.call_count, 1)
-                self.assertEqual(got, want + ["table_full"])
+                    self.assertEqual(nr.call_count, 0)
+                self.assertEqual(got, want)
         with mock.patch.object(deals, "newcomer_refusals", return_value=["x", "y"]):
             self.assertEqual(self.refuse(sale), ["x", "y"])
 

@@ -344,8 +344,11 @@ def refusals(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None, 
     `window_closed`: ruling R51, an option is exercised at any date), `club_entries_unknown`
     (`club_entries` raises for a club that receives a player of the deal, the deal's
     players left out; never for an `option`), `no_option` (an `option` whose loan has no
-    `option_fee`, is not `done`, or whose `loan_end` is not after the deal's date), then
-    whatever `newcomer_refusals` returns, in its order.
+    `option_fee`, is not `done`, or whose `loan_end` is not after the deal's date), then,
+    only when none of these refuses (ruling R60), whatever `newcomer_refusals` returns, in
+    its order: with a stale slave (B's player gone from B's squad list) the list holds
+    `b_not_returned` and the tables are not read, so `newcomer_refusals`' SyncError for
+    a player absent from his squad list is not reached.
 
     `loan`: the loan of an `option` (`loan_of`). An option whose `loan` is None or not
     its loan raises SyncError (`function_of`): its function is never guessed."""
@@ -370,5 +373,7 @@ def refusals(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None, 
     if deal.kind == OPTION and (loan.option_fee is None or loan.state != "done"
                                 or loan.loan_end is None or loan.loan_end <= deal.date):
         out.append("no_option")
-    out += newcomer_refusals(master, slave, a, b, deal, loan)
+    if not out:
+        # ruling R60: the tables are worth reading only for a deal that can otherwise be made
+        out += newcomer_refusals(master, slave, a, b, deal, loan)
     return out

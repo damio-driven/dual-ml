@@ -333,7 +333,8 @@ def loan_out(out: bytearray, slot: int, player: int) -> None:
     compact table closed up; the status row moved after the last used row (status !=
     `STATUS_EMPTY`), the rows between closing up, status `STATUS_LOAN_IN` (C2), as
     `status_move_end` and the game's loan out (stage 5). A table without his row is left
-    alone. SyncError, `out` unchanged, when a table holds two."""
+    alone. SyncError, `out` unchanged, when a table holds two, or when no status row is
+    other than `STATUS_EMPTY` (his own row C7 too: no last used row)."""
     check_size(out, "out")
     writes = []
     for table in L.USER_TABLES:
@@ -346,7 +347,12 @@ def loan_out(out: bytearray, slot: int, player: int) -> None:
         elif rule == "status":
             rows = [bytes(out[o:o + stride]) for o in _offs(table)]
             k = (off - start) // stride
-            used = max(i for i, r in enumerate(rows) if r[L.STATUS_REL] != L.STATUS_EMPTY)
+            used = max((i for i, r in enumerate(rows) if r[L.STATUS_REL] != L.STATUS_EMPTY),
+                       default=None)
+            if used is None:
+                raise SyncError("status table 0x%X has no row other than 0x%X: no place for "
+                                "the row of player %d (slot %d) after a loan out"
+                                % (start, L.STATUS_EMPTY, player, slot))
             row = bytearray(rows.pop(k))
             row[L.STATUS_REL] = L.STATUS_LOAN_IN
             rows.insert(used, bytes(row))

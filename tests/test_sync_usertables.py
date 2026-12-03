@@ -446,6 +446,30 @@ class AddTest(unittest.TestCase):
                                  "newcomer_has_rows " + " ".join("0x%X" % t for t, _ in rows))
                 self.assertEqual(bytes(blk), before)
 
+    def test_newcomer_who_is_a_market_row_of_the_short_table_raises(self):
+        # R59: R52 as worded; the newcomer (a player of OTHER, no status row) keyed in
+        # CLUB's short table as a market row is refused, although R48 would overwrite a
+        # market row; `out` unchanged
+        blk = world()
+        put_row(blk, SHORT, 7, NEW, b"\x14")
+        self.assertEqual(U.short_kinds(bytes(blk), CLUB)[7], "market")
+        self.assertEqual(U.short_place(bytes(blk), CLUB), ("free", 38))
+        before = bytes(blk)
+        with self.assertRaises(SyncError) as e:
+            self.add(blk)
+        self.assertEqual(str(e.exception), "newcomer_has_rows 0x%X" % SHORT)
+        self.assertEqual(bytes(blk), before)
+        # the same when no free short row is left and his own row is the only market row
+        kinds = ["own"] * 40
+        kinds[3] = "market"
+        blk, keys = short_world(kinds)
+        self.assertEqual(U.short_place(bytes(blk), CLUB), ("market", 3))
+        before = bytes(blk)
+        with self.assertRaises(SyncError) as e:
+            U.add(blk, *keys[3], ROWS, L.STATUS_BOUGHT, DATE, CLUB, TPL)
+        self.assertEqual(str(e.exception), "newcomer_has_rows 0x%X" % SHORT)
+        self.assertEqual(bytes(blk), before)
+
     def test_rows_of(self):
         blk = world()
         self.assertEqual(U.rows_of(bytes(blk), *NEW), [])
@@ -617,6 +641,19 @@ class RemoveTest(unittest.TestCase):
         self.assertEqual([blk[row_off(STATUS, k) + L.STATUS_REL] for k in range(5)],
                          [0xC0, 0xC0, 0xC2, 0xC2, L.STATUS_EMPTY])
         self.assertEqual(body_at(blk, STATUS, 3)[:4], body_at(before, STATUS, 1)[:4])
+
+    def test_loan_out_with_no_status_row_other_than_c7_raises(self):
+        # Task 11 review M2: his status row the only row and itself C7: no last used row,
+        # SyncError (not ValueError from max()), `out` unchanged (his compact row too)
+        blk = free_world()
+        put_status(blk, 3, self.P, L.STATUS_EMPTY)
+        put_row(blk, COPY2, 0, self.P, b"\x5A")
+        put_row(blk, COPY2, 1, (801, 80001), b"\x02")
+        before = bytes(blk)
+        with self.assertRaises(SyncError) as e:
+            U.loan_out(blk, *self.P)
+        self.assertIn("0x%X" % STATUS, str(e.exception))
+        self.assertEqual(bytes(blk), before)
 
     def test_set_status(self):
         blk = self.world()
