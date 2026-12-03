@@ -411,9 +411,48 @@ class App(tk.Tk):
         finally:
             self.after(self.poll_ms, self._tick)
 
-    def refresh(self) -> None:
+    def _now(self) -> float | None:
+        """The sync controller's clock (`SyncController.clock`, the one of its
+        timings); None without a controller or a clock that does not answer."""
+        clock = getattr(self.sync, "clock", None) if self.sync is not None else None
+        if not callable(clock):
+            return None
         try:
-            status = self.mon.poll()
+            return float(clock())
+        except Exception:
+            return None
+
+    def _spent(self, what: str, t0: float | None) -> None:
+        """Record the seconds since `t0` (`_now`) as `what` in the controller's
+        timings (`SyncController.record_time`); never raises."""
+        if t0 is None:
+            return
+        t1 = self._now()
+        record = getattr(self.sync, "record_time", None)
+        if t1 is None or not callable(record):
+            return
+        try:
+            record(what, t1 - t0)
+        except Exception:
+            pass
+
+    def refresh(self) -> None:
+        """One check of the game, run on the window's own (Tk) thread once a
+        second: what it costs is time the window does not respond, so it is
+        timed whole (`refresh`), and its poll (`poll`)."""
+        t0 = self._now()
+        try:
+            self._refresh()
+        finally:
+            self._spent("refresh", t0)
+
+    def _refresh(self) -> None:
+        try:
+            t0 = self._now()
+            try:
+                status = self.mon.poll()
+            finally:
+                self._spent("poll", t0)
             self._status = status
             self.status_var.set(status.state)
             if status.state == monitor.LOADED:
@@ -684,6 +723,8 @@ class App(tk.Tk):
         self.log("Salvataggio rilevato: %s al %s nello slot %d."
                  % (self._world_of(event.loaded_role).club_name, _fmt_date(event.date), slot))
         if event.loaded_role == event.role and self.snaps is not None:
+            # on the window's thread too: timed (`photo`), read, compressed and written
+            t0 = self._now()
             try:
                 block = self.mon.read_loaded_block()
                 if block is not None and blockmap.current_date(block) == event.date:
@@ -693,6 +734,8 @@ class App(tk.Tk):
                         self.log(line)
             except Exception as e:
                 self.log("Copia del mondo non riuscita: %s" % e)
+            finally:
+                self._spent("photo", t0)
 
     def _recover_slot(self) -> None:
         if self._auto_running():

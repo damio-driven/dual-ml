@@ -546,27 +546,32 @@ def _measure_compute(env: Env, role: str, live: bytes) -> float | None:
 
 
 def _misura(env: Env, flags, say, ask, clock) -> int:
-    """Read only: N reads of the live block (and its fingerprint) and of the outside
-    region, one computation; the median and the maximum of each, and whether block read
-    + key is within the window's threshold."""
+    """Read only: N rounds of a poll (`env.poll`, the monitor's poll a window check
+    runs first), a read of the live block (and its fingerprint) and of the outside
+    region, one computation; the median and the maximum of each, and whether poll +
+    block read + key, what each check of the window costs on its own thread, is within
+    the window's threshold."""
     count = next(int(f.split("=")[1]) for f in flags if f.startswith(VOLTE_FLAG + "="))
     world = _loaded(env, say)
     if world is None:
         return 1
     role, live = world
-    reads, keys, regions, missing = [], [], [], False
+    polls, reads, keys, regions, missing = [], [], [], [], False
     for _ in range(count):
         try:
             t0 = env.perf()
-            found = env.game.loaded()
+            env.poll()
             t1 = env.perf()
+            found = env.game.loaded()
+            t2 = env.perf()
             if found is None:
                 say(READ_FAILED % monitor.NO_ML)
                 return 1
             appsync.matches_fingerprint(found[1])
-            t2 = env.perf()
-            reads.append(t1 - t0)
-            keys.append(t2 - t1)
+            t3 = env.perf()
+            polls.append(t1 - t0)
+            reads.append(t2 - t1)
+            keys.append(t3 - t2)
             t0 = env.perf()
             region = env.region()
             t1 = env.perf()
@@ -577,6 +582,7 @@ def _misura(env: Env, flags, say, ask, clock) -> int:
             missing = True
         else:
             regions.append(t1 - t0)
+    say(synctext.MISURA_POLL % _ms(polls))
     say(synctext.MISURA_READ % (*_ms(reads), count))
     say(synctext.MISURA_KEY % _ms(keys))
     if regions:
@@ -585,8 +591,8 @@ def _misura(env: Env, flags, say, ask, clock) -> int:
         say(synctext.MISURA_REGION_MISSING)
     spent = _measure_compute(env, role, live)
     say(synctext.MISURA_NO_COMPUTE if spent is None else synctext.MISURA_COMPUTE % _ms([spent]))
-    both = [r + k for r, k in zip(reads, keys)]
-    median, worst = statistics.median(both), max(both)
+    check = [p + r + k for p, r, k in zip(polls, reads, keys)]
+    median, worst = statistics.median(check), max(check)
     ok = median <= synctext.MISURA_MEDIAN_MAX and worst <= synctext.MISURA_WORST_MAX
     say(synctext.MISURA_VERDICT % (median * 1000, worst * 1000,
                                    synctext.MISURA_WITHIN if ok else synctext.MISURA_OVER,

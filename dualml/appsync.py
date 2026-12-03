@@ -412,11 +412,17 @@ class SyncController:
             self.notice = synctext.DIGEST_RESET.format(b=self._names().b)
         self._key = None
         self._view: advisor.SyncView | None = None
-        # cost of a check (Task 22): seconds of `read` (the live block), `key` (its
-        # fingerprint) and `compute` (giro + steps), the last TIMINGS_KEPT of each;
-        # `clock` is replaceable so tests need no real time
+        # cost of a check (Task 22, I-1): the window checks on its own (Tk) thread once a
+        # second, so every second spent here is time the window does not respond.
+        # Seconds of `read` (the live block), `key` (its fingerprint) and `compute`
+        # (giro + steps), recorded by `view`; `poll` (the monitor's poll of each check),
+        # `refresh` (the whole check) and `photo` (each save event's photograph: block +
+        # region, read, compressed and written), recorded by the window
+        # (`record_time`). The last TIMINGS_KEPT of each; `clock` is replaceable so
+        # tests need no real time
         self.clock: Callable[[], float] = time.perf_counter
-        self.timings: dict[str, list[float]] = {"read": [], "key": [], "compute": []}
+        self.timings: dict[str, list[float]] = {
+            "read": [], "key": [], "compute": [], "poll": [], "refresh": [], "photo": []}
         # birth: (role, block) read at the start of a settle; (the master's
         # written block, the copy made before it) kept from its check to do_born
         self._settle: tuple[str, bytes] | None = None
@@ -490,7 +496,9 @@ class SyncController:
             raise _ReadFailed(READ_FAILED)
         return live
 
-    def _time(self, what: str, seconds: float) -> None:
+    def record_time(self, what: str, seconds: float) -> None:
+        """One more measure of `what` (a key of `timings`); the oldest beyond
+        TIMINGS_KEPT goes."""
         kept = self.timings[what]
         kept.append(seconds)
         del kept[:-TIMINGS_KEPT]
@@ -533,8 +541,8 @@ class SyncController:
                    matches_fingerprint(live) if live is not None else None)
             t2 = self.clock()
             if live is not None:          # a check that read the block: what it cost
-                self._time("read", t1 - t0)
-                self._time("key", t2 - t1)
+                self.record_time("read", t1 - t0)
+                self.record_time("key", t2 - t1)
         except _ReadFailed as e:
             return self._unreadable(str(e))
         except Exception as e:
@@ -545,11 +553,11 @@ class SyncController:
         try:
             out = self._compute(loaded, live, current)
         except _ReadFailed as e:
-            self._time("compute", self.clock() - t0)
+            self.record_time("compute", self.clock() - t0)
             return self._unreadable(str(e))
         except Exception as e:
             out = self._unreadable(str(e) or type(e).__name__)
-        self._time("compute", self.clock() - t0)
+        self.record_time("compute", self.clock() - t0)
         self._key, self._view = key, out
         return out
 

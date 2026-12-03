@@ -1528,25 +1528,48 @@ class MisuraTest(SyncStepCase):
         before = self.snapshot_state()
         self.assertEqual(self.run_cmd(["misura", "--volte", "3"]), 0)
         self.assertEqual(self.out, [
+            synctext.MISURA_POLL % (10.0, 10.0),
             synctext.MISURA_READ % (10.0, 10.0, 3),
             synctext.MISURA_KEY % (10.0, 10.0),
             synctext.MISURA_REGION % (10.0, 10.0),
             synctext.MISURA_COMPUTE % (10.0, 10.0),
-            synctext.MISURA_VERDICT % (20.0, 20.0, synctext.MISURA_WITHIN, 250, 1000)])
+            synctext.MISURA_VERDICT % (30.0, 30.0, synctext.MISURA_WITHIN, 250, 1000)])
+        self.assertEqual(self.log.count("poll"), 1 + 3)        # `_loaded`'s, then one per round
         self.assert_no_write()
         self.assertEqual(self.snapshot_state(), before)
 
     def test_misura_says_over_the_threshold(self):
-        self.e.perf = FakeClock(0.6)                # read + key = 1.2 s: over on both
+        self.e.perf = FakeClock(0.6)                # poll + read + key = 1.8 s: over on both
         self.assertEqual(self.run_cmd(["misura", "--volte", "2"]), 0)
         self.assertIn(synctext.MISURA_OVER, self.out[-1])
         self.assertNotIn(synctext.MISURA_WITHIN, self.out[-1])
 
+    def ticks(self, steps_):
+        total, out = 0.0, []
+        for d in steps_:
+            total += d
+            out.append(total)
+        it = iter(out)
+        return lambda: next(it)
+
+    def test_misura_judges_poll_read_and_key_together(self):
+        # I-1: read + key = 0.2 s is within the threshold, the poll before them makes it 0.3 s
+        # per round: poll t0, t1 (0.1), read t2 (0.1), key t3 (0.1), region t0, t1; then compute
+        steps_ = []
+        for _ in range(3):
+            steps_ += [0.0, 0.1, 0.1, 0.1, 0.0, 0.01]
+        steps_ += [0.0, 0.01]
+        self.e.perf = self.ticks(steps_)
+        self.assertEqual(self.run_cmd(["misura", "--volte", "3"]), 0)
+        self.assertEqual(self.out[0], synctext.MISURA_POLL % (100.0, 100.0))
+        self.assertEqual(self.out[-1], synctext.MISURA_VERDICT % (300.0, 300.0, synctext.MISURA_OVER,
+                                                                  250, 1000))
+
     def test_misura_a_slow_maximum_alone_is_over(self):
-        # per read: t0, t1 (read took `r`), t2 (key took 0.01), region t0, t1; then compute t0, t1
+        # per round: poll t0, t1 (0), read t2 (`r`), key t3 (0.01), region t0, t1; then compute
         steps_ = []
         for r in (0.01, 0.01, 1.5):                    # the median is fine, the maximum is not
-            steps_ += [0.0, r, 0.01, 0.0, 0.01]
+            steps_ += [0.0, 0.0, r, 0.01, 0.0, 0.01]
         steps_ += [0.0, 0.01]
         total, ticks = 0.0, []
         for d in steps_:
@@ -1561,7 +1584,7 @@ class MisuraTest(SyncStepCase):
     def test_misura_default_is_20_reads(self):
         self.e.perf = FakeClock(0.001)
         self.run_cmd(["misura"])
-        self.assertEqual(self.out[0], synctext.MISURA_READ % (1.0, 1.0, 20))
+        self.assertEqual(self.out[1], synctext.MISURA_READ % (1.0, 1.0, 20))
 
     def test_misura_usage(self):
         for argv in (["misura", "--volte"], ["misura", "--volte", "0"], ["misura", "--volte", "x"],

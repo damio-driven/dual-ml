@@ -478,6 +478,15 @@ class TextTest(unittest.TestCase):
                          "Il controllo della rosa di Roma va rifatto dopo l'aggiornamento: alla "
                          "prossima visita alla master DualML la riporta di nuovo.")
 
+    def test_misura_names_what_it_judges(self):
+        # I-1: the verdict judges poll + read + key, the whole read of a window check
+        self.assertEqual(T.MISURA_POLL % (1.0, 2.0), "Sondaggio del gioco: mediana 1.0 ms, massimo 2.0 ms.")
+        self.assertEqual(T.MISURA_VERDICT % (30.0, 40.0, T.MISURA_WITHIN, 250, 1000),
+                         "Lettura del gioco a ogni controllo: sondaggio + lettura + impronta, "
+                         "mediana 30.0 ms, massimo 40.0 ms: entro la soglia (soglia: mediana "
+                         "250 ms, massimo 1000 ms).")
+        self.assertEqual((T.MISURA_WITHIN, T.MISURA_OVER), ("entro la soglia", "oltre la soglia"))
+
     def test_broken_pair_file_message(self):
         self.assertEqual(T.PAIR_BROKEN,
                          "Il file della coppia (coppia.json) era rovinato ed è stato messo da parte "

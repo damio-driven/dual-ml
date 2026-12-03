@@ -642,6 +642,51 @@ class SwitchPanelTest(unittest.TestCase):
         self.assertNotIn("Errore nel passaggio tra mondi", self.logs(a))
         self.assertIn("Salva nello slot 1", a.advice_var.get())
 
+    # -- I-1: what a check costs the window's own thread ----------------------------------
+    def timed_app(self, snaps):
+        """`snap_app` with a real controller (its pair not born: `view` reads nothing)
+        whose clock gives 0.5 s more at every call."""
+        mon = PanelMonitor(loaded("master", D(2026, 8, 4)))
+        mon.block = b"blocco"
+        sync = appsync.SyncController(
+            both_cfg(), pair_path=os.path.join(self.tmp.name, "coppia.json"),
+            written=pair.WrittenStore(os.path.join(self.tmp.name, "w")), snaps=snaps,
+            predumps=object(), backups=object(), mon=mon, game=object())
+        t = FakeTracker()
+        a = self.make(None, tracker=t, snaps=snaps, mon=mon, sync=sync)
+        ticks = iter(i * 0.5 for i in range(1, 1000))
+        sync.clock = lambda: next(ticks)
+        for kept in sync.timings.values():
+            kept.clear()
+        return a, sync, t
+
+    def test_refresh_records_the_poll_and_the_whole_check(self):
+        a, sync, _t = self.timed_app(FakeSnaps())
+        a.refresh()
+        # clock: refresh 0.5, poll 1.0 -> 1.5, refresh ends 2.0
+        self.assertEqual((sync.timings["poll"], sync.timings["refresh"], sync.timings["photo"]),
+                         ([0.5], [1.5], []))
+        a.refresh()
+        self.assertEqual((sync.timings["poll"], sync.timings["refresh"]), ([0.5, 0.5], [1.5, 1.5]))
+
+    def test_save_event_records_its_photograph(self):
+        snaps = FakeSnaps()
+        a, sync, t = self.timed_app(snaps)
+        a.mon.region = (0x7FF4E5240000, b"classifiche")
+        t.queue = [slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 4))]
+        with mock.patch("dualml.blockmap.current_date", return_value=D(2026, 8, 4)):
+            a.refresh()
+        self.assertEqual(snaps.regions, [("master", b"classifiche", D(2026, 8, 4), SHA_M)])
+        # clock: refresh 0.5, poll 1.0 -> 1.5, photograph 2.0 -> 2.5, refresh ends 3.0
+        self.assertEqual((sync.timings["poll"], sync.timings["photo"], sync.timings["refresh"]),
+                         ([0.5], [0.5], [2.5]))
+
+    def test_a_failed_poll_is_timed_too(self):
+        a, sync, _t = self.timed_app(FakeSnaps())
+        a.mon.poll = mock.Mock(side_effect=OSError("lettura"))
+        a.refresh()
+        self.assertEqual((sync.timings["poll"], sync.timings["refresh"]), ([0.5], [1.5]))
+
     def test_notify_once_per_change(self):
         notified = []
         mon = PanelMonitor(loaded("master", D(2026, 8, 5)))
