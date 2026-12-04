@@ -1,5 +1,6 @@
 import dataclasses, datetime, json, os, shutil, tempfile, time, tkinter, unittest
 from unittest import mock
+from tests import screenguard     # before dualml.app: no test shows a window (R75 (3))
 from dualml import (advisor, app, appsync, autoswitch, backups, blockmap as bm, config, fileio,
                     menustate, monitor, pair, slots, syncchain, synctext, worldstate)
 from dualml.sync import deals as deals_mod, giro, proven
@@ -5287,3 +5288,40 @@ class StartMessageTest(unittest.TestCase):
             app.main()
         info.assert_called_once_with("Dual Master League", synctext.ALREADY_RUNNING)
         load.assert_not_called()
+
+
+class ScreenGuardTest(unittest.TestCase):
+    """R75 (3): the window tests never show a window or a real dialog (`tests.screenguard`)."""
+
+    def test_windows_are_withdrawn_and_never_mapped(self):
+        a = app.App(StubMonitor(monitor.Status(monitor.NO_GAME)), StubWatcher(), StubStore(),
+                    config.default_config("."), "unused.json", poll_ms=10**9)
+        self.addCleanup(a.destroy)
+        top = tkinter.Toplevel(a)
+        for w in (a, top):
+            w.deiconify()
+            tkinter.Wm.wm_state(w, "normal")    # (App.state is the worlds' state)
+            w.focus_force()
+            w.update_idletasks()
+            self.assertEqual((w.winfo_ismapped(), w.wm_state()), (0, "withdrawn"))
+        from tkinter import filedialog, messagebox
+        for ask in (messagebox.showinfo, messagebox.showwarning, messagebox.showerror,
+                    messagebox.askyesno, filedialog.askopenfilename):
+            with self.assertRaises(screenguard.Blocked):
+                ask("Dual Master League", "prova")
+        for loop in (a.mainloop, lambda: a.wait_window(top)):
+            with self.assertRaises(screenguard.Blocked):
+                loop()
+
+    def test_a_window_shown_would_fail_the_module(self):
+        a = app.App(StubMonitor(monitor.Status(monitor.NO_GAME)), StubWatcher(), StubStore(),
+                    config.default_config("."), "unused.json", poll_ms=10**9)
+        self.addCleanup(a.destroy)
+        with mock.patch.object(tkinter.Wm, "wm_state", return_value="normal"):
+            with self.assertRaises(AssertionError):
+                screenguard.assert_nothing_mapped()
+        screenguard.assert_nothing_mapped()
+
+
+def tearDownModule():
+    screenguard.assert_nothing_mapped()      # R75 (3): no window was shown by these tests

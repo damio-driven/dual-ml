@@ -2,6 +2,7 @@ import unittest
 import uuid
 from unittest import mock
 
+from tests import screenguard     # before dualml.app: no test shows a window (R75 (3))
 from dualml import app, instance, synctext
 
 
@@ -75,6 +76,10 @@ class InstanceTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 app.main()
         rel.assert_called_once_with(123)
+
+
+def tearDownModule():
+    screenguard.assert_nothing_mapped()      # R75 (3): no window was shown by these tests
 
 
 if __name__ == "__main__":

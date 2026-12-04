@@ -11,6 +11,8 @@ import threading
 import unittest
 from unittest import mock
 
+from tests import screenguard     # before dualml.app: no test shows a window (R75 (3))
+
 from dualml import config, fileio, pair, restoredump, snapshots, synctext, syncstep, worldstate
 
 ROMA, FROS = 0x001F4023, 0x04228019
@@ -518,6 +520,10 @@ class TextTest(unittest.TestCase):
         self.assertEqual(fileio.plain(e), "il file 000012 è aperto in un altro programma")
         self.assertEqual(fileio.plain(OSError("disco pieno")), "disco pieno")
         self.assertEqual(fileio.plain(ValueError()), "ValueError")
+
+
+def tearDownModule():
+    screenguard.assert_nothing_mapped()      # R75 (3): no window was shown by these tests
 
 
 if __name__ == "__main__":
