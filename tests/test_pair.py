@@ -994,11 +994,38 @@ class DealRestoreRuleTests(unittest.TestCase):
                 self.assertEqual(dataclasses.replace(with_deals, deals=(), next_deal=1), without)
 
     def test_restore_drops_the_digest(self):
+        # R71 (1): a known restore that keeps a written deal puts its digest back; no
+        # written deal left, or an unknown copy: no digest
         p = born(dl(1, "done", mv=12, sv=13, digest=DIG[1]), dl(2, "master_written", mv=14, digest=DIG[2]))
-        for kw in (dict(version=None), dict(version=20), dict(version=35, partial=True, role="slave"),
-                   dict(version=35, partial=True, role="master"), dict(version=14), dict(version=2)):
+        for kw, want in ((dict(version=None), None), (dict(version=20), DIG[2]),
+                         (dict(version=35, partial=True, role="slave"), DIG[2]),
+                         (dict(version=35, partial=True, role="master"), DIG[2]),
+                         (dict(version=14), None), (dict(version=2), None)):
             with self.subTest(**kw):
-                self.assertIsNone(pair.after_restore(p, **kw).b_digest)
+                self.assertEqual(pair.after_restore(p, **kw).b_digest, want)
+        q = born(dl(1, "done", mv=12, sv=13, digest=DIG[1]))          # no written deal at all
+        for kw in (dict(version=20), dict(version=35, partial=True, role="slave"),
+                   dict(version=35, partial=True, role="master")):
+            with self.subTest(written=False, **kw):
+                self.assertIsNone(pair.after_restore(q, **kw).b_digest)
+
+    def test_kept_written_deal_puts_its_digest_back(self):
+        # R71 (1): a deal still `master_written`, kept by a restore of a copy above its
+        # master_version (full, slave only, master only): its digest, the lowest such
+        p = born(dl(1, "master_written", mv=12, digest=DIG[1]), dl(3, "master_written", mv=12, digest=DIG[3]),
+                 dl(4, "new"))
+        for kw in (dict(version=13), dict(version=13, partial=True, role="slave"),
+                   dict(version=13, partial=True, role="master"), dict(version=40, newest=45)):
+            with self.subTest(**kw):
+                r = pair.after_restore(p, **kw)
+                self.assertEqual(([d.state for d in r.deals], r.b_digest, r.blocked),
+                                 (["master_written", "master_written"], DIG[1], ""))
+        # a kept written deal and a rolled-back one: the lowest master_written number
+        q = born(dl(1, "done", mv=10, sv=20, digest=DIG[1]), dl(2, "master_written", mv=15, digest=DIG[2]))
+        self.assertEqual(pair.after_restore(q, 18).b_digest, DIG[1])
+        # an unknown copy still holds, with no digest
+        r = pair.after_restore(p, None)
+        self.assertEqual((r.blocked, r.b_digest), ("deals_unknown", None))
 
     def test_rolled_back_deal_puts_its_digest_back(self):
         p = born(dl(1, "done", mv=12, sv=13), dl(2, "done", mv=14, sv=21, digest=DIG[2]),

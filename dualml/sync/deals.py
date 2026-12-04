@@ -980,10 +980,12 @@ OPTION_DUE_DAYS = 30            # plan L603: the warning shows 30 days before th
 
 def option_due(all_deals: Sequence[Deal], today: datetime.date) -> list[tuple[int, int, datetime.date]]:
     """(number, player, loan end) of every `done` loan with `option_fee` set whose end is
-    0 to `OPTION_DUE_DAYS` days after `today`, in number order."""
+    0 to `OPTION_DUE_DAYS` days after `today`, in number order; a loan whose option deal
+    is already recorded (any state) is left out (R71 (3))."""
+    recorded = {d.of_deal for d in all_deals if d.kind == OPTION}
     out = []
     for d in sorted(all_deals, key=lambda d: d.number):
-        if (d.state == "done" and d.kind in LOANS and d.option_fee is not None
+        if (d.state == "done" and d.kind in LOANS and d.option_fee is not None and d.number not in recorded
                 and d.loan_end is not None and 0 <= (d.loan_end - today).days <= OPTION_DUE_DAYS):
             out.append((d.number, d.player, d.loan_end))
     return out

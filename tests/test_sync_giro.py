@@ -477,9 +477,14 @@ class DealRowsTest(unittest.TestCase):
         got = dmove(master, slave, None, [dl(3), dl(2), dl(1, "done")])
         self.assertEqual(got, giro.Move("master", "deal_to_write", False, base.b_match, base.master_stop,
                                         "", (2,)))
-        # the slave behind (the deal was recorded at the same date; the master's date decides)
-        master, slave = at(DAY, D(2026, 9, 6))
-        self.assertEqual(dmove(master, slave, None, [dl(2)]).reason, "deal_to_write")
+        # R71 (2): at two dates the master's step never writes a deal: not `deal_to_write`
+        # (a dead press) but `deal_date_passed`, the slave's variant
+        for ds in (D(2026, 9, 6), D(2026, 9, 12)):
+            with self.subTest(ds=ds):
+                master, slave = at(DAY, ds)
+                m = dmove(master, slave, None, [dl(2)])
+                self.assertEqual((m.world, m.reason, m.may_advance, m.blocked, m.data),
+                                 ("master", "", False, "deal_date_passed", (2, DAY, "slave")))
 
     def test_master_written_deal_with_the_slaves_digest_sends_to_the_slave(self):
         master, slave = at(DAY, DAY)
@@ -563,10 +568,44 @@ class DealRowsTest(unittest.TestCase):
             with self.subTest(date=date):
                 m = dmove(master, slave, None, [dl(2, date=date)])
                 self.assertEqual((m.world, m.reason, m.may_advance, m.blocked, m.data),
-                                 ("master", "", False, "deal_date_passed", (2, date)))
+                                 ("master", "", False, "deal_date_passed", (2, date, "master")))
         # the lowest new deal dated today is written first only when none has passed
         m = dmove(master, slave, None, [dl(2), dl(3, date=D(2026, 9, 9))])
-        self.assertEqual((m.blocked, m.data), ("deal_date_passed", (3, D(2026, 9, 9))))
+        self.assertEqual((m.blocked, m.data), ("deal_date_passed", (3, D(2026, 9, 9), "master")))
+        # the master moved too and the slave as well: the master's date is told first
+        master, slave = at(DAY, D(2026, 9, 12))
+        m = dmove(master, slave, None, [dl(2, date=D(2026, 9, 9))])
+        self.assertEqual(m.data, (2, D(2026, 9, 9), "master"))
+
+    def test_written_deal_is_delivered_before_a_new_one_is_written(self):
+        # R71 (3): a new and a written deal at once (not reachable by recording): the
+        # delivery row, not a press in the master that writes nothing
+        master, slave = at(DAY, DAY)
+        written = dl(1, "master_written", master_version=7)
+        m = dmove(master, slave, digest_of(slave), [dl(2), written])
+        self.assertEqual((m.world, m.reason, m.data), ("slave", "deal_to_slave", (1,)))
+        m = dmove(master, slave, None, [dl(2), written])
+        self.assertEqual((m.blocked, m.data), ("deal_slave_changed", (1, 7)))
+
+    def test_failed_delivery_restore_gives_the_delivery_again(self):
+        # R71 (1), the reviewer's path: the deal written in the master (copy 12 before the
+        # write, digest of the slave the master saw); the second press fails its check and
+        # the pair is blocked with the copy cut before the slave write (13); the user
+        # restores copy 13: the deal is still written, its digest back
+        from dualml import pair
+        master, slave = at(DAY, DAY)
+        seen = digest_of(slave)
+        p = pair.Pair(a=A, b=B, born=True, born_version=1, bases=((5, "11" * 32),),
+                      deals=(dl(1, "master_written", master_version=12, master_digest=seen),),
+                      next_deal=2, blocked="reload_differs")
+        r = pair.after_restore(p, 13, newest=14)
+        self.assertEqual((r.blocked, r.b_digest, r.deals[0].state), ("", seen, "master_written"))
+        m = dmove(master, slave, r.b_digest, r.deals)
+        self.assertEqual((m.world, m.reason, m.data), ("slave", "deal_to_slave", (1,)))
+        changed = bytearray(slave)
+        changed[layout.club_off(B) + layout.SQUAD_PARTS_REL[0][0]] ^= 0x01
+        m = dmove(master, changed, r.b_digest, r.deals)
+        self.assertEqual((m.blocked, m.data), ("deal_slave_changed", (1, 12)))
 
     def test_option_due_warning_30_days_before(self):
         dm = D(2026, 12, 1)
@@ -592,6 +631,21 @@ class DealRowsTest(unittest.TestCase):
         m = dmove(master, slave, None, [loan, dl(4, date=D(2026, 11, 30))])
         self.assertEqual((m.blocked, m.warning, m.warning_data),
                          ("deal_date_passed", "option_due", (3, 5003, dm)))
+
+    def test_option_due_counts_from_the_masters_date(self):
+        # the master at 01/12, the slave behind at 25/11: a loan ending 31/12 is 30 days
+        # from the master (warned), 36 from the slave
+        master, slave = at(D(2026, 12, 1), D(2026, 11, 25))
+        end = D(2026, 12, 31)
+        loan = dl(3, "done", "loan_ab", date=D(2026, 8, 10), months=6, loan_end=end,
+                  option_fee=1, option_wage=1)
+        m = dmove(master, slave, None, [loan])
+        self.assertEqual((m.warning, m.warning_data), ("option_due", (3, 5003, end)))
+        # the option already recorded: no warning (R71 (3))
+        for state in ("new", "master_written", "done"):
+            with self.subTest(option=state):
+                opt = dl(4, state, "option", of_deal=3, master_version=2)
+                self.assertEqual(dmove(master, slave, None, [loan, opt]).warning, "")
 
     def test_no_deals_no_change(self):
         pairs = [p[1:] for p in SameAsWhoseTurnTest().pairs()]

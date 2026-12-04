@@ -270,13 +270,16 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
     if code == "not_settled":
         return ("Il salvataggio di %s cambia ancora a ogni caricamento: nascita annullata, "
                 "nessuna scrittura." % _club_arg(n, _at(data, 0, UNKNOWN_CLUB)))
-    if code == "loan_not_ended":            # (number, player, loan end); plan L619
+    if code == "loan_not_ended":            # (number, player, loan end); plan L619, R71 (3)
+        end = _date(_at(data, 2, None))
         return ("Il prestito di %s doveva finire il %s, ma in un mondo non è finito: nessuna "
-                "scrittura, serve un controllo." % (n.player(_at(data, 1)), _date(_at(data, 2, None))))
-    if code == "deal_date_passed":          # (number, date); R64 OPEN-7
-        return ("L'affare n. %s è stato registrato il %s, ma la master ora è a un'altra data: non "
+                "scrittura. Chiudi il gioco e ripristina una copia di sicurezza di prima del %s."
+                % (n.player(_at(data, 1)), end, end))
+    if code == "deal_date_passed":          # (number, date, world); R64 OPEN-7, R71 (2)
+        world = "la slave" if _at(data, 2, None) == "slave" else "la master"
+        return ("L'affare n. %s è stato registrato il %s, ma %s ora è a un'altra data: non "
                 "si può più scrivere. Nessuna scrittura: annullalo dall'elenco degli affari e, se "
-                "vuoi, registralo di nuovo." % (_at(data, 0), _date(_at(data, 1, None))))
+                "vuoi, registralo di nuovo." % (_at(data, 0), _date(_at(data, 1, None)), world))
     if code == "deal_slave_changed":        # (number, master_version); R66 (1), R68
         mv = _at(data, 1, None)
         copy = ("la copia n. %s (di prima che l'affare fosse scritto nella master)" % mv
@@ -352,7 +355,7 @@ def reason(move: giro.Move, n: Names, jump: tuple | None = None) -> str:
                 "con %s." % (n.b, n.a))
     if r == "deal_to_write":                 # (number,); R45, the first press
         return ("Affare n. %s registrato: premi «Esegui passaggio» per scriverlo nella master. "
-                "Non avanzare." % _at(move.data, 0))
+                "Non avanzare in nessuno dei due mondi." % _at(move.data, 0))
     if r == "deal_to_slave":                 # (number,); R45, the second press
         return ("Affare n. %s scritto nella master: premi «Esegui passaggio» per portarlo nella "
                 "slave. Non avanzare in nessuno dei due mondi." % _at(move.data, 0))

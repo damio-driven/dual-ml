@@ -2677,6 +2677,12 @@ class DealStatesTest(unittest.TestCase):
         self.assertEqual(all_deals, (loan, opt, sale, new, other))
         # nothing written: nothing moves
         self.assertEqual(deals.with_delivered((loan, new), 9), (loan, new))
+        # an option already done (its loan exercised) is not delivered again: a later
+        # delivery leaves both as they are
+        old_loan = dataclasses.replace(loan, state="exercised")
+        old_opt = dataclasses.replace(opt, state="done", slave_version=4)
+        got = deals.with_delivered((old_loan, old_opt, sale), 11)
+        self.assertEqual(got, (old_loan, old_opt, dataclasses.replace(sale, state="done", slave_version=11)))
         # an option whose loan cannot be found, or is not done: never guessed
         for bad in ((opt,), (dataclasses.replace(loan, state="new"), opt)):
             with self.subTest(bad=bad):
@@ -2710,6 +2716,12 @@ class DealStatesTest(unittest.TestCase):
                          [(1, A_PLAYER, cases[0].loan_end), (2, A_PLAYER, cases[1].loan_end),
                           (7, B_PLAYER, today)])
         self.assertEqual(deals.option_due((), today), [])
+        # R71 (3): a loan whose option deal is recorded (any state) is not due any more
+        for state in ("new", "master_written", "done"):
+            with self.subTest(option=state):
+                opt = option_of(cases[0], number=10, state=state)
+                self.assertEqual(deals.option_due((cases[0], cases[1], opt), today),
+                                 [(2, A_PLAYER, cases[1].loan_end)])
 
     def test_on_loan_is_master_sides_rule(self):
         master = loaned_world("a")                     # A's player at B, on loan
@@ -2772,6 +2784,13 @@ class NewcomerDetailsTest(unittest.TestCase):
         fill_table(ss)
         self.assertEqual(deals.newcomer_details(m, bytes(ss), A, B, deal(deals.SALE_AB)),
                          [("table_full", B, ("table", POINTS_TABLE))])
+        # two such tables full: the first in table order is named
+        fill_table(ss, L.STATS_TABLE)
+        self.assertLess(L.STATS_TABLE, POINTS_TABLE)
+        self.assertEqual(deals.newcomer_details(m, bytes(ss), A, B, deal(deals.SALE_AB)),
+                         [("table_full", B, ("table", L.STATS_TABLE))])
+        ss = bytearray(s)
+        fill_table(ss)
         # the short table: every row an own player -> "full"; a row of no player -> "unknown"
         short = next(t for t in L.USER_TABLES if t[3] == "short")
         for case in ("full", "unknown"):

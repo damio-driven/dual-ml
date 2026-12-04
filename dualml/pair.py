@@ -167,7 +167,7 @@ def _restored_deals(p: Pair, version: int | None, partial: bool, role: str | Non
     """(the deals kept, the digest to put back, held) after a restore that keeps the
     pair: steps 2-8 of the restore rule, in order."""
     unknown = _unknown_copy(p, version, partial, role)
-    kept, rolled = [], []
+    kept = []
     for d in p.deals:
         if d.state == "new":                           # dropped by every restore (2, 3, 4)
             continue
@@ -177,7 +177,6 @@ def _restored_deals(p: Pair, version: int | None, partial: bool, role: str | Non
             if (not partial or role == "slave") and d.state in _DELIVERED and d.slave_version >= version:
                 # 3, 4 (R54): delivered after the copy: back to written, delivered again
                 d = dataclasses.replace(d, state="master_written", slave_version=None)
-                rolled.append(d)
         kept.append(d)
     # 5 (R55): an option whose loan was dropped goes; an exercise holds only with its
     # option kept and done
@@ -191,10 +190,11 @@ def _restored_deals(p: Pair, version: int | None, partial: bool, role: str | Non
         if d.state == "ended":                         # 6 (R56): R39 sets it again
             d = dataclasses.replace(d, state="done")
         out.append(d)
-    # 8 (R68): the digest of the lowest deal rolled back (one master leg wrote them)
-    left = {d.number for d in out}
-    rolled = [d for d in rolled if d.number in left]
-    digest = min(rolled, key=lambda d: d.number).master_digest if rolled else None
+    # 8 (R68, R71 (1)): after a known restore, the digest of the lowest deal left in
+    # `master_written`, rolled back or kept (one master leg wrote them); an unknown copy
+    # gives none
+    written = [d for d in out if d.state == "master_written"]
+    digest = min(written, key=lambda d: d.number).master_digest if written and not unknown else None
     held = unknown and any(not (d.state == "done" and d.kind in _NO_HOLD_KINDS) for d in out)
     return tuple(out), digest, held
 
@@ -274,8 +274,9 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
        `done` is `done` again (R55). An orphan option already in `p` raises ValueError.
     6. Every `ended` loan is `done` again (R56).
     7. `next_deal` is kept: a number is never reused (R57); `restore_report` gives the lines.
-    8. A deal rolled back to `master_written` puts its `master_digest` back as the pair's
-       `b_digest` (the lowest number's; R68); otherwise no digest, as before.
+    8. After a known restore, the lowest deal left in `master_written` - rolled back or
+       kept - puts its `master_digest` back as the pair's `b_digest` (R68, R71 (1)); with
+       none, or an unknown copy, no digest, as before.
     A blocked pair (the hold included) is cleared as before, and judged again."""
     if role is not None and (role not in ROLES or not partial):
         raise ValueError("role %r of a restore with partial=%r" % (role, partial))

@@ -698,7 +698,7 @@ class TextTest(unittest.TestCase):
 # Task 14-1: the codes the pure layer produces, with the data shape it gives
 DEAL_BLOCKED = {
     "loan_not_ended": (3, 88, D(2026, 12, 31)),
-    "deal_date_passed": (3, D(2026, 8, 10)),
+    "deal_date_passed": (3, D(2026, 8, 10), "master"),
     "deal_slave_changed": (3, 17),
     "deals_unknown": (2, 4),
 }
@@ -737,7 +737,7 @@ class DealTextTest(unittest.TestCase):
     def test_deal_reason_texts(self):
         self.assertEqual(T.reason(move("deal_to_write", may=False, data=(3,)), N),
                          "Affare n. 3 registrato: premi «Esegui passaggio» per scriverlo nella master. "
-                         "Non avanzare.")
+                         "Non avanzare in nessuno dei due mondi.")
         self.assertEqual(T.reason(move("deal_to_slave", "slave", False, data=(3,)), N),
                          "Affare n. 3 scritto nella master: premi «Esegui passaggio» per portarlo nella "
                          "slave. Non avanzare in nessuno dei due mondi.")
@@ -745,9 +745,15 @@ class DealTextTest(unittest.TestCase):
     def test_deal_blocked_texts(self):
         self.assertEqual(T.blocked("loan_not_ended", N, (3, 88, D(2026, 12, 31))),
                          "Il prestito di Giulio Vinciati doveva finire il 31/12/2026, ma in un mondo non "
-                         "è finito: nessuna scrittura, serve un controllo.")
-        self.assertEqual(T.blocked("deal_date_passed", N, (3, D(2026, 8, 10))),
+                         "è finito: nessuna scrittura. Chiudi il gioco e ripristina una copia di sicurezza "
+                         "di prima del 31/12/2026.")
+        self.assertEqual(T.blocked("deal_date_passed", N, (3, D(2026, 8, 10), "master")),
                          "L'affare n. 3 è stato registrato il 10/08/2026, ma la master ora è a un'altra "
+                         "data: non si può più scrivere. Nessuna scrittura: annullalo dall'elenco degli "
+                         "affari e, se vuoi, registralo di nuovo.")
+        # R71 (2): the master still at the deal's date, the slave elsewhere
+        self.assertEqual(T.blocked("deal_date_passed", N, (3, D(2026, 8, 10), "slave")),
+                         "L'affare n. 3 è stato registrato il 10/08/2026, ma la slave ora è a un'altra "
                          "data: non si può più scrivere. Nessuna scrittura: annullalo dall'elenco degli "
                          "affari e, se vuoi, registralo di nuovo.")
         self.assertEqual(T.blocked("deal_slave_changed", N, (3, 17)),
