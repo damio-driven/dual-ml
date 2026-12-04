@@ -35,11 +35,14 @@ class SyncView:
 
     `world`: the world to be in; `text`: the Italian reason; `step_needed`: the
     loaded world needs a sync step before it is played; `blocked`: the Italian
-    text of a stop (not empty: the loop is stopped)."""
+    text of a stop (not empty: the loop is stopped); `warning`: the Italian line
+    of the turn rule's warning (`giro.Move.warning`, Task 14: a buy option due),
+    shown under the advice whatever it is, "" for none."""
     world: str = ""
     text: str = ""
     step_needed: bool = False
     blocked: str = ""
+    warning: str = ""
 
 
 def target_role(master_date: datetime.date, slave_date: datetime.date) -> str:

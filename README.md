@@ -542,6 +542,67 @@ dei due salvataggi; il Registro può dire:
 - "ATTENZIONE: dopo il ricaricamento le classifiche del gioco non si trovano in
   memoria, quindi quelle scritte non si possono controllare. …": come sopra.
 
+## Affari tra i due club
+
+Un affare tra i tuoi due club (cessione, scambio con conguaglio, prestito di 6
+mesi o di 1 anno, con o senza diritto di riscatto) si fa dalla finestra di
+DualML, con la master caricata: pulsante «Affare tra i due club». In alto c'è
+l'elenco degli affari della coppia («Affari della coppia»), con il numero, il
+tipo, il giocatore e a che punto è; sotto, il modulo per un affare nuovo
+(«Nuovo affare»). Il modulo compare solo quando i due mondi sono alla stessa
+data, la rosa del club B è già stata riportata nella master, il mercato è
+aperto (il riscatto si può esercitare a qualunque data) e non c'è un altro
+affare in corso; altrimenti al suo posto c'è il motivo.
+
+Un affare si fa in due pressioni di «Esegui passaggio»: la prima lo scrive
+nella master e lo controlla, la seconda lo porta nella slave e lo controlla.
+Fra le due non avanzare in nessuno dei due mondi e non cambiare niente nella
+rosa del club B: se la rosa nella slave cambia, l'affare non si porta più e
+DualML dice quale copia ripristinare.
+
+Un affare registrato e non ancora scritto si toglie con «Annulla l'affare». Il
+riscatto di un prestito si esercita con «Esercita il riscatto»; 30 giorni prima
+della fine del prestito il consiglio lo ricorda, in una riga sotto il
+consiglio. Gli anni di contratto se riscattato li scegli tu: la finestra mostra
+la data che verrà scritta.
+
+Per ora ogni tipo di affare è spento: compare in grigio con la scritta «non
+ancora provato sul gioco» e «Conferma» resta spento. Si accende un tipo alla
+volta, dopo la sua prova sul gioco. Costo di rescissione, bonus e solidarietà
+restano a «No»: DualML non li sa ancora scrivere.
+
+Se ripristini una copia di sicurezza, gli affari scritti dopo quella copia
+vengono tolti dall'elenco, e il Registro lo dice; se la copia non permette di
+capire quali affari contiene, DualML si ferma finché non ripristini un'altra
+copia.
+
+I fermi di un affare e cosa fare. Nessuno di questi scrive niente; il motivo è
+nella finestra degli affari o nel consiglio, e nel Registro.
+
+- «Affare n. … registrato: premi «Esegui passaggio» per scriverlo nella
+  master.» e «Affare n. … scritto nella master: premi «Esegui passaggio» per
+  portarlo nella slave.»: non sono fermi, sono le due pressioni. Premi «Esegui
+  passaggio» e non avanzare.
+- «L'affare n. … è stato registrato il …, ma … ora è a un'altra data»: l'affare
+  non si può più scrivere. Toglilo con «Annulla l'affare» e, se vuoi,
+  registralo di nuovo.
+- «L'affare n. … (…) non si scrive dalla finestra: la funzione non è ancora
+  provata sul gioco.»: toglilo con «Annulla l'affare».
+- «L'affare n. … non si può scrivere: la rosa di … occupa già tutti i 40
+  posti …»: cedi o svincola un giocatore di quel club e premi di nuovo
+  «Esegui passaggio», oppure toglilo con «Annulla l'affare».
+- «… la rosa di … nella slave non è più quella che la master ha visto …»: chiudi
+  il gioco, ripristina la copia che il messaggio indica e registra di nuovo
+  l'affare.
+- «Recupero non eseguito, niente è stato toccato. La copia n. … è di prima
+  dell'affare n. …»: «Recupera slot» rimetterebbe la master a prima dell'affare
+  e lascerebbe la slave com'è. Ripristina tutta la copia con «Ripristina».
+- «ATTENZIONE: la copia ripristinata non dice se contiene gli affari n. …»:
+  chiudi il gioco e ripristina un'altra copia dell'elenco.
+- «Il prestito di … doveva finire il …, ma in un mondo non è finito»: chiudi il
+  gioco e ripristina una copia di sicurezza di prima di quella data, come dice
+  il messaggio.
+
 ## Ripristino di un dump
 
 Regola: il ripristino è un ultimo rimedio, da usare solo con un dump **della

@@ -1219,6 +1219,39 @@ class SyncController:
             return FAILED, [self._failed(e)]
         return OK, [synctext.deal_event("deal_cancelled", number, None, self._names())]
 
+    def deal_form_refusals(self, status, current: dict[str, str | None]) -> list[str]:
+        """Task 14-3 (R64 OPEN-11): the lines that take the place of the window's new-deal
+        form, [] when the form is shown: the line that refuses any deal action now
+        (`_deal_worlds`), else the reasons against any deal (`deals.common_refusals`, with
+        R51's `pair_busy`), through `refusal_text`. A SyncError is one `sync_error` line
+        (R60). Reads the game; writes nothing."""
+        found = self._deal_worlds(status, current)
+        if isinstance(found, str):
+            return [found]
+        master, slave, names = found
+        p = self.pair
+        try:
+            items = [(code, ()) for code in deals.common_refusals(master, slave, p.a, p.b, p.b_digest,
+                                                                  pair_busy(p))]
+        except SyncError as e:
+            items = [("sync_error", (str(e),))]
+        return [refusal_text(item, names, p.a, p.b) for item in items]
+
+    def option_check(self, number: int, status, current: dict[str, str | None]) -> list[str]:
+        """Task 14-3 (R51): the lines against «Esercita il riscatto» on the loan `number`
+        now, [] when `record_option` would record it: `_deal_worlds`' line, else
+        `option_refusals` with the window's switches. Reads the game; writes nothing."""
+        found = self._deal_worlds(status, current)
+        if isinstance(found, str):
+            return [found]
+        master, slave, names = found
+        p = self.pair
+        deal, refused = option_refusals(number, master, slave, p, p.a, p.b, proven.DEAL_KINDS,
+                                        proven.DEAL_TERMS)
+        if deal is None and not refused:   # fail closed: no option deal is never a "go"
+            refused = [("no_option", ())]
+        return [refusal_text(item, names, p.a, p.b) for item in refused]
+
     # -- read side -------------------------------------------------------------
     def _world(self, role: str) -> config.World:
         return self.cfg.master if role == "master" else self.cfg.slave
@@ -1362,9 +1395,12 @@ class SyncController:
             raise ValueError("born pair without its clubs")
         names = self._names(master)
         move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals)
+        # Task 14-3: the turn rule's warning (a buy option due) goes with whatever the view is
+        warning = synctext.warning(move, names)
         if move.blocked:
             return advisor.SyncView(world=move.world,
-                                    blocked=synctext.blocked(move.blocked, names, move.data))
+                                    blocked=synctext.blocked(move.blocked, names, move.data),
+                                    warning=warning)
         # the step of the loaded world: the master's always (it runs on arrival and
         # before leaving), the slave's only while the slave is the world to be in
         step = None
@@ -1379,12 +1415,13 @@ class SyncController:
         stop = (self._deal_stop(step, loaded, master, slave, names) if loaded is not None else "") \
             or _step_stop(step, names)
         if stop:
-            return advisor.SyncView(world=move.world, blocked=stop)
+            return advisor.SyncView(world=move.world, blocked=stop, warning=warning)
         # F-4 (D6): a jump the loaded slave's step writes comes before B's match
         jump = (synctext.jump_dates(step.verdict.findings)
                 if loaded == "slave" and step is not None and step.block is not None else None)
         return advisor.SyncView(world=move.world, text=synctext.reason(move, names, jump),
-                                step_needed=step is not None and step.block is not None)
+                                step_needed=step is not None and step.block is not None,
+                                warning=warning)
 
     # -- write side --------------------------------------------------------------
     def _error(self, detail) -> str:

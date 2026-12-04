@@ -16,6 +16,7 @@ except ImportError:   # not Windows
 from . import (advisor, appsync, autoswitch, backups, blockmap, config, fileio, instance, keys,
                menustate, monitor, pair, predump, slots, snapshots, syncchain, synctext, syncwrite,
                worldstate)
+from .sync import SyncError, deals, proven
 
 LOG_MAX = 200
 AUTO_MS = 100   # ms between two ticks of the automatic switch
@@ -229,6 +230,13 @@ class App(tk.Tk):
         self._settle_reloaded = False   # the current SETTLE's reload run is done: its check is due
         self._chain_settled: set[str] = set()   # worlds settled by this chain, not written since
         self.birth_btn = None           # «Fai nascere la coppia»: only with a sync controller
+        # Task 14-3: «Affare tra i due club» (only with a sync controller) and its window
+        self.deal_btn = None
+        self.deal_win = None             # the DealWindow while it is open
+        self._deal_error_shown: str | None = None
+        # the turn rule's warning (a buy option due): what was logged, and the game day of it
+        self._warning_logged: tuple | None = None
+        self._warning_day: datetime.date | None = None
         self._stage_since = 0.0     # when the current stage became due (its wait)
         self._polls = 0             # refreshes done (status and advice read again)
         # the refresh count when the current stage became due; it starts only
@@ -332,6 +340,10 @@ class App(tk.Tk):
         self._bold_font = bold   # keep a reference
         ttk.Label(frame, textvariable=self.advice_var, font=bold, wraplength=560,
                   justify="left").pack(anchor="w", padx=4, pady=(4, 2))
+        # Task 14-3: the turn rule's warning (a buy option due) on its own line, under any advice
+        self.warning_var = tk.StringVar(value="")
+        ttk.Label(frame, textvariable=self.warning_var, wraplength=560,
+                  justify="left").pack(anchor="w", padx=4, pady=(0, 2))
         self.recover_btn = ttk.Button(frame, text="Recupera slot", command=self._recover_slot)
         # shown only while the advice is WRONG_SLOT and recovering loses nothing
         self._auto_frame = None
@@ -348,6 +360,9 @@ class App(tk.Tk):
                 # shown only while both worlds are registered and the pair is not born
                 self.birth_btn = ttk.Button(bar, text=synctext.BIRTH_BUTTON,
                                             command=self._start_birth)
+                # Task 14-3 (R64 OPEN-11): works with a born pair and the master loaded
+                self.deal_btn = ttk.Button(bar, text=synctext.DEAL_BUTTON, command=self._open_deals)
+                self.deal_btn.pack(side="left", padx=(6, 0))
             # the line next to the buttons: the menu line of _menu_gate (a wait,
             # or the warning of a start without a ready menu) when the menu
             # condition is the one thing left, AUTO_DUMPING while the dump is saved
@@ -703,10 +718,10 @@ class App(tk.Tk):
             if self.recover_btn.winfo_manager():
                 self.recover_btn.pack_forget()
             return
+        view = self.sync.view(self._status, self.tracker.current) if self.sync else None
         advice = advisor.advise(self.cfg, self.state, self.tracker.current, self._status,
-                                self.watcher.is_current_protected(),
-                                sync=self.sync.view(self._status, self.tracker.current)
-                                if self.sync else None)
+                                self.watcher.is_current_protected(), sync=view)
+        self._show_warning(view)
         advice = self._slot_file_hint(advice)
         self._advice = advice
         if advice.kind != self._advice_kind:
@@ -729,6 +744,21 @@ class App(tk.Tk):
                 self.recover_btn.pack(anchor="w", padx=4, pady=(0, 4), **where)
         elif self.recover_btn.winfo_manager():
             self.recover_btn.pack_forget()
+
+    def _show_warning(self, view) -> None:
+        """Task 14-3: the turn rule's warning of the pair's view (`SyncView.warning`: a
+        loan's buy option ending within 30 days, plan L603) on its own line under the
+        advice, whatever the advice is; logged once per warning and game day (the day of
+        the last world seen loaded: going through the main menu tells nothing again)."""
+        text = getattr(view, "warning", "") if view is not None else ""
+        text = text if isinstance(text, str) else ""
+        self.warning_var.set(text)
+        st = self._status
+        if st is not None and st.state == monitor.LOADED and st.date is not None:
+            self._warning_day = st.date
+        if text and (text, self._warning_day) != self._warning_logged:
+            self._warning_logged = (text, self._warning_day)
+            self.log(text)
 
     def _slot_file_hint(self, advice: advisor.Advice) -> advisor.Advice:
         """A slot whose file is missing or unreadable cannot be loaded and saved
@@ -840,13 +870,17 @@ class App(tk.Tk):
             self.log(msg)
             messagebox.showinfo("Recupera slot", msg)
             return
+        # ruling R54: a recovery the deals forbid is refused before the question
+        if self._restore_refused(number, advice.role, "Recupera slot"):
+            return
         if not messagebox.askyesno("Recupera slot",
                                    "Recuperare lo slot %d (%s) dalla copia n. %d? "
                                    "L'altro slot non viene toccato."
                                    % (w.slot, w.club_name or DASH, number)):
             return
         self._run_restore(number, only=(name,), title="Recupera slot",
-                          done="Recuperato lo slot %d dalla copia n. %d." % (w.slot, number))
+                          done="Recuperato lo slot %d dalla copia n. %d." % (w.slot, number),
+                          role=advice.role)
 
     # -- automatic switch ------------------------------------------------
     def _auto_running(self) -> bool:
@@ -864,6 +898,7 @@ class App(tk.Tk):
         state = "disabled" if running else "normal"
         self.restore_btn.configure(state=state)
         self.copy_btn.configure(state=state)   # no slot copy while the run makes the game save
+        self._update_deals()
         if self.tracker is None or self.switcher is None:
             return
         self.recover_btn.configure(state=state)
@@ -884,6 +919,66 @@ class App(tk.Tk):
         self.auto_wait_var.set(line if ready else "")
         if self.birth_btn is not None:
             self._update_birth_button()
+
+    # -- the deals between the two clubs (Task 14-3) -------------------------------------
+    def _master_loaded(self) -> bool:
+        st = self._status
+        return st is not None and st.state == monitor.LOADED and st.role == "master"
+
+    def _deal_actions_stopped(self) -> bool:
+        """No deal action while a run or a chain goes on, or a restore runs."""
+        return self._auto_running() or self._restoring
+
+    def _deal_can_open(self) -> bool:
+        """«Affare tra i due club» (R64 OPEN-11): a born pair, the master loaded, no run,
+        chain or restore going on."""
+        return (self.sync is not None and self._born() and self._master_loaded()
+                and not self._deal_actions_stopped())
+
+    def _club_names(self) -> tuple[str, str]:
+        """The registered names of club A and club B (the slot when a club has none)."""
+        return (self.cfg.master.club_name or "slot %d" % self.cfg.master.slot,
+                self.cfg.slave.club_name or "slot %d" % self.cfg.slave.slot)
+
+    def _sync_failed(self, e: BaseException) -> str:
+        """F-5: the line of a controller call that raised, through the controller's own
+        `_failed` (the pair file not written, a file held by another program, the
+        technical detail)."""
+        failed = getattr(self.sync, "_failed", None) if self.sync is not None else None
+        if callable(failed):
+            try:
+                line = failed(e)
+                if isinstance(line, str) and line:
+                    return line
+            except Exception:
+                pass
+        return synctext.pair_not_saved(e)
+
+    def _update_deals(self) -> None:
+        """The deal button and the deal window follow the last poll."""
+        if self.deal_btn is not None:
+            self.deal_btn.configure(state="normal" if self._deal_can_open() else "disabled")
+        if self.deal_win is None:
+            return
+        try:
+            self.deal_win.refresh()
+            self._deal_error_shown = None
+        except Exception as e:
+            if str(e) != self._deal_error_shown:
+                self._deal_error_shown = str(e)
+                self.log(synctext.DEAL_WINDOW_ERROR % (e,))
+
+    def _open_deals(self) -> None:
+        """«Affare tra i due club»: the deal window (never modal); a second press brings
+        the same window forward."""
+        if not self._deal_can_open():
+            return
+        if self.deal_win is not None and self.deal_win.alive():
+            self.deal_win.top.deiconify()
+            self.deal_win.top.lift()
+            self.deal_win.refresh(force=True)
+            return
+        self.deal_win = DealWindow(self)
 
     def _update_birth_button(self) -> None:
         """«Fai nascere la coppia» is shown while both worlds are registered and
@@ -1735,17 +1830,41 @@ class App(tk.Tk):
         self._run_restore(number)
 
     def _run_restore(self, number: int, only=None, title: str = "Ripristina",
-                     done: str | None = None) -> None:
-        """While a restore runs the automatic switch cannot start."""
+                     done: str | None = None, role: str | None = None) -> None:
+        """While a restore runs the automatic switch cannot start. `role`: the world a
+        «Recupera slot» restores (None: both slots, «Ripristina»)."""
         self._restoring = True
         try:
             self._update_auto_buttons()
-            self._do_restore(number, only, title, done)
+            self._do_restore(number, only, title, done, role)
         finally:
             self._restoring = False
             self._update_auto_buttons()
 
-    def _do_restore(self, number: int, only, title: str, done: str | None) -> None:
+    def _restore_refused(self, number: int, role: str | None, title: str) -> bool:
+        """Before any file of a restore moves: F-5b (R73) first, the pair the controller
+        could not write is written (`_pair_not_written`); then the deals' restore rule
+        (rulings R54, R71 (4): `restore_check`, a master-only «Recupera slot» across a deal,
+        a dry run of `pair.after_restore`). True, the line logged and shown in the restore's
+        own warning box (the user is in this window, answering its restore), when the
+        restore must not run. A check that raises refuses too."""
+        line = self._pair_not_written()
+        if not line:
+            check = getattr(self.sync, "restore_check", None) if self.sync is not None else None
+            if callable(check):
+                try:
+                    got = check(number, role)
+                except Exception as e:
+                    got = self._sync_failed(e)
+                line = got if isinstance(got, str) else ""
+        if not line:
+            return False
+        self.log(line)
+        messagebox.showwarning(title, line)
+        return True
+
+    def _do_restore(self, number: int, only, title: str, done: str | None,
+                    role: str | None = None) -> None:
         """Shared by Ripristina and Recupera slot: refuse while the game runs,
         run the restore, report the outcome in the log and a message box."""
         if self.sync is not None and getattr(self.sync, "unreadable", False) is True:
@@ -1756,12 +1875,9 @@ class App(tk.Tk):
             self.log(msg)
             messagebox.showwarning(title, msg)
             return
-        unsaved = self._pair_not_written()
-        if unsaved:
-            # F-5b (R73): the pair decided is not on disk yet; a restore now could be lost
-            # with it at a close: refused before any file moves
-            self.log(unsaved)
-            messagebox.showwarning(title, unsaved)
+        # F-5b (R73): the pair decided is not on disk yet (a restore now could be lost with
+        # it at a close), then the deals' restore rule: refused before any file moves
+        if self._restore_refused(number, role, title):
             return
         # NO_ACCESS means the game is running but cannot be inspected
         running = self.mon.game_running() or (
@@ -1820,8 +1936,13 @@ class App(tk.Tk):
                 self.log("Errore nel segnare i salvataggi come gestiti: %s" % e)
             if self.sync is not None:
                 try:
-                    # ruling F4: the copy restored; R16: one slot only never keeps a guessed base
-                    self.sync.restored(number, partial=only is not None)
+                    # ruling F4: the copy restored; R16: one slot only never keeps a guessed base;
+                    # R41/R54: the deals follow it, `role` the world of a one-slot restore; the
+                    # lines of the deals dropped or rolled back (or of the hold) are logged
+                    lines = self.sync.restored(number, partial=only is not None, role=role)
+                    for line in lines if isinstance(lines, list) else ():
+                        if isinstance(line, str) and line:
+                            self.log(line)
                 except Exception as e:
                     self.log(synctext.pair_not_saved(e))       # F-5: plain when held by another program
             self.log(msg)
@@ -1830,6 +1951,623 @@ class App(tk.Tk):
         if rescue:
             self.log("File di recupero di un ripristino interrotto spostati in: %s" % rescue)
         self.refresh()
+
+
+# -- the deal window (Task 14-3) ---------------------------------------------------------------
+DEAL_CHECK_MS = 400        # ms of quiet in the deal form before its check (the check reads the game)
+# an amount typed in the form: digits, or digits grouped by dots ("10.000.000"); never "1.5"
+_AMOUNT = re.compile(r"-?(?:\d{1,3}(?:\.\d{3})+|\d+)", re.ASCII)
+_YEARS = tuple(str(y) for y in range(appsync.CONTRACT_YEARS[0], appsync.CONTRACT_YEARS[1] + 1))
+_OPTION_YEARS = tuple(str(y) for y in range(deals.OPTION_YEARS[0], deals.OPTION_YEARS[1] + 1))
+# the functions each kind of the form can be (`deals.FUNCTIONS`); the options are exercised
+# from the list
+KIND_FUNCTIONS = {"sale": ("sale_ab", "sale_ba"), "swap": ("swap",),
+                  "loan": tuple(f for f in deals.FUNCTIONS if f.startswith("loan_"))}
+
+
+def _amount(text: str, signed: bool = False) -> int | None:
+    """An amount typed in the deal form (yen, as `appsync.DealForm` takes it): digits, spaces
+    and dots between groups of three allowed; a leading minus only when `signed` (the cash
+    of a swap paid by club B). None for an empty or unreadable field, never a guess."""
+    t = text.strip().replace(" ", "")
+    if not t or not _AMOUNT.fullmatch(t) or (t.startswith("-") and not signed):
+        return None
+    return int(t.replace(".", ""))
+
+
+def _years(text: str, allowed=_YEARS) -> int | None:
+    t = text.strip()
+    return int(t) if t in allowed else None
+
+
+def _enable(widget, on: bool) -> None:
+    widget.state(["!disabled"] if on else ["disabled"])
+
+
+def deal_form_function(form: appsync.DealForm, date: datetime.date | None, a_ids) -> str | None:
+    """The function (`deals.FUNCTIONS`) the form's choice is, as the controller judges it:
+    the kind, the club of the player (A's: `_ab`), the months and the master's `date`. None
+    while it cannot be told (no player, no months, no date, a closed window)."""
+    if form.kind == "swap":
+        return deals.SWAP
+    if form.player is None or date is None:
+        return None
+    a_side = form.player in a_ids
+    if form.kind == "sale":
+        return deals.SALE_AB if a_side else deals.SALE_BA
+    if form.kind != "loan":
+        return None
+    try:
+        probe = deals.Deal(number=0, kind=deals.LOAN_AB if a_side else deals.LOAN_BA, date=date,
+                           player=form.player, fee=0, months=form.months,
+                           loan_end=deals.loan_end_for(date, form.months))
+        return deals.function_of(probe)
+    except SyncError:
+        return None
+
+
+class DealWindow:
+    """«Affari tra i due club» (Task 14-3; ruling R64 OPEN-11): the pair's deals with
+    «Annulla l'affare» and «Esercita il riscatto», always; under them the new-deal form, or
+    in its place the lines that refuse any deal now (`deal_form_refusals`). Never modal:
+    every refusal and outcome is a line here and in the Registro.
+
+    Ruling R42, the window's switch: a function not in `proven.DEAL_KINDS`, or a term not
+    in `proven.DEAL_TERMS`, is greyed with its line (`kind_not_proven`, `term_not_proven`),
+    and neither «Conferma» nor «Esercita il riscatto» works for it - whatever the
+    controller says: the window never calls `record_deal` / `record_option` then. Every
+    press refuses while the pair file is not written (F-5) or a run, a chain or a restore
+    goes on. The window reads the game only through the controller (`deal_choices`,
+    `deal_form_refusals`, `deal_check`, `option_end_preview`, `option_check`) and never
+    writes it."""
+
+    def __init__(self, app: "App"):
+        self.app = app
+        self.top = tk.Toplevel(app)
+        self.top.title(synctext.DEAL_WINDOW_TITLE)
+        self.top.protocol("WM_DELETE_WINDOW", self.close)
+        self._key = None                  # what the form area was computed on
+        self._job = None                  # the pending check of the form
+        # destroyed with the main window too: no pending check may outlive it
+        self.top.bind("<Destroy>", self._destroyed, add="+")
+        self._rows: tuple = ()
+        self._numbers: list[int] = []
+        self._players: list[tuple[int, str, str]] = []     # (id, text offered, "a" / "b")
+        self._known: dict[int, str] = {}                     # player names seen in the squads
+        self._form_shown = False
+        self._names = synctext.Names(*app._club_names())
+        self._build()
+        self.refresh(force=True)
+
+    # -- layout ----------------------------------------------------------------------------
+    def _build(self) -> None:
+        top = self.top
+        self.list_frame = ttk.LabelFrame(top, text=synctext.DEALS_FRAME)
+        self.list_frame.pack(fill="x", padx=8, pady=(8, 4))
+        self.deal_list = tk.Listbox(self.list_frame, width=96, height=6, exportselection=False)
+        self.deal_list.pack(fill="x", padx=4, pady=4)
+        self.deal_list.bind("<<ListboxSelect>>", lambda _e: self._update_list_buttons())
+        bar = ttk.Frame(self.list_frame)
+        bar.pack(anchor="w", padx=4)
+        self.cancel_btn = ttk.Button(bar, text=synctext.CANCEL_DEAL_BUTTON, command=self._cancel)
+        self.exercise_btn = ttk.Button(bar, text=synctext.EXERCISE_BUTTON, command=self._exercise)
+        self.cancel_btn.pack(side="left", padx=(0, 6))
+        self.exercise_btn.pack(side="left")
+        self.list_var = tk.StringVar(top, "")         # why the selected deal cannot be acted on
+        self.list_msg_var = tk.StringVar(top, "")     # what the last press of the list did
+        for var in (self.list_var, self.list_msg_var):
+            ttk.Label(self.list_frame, textvariable=var, wraplength=680,
+                      justify="left").pack(anchor="w", padx=4, pady=(2, 0))
+        new = ttk.LabelFrame(top, text=synctext.NEW_DEAL_FRAME)
+        new.pack(fill="both", expand=True, padx=8, pady=(4, 8))
+        self.form_msg_var = tk.StringVar(top, "")     # what the last «Conferma» did
+        ttk.Label(new, textvariable=self.form_msg_var, wraplength=680,
+                  justify="left").pack(side="bottom", anchor="w", padx=4, pady=(2, 4))
+        self.refusal_var = tk.StringVar(top, "")      # the lines in the form's place
+        self.refusal_label = ttk.Label(new, textvariable=self.refusal_var, wraplength=680,
+                                       justify="left")
+        self.form_frame = ttk.Frame(new)
+        self._build_form(self.form_frame)
+
+    def _build_form(self, f) -> None:
+        names = synctext.DEAL_FIELD_LABELS
+        top = self.top
+        watched = []
+
+        def var(value=""):
+            v = tk.StringVar(top, value)
+            watched.append(v)
+            return v
+
+        def label(text, row, column=0):
+            ttk.Label(f, text=text).grid(row=row, column=column, sticky="w", padx=(0, 6), pady=1)
+
+        def entry(v, row, column=1):
+            e = ttk.Entry(f, textvariable=v, width=16)
+            e.grid(row=row, column=column, sticky="w", pady=1)
+            return e
+
+        def years(v, row, column, values):
+            box = ttk.Combobox(f, textvariable=v, values=values, state="readonly", width=4)
+            box.grid(row=row, column=column, sticky="w", pady=1)
+            return box
+
+        self.kind_var = var()
+        kinds = ttk.Frame(f)
+        kinds.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
+        self.kind_btns = {}
+        for kind, text in synctext.DEAL_KIND_LABELS.items():
+            b = ttk.Radiobutton(kinds, text=text, value=kind, variable=self.kind_var)
+            b.pack(side="left", padx=(0, 12))
+            self.kind_btns[kind] = b
+        self.player_var, self.other_var = var(), var()
+        label(names["player"], 1)
+        self.player_box = ttk.Combobox(f, textvariable=self.player_var, state="readonly", width=44)
+        self.player_box.grid(row=1, column=1, columnspan=3, sticky="w", pady=1)
+        label(names["other_player"], 2)
+        self.other_box = ttk.Combobox(f, textvariable=self.other_var, state="readonly", width=44)
+        self.other_box.grid(row=2, column=1, columnspan=3, sticky="w", pady=1)
+        self.fee_var = var()
+        label(names["fee"], 3)
+        self.fee_entry = entry(self.fee_var, 3)
+        self.wage_var, self.years_var = var(), var()
+        label(names["wage"], 4)
+        self.wage_entry = entry(self.wage_var, 4)
+        label(names["contract_years"], 4, 2)
+        self.years_box = years(self.years_var, 4, 3, _YEARS)
+        self.other_wage_var, self.other_years_var = var(), var()
+        label(names["other_wage"], 5)
+        self.other_wage_entry = entry(self.other_wage_var, 5)
+        label(names["other_contract_years"], 5, 2)
+        self.other_years_box = years(self.other_years_var, 5, 3, _YEARS)
+        self.months_var = var()
+        months = ttk.Frame(f)
+        months.grid(row=6, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.month_btns = {}
+        for value, text in synctext.LOAN_MONTH_LABELS.items():
+            b = ttk.Radiobutton(months, text=text, value=str(value), variable=self.months_var)
+            b.pack(side="left", padx=(0, 12))
+            self.month_btns[value] = b
+        self.option_var = tk.BooleanVar(top, False)
+        watched.append(self.option_var)
+        self.option_chk = ttk.Checkbutton(f, text=names["option"], variable=self.option_var)
+        self.option_chk.grid(row=7, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.option_fee_var, self.option_wage_var, self.option_years_var = var(), var(), var()
+        label(names["option_fee"], 8)
+        self.option_fee_entry = entry(self.option_fee_var, 8)
+        label(names["option_wage"], 9)
+        self.option_wage_entry = entry(self.option_wage_var, 9)
+        label(names["option_contract_years"], 10)
+        self.option_years_box = years(self.option_years_var, 10, 1, _OPTION_YEARS)
+        self.preview_var = tk.StringVar(top, "")      # OPTION_END_SHOWN under the field
+        ttk.Label(f, textvariable=self.preview_var, wraplength=600,
+                  justify="left").grid(row=11, column=0, columnspan=4, sticky="w")
+        terms = ttk.LabelFrame(f, text=synctext.DEAL_TERMS_FRAME)
+        terms.grid(row=12, column=0, columnspan=4, sticky="we", pady=(6, 0))
+        self.term_vars, self.term_value_vars = {}, {}
+        self.term_boxes, self.term_entries, self.term_labels = {}, {}, {}
+        for i, t in enumerate(deals.TERMS):
+            ttk.Label(terms, text=synctext.term_name(t)).grid(row=i, column=0, sticky="w", padx=4)
+            self.term_vars[t] = var(synctext.TERM_NO)
+            self.term_boxes[t] = ttk.Combobox(terms, textvariable=self.term_vars[t], state="readonly",
+                                              values=(synctext.TERM_NO, synctext.TERM_YES), width=4)
+            self.term_boxes[t].grid(row=i, column=1, sticky="w")
+            self.term_value_vars[t] = var()
+            self.term_entries[t] = ttk.Entry(terms, textvariable=self.term_value_vars[t], width=12)
+            self.term_entries[t].grid(row=i, column=2, sticky="w", padx=4)
+            self.term_labels[t] = ttk.Label(terms, text="", wraplength=380, justify="left")
+            self.term_labels[t].grid(row=i, column=3, sticky="w", padx=4)
+        functions = ttk.LabelFrame(f, text=synctext.DEAL_FUNCTIONS_FRAME)
+        functions.grid(row=13, column=0, columnspan=4, sticky="we", pady=(6, 0))
+        self.function_labels = {}
+        for function in deals.FUNCTIONS:
+            lbl = ttk.Label(functions, text="", wraplength=640, justify="left")
+            lbl.pack(anchor="w", padx=4)
+            self.function_labels[function] = lbl
+        self.check_var = tk.StringVar(top, "")        # the lines against the form as it is
+        ttk.Label(f, textvariable=self.check_var, wraplength=640,
+                  justify="left").grid(row=14, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self.confirm_btn = ttk.Button(f, text=synctext.CONFIRM_BUTTON, command=self._confirm)
+        self.confirm_btn.grid(row=15, column=0, sticky="w", pady=(4, 0))
+        for v in watched:
+            v.trace_add("write", self._changed)
+
+    # -- reading the window ----------------------------------------------------------------
+    def alive(self) -> bool:
+        try:
+            return bool(self.top.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def _pair(self) -> pair.Pair:
+        p = getattr(self.app.sync, "pair", None)
+        return p if isinstance(p, pair.Pair) else pair.Pair()
+
+    def _current(self) -> dict[str, str | None]:
+        tracker = self.app.tracker
+        return dict(tracker.current) if tracker is not None else {"master": None, "slave": None}
+
+    def _date(self) -> datetime.date | None:
+        """The master's date (the form is shown only with the master loaded)."""
+        return self.app._status.date if self.app._master_loaded() else None
+
+    def player_text(self, player: int) -> str:
+        """The text offered for `player`, "" when he is in neither squad."""
+        return next((text for pid, text, _side in self._players if pid == player), "")
+
+    def _player_id(self, text: str, side: str | None = None) -> int | None:
+        return next((pid for pid, t, s in self._players if t == text and side in (None, s)), None)
+
+    def form(self) -> appsync.DealForm | None:
+        """The form as filled in now (None: no kind chosen). An empty or unreadable field
+        is None (the controller's form lines say what is missing); a term set to «Sì» with
+        no readable value keeps its text, so it is refused, never taken as «No»."""
+        kind = self.kind_var.get()
+        if kind not in appsync.FORM_KINDS:
+            return None
+        fields = dict(fee=_amount(self.fee_var.get(), signed=kind == "swap"))
+        if kind in ("sale", "swap"):
+            fields.update(wage=_amount(self.wage_var.get()), contract_years=_years(self.years_var.get()))
+        if kind == "swap":
+            fields.update(other_player=self._player_id(self.other_var.get(), "b"),
+                          other_wage=_amount(self.other_wage_var.get()),
+                          other_contract_years=_years(self.other_years_var.get()))
+        if kind == "loan":
+            fields["months"] = {"6": 6, "12": 12}.get(self.months_var.get())
+            if self.option_var.get():
+                fields.update(option_fee=_amount(self.option_fee_var.get()),
+                              option_wage=_amount(self.option_wage_var.get()),
+                              option_contract_years=_years(self.option_years_var.get(), _OPTION_YEARS))
+        for t in deals.TERMS:
+            if self.term_vars[t].get() == synctext.TERM_YES:
+                text = self.term_value_vars[t].get()
+                value = _amount(text)
+                fields[t] = value if value is not None else text.strip()
+        return appsync.DealForm(kind, self._player_id(self.player_var.get()), **fields)
+
+    def _missing(self, form: appsync.DealForm) -> bool:
+        need = [form.player, form.fee]
+        if form.kind in ("sale", "swap"):
+            need += [form.wage, form.contract_years]
+        if form.kind == "swap":
+            need += [form.other_player, form.other_wage, form.other_contract_years]
+        if form.kind == "loan":
+            need.append(form.months)
+            if self.option_var.get():
+                need += [form.option_fee, form.option_wage, form.option_contract_years]
+        return any(x is None for x in need) or any(isinstance(getattr(form, t), str) for t in deals.TERMS)
+
+    def _function(self, form: appsync.DealForm) -> str | None:
+        return deal_form_function(form, self._date(), {pid for pid, _t, s in self._players if s == "a"})
+
+    def _off_line(self, code: str, what: str) -> str:
+        p = self._pair()
+        return appsync.refusal_text((code, (what,)), self._names, p.a, p.b)
+
+    def _greyed(self, function: str | None) -> list[str]:
+        """Ruling R42: the lines of the greyed choices in the form - its function not in
+        `proven.DEAL_KINDS`, each term at «Sì» not in `proven.DEAL_TERMS`."""
+        out = []
+        if function is not None and function not in proven.DEAL_KINDS:
+            out.append(self._off_line("kind_not_proven", function))
+        out += [self._off_line("term_not_proven", t) for t in deals.TERMS
+                if self.term_vars[t].get() == synctext.TERM_YES and t not in proven.DEAL_TERMS]
+        return out
+
+    def _option_gate(self, d: deals.Deal) -> list[str]:
+        """The window's own refusals of «Esercita il riscatto» on `d`: not a `done` loan with
+        an option not exercised yet (`no_option`); its function not in
+        `proven.DEAL_KINDS` (`kind_not_proven`). [] when the controller is asked."""
+        p = self._pair()
+        recorded = any(x.kind == deals.OPTION and x.of_deal == d.number for x in p.deals)
+        if d.kind not in deals.LOANS or d.state != "done" or d.option_fee is None or recorded:
+            return [appsync.refusal_text(("no_option", ()), self._names, p.a, p.b)]
+        function = "option_owner_a" if d.kind == deals.LOAN_AB else "option_owner_b"
+        if function not in proven.DEAL_KINDS:
+            return [self._off_line("kind_not_proven", function)]
+        return []
+
+    def _selected(self) -> deals.Deal | None:
+        sel = self.deal_list.curselection()
+        if not sel or sel[0] >= len(self._numbers):
+            return None
+        number = self._numbers[sel[0]]
+        return next((d for d in self._pair().deals if d.number == number), None)
+
+    def _lines(self, got) -> list[str]:
+        """A controller's answer as lines; anything else is no line."""
+        return [x for x in got if isinstance(x, str) and x] if isinstance(got, (list, tuple)) else []
+
+    # -- showing ---------------------------------------------------------------------------
+    def refresh(self, force: bool = False) -> None:
+        """The list from the pair at every call; the form area again (the controller's
+        reads) only when the pair, the loaded world, the slot files, the pair file's state
+        or a run changed, or `force`."""
+        if not self.alive():
+            return
+        p = self._pair()
+        st = self.app._status
+        stopped = self.app._deal_actions_stopped()
+        current = self._current()
+        key = (p, getattr(st, "state", None), getattr(st, "role", None), getattr(st, "date", None),
+               tuple(sorted(current.items())), self.app._unsaved_pair(), stopped)
+        changed = force or key != self._key
+        if changed:
+            self._key = key
+            if not stopped:              # nothing read from the game while a run goes on
+                self._load_choices()
+                try:
+                    lines = self._lines(self.app.sync.deal_form_refusals(st, current))
+                except Exception as e:
+                    lines = [self.app._sync_failed(e)]
+                self._show_form(lines)
+        self._show_list(p)
+        if changed:
+            self._update_fields()
+            self.check_now()
+            self._update_list_buttons()
+
+    def _load_choices(self) -> None:
+        try:
+            got = self.app.sync.deal_choices(self.app._status)
+        except Exception:
+            got = {}
+        got = got if isinstance(got, dict) else {}
+        players = []
+        for side, club in (("a", self._names.a), ("b", self._names.b)):
+            for pid, name in got.get(side) or []:
+                players.append((pid, synctext.player_choice(name, club), side))
+                self._known[pid] = name
+        self._players = players
+        self._names = synctext.Names(self._names.a, self._names.b, {}, dict(self._known))
+        self.player_box.configure(values=[t for _pid, t, _s in players])
+        self.other_box.configure(values=[t for _pid, t, s in players if s == "b"])
+
+    def _show_form(self, lines: list[str]) -> None:
+        """R64 OPEN-11: the form when nothing refuses a deal now, else its lines."""
+        self._form_shown = not lines
+        self.refusal_var.set("\n".join(lines))
+        if lines:
+            if self.form_frame.winfo_manager():
+                self.form_frame.pack_forget()
+            if not self.refusal_label.winfo_manager():
+                self.refusal_label.pack(anchor="w", padx=4, pady=4)
+        else:
+            if self.refusal_label.winfo_manager():
+                self.refusal_label.pack_forget()
+            if not self.form_frame.winfo_manager():
+                self.form_frame.pack(fill="both", expand=True, padx=4, pady=4)
+
+    def _show_list(self, p: pair.Pair) -> None:
+        ordered = sorted(p.deals, key=lambda d: d.number)
+        rows = tuple(synctext.deal_row(d.number, appsync.deal_function(d, p.deals), d.player, d.state,
+                                       self._names) for d in ordered)
+        if rows == self._rows:
+            return
+        chosen = self._selected()
+        self._rows, self._numbers = rows, [d.number for d in ordered]
+        self.deal_list.delete(0, "end")
+        for row in rows:
+            self.deal_list.insert("end", row)
+        if chosen is not None and chosen.number in self._numbers:
+            self.deal_list.selection_set(self._numbers.index(chosen.number))
+        self._update_list_buttons()
+
+    def _update_fields(self) -> None:
+        """Every control of the form by the kind chosen, the switches and a run going on."""
+        live = not self.app._deal_actions_stopped()
+        kind = self.kind_var.get()
+        for k, b in self.kind_btns.items():
+            _enable(b, live and any(f in proven.DEAL_KINDS for f in KIND_FUNCTIONS[k]))
+        chosen = live and kind in appsync.FORM_KINDS
+        _enable(self.player_box, chosen)
+        _enable(self.fee_entry, chosen)
+        for w in (self.wage_entry, self.years_box):
+            _enable(w, chosen and kind in ("sale", "swap"))
+        for w in (self.other_box, self.other_wage_entry, self.other_years_box):
+            _enable(w, chosen and kind == "swap")
+        for w in list(self.month_btns.values()) + [self.option_chk]:
+            _enable(w, chosen and kind == "loan")
+        for w in (self.option_fee_entry, self.option_wage_entry, self.option_years_box):
+            _enable(w, chosen and kind == "loan" and bool(self.option_var.get()))
+        for function, lbl in self.function_labels.items():
+            on = function in proven.DEAL_KINDS
+            lbl.configure(text=synctext.function_name(function, self._names) if on
+                          else self._off_line("kind_not_proven", function))
+            _enable(lbl, on)
+        for t in deals.TERMS:
+            on = t in proven.DEAL_TERMS
+            self.term_labels[t].configure(text="" if on else self._off_line("term_not_proven", t))
+            _enable(self.term_labels[t], on)
+            _enable(self.term_boxes[t], live and on)
+            _enable(self.term_entries[t], live and on and self.term_vars[t].get() == synctext.TERM_YES)
+
+    def _judge(self) -> tuple[list[str], bool]:
+        """(the lines against the form as it is, whether «Conferma» works). A greyed choice
+        (R42) is told by the window and the controller is not asked; otherwise
+        `deal_check`'s lines. «Conferma» works only with the function known and in
+        `proven.DEAL_KINDS`, no greyed choice, every field filled and no line."""
+        if self.app._deal_actions_stopped() or not self._form_shown:
+            return [], False
+        form = self.form()
+        if form is None:
+            return [], False
+        function = self._function(form)
+        greyed = self._greyed(function)
+        if greyed:
+            return greyed, False
+        try:
+            lines = self._lines(self.app.sync.deal_check(form, self.app._status, self._current()))
+        except Exception as e:
+            return [self.app._sync_failed(e)], False
+        ok = (function is not None and function in proven.DEAL_KINDS and not lines
+              and not self._missing(form))
+        return lines, ok
+
+    def check_now(self) -> None:
+        """The check of the form now (a change waits DEAL_CHECK_MS for it)."""
+        self._cancel_job()
+        if not self.alive():
+            return
+        lines, ok = self._judge()
+        self.check_var.set("\n".join(lines))
+        _enable(self.confirm_btn, ok)
+        self._show_preview()
+
+    def _show_preview(self) -> None:
+        """OPTION_END_SHOWN under «Anni di contratto se riscattato»: the date an exercise of
+        the option would write (plan L607)."""
+        form = self.form()
+        text = ""
+        if (form is not None and form.kind == "loan" and self.option_var.get()
+                and self._form_shown and not self.app._deal_actions_stopped()):
+            try:
+                date = self.app.sync.option_end_preview(form, self.app._status)
+            except Exception:
+                date = None
+            if isinstance(date, datetime.date):
+                text = synctext.option_end_shown(date)
+        self.preview_var.set(text)
+
+    def _update_list_buttons(self) -> None:
+        """«Annulla l'affare»: a `new` deal selected, no write waiting for its check.
+        «Esercita il riscatto» (R51): a `done` loan with an option, its function on, and
+        the controller's `option_check` empty; the reason under the list otherwise."""
+        d = self._selected()
+        p = self._pair()
+        live = not self.app._deal_actions_stopped()
+        _enable(self.cancel_btn, live and d is not None and d.state == "new" and p.pending is None)
+        reason, can = [], False
+        if d is not None and d.kind in deals.LOANS:
+            reason = self._option_gate(d)
+            if not reason and live:
+                try:
+                    got = self.app.sync.option_check(d.number, self.app._status, self._current())
+                    reason, can = self._lines(got), isinstance(got, (list, tuple)) and not self._lines(got)
+                except Exception as e:
+                    reason = [self.app._sync_failed(e)]
+        _enable(self.exercise_btn, live and can)
+        self.list_var.set("\n".join(reason))
+
+    def select(self, index: int) -> None:
+        """Select the `index`-th deal of the list (as a click does)."""
+        self.deal_list.selection_clear(0, "end")
+        self.deal_list.selection_set(index)
+        self._update_list_buttons()
+
+    # -- changes -----------------------------------------------------------------------------
+    def _changed(self, *_args) -> None:
+        self._update_fields()
+        self._cancel_job()
+        self._job = self.top.after(DEAL_CHECK_MS, self.check_now)
+
+    def _cancel_job(self) -> None:
+        if self._job is not None:
+            job, self._job = self._job, None
+            try:
+                self.top.after_cancel(job)
+            except Exception:
+                pass
+
+    def _told(self, var, lines) -> None:
+        """An outcome: its lines in the window and in the Registro, once each."""
+        lines = self._lines(lines)
+        var.set("\n".join(lines))
+        for line in lines:
+            self.app.log(line)
+
+    def _after_change(self) -> None:
+        self.app.refresh()
+        self.refresh(force=True)
+
+    def _clear_form(self) -> None:
+        for v in (self.kind_var, self.player_var, self.other_var, self.fee_var, self.wage_var,
+                  self.years_var, self.other_wage_var, self.other_years_var, self.months_var,
+                  self.option_fee_var, self.option_wage_var, self.option_years_var):
+            v.set("")
+        self.option_var.set(False)
+        for t in deals.TERMS:
+            self.term_vars[t].set(synctext.TERM_NO)
+            self.term_value_vars[t].set("")
+
+    def _confirm(self) -> None:
+        """«Conferma»: the deal recorded by the controller (`record_deal`, which checks it
+        again), never for a greyed choice (R42)."""
+        if self.app._deal_actions_stopped():
+            return
+        unsaved = self.app._pair_not_written()
+        if unsaved:
+            self._told(self.form_msg_var, [unsaved])
+            return
+        form = self.form()
+        if form is None:
+            return
+        function = self._function(form)
+        greyed = self._greyed(function)
+        if greyed or function is None:
+            self._told(self.form_msg_var, greyed)
+            return
+        try:
+            result, lines = self.app.sync.record_deal(form, self.app._status, self._current())
+        except Exception as e:
+            result, lines = appsync.FAILED, [self.app._sync_failed(e)]
+        self._told(self.form_msg_var, lines)
+        if result == appsync.OK:
+            self._clear_form()
+            self._after_change()
+
+    def _cancel(self) -> None:
+        """«Annulla l'affare» (R43 part 2): the controller removes a `new` deal and says
+        why not otherwise; works with every switch off."""
+        d = self._selected()
+        if d is None or self.app._deal_actions_stopped():
+            return
+        unsaved = self.app._pair_not_written()
+        if unsaved:
+            self._told(self.list_msg_var, [unsaved])
+            return
+        try:
+            result, lines = self.app.sync.cancel_deal(d.number)
+        except Exception as e:
+            result, lines = appsync.FAILED, [self.app._sync_failed(e)]
+        self._told(self.list_msg_var, lines)
+        if result == appsync.OK:
+            self._after_change()
+
+    def _exercise(self) -> None:
+        """«Esercita il riscatto» (plan L609, R51): the option recorded by the controller
+        (`record_option`), never while its function is off (R42)."""
+        d = self._selected()
+        if d is None or self.app._deal_actions_stopped():
+            return
+        unsaved = self.app._pair_not_written()
+        if unsaved:
+            self._told(self.list_msg_var, [unsaved])
+            return
+        refused = self._option_gate(d)
+        if refused:
+            self._told(self.list_msg_var, refused)
+            return
+        try:
+            result, lines = self.app.sync.record_option(d.number, self.app._status, self._current())
+        except Exception as e:
+            result, lines = appsync.FAILED, [self.app._sync_failed(e)]
+        self._told(self.list_msg_var, lines)
+        if result == appsync.OK:
+            self._after_change()
+
+    def _destroyed(self, event) -> None:
+        if event.widget is self.top:
+            self._cancel_job()
+
+    def close(self) -> None:
+        self._cancel_job()
+        try:
+            self.top.destroy()
+        except tk.TclError:
+            pass
+        if self.app.deal_win is self:
+            self.app.deal_win = None
 
 
 def main() -> None:

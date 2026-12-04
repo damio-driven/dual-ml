@@ -3946,5 +3946,82 @@ class DealTableStopSlaveTest(DealControllerTest):
         self.assert_no_write()
 
 
+class DealWindowChecksTest(RecordingBase):
+    """Task 14-3: the read-only checks the deal window needs (R64 OPEN-11, R51), and the
+    `option_due` warning in the view."""
+
+    def test_deal_form_refusals_are_the_common_refusals(self):
+        c = self.rec()
+        self.assertEqual(c.deal_form_refusals(self.st(), CURRENT), [])
+        master, slave = map(bytes, stp.deal_pair())
+
+        def dated(block, date):
+            out = bytearray(block)
+            syncfake.set_date(out, date)
+            return bytes(out)
+        cases = {
+            "pair_busy": dict(deals_=(deal_new(deals_mod.SALE_AB),)),
+            "pair_busy, a write to check": dict(pending=pair.Pending("master", "deal", "x" * 64, 1, 12, None)),
+            "dates_differ": dict(master=master, slave=dated(slave, D(2026, 7, 30))),
+            "b_not_returned": dict(b_digest="another"),
+            "window_closed": dict(master=dated(master, D(2026, 9, 10)), slave=dated(slave, D(2026, 9, 10))),
+        }
+        for name, kw in cases.items():
+            with self.subTest(name):
+                c = self.rec(kw.pop("master", None), kw.pop("slave", None), **kw)
+                before = self.pair_now()
+                self.assertEqual(c.deal_form_refusals(self.st(), CURRENT), self.lines(c, (name.split(",")[0], ())))
+                self.assertEqual(self.pair_now(), before)
+        # a deal action refused before the worlds are read: that line alone
+        c = self.rec()
+        self.assertEqual(c.deal_form_refusals(loaded("slave", DEAL_DAY), CURRENT),
+                         [synctext.DEAL_NEEDS_MASTER.format(slot=cfg().master.slot)])
+        # a SyncError of the common refusals is one technical stop line (R60)
+        with mock.patch.object(deals_mod, "common_refusals", side_effect=SyncError("boom")):
+            self.assertEqual(c.deal_form_refusals(self.st(), CURRENT),
+                             self.lines(c, ("sync_error", ("boom",))))
+
+    def test_option_check_is_record_options_refusals(self):
+        for owner, function in (("a", "option_owner_a"), ("b", "option_owner_b")):
+            with self.subTest(owner):
+                master, slave = map(bytes, stp.deal_pair(owner))
+                loan = dl.loan_with_option(deals_mod.LOAN_AB if owner == "a" else deals_mod.LOAN_BA)
+                c = self.rec(master, slave, deals_=(loan,))
+                self.assertEqual(c.option_check(1, self.st(), CURRENT),
+                                 self.lines(c, ("kind_not_proven", (function,))))
+                with mock.patch.object(proven, "DEAL_KINDS", frozenset({function})):
+                    self.assertEqual(c.option_check(1, self.st(), CURRENT), [])
+                    self.assertEqual(c.option_check(9, self.st(), CURRENT), self.lines(c, ("no_option", ())))
+                    self.assertEqual(self.pair_now().deals, (loan,))          # a check writes nothing
+                    self.assertEqual(c.record_option(1, self.st(), CURRENT)[0], "ok")
+                    self.assertEqual(c.option_check(1, self.st(), CURRENT), self.lines(c, ("no_option", ())))
+                self.assertEqual(c.option_check(1, loaded("slave", DEAL_DAY), CURRENT),
+                                 [synctext.DEAL_NEEDS_MASTER.format(slot=cfg().master.slot)])
+
+    def test_view_carries_the_option_due_warning(self):
+        master, slave = map(bytes, stp.deal_pair())
+        move = giro.Move("master", "master_catches_up", True, None, None, warning="option_due",
+                         warning_data=(1, AP, D(2026, 8, 20)))
+        cases = {"a move": move,
+                 "a stop": dataclasses.replace(move, may_advance=False, blocked="season_end"),
+                 "no warning": dataclasses.replace(move, warning="", warning_data=())}
+        for name, m in cases.items():
+            with self.subTest(name):
+                c = self.rec(master, slave)
+                with mock.patch.object(giro, "next_move", return_value=m):
+                    view = c.view(self.st(), CURRENT)
+                self.assertEqual(view.warning, synctext.warning(m, c._names(master)))
+                self.assertEqual(bool(view.blocked), name == "a stop")
+        self.assertTrue(synctext.warning(move, c._names(master)).startswith("Il prestito di "))
+        # a step's stop keeps it too
+        c = self.rec(master, slave)
+        stop = steps.Step("none", None, gate.verdict([gate.Finding("sync_error", gate.STOP, ("x",))]))
+        with mock.patch.object(giro, "next_move", return_value=move), \
+                mock.patch.object(steps, "master_step", return_value=stop):
+            view = c.view(self.st(), CURRENT)
+        self.assertTrue(view.blocked)
+        self.assertEqual(view.warning, synctext.warning(move, c._names(master)))
+
+
 if __name__ == "__main__":
     unittest.main()

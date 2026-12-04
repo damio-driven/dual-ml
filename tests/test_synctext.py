@@ -1013,5 +1013,42 @@ class DealWriteRefusalTextTest(unittest.TestCase):
                          "Costo del riscatto: il valore non può essere negativo.")
 
 
+class DealWindowTextTest(unittest.TestCase):
+    """Task 14-3: the labels of the deal window, verbatim (plan L610, L613; N39)."""
+
+    def test_window_labels(self):
+        self.assertEqual(T.DEAL_BUTTON, "Affare tra i due club")
+        self.assertEqual(T.DEAL_WINDOW_TITLE, "Affari tra i due club")
+        self.assertEqual((T.DEALS_FRAME, T.NEW_DEAL_FRAME), ("Affari della coppia", "Nuovo affare"))
+        self.assertEqual((T.DEAL_FUNCTIONS_FRAME, T.DEAL_TERMS_FRAME), ("Funzioni del gioco", "Clausole"))
+        self.assertEqual((T.CANCEL_DEAL_BUTTON, T.EXERCISE_BUTTON, T.CONFIRM_BUTTON),
+                         ("Annulla l'affare", "Esercita il riscatto", "Conferma"))
+        self.assertEqual(T.DEAL_KIND_LABELS, {"sale": "Cessione", "swap": "Scambio", "loan": "Prestito"})
+        self.assertEqual(T.LOAN_MONTH_LABELS, {6: "6 mesi", 12: "1 anno"})
+        self.assertEqual((T.TERM_NO, T.TERM_YES), ("No", "Sì"))
+        self.assertEqual(T.DEAL_WINDOW_ERROR % "x", "Errore nella finestra degli affari: x")
+        self.assertEqual(T.DEAL_FIELD_LABELS, {
+            "player": "Giocatore",
+            "other_player": "Gioc. da scambiare",
+            "fee": "Costo di trasferimento",
+            "wage": "Ingaggio annuale",
+            "contract_years": "Anni di contratto",
+            "other_wage": "Ingaggio annuale (gioc. da scambiare)",
+            "other_contract_years": "Anni di contratto (gioc. da scambiare)",
+            "option": "Opzione di riscatto",
+            "option_fee": "Costo trasfer. (riscatto)",
+            "option_wage": "Ingaggio annuale (acquistando un gioc.)",
+            "option_contract_years": "Anni di contratto se riscattato",
+        })
+
+    def test_deal_row_and_player_choice(self):
+        names = T.Names("Milan", "Benevento", {}, {88: "Giulio Vinciati"})
+        self.assertEqual(T.deal_row(3, "sale_ab", 88, "master_written", names),
+                         "n. 3 Cessione da Milan a Benevento, Giulio Vinciati: scritto nella master")
+        self.assertEqual(T.deal_row(4, "loan_ba_1231", 99, "new", names),
+                         "n. 4 Prestito da Benevento a Milan fino al 31/12, giocatore n. 99: registrato")
+        self.assertEqual(T.player_choice("Giulio Vinciati", "Milan"), "Giulio Vinciati (Milan)")
+
+
 if __name__ == "__main__":
     unittest.main()

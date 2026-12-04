@@ -2,6 +2,7 @@ import dataclasses, datetime, json, os, shutil, tempfile, time, tkinter, unittes
 from unittest import mock
 from dualml import (advisor, app, appsync, autoswitch, backups, blockmap as bm, config, fileio,
                     menustate, monitor, pair, slots, syncchain, synctext, worldstate)
+from dualml.sync import deals as deals_mod, giro, proven
 from tests import test_fileio as fio
 
 class StubMonitor:
@@ -3113,7 +3114,7 @@ class FakeSync:
         return self.result
     def set_config(self, cfg): self.calls.append(("set_config", cfg))
     def forget(self): self.calls.append(("forget",))
-    def restored(self, version=None, partial=False):
+    def restored(self, version=None, partial=False, role=None):
         self.calls.append(("restored", version, partial))
     def names(self): return [c[0] for c in self.calls if c[0] != "view"]
 
@@ -3351,7 +3352,7 @@ class SyncWindowTest(unittest.TestCase):
     def test_controller_errors_are_logged(self):
         class Broken(FakeSync):
             def forget(self): raise OSError("disco")
-            def restored(self, version=None, partial=False): raise OSError("disco")
+            def restored(self, version=None, partial=False, role=None): raise OSError("disco")
         a = self.register_app()
         a.sync = Broken()
         with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
@@ -4410,6 +4411,872 @@ class BirthChainTest(unittest.TestCase):
         self.drive(a)
         self.assertEqual(self.calls, ["birth_preflight", "do_verify", "do_born"])
         self.assert_ended(a, autoswitch.DONE)
+
+
+# -- Task 14-3: deals between the two clubs from the window -----------------------------------
+
+WD = D(2026, 8, 1)                     # a day of the summer window
+WINTER = D(2027, 1, 15)                # a day of the January window
+AP_W, AP_W2, BP_W = 501, 502, 601      # two players of club A, one of club B
+NAMES_W = synctext.Names("AS Roma", "Frosinone")      # both_cfg's registered clubs
+
+
+def w_deal(number, kind, state="new", **kw):
+    """A deal as the window's list shows it."""
+    player = BP_W if kind in (deals_mod.SALE_BA, deals_mod.LOAN_BA) else AP_W
+    fields = dict(number=number, kind=kind, date=WD, player=player, fee=1_000_000, state=state)
+    if kind in deals_mod.LOANS:
+        fields.update(months=6, loan_end=D(2026, 12, 31))
+    fields.update(kw)
+    return deals_mod.Deal(**fields)
+
+
+def option_loan(number=1, kind=deals_mod.LOAN_AB, state="done"):
+    """A loan with a buy option."""
+    return w_deal(number, kind, state, option_fee=5_000_000, option_wage=1_000_000,
+                  option_end=D(2028, 8, 31))
+
+
+def off_line(function):
+    return appsync.refusal_text(("kind_not_proven", (function,)), NAMES_W, 1, 2)
+
+
+def no_real_box(test):
+    """Any message box the test did not replace itself fails it: never a real window."""
+    for name in ("showinfo", "showwarning", "showerror", "askyesno"):
+        patcher = mock.patch("tkinter.messagebox." + name,
+                             side_effect=AssertionError("a real message box: " + name))
+        patcher.start()
+        test.addCleanup(patcher.stop)
+
+
+class DealSwitcher(FakeSwitcher):
+    """FakeSwitcher with the engine's start rules: no run on a stop."""
+    can_start = ChainSwitcher.can_start
+    can_start_reload = ChainSwitcher.can_start_reload
+
+
+class DealSync(FakeSync):
+    """The deal side of the controller as the window sees it (the API of Task 14-2 and the
+    two read-only checks of 14-3); every call is recorded, the answers set by the test."""
+    CHOICES = {"a": [(AP_W, "Mario Rossi"), (AP_W2, "Luca Bianchi")], "b": [(BP_W, "John Smith")]}
+
+    def __init__(self, deals_=(), pending=None, view=None):
+        super().__init__(view)
+        self.pair = pair.Pair(a=1, b=2, born=True, born_on=WD, deals=tuple(deals_),
+                              next_deal=len(deals_) + 1, pending=pending)
+        self.unsaved = ""
+        self.form_lines, self.check_lines, self.option_lines = [], [], {}
+        self.preview = None
+        self.answers = {}            # record_deal / record_option / cancel_deal: (result, lines) or raise
+        self.refused = ""            # restore_check's line
+        self.restored_lines = []
+
+    def _act(self, name, *args):
+        self.calls.append((name,) + args)
+        got = self.answers.get(name, ("ok", ["%s fatto" % name]))
+        if isinstance(got, BaseException):
+            raise got
+        return got
+
+    def retry_save(self):
+        self.calls.append(("retry_save",))
+        return self.unsaved
+
+    def _failed(self, e):
+        return "Non riuscito: %s" % e
+
+    def deal_choices(self, status):
+        self.calls.append(("deal_choices",))
+        return {k: list(v) for k, v in self.CHOICES.items()}
+
+    def deal_form_refusals(self, status, current):
+        self.calls.append(("deal_form_refusals",))
+        return list(self.form_lines)
+
+    def deal_check(self, form, status, current):
+        self.calls.append(("deal_check", form))
+        return list(self.check_lines)
+
+    def option_end_preview(self, form, status):
+        self.calls.append(("option_end_preview", form))
+        return self.preview
+
+    def option_check(self, number, status, current):
+        self.calls.append(("option_check", number))
+        return list(self.option_lines.get(number, []))
+
+    def record_deal(self, form, status, current):
+        return self._act("record_deal", form)
+
+    def record_option(self, number, status, current):
+        return self._act("record_option", number)
+
+    def cancel_deal(self, number):
+        return self._act("cancel_deal", number)
+
+    def restore_check(self, version, role=None):
+        self.calls.append(("restore_check", version, role))
+        return self.refused
+
+    def restored(self, version=None, partial=False, role=None):
+        self.calls.append(("restored", version, partial, role))
+        return list(self.restored_lines)
+
+
+class DealWindowTest(unittest.TestCase):
+    """Task 14-3: «Affare tra i due club» and its window (R64 OPEN-11, R42, R43, R51, R54)."""
+    def setUp(self):
+        SwitchPanelTest.setUp(self)
+        no_real_box(self)
+
+    make = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+    wrong_slot_app = SwitchPanelTest.wrong_slot_app
+    recover = SwitchPanelTest.recover
+    # (date, kind, player, months) -> the function of the game's offer it is
+    CHOICES = {
+        (WD, "sale", AP_W, None): "sale_ab", (WD, "sale", BP_W, None): "sale_ba",
+        (WD, "swap", AP_W, None): "swap",
+        (WD, "loan", AP_W, 6): "loan_ab_1231", (WD, "loan", AP_W, 12): "loan_ab_0630",
+        (WD, "loan", BP_W, 6): "loan_ba_1231", (WD, "loan", BP_W, 12): "loan_ba_0630",
+        (WINTER, "loan", AP_W, 6): "loan_ab_0630", (WINTER, "loan", AP_W, 12): "loan_ab_jan_1y",
+        (WINTER, "loan", BP_W, 12): "loan_ba_jan_1y",
+    }
+
+    def deal_app(self, sync=None, status=None, date=WD):
+        self.sync = sync if sync is not None else DealSync()
+        st = known((SHA_M, "master", date), (SHA_S, "slave", date))
+        a = self.make(status or loaded("master", date), st, FakeTracker({"master": SHA_M, "slave": SHA_S}),
+                      sync=self.sync, switcher=DealSwitcher([]), sender=FakeSender())
+        a.refresh()
+        return a
+
+    def opened(self, sync=None, **kw):
+        a = self.deal_app(sync, **kw)
+        a._open_deals()
+        self.assertIsNotNone(a.deal_win)
+        return a, a.deal_win
+
+    def lines(self, a):
+        return [line.split("  ", 1)[1] for line in a.log_list.get(0, "end")]
+
+    def called(self, *names):
+        return [c for c in self.sync.calls if c[0] in names]
+
+    @staticmethod
+    def off(widget):
+        return widget.instate(["disabled"])
+
+    @staticmethod
+    def fill(w, kind, player, months=None, other=BP_W, option=False):
+        """A whole form of `kind`, every field valid, the terms at «No»; then its check."""
+        w.kind_var.set(kind)
+        w.player_var.set(w.player_text(player))
+        w.fee_var.set("-5.000.000" if kind == "swap" else "10.000.000")
+        if kind in ("sale", "swap"):
+            w.wage_var.set("1000000")
+            w.years_var.set("3")
+        if kind == "swap":
+            w.other_var.set(w.player_text(other))
+            w.other_wage_var.set("2000000")
+            w.other_years_var.set("2")
+        if kind == "loan":
+            w.months_var.set(str(months))
+            w.option_var.set(option)
+            if option:
+                w.option_fee_var.set("5000000")
+                w.option_wage_var.set("1000000")
+                w.option_years_var.set("1")
+        w.check_now()
+
+    # -- the button and the window (R64 OPEN-11) -----------------------------------------
+    def test_button_follows_common_refusals(self):
+        a = self.deal_app()
+        self.assertEqual(a.deal_btn.cget("text"), "Affare tra i due club")
+        self.assertFalse(self.off(a.deal_btn))
+        a._open_deals()
+        w = a.deal_win
+        self.assertEqual(w.top.title(), "Affari tra i due club")
+        self.assertNotEqual(w.list_frame.winfo_manager(), "")
+        self.assertNotEqual(w.form_frame.winfo_manager(), "")
+        self.assertEqual(w.refusal_label.winfo_manager(), "")
+        # the reasons against any deal take the form's place; the list stays
+        lines = [synctext.deal_refusal("dates_differ", NAMES_W), synctext.deal_refusal("window_closed", NAMES_W)]
+        self.sync.form_lines = lines
+        w.refresh(force=True)
+        self.assertEqual(w.form_frame.winfo_manager(), "")
+        self.assertNotEqual(w.refusal_label.winfo_manager(), "")
+        self.assertEqual(w.refusal_var.get(), "\n".join(lines))
+        self.assertNotEqual(w.list_frame.winfo_manager(), "")
+        self.sync.form_lines = []
+        w.refresh(force=True)
+        self.assertNotEqual(w.form_frame.winfo_manager(), "")
+        self.assertEqual(w.refusal_label.winfo_manager(), "")
+        # a second press brings the same window forward
+        a._open_deals()
+        self.assertIs(a.deal_win, w)
+        # the button: a born pair, the master loaded, no run or chain, no restore
+        for name, kw in {"slave loaded": dict(status=loaded("slave", WD)),
+                         "nothing loaded": dict(status=monitor.Status(monitor.NO_GAME))}.items():
+            with self.subTest(name):
+                b = self.deal_app(**kw)
+                self.assertTrue(self.off(b.deal_btn))
+                b._open_deals()
+                self.assertIsNone(b.deal_win)
+        not_born = DealSync()
+        not_born.pair = dataclasses.replace(not_born.pair, born=False)
+        b = self.deal_app(not_born)
+        self.assertTrue(self.off(b.deal_btn))
+        b._open_deals()
+        self.assertIsNone(b.deal_win)
+        b = self.deal_app()
+        b._restoring = True
+        b._update_auto_buttons()
+        self.assertTrue(self.off(b.deal_btn))
+        b._restoring = False
+        b._chain = object()
+        b._update_auto_buttons()
+        self.assertTrue(self.off(b.deal_btn))
+        b._open_deals()
+        self.assertIsNone(b.deal_win)
+        b._chain = None
+        b._update_auto_buttons()
+        self.assertFalse(self.off(b.deal_btn))
+
+    def test_the_window_follows_the_pair(self):
+        """The list is the pair's at every refresh; the form area is computed again when the
+        pair, the loaded world or the slot files change."""
+        a, w = self.opened()
+        self.assertEqual(w.deal_list.size(), 0)
+        n = len(self.called("deal_form_refusals"))
+        a.refresh()
+        self.assertEqual(len(self.called("deal_form_refusals")), n)        # nothing changed
+        self.sync.pair = dataclasses.replace(self.sync.pair, deals=(w_deal(1, deals_mod.SALE_AB),))
+        self.sync.form_lines = [synctext.deal_refusal("pair_busy", NAMES_W)]
+        a.refresh()
+        self.assertEqual(w.deal_list.get(0, "end"),
+                         ("n. 1 Cessione da AS Roma a Frosinone, Mario Rossi: registrato",))
+        self.assertEqual(w.form_frame.winfo_manager(), "")
+        a.mon.status = loaded("slave", WD)
+        a.refresh()
+        self.assertEqual(len(self.called("deal_form_refusals")), n + 2)
+        # a change waits for its check; the window destroyed (with DualML's) takes it along
+        w.fee_var.set("1")
+        self.assertIsNotNone(w._job)
+        w.top.destroy()
+        self.assertIsNone(w._job)
+        # closed: the window is gone, the next press opens a new one
+        w.close()
+        self.assertIsNone(a.deal_win)
+        a.refresh()
+
+    # -- everything off (R42) ------------------------------------------------------------
+    def test_dialog_offers_every_function_greyed_when_off(self):
+        self.assertEqual((proven.DEAL_KINDS, proven.DEAL_TERMS), (frozenset(), frozenset()))
+        a, w = self.opened()
+        self.assertEqual(set(w.function_labels), set(deals_mod.FUNCTIONS))
+        for f in deals_mod.FUNCTIONS:
+            with self.subTest(function=f):
+                self.assertTrue(self.off(w.function_labels[f]))
+                self.assertEqual(w.function_labels[f].cget("text"), off_line(f))
+        for kind, label in (("sale", "Cessione"), ("swap", "Scambio"), ("loan", "Prestito")):
+            self.assertEqual(w.kind_btns[kind].cget("text"), label)
+            self.assertTrue(self.off(w.kind_btns[kind]))
+        for t in deals_mod.TERMS:
+            with self.subTest(term=t):
+                self.assertEqual(w.term_vars[t].get(), "No")
+                self.assertTrue(self.off(w.term_boxes[t]))
+                self.assertTrue(self.off(w.term_entries[t]))
+                self.assertEqual(w.term_labels[t].cget("text"),
+                                 appsync.refusal_text(("term_not_proven", (t,)), NAMES_W, 1, 2))
+        self.assertTrue(self.off(w.confirm_btn))
+        self.assertEqual(w.confirm_btn.cget("text"), "Conferma")
+        # a function and a term switched on are offered; the others stay greyed
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ab"})), \
+                mock.patch.object(proven, "DEAL_TERMS", frozenset({"bonus_win"})):
+            w.refresh(force=True)
+            self.assertFalse(self.off(w.function_labels["sale_ab"]))
+            self.assertEqual(w.function_labels["sale_ab"].cget("text"), "Cessione da AS Roma a Frosinone")
+            self.assertTrue(self.off(w.function_labels["sale_ba"]))
+            self.assertEqual([k for k in ("sale", "swap", "loan") if not self.off(w.kind_btns[k])], ["sale"])
+            self.assertFalse(self.off(w.term_boxes["bonus_win"]))
+            self.assertEqual(w.term_labels["bonus_win"].cget("text"), "")
+            self.assertTrue(self.off(w.term_entries["bonus_win"]))          # at «No»
+            w.term_vars["bonus_win"].set("Sì")
+            self.assertFalse(self.off(w.term_entries["bonus_win"]))
+            self.assertTrue(self.off(w.term_boxes["solidarity"]))
+        w.refresh(force=True)
+        self.assertTrue(self.off(w.function_labels["sale_ab"]))
+
+    def test_everything_off_window_offers_no_deal(self):
+        """Point 1: every choice greyed, «Conferma» off, nothing recorded from the window, also
+        when the controller would let it be recorded: only `proven.DEAL_KINDS` turns a
+        function on (a test that fails if anything else ever does)."""
+        seen = set()
+        for (date, kind, player, months), function in self.CHOICES.items():
+            with self.subTest(function=function, date=date):
+                a, w = self.opened(date=date)
+                self.sync.check_lines = []                      # the controller says "go"
+                self.fill(w, kind, player, months)
+                self.assertTrue(self.off(w.confirm_btn))
+                self.assertEqual(w.check_var.get(), off_line(function))
+                w._confirm()                                   # pressed although greyed
+                self.assertEqual(self.called("record_deal", "deal_check"), [])
+                self.assertEqual(w.form_msg_var.get(), off_line(function))
+                self.assertEqual(self.lines(a).count(off_line(function)), 1)
+                seen.add(function)
+                # the same choice with its function on: «Conferma» on, the press records
+                with mock.patch.object(proven, "DEAL_KINDS", frozenset({function})):
+                    w.check_now()
+                    self.assertFalse(self.off(w.confirm_btn))
+                    w._confirm()
+                self.assertEqual(len(self.called("record_deal")), 1)
+        self.assertEqual(seen, set(deals_mod.FUNCTIONS) - {"option_owner_a", "option_owner_b"})
+
+    def test_everything_off_a_term_off_keeps_conferma_off(self):
+        a, w = self.opened()
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ab"})):
+            self.fill(w, "sale", AP_W)
+            self.assertFalse(self.off(w.confirm_btn))
+            for t in deals_mod.TERMS:
+                with self.subTest(term=t):
+                    w.term_vars[t].set("Sì")
+                    w.term_value_vars[t].set("5")
+                    w.check_now()
+                    line = appsync.refusal_text(("term_not_proven", (t,)), NAMES_W, 1, 2)
+                    self.assertTrue(self.off(w.confirm_btn))
+                    self.assertEqual(w.check_var.get(), line)
+                    w._confirm()
+                    self.assertEqual(self.called("record_deal"), [])
+                    w.term_vars[t].set("No")
+            w.check_now()
+            self.assertFalse(self.off(w.confirm_btn))
+
+    def test_everything_off_prova_affari_has_no_way_in_from_the_window(self):
+        import inspect
+        src = inspect.getsource(app)
+        for token in ("prova_affari", "prova-affari", "PROBED_DEALS", "PROVA_AFFARI", "syncstep"):
+            self.assertNotIn(token, src)
+        # the window's calls take no switch: the controller reads `proven.DEAL_KINDS` itself
+        params = inspect.signature(appsync.SyncController.record_deal).parameters
+        self.assertEqual(list(params), ["self", "form", "status", "current"])
+
+    def test_everything_off_a_new_deal_stops_the_press(self):
+        """Point 5: the controller's stop of a `new` deal whose function is off is the
+        advice's stop; «Esegui passaggio» starts nothing."""
+        n = synctext.Names("AS Roma", "Frosinone")
+        stop = synctext.deal_not_proven_step(1, "sale_ab", n)
+        sync = DealSync((w_deal(1, deals_mod.SALE_AB),), view=advisor.SyncView(blocked=stop))
+        a = self.deal_app(sync)
+        self.assertEqual((a._advice.kind, a.advice_var.get()), (advisor.BLOCKED, stop))
+        self.assertTrue(self.off(a.auto_btn))
+        a._start_auto()
+        self.assertEqual(self.lines(a)[-1], app.AUTO_REFUSED)
+        self.assertIsNone(a._chain)
+
+    def test_everything_off_a_written_deal_is_delivered(self):
+        """Point 6: the window adds no switch to the press that delivers a written deal."""
+        sync = DealSync((w_deal(1, deals_mod.SALE_AB, "master_written"),),
+                        view=advisor.SyncView(world="slave", text="x", step_needed=True))
+        a = self.deal_app(sync, status=loaded("slave", WD))
+        self.assertEqual(a._advice.kind, advisor.SYNC)
+        self.assertTrue(a._can_start_sync(a._status, a._advice))
+
+    def test_everything_off_cancel_works(self):
+        """Point 7."""
+        a, w = self.opened(DealSync((w_deal(1, deals_mod.SALE_AB),)))
+        w.select(0)
+        self.assertFalse(self.off(w.cancel_btn))
+        w._cancel()
+        self.assertEqual(self.called("cancel_deal"), [("cancel_deal", 1)])
+
+    # -- the list -------------------------------------------------------------------------
+    def test_cancel_button_only_for_a_new_deal_without_pending(self):
+        deals_ = (w_deal(1, deals_mod.SALE_AB), w_deal(2, deals_mod.SALE_BA, "master_written"),
+                  option_loan(3), w_deal(4, deals_mod.SWAP, "done", other_player=BP_W))
+        a, w = self.opened(DealSync(deals_))
+        self.assertEqual(w.deal_list.get(0, "end"), (
+            "n. 1 Cessione da AS Roma a Frosinone, Mario Rossi: registrato",
+            "n. 2 Cessione da Frosinone a AS Roma, John Smith: scritto nella master",
+            "n. 3 Prestito da AS Roma a Frosinone fino al 31/12, Mario Rossi: fatto",
+            "n. 4 Scambio con conguaglio, Mario Rossi: fatto"))
+        self.assertTrue(self.off(w.cancel_btn))                          # nothing selected
+        for i, can in enumerate((True, False, False, False)):
+            with self.subTest(deal=i + 1):
+                w.select(i)
+                self.assertEqual(self.off(w.cancel_btn), not can)
+        pend = pair.Pending("master", "deal", "x" * 64, 1, 12, None)
+        self.sync.pair = dataclasses.replace(self.sync.pair, pending=pend)   # a write to check
+        a.refresh()
+        w.select(0)
+        self.assertTrue(self.off(w.cancel_btn))
+        self.sync.pair = dataclasses.replace(self.sync.pair, pending=None)
+        a.refresh()
+        a._chain = object()                                               # a chain goes on
+        w.refresh(force=True)
+        w.select(0)
+        self.assertTrue(self.off(w.cancel_btn))
+        w._cancel()
+        self.assertEqual(self.called("cancel_deal"), [])
+        a._chain = None
+        w.refresh(force=True)
+        w.select(0)
+        self.assertFalse(self.off(w.cancel_btn))
+        # the press: the controller's line in the window and once in the Registro
+        cancelled = synctext.deal_event("deal_cancelled", 1, None, NAMES_W)
+        self.sync.answers["cancel_deal"] = ("ok", [cancelled])
+        w._cancel()
+        self.assertEqual(self.called("cancel_deal"), [("cancel_deal", 1)])
+        self.assertEqual(w.list_msg_var.get(), cancelled)
+        self.assertEqual(self.lines(a).count(cancelled), 1)
+        # a refusal of the controller is told the same way
+        refused = synctext.cancel_refusal("cancel_not_new", 2)
+        self.sync.answers["cancel_deal"] = ("failed", [refused])
+        w.select(1)
+        w._cancel()
+        self.assertEqual((w.list_msg_var.get(), self.lines(a).count(refused)), (refused, 1))
+
+    def test_exercise_button_follows_r51(self):
+        deals_ = (option_loan(1), w_deal(2, deals_mod.LOAN_BA, "done"), w_deal(3, deals_mod.SALE_AB),
+                  option_loan(4, deals_mod.LOAN_BA, "exercised"), option_loan(5, deals_mod.LOAN_BA),
+                  w_deal(6, deals_mod.OPTION, of_deal=5, player=BP_W), option_loan(7, deals_mod.LOAN_BA))
+        a, w = self.opened(DealSync(deals_))
+        no_option = appsync.refusal_text(("no_option", ()), NAMES_W, 1, 2)
+        self.sync.option_lines = {1: [], 7: []}               # the controller would say "go"
+        w.select(0)
+        self.assertTrue(self.off(w.exercise_btn))             # everything off
+        self.assertEqual(w.list_var.get(), off_line("option_owner_a"))
+        w.select(6)
+        self.assertEqual(w.list_var.get(), off_line("option_owner_b"))
+        self.assertEqual(self.called("option_check"), [])
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"option_owner_a", "option_owner_b"})):
+            w.select(0)
+            self.assertFalse(self.off(w.exercise_btn))
+            self.assertEqual(w.list_var.get(), "")
+            self.assertEqual(self.called("option_check"), [("option_check", 1)])
+            busy = synctext.deal_refusal("pair_busy", NAMES_W)
+            self.sync.option_lines[1] = [busy]
+            w.select(0)
+            self.assertTrue(self.off(w.exercise_btn))
+            self.assertEqual(w.list_var.get(), busy)
+            for i, line in ((1, no_option), (2, ""), (3, no_option), (4, no_option), (5, "")):
+                with self.subTest(deal=i + 1):
+                    w.select(i)
+                    self.assertTrue(self.off(w.exercise_btn))
+                    self.assertEqual(w.list_var.get(), line)
+            self.assertEqual([c[1] for c in self.called("option_check")], [1, 1])
+            w.select(6)
+            self.assertFalse(self.off(w.exercise_btn))
+            a._chain = object()                                  # no exercise while a chain goes on
+            w.refresh(force=True)
+            w.select(6)
+            self.assertTrue(self.off(w.exercise_btn))
+            a._chain = None
+            w.refresh(force=True)
+            w.select(6)
+            recorded = [synctext.DEAL_RECORDED, "Affare n. 8: Riscatto di un giocatore prestato da Frosinone, John Smith."]
+            self.sync.answers["record_option"] = ("ok", recorded)
+            w._exercise()
+        self.assertEqual(self.called("record_option"), [("record_option", 7)])
+        self.assertEqual(w.list_msg_var.get(), "\n".join(recorded))
+        for line in recorded:
+            self.assertEqual(self.lines(a).count(line), 1)
+
+    def test_everything_off_exercise_refuses_kind_not_proven(self):
+        """Point 3: pressed although greyed, «Esercita il riscatto» refuses `kind_not_proven`
+        and records nothing, whatever the controller would say."""
+        a, w = self.opened(DealSync((option_loan(1), option_loan(2, deals_mod.LOAN_BA))))
+        self.sync.option_lines = {1: [], 2: []}
+        for i, function in ((0, "option_owner_a"), (1, "option_owner_b")):
+            with self.subTest(function=function):
+                w.select(i)
+                w._exercise()
+                self.assertEqual(w.list_msg_var.get(), off_line(function))
+                self.assertEqual(self.lines(a).count(off_line(function)), 1)
+        self.assertEqual(self.called("record_option", "option_check"), [])
+
+    # -- the form ------------------------------------------------------------------------
+    def test_conferma_follows_deal_check(self):
+        a, w = self.opened()
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ab", "swap"})):
+            self.fill(w, "sale", AP_W)
+            self.assertFalse(self.off(w.confirm_btn))
+            self.assertEqual(self.called("deal_check")[-1][1],
+                             appsync.DealForm("sale", AP_W, fee=10_000_000, wage=1_000_000, contract_years=3))
+            busy = synctext.deal_refusal("pair_busy", NAMES_W)
+            self.sync.check_lines = [busy]
+            w.check_now()
+            self.assertTrue(self.off(w.confirm_btn))
+            self.assertEqual(w.check_var.get(), busy)
+            # a field left empty or unreadable: «Conferma» off whatever the controller says
+            self.sync.check_lines = []
+            for value in ("", "1.5", "dieci", "-3"):
+                with self.subTest(fee=value):
+                    w.fee_var.set(value)
+                    w.check_now()
+                    self.assertTrue(self.off(w.confirm_btn))
+                    self.assertIsNone(self.called("deal_check")[-1][1].fee)
+            w.fee_var.set("10 000 000")
+            w.check_now()
+            self.assertFalse(self.off(w.confirm_btn))
+            # a swap: the other player and the cash paid by club B (negative)
+            self.fill(w, "swap", AP_W)
+            self.assertEqual(self.called("deal_check")[-1][1],
+                             appsync.DealForm("swap", AP_W, other_player=BP_W, fee=-5_000_000, wage=1_000_000,
+                                              contract_years=3, other_wage=2_000_000, other_contract_years=2))
+            self.assertFalse(self.off(w.confirm_btn))
+            recorded = [synctext.DEAL_RECORDED, "Affare n. 1: Scambio con conguaglio, Mario Rossi."]
+            self.sync.answers["record_deal"] = ("ok", recorded)
+            self.sync.form_lines = [busy]                     # the deal recorded: the pair is busy
+            w._confirm()
+        self.assertEqual(self.called("record_deal")[0][1].kind, "swap")
+        self.assertEqual(w.form_msg_var.get(), "\n".join(recorded))
+        for line in recorded:
+            self.assertEqual(self.lines(a).count(line), 1)
+        self.assertEqual(w.kind_var.get(), "")                # the form is closed and emptied
+        self.assertEqual(w.form_frame.winfo_manager(), "")
+        self.assertEqual(w.refusal_var.get(), busy)
+        # a refusal of the controller at the press: told, the form kept
+        self.sync.form_lines = []
+        w.refresh(force=True)
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ab"})):
+            self.fill(w, "sale", AP_W)
+            self.sync.answers["record_deal"] = ("failed", [busy])
+            w._confirm()
+        self.assertEqual((w.form_msg_var.get(), w.kind_var.get()), (busy, "sale"))
+
+    def test_a_term_at_si_without_a_value_is_never_no(self):
+        """A term switched on and set to «Sì» with an empty or unreadable value is sent as
+        its text (the controller refuses it), never as «No»; «Conferma» stays off."""
+        a, w = self.opened()
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ab"})), \
+                mock.patch.object(proven, "DEAL_TERMS", frozenset({"bonus_win"})):
+            w.refresh(force=True)
+            self.fill(w, "sale", AP_W)
+            w.term_vars["bonus_win"].set("Sì")
+            for text in ("", "tanti", "1.5"):
+                with self.subTest(value=text):
+                    w.term_value_vars["bonus_win"].set(text)
+                    w.check_now()
+                    self.assertEqual(self.called("deal_check")[-1][1].bonus_win, text)
+                    self.assertTrue(self.off(w.confirm_btn))
+            w.term_value_vars["bonus_win"].set("50.000")
+            w.check_now()
+            self.assertEqual(self.called("deal_check")[-1][1].bonus_win, 50_000)
+            self.assertFalse(self.off(w.confirm_btn))
+
+    def test_conferma_needs_the_function(self):
+        """A choice whose function cannot be told (a loan with no length) is never recorded,
+        every function on and the controller saying "go"."""
+        a, w = self.opened()
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset(deals_mod.FUNCTIONS)):
+            self.fill(w, "loan", AP_W, 6)
+            self.assertFalse(self.off(w.confirm_btn))
+            w.months_var.set("")
+            w.check_now()
+            self.assertTrue(self.off(w.confirm_btn))
+            w._confirm()
+        self.assertEqual(self.called("record_deal"), [])
+
+    def test_option_end_preview_under_the_field(self):
+        a, w = self.opened()
+        self.assertEqual(w.option_years_box.cget("values"), ("1", "2", "3", "4", "5"))
+        self.sync.preview = D(2028, 8, 31)
+        self.fill(w, "loan", AP_W, 12, option=True)
+        self.assertEqual(w.preview_var.get(), synctext.option_end_shown(D(2028, 8, 31)))
+        form = self.called("option_end_preview")[-1][1]
+        self.assertEqual((form.kind, form.months, form.option_fee, form.option_wage, form.option_contract_years),
+                         ("loan", 12, 5_000_000, 1_000_000, 1))
+        self.sync.preview = None
+        w.option_years_var.set("")
+        w.check_now()
+        self.assertEqual(w.preview_var.get(), "")
+        before = len(self.called("option_end_preview"))
+        w.option_var.set(False)                              # no option: no line, nothing asked
+        w.check_now()
+        self.assertEqual(w.preview_var.get(), "")
+        self.assertEqual(len(self.called("option_end_preview")), before)
+
+    # -- F-5 and the controller's errors ----------------------------------------------------
+    def test_deal_actions_refuse_while_the_pair_file_is_not_written(self):
+        sync = DealSync((w_deal(1, deals_mod.SALE_AB), option_loan(2)))
+        sync.option_lines = {2: []}
+        a, w = self.opened(sync)
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset(deals_mod.FUNCTIONS)):
+            self.fill(w, "sale", AP_W)
+            sync.unsaved = "coppia.json non scritto (prova)"
+            w._confirm()
+            w.select(0)
+            w._cancel()
+            w.select(1)
+            w._exercise()
+        self.assertEqual(self.called("record_deal", "cancel_deal", "record_option"), [])
+        self.assertEqual((w.form_msg_var.get(), w.list_msg_var.get()), (sync.unsaved, sync.unsaved))
+        self.assertGreaterEqual(self.lines(a).count(sync.unsaved), 3)
+
+    def test_controller_errors_are_told_through_failed(self):
+        sync = DealSync((w_deal(1, deals_mod.SALE_AB), option_loan(2)))
+        sync.option_lines = {2: []}
+        for name in ("record_deal", "cancel_deal", "record_option"):
+            sync.answers[name] = OSError("disco")
+        a, w = self.opened(sync)
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset(deals_mod.FUNCTIONS)):
+            self.fill(w, "sale", AP_W)
+            w._confirm()
+            w.select(0)
+            w._cancel()
+            w.select(1)
+            w._exercise()
+        self.assertEqual(self.lines(a).count("Non riuscito: disco"), 3)
+        self.assertEqual(w.form_msg_var.get(), "Non riuscito: disco")
+
+    # -- the restores (R54, F-5, R71 (4)) ---------------------------------------------------
+    def test_recover_slot_refused_across_a_deal_touches_nothing(self):
+        sync = DealSync()
+        refused = synctext.recover_deal_refused(7, (3,))
+        sync.refused = refused
+        store = PanelStore(7)
+        a = self.wrong_slot_app(store=store, sync=sync)
+        ask, shown = self.recover(a)
+        ask.assert_not_called()                            # refused before the question
+        self.assertEqual(store.restored, [])
+        self.assertEqual(shown, [refused])
+        self.assertIn(refused, self.logs(a))
+        self.assertEqual([c for c in sync.calls if c[0] in ("restore_check", "restored")],
+                         [("restore_check", 7, "slave")])
+        self.assertFalse(a.watcher.marked)
+        # nothing refuses: the slot is restored and the pair told which world it was
+        sync.refused = ""
+        sync.calls.clear()
+        self.recover(a)
+        self.assertEqual(store.restored, [(7, False, ("ML00000001",))])
+        self.assertEqual([c for c in sync.calls if c[0] in ("restore_check", "restored")],
+                         [("restore_check", 7, "slave"), ("restore_check", 7, "slave"),
+                          ("restored", 7, True, "slave")])
+
+    def test_restore_logs_the_deal_lines(self):
+        sync = DealSync()
+        lines = [synctext.restore_line("deal_dropped_restore", 4, 7, NAMES_W),
+                 synctext.restore_line("deal_rolled_back", 2, 7, NAMES_W)]
+        sync.restored_lines = lines
+
+        class Store(PanelStore):
+            def restore(s, number, game_running, only=None):
+                sync.calls.append(("store.restore", number, only))
+                super().restore(number, game_running, only)
+        store = Store(7)
+        a = self.make(monitor.Status(monitor.NO_GAME), store=store, sync=sync)
+        sync.calls.clear()
+
+        def restore():
+            """`_run_restore(7)` with every box replaced: (the warnings shown, the infos shown)."""
+            with mock.patch("tkinter.messagebox.showinfo") as info, \
+                    mock.patch("tkinter.messagebox.showwarning") as warn, \
+                    mock.patch("tkinter.messagebox.showerror") as err, \
+                    mock.patch("tkinter.messagebox.askyesno", return_value=True):
+                a._run_restore(7)
+            return ([c.args for c in warn.call_args_list + err.call_args_list],
+                    [c.args for c in info.call_args_list])
+        warned, informed = restore()
+        self.assertEqual((warned, len(informed)), ([], 1))
+        self.assertEqual([c for c in sync.calls if c[0] != "view"],
+                         [("retry_save",), ("restore_check", 7, None), ("store.restore", 7, None),
+                          ("restored", 7, False, None)])
+        for line in lines:
+            self.assertEqual(self.logs(a).count(line), 1)
+        # F-5 first: a pair file not written refuses before the deal check; nothing moves
+        sync.calls.clear()
+        sync.unsaved = "coppia.json non scritto (prova)"
+        self.assertEqual(restore(), ([("Ripristina", sync.unsaved)], []))
+        self.assertEqual([c for c in sync.calls if c[0] != "view"], [("retry_save",)])
+        # the restore rule of the deals refuses: nothing moves, its line told
+        sync.calls.clear()
+        sync.unsaved, sync.refused = "", "Sincronizzazione non possibile: nessuna scrittura. Dettaglio tecnico: x"
+        self.assertEqual(restore(), ([("Ripristina", sync.refused)], []))
+        self.assertEqual([c[0] for c in sync.calls if c[0] != "view"], ["retry_save", "restore_check"])
+        self.assertEqual(len(store.restored), 1)
+        # the check raising: refused too, through the controller's error line
+        sync.refused = ""
+        sync.restore_check = mock.Mock(side_effect=OSError("disco"))
+        self.assertEqual(restore(), ([("Ripristina", "Non riuscito: disco")], []))
+        self.assertEqual(len(store.restored), 1)
+
+    # -- the advice -----------------------------------------------------------------------
+    def test_option_due_warning_in_the_advice(self):
+        n = synctext.Names("AS Roma", "Frosinone", {}, {AP_W: "Mario Rossi"})
+        warn = synctext.warning(giro.Move("master", "master_catches_up", True, None, None, warning="option_due",
+                                          warning_data=(1, AP_W, D(2026, 8, 20))), n)
+        reason = "Tocca alla master: avanza con AS Roma."
+        sync = DealSync(view=advisor.SyncView(world="master", text=reason, warning=warn))
+        a = self.deal_app(sync)
+        a.refresh()
+        self.assertEqual((a.advice_var.get(), a.warning_var.get()), (reason, warn))
+        self.assertEqual(self.lines(a).count(warn), 1)
+        a.mon.status = monitor.Status(monitor.NO_GAME)          # between two worlds: not again
+        a.refresh()
+        a.mon.status = loaded("master", WD)
+        a.refresh()
+        self.assertEqual(self.lines(a).count(warn), 1)
+        a.mon.status = loaded("master", D(2026, 8, 2))         # the next day: once more
+        a.refresh()
+        a.refresh()
+        self.assertEqual(self.lines(a).count(warn), 2)
+        sync.result = advisor.SyncView(blocked="ATTENZIONE: fermo.", warning=warn)   # under a stop too
+        a.refresh()
+        self.assertEqual((a.advice_var.get(), a.warning_var.get()), ("ATTENZIONE: fermo.", warn))
+        self.assertEqual(self.lines(a).count(warn), 2)
+        sync.result = advisor.SyncView(world="master", text=reason)
+        a.refresh()
+        self.assertEqual(a.warning_var.get(), "")
+
+    def test_slave_changed_stop_in_the_advice(self):
+        """The turn rows of a deal reach the window as every advice does, with no box."""
+        n = synctext.Names("AS Roma", "Frosinone", {}, {AP_W: "Mario Rossi"})
+        stops = {
+            "deal_slave_changed": synctext.blocked("deal_slave_changed", n, (3, 12)),
+            "deal_date_passed": synctext.blocked("deal_date_passed", n, (3, WD, "master")),
+            "loan_not_ended": synctext.blocked("loan_not_ended", n, (3, AP_W, D(2026, 12, 31))),
+            "deals_unknown": synctext.blocked("deals_unknown", n, (3, 4), 12),
+        }
+        sync = DealSync()
+        a = self.deal_app(sync)
+        with mock.patch("tkinter.messagebox.showwarning") as box, \
+                mock.patch("tkinter.messagebox.showinfo") as info:
+            for code, text in stops.items():
+                with self.subTest(code):
+                    sync.result = advisor.SyncView(blocked=text)
+                    a.refresh()
+                    a.refresh()
+                    self.assertEqual((a._advice.kind, a.advice_var.get()), (advisor.BLOCKED, text))
+                    self.assertEqual(self.lines(a).count("Consiglio: " + text), 1)
+                    a._start_auto()
+                    self.assertEqual(self.lines(a)[-1], app.AUTO_REFUSED)
+        box.assert_not_called()
+        info.assert_not_called()
+        for reason in ("deal_to_write", "deal_to_slave"):
+            with self.subTest(reason):
+                text = synctext.reason(giro.Move("master", reason, False, None, None, data=(3,)), n)
+                sync.result = advisor.SyncView(world="master", text=text)
+                a.refresh()
+                self.assertEqual((a._advice.kind, a.advice_var.get()), (advisor.PLAY, text))
+
+
+class DealChainRegistroTest(unittest.TestCase):
+    """Task 14-3: the Registro lines of a deal's press come once each, as the controller
+    returns them (written in the master, market row, delivered, done)."""
+    def setUp(self):
+        SwitchPanelTest.setUp(self)
+        no_real_box(self)
+
+    make_panel = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+    auto_app = AutoSwitchTest.auto_app
+    write_save = AutoSwitchTest.write_save
+    fake_after = AutoSwitchTest.fake_after
+    fake_cancel = AutoSwitchTest.fake_cancel
+    step = AutoSwitchTest.step
+    lines = AutoSwitchTest.lines
+    st = AutoSwitchTest.st
+    chain_app = SyncChainTest.chain_app
+    cstep = SyncChainTest.cstep
+    chain_lines = SyncChainTest.chain_lines
+    to_slave = SyncChainTest.to_slave
+    assert_ended = SyncChainTest.assert_ended
+
+    def test_the_lines_of_the_two_presses_are_logged_once(self):
+        from dualml.sync import gate
+        n = synctext.Names("AS Roma", "Frosinone", {}, {AP_W: "Mario Rossi", 9: "Ugo Neri"})
+        market_b = synctext.market_row_overwritten("Frosinone", 9, AP_W, n)
+        received = synctext.finding(gate.Finding("deal_received", gate.NOTE, (1, "sale_ab", AP_W)), n)
+        written = synctext.deal_event("deal_master_written", 1, AP_W, n)
+        done = synctext.deal_event("deal_done", 1, AP_W, n)
+        S = syncchain.Stage
+        # the first press: the master only
+        pre = appsync.Preflight((S(syncchain.WRITE, "master"), S(syncchain.RELOAD, "master"),
+                                 S(syncchain.VERIFY, "master")))
+        a = self.chain_app(pre=pre, writes=[("ok", ["dump 1"])], verifies=[("ok", [written, synctext.VERIFIED])])
+        a._start_auto()
+        for _ in range(10):
+            if a._chain is None:
+                break
+            self.cstep(a, 3.0)
+        self.assert_ended(a, autoswitch.DONE)
+        self.assertEqual(self.chain_lines(a), [synctext.WRITING, "dump 1", synctext.RELOADING, autoswitch.MSG_DONE,
+                                               synctext.VERIFYING, written, synctext.VERIFIED])
+        # the second press: the switch, then the slave
+        pre = appsync.Preflight((S(syncchain.SWITCH, "slave"), S(syncchain.WRITE, "slave"),
+                                 S(syncchain.RELOAD, "slave"), S(syncchain.VERIFY, "slave")))
+        a = self.chain_app(pre=pre, writes=[("ok", ["dump 2", market_b, received])],
+                           verifies=[("ok", [done, synctext.VERIFIED])])
+        a._start_auto()
+        self.to_slave(a)
+        for _ in range(10):
+            if a._chain is None:
+                break
+            self.cstep(a, 3.0)
+        self.assert_ended(a, autoswitch.DONE)
+        self.assertEqual(self.chain_lines(a), [app.AUTO_STARTED_LOAD_SAVE, autoswitch.MSG_DONE, synctext.WRITING,
+                                               "dump 2", market_b, received, synctext.RELOADING,
+                                               autoswitch.MSG_DONE, synctext.VERIFYING, done, synctext.VERIFIED])
+
+
+from tests import test_appsync as tas          # noqa: E402
+
+
+class DealWindowRealControllerTest(tas.RecordingBase):
+    """Everything off, end to end: the window on the real controller of Task 14-2 and the
+    deal worlds (01/08/2026, the window open, nothing against a deal)."""
+
+    def setUp(self):
+        super().setUp()
+        no_real_box(self)
+
+    def app_on(self, c):
+        status = tas.loaded("master", tas.DEAL_DAY)
+        state = known((tas.SHA_M, "master", tas.DEAL_DAY), (tas.SHA_S, "slave", tas.DEAL_DAY))
+        try:
+            a = app.App(PanelMonitor(status), PanelWatcher(), PanelStore(), tas.cfg(), "unused.json",
+                        poll_ms=10**9, tracker=FakeTracker(dict(tas.CURRENT)), state=state,
+                        state_path=os.path.join(self.dir, "stato.json"), snaps=FakeSnaps(),
+                        notify=lambda kind: None, switcher=DealSwitcher([]), sender=FakeSender(), sync=c)
+        except tkinter.TclError:
+            self.skipTest("nessuno schermo disponibile")
+        self.addCleanup(a.destroy)
+        a.refresh()
+        return a
+
+    def test_everything_off_nothing_is_recorded_from_the_window(self):
+        self.assertEqual((proven.DEAL_KINDS, proven.DEAL_TERMS), (frozenset(), frozenset()))
+        c = self.rec()
+        a = self.app_on(c)
+        self.assertFalse(a.deal_btn.instate(["disabled"]))
+        a._open_deals()
+        w = a.deal_win
+        self.assertNotEqual(w.form_frame.winfo_manager(), "")         # nothing against a deal now
+        names = c._names(self.master)
+        for kind, player, months in (("sale", tas.AP, None), ("sale", tas.BP, None), ("swap", tas.AP, None),
+                                     ("loan", tas.AP, 6), ("loan", tas.AP, 12), ("loan", tas.BP, 6),
+                                     ("loan", tas.BP, 12)):
+            with self.subTest(kind=kind, player=player, months=months):
+                DealWindowTest.fill(w, kind, player, months, other=tas.BP)
+                self.assertTrue(w.confirm_btn.instate(["disabled"]))
+                self.assertTrue(w.check_var.get().endswith("non ancora provato sul gioco. Resta spento finché "
+                                                            "l'accettazione non lo riprova."))
+                w._confirm()
+                self.assertEqual(self.pair_now().deals, ())
+        # the positive control: the same window records once the function is on
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ab"})):
+            DealWindowTest.fill(w, "sale", tas.AP)
+            self.assertEqual(w.check_var.get(), "")
+            self.assertFalse(w.confirm_btn.instate(["disabled"]))
+            w._confirm()
+        self.assertEqual([(d.number, d.kind, d.state) for d in self.pair_now().deals], [(1, "sale_ab", "new")])
+        # the deal recorded makes the pair busy: the reason takes the form's place
+        self.assertEqual(w.form_frame.winfo_manager(), "")
+        self.assertEqual(w.refusal_var.get(), appsync.refusal_text(("pair_busy", ()), names, tas.A, tas.B))
+        self.assertEqual(w.deal_list.size(), 1)
+        self.assertTrue(w.deal_list.get(0).endswith(": registrato"))
 
 
 class StartMessageTest(unittest.TestCase):

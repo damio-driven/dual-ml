@@ -699,6 +699,47 @@ def deal_write_refusal(code: str, n: Names, number, club, data: tuple = (), worl
     return head + " Nessuna scrittura: annulla l'affare dall'elenco degli affari."
 
 
+# -- the deal window (Task 14-3) -------------------------------------------------------------
+DEAL_BUTTON = "Affare tra i due club"                      # plan L613
+DEAL_WINDOW_TITLE = "Affari tra i due club"
+DEALS_FRAME = "Affari della coppia"                        # N39
+NEW_DEAL_FRAME = "Nuovo affare"                            # N39
+DEAL_FUNCTIONS_FRAME = "Funzioni del gioco"
+DEAL_TERMS_FRAME = "Clausole"                              # as `syncstep`'s USAGE (N40)
+CANCEL_DEAL_BUTTON = "Annulla l'affare"                    # N39
+EXERCISE_BUTTON = "Esercita il riscatto"                   # plan L610
+CONFIRM_BUTTON = "Conferma"                                # plan L610
+# the game's own words for the offer (plan L610); the rest DualML's
+DEAL_KIND_LABELS = {"sale": "Cessione", "swap": "Scambio", "loan": "Prestito"}
+LOAN_MONTH_LABELS = {6: "6 mesi", 12: "1 anno"}
+DEAL_FIELD_LABELS = {
+    "player": "Giocatore",
+    "other_player": "Gioc. da scambiare",
+    "fee": "Costo di trasferimento",
+    "wage": "Ingaggio annuale",
+    "contract_years": "Anni di contratto",
+    "other_wage": "Ingaggio annuale (gioc. da scambiare)",
+    "other_contract_years": "Anni di contratto (gioc. da scambiare)",
+    "option": "Opzione di riscatto",
+    "option_fee": "Costo trasfer. (riscatto)",
+    "option_wage": "Ingaggio annuale (acquistando un gioc.)",
+    "option_contract_years": "Anni di contratto se riscattato",
+}
+TERM_NO, TERM_YES = "No", "Sì"                             # a term starts at «No» (plan L610)
+DEAL_WINDOW_ERROR = "Errore nella finestra degli affari: %s"
+
+
+def deal_row(number, function: str, player, state: str, n: Names) -> str:
+    """One row of the window's deal list: number, function, player, state (as `syncstep
+    stato`'s list)."""
+    return "n. %s %s, %s: %s" % (number, function_name(function, n), n.player(player), deal_state(state))
+
+
+def player_choice(player: str, club: str) -> str:
+    """A player offered in the deal window: «{player} ({club})»."""
+    return "%s (%s)" % (player, club)
+
+
 def market_row_overwritten(club, market, player, n: Names) -> str:
     """N33 (rulings R61 (4), R63 (6)): the market player's row of `club`'s short table that a
     newcomer took."""
