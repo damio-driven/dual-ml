@@ -4735,6 +4735,65 @@ class DealWindowTest(unittest.TestCase):
                 self.assertEqual(len(self.called("record_deal")), 1)
         self.assertEqual(seen, set(deals_mod.FUNCTIONS) - {"option_owner_a", "option_owner_b"})
 
+    def test_one_function_on_alone_enables_only_that_one(self):
+        """R75 (2): the on-game checks turn on one function at a time. With F alone on, every
+        other choice stays greyed with its line, «Conferma» off, and its press records nothing,
+        whatever the controller says."""
+        form_functions = sorted(set(self.CHOICES.values()))
+        for date in (WD, WINTER):
+            choices = [(key, g) for key, g in self.CHOICES.items() if key[0] == date]
+            a, w = self.opened(date=date)
+            for f in form_functions:
+                with mock.patch.object(proven, "DEAL_KINDS", frozenset({f})):
+                    w.refresh(force=True)
+                    for (_d, kind, player, months), g in choices:
+                        with self.subTest(on=f, choice=g, date=date):
+                            before = len(self.called("record_deal"))
+                            self.fill(w, kind, player, months)
+                            self.assertEqual(self.off(w.confirm_btn), g != f)
+                            if g != f:
+                                self.assertEqual(w.check_var.get(), off_line(g))
+                            w._confirm()
+                            self.assertEqual(len(self.called("record_deal")), before + (g == f))
+                            w._clear_form()
+            recorded = [c[1] for c in self.called("record_deal")]
+            self.assertEqual(len(recorded), len(choices))          # each choice once, by its own function
+
+    def test_no_deal_during_a_run(self):
+        """m-1: «Conferma» pressed while a chain goes on records nothing."""
+        a, w = self.opened()
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ab"})):
+            self.fill(w, "sale", AP_W)
+            self.assertFalse(self.off(w.confirm_btn))
+            a._chain = object()
+            w._confirm()
+            a._restoring, a._chain = True, None
+            w._confirm()
+            a._restoring = False
+        self.assertEqual(self.called("record_deal"), [])
+
+    def test_money_fields_name_the_yen_and_echo_the_amount(self):
+        """R75 (1): yen as the game shows them, named in the label; the amount read is echoed
+        next to its field as the game writes it."""
+        a, w = self.opened()
+        for field in ("fee", "wage", "other_wage", "option_fee", "option_wage"):
+            self.assertEqual(w.field_labels[field].cget("text"),
+                             synctext.money_label(synctext.DEAL_FIELD_LABELS[field]))
+        for t in ("release_fee", "bonus_appearance", "bonus_win", "bonus_clean_sheet"):
+            self.assertEqual(w.term_name_labels[t].cget("text"), synctext.money_label(synctext.term_name(t)))
+        self.assertEqual(w.term_name_labels["solidarity"].cget("text"), "Solidarietà")   # a percent
+        self.assertNotIn("solidarity", w.echo_vars)
+        self.fill(w, "swap", AP_W)
+        self.assertEqual((w.echo_vars["fee"].get(), w.echo_vars["wage"].get(), w.echo_vars["other_wage"].get()),
+                         ("= -¥5.000.000", "= ¥1.000.000", "= ¥2.000.000"))
+        for typed, echo in (("46", "= ¥46"), ("46.012.500", "= ¥46.012.500"), ("46 012 500", "= ¥46.012.500"),
+                            ("dieci", ""), ("", "")):
+            with self.subTest(typed=typed):
+                w.wage_var.set(typed)
+                self.assertEqual(w.echo_vars["wage"].get(), echo)
+        w.term_value_vars["bonus_win"].set("50000")
+        self.assertEqual(w.echo_vars["bonus_win"].get(), "= ¥50.000")
+
     def test_everything_off_a_term_off_keeps_conferma_off(self):
         a, w = self.opened()
         with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ab"})):
@@ -5055,6 +5114,43 @@ class DealWindowTest(unittest.TestCase):
         self.assertEqual([c for c in sync.calls if c[0] in ("restore_check", "restored")],
                          [("restore_check", 7, "slave"), ("restore_check", 7, "slave"),
                           ("restored", 7, True, "slave")])
+        # m-5: the pair file held for this run (R30) refuses first, before the question too
+        sync.calls.clear()
+        sync.broken, sync.unreadable, sync.hold = True, True, "coppia.json non leggibile (prova)"
+        ask, shown = self.recover(a)
+        ask.assert_not_called()
+        self.assertEqual(shown, [sync.hold])
+        self.assertEqual([c for c in sync.calls if c[0] in ("restore_check", "restored")], [])
+        self.assertEqual(len(store.restored), 1)
+
+    def test_ripristina_checks_before_its_question(self):
+        """R75 (4): «Ripristina» runs its checks before asking, as «Recupera slot»: nobody is
+        asked to confirm what will be refused."""
+        class Listed(PanelStore):
+            def list(self):
+                return [FakeVersion()]
+        sync = DealSync()
+        sync.refused = synctext.recover_deal_refused(12, (3,))
+        store = Listed(12)
+        a = self.make(monitor.Status(monitor.NO_GAME), store=store, sync=sync)
+        a.refresh()
+        a.versions_list.selection_set(0)
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True) as ask, \
+                mock.patch("tkinter.messagebox.showwarning") as warn:
+            a._restore()
+        ask.assert_not_called()
+        warn.assert_called_once_with("Ripristina", sync.refused)
+        self.assertEqual(store.restored, [])
+        self.assertEqual([c for c in sync.calls if c[0] == "restore_check"], [("restore_check", 12, None)])
+        # the pair file held for this run (R30): refused before the question too
+        sync.refused = ""
+        sync.broken, sync.unreadable, sync.hold = True, True, "coppia.json non leggibile (prova)"
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True) as ask, \
+                mock.patch("tkinter.messagebox.showwarning") as warn:
+            a._restore()
+        ask.assert_not_called()
+        warn.assert_called_once_with("Ripristina", sync.hold)
+        self.assertEqual(store.restored, [])
 
     def test_restore_logs_the_deal_lines(self):
         sync = DealSync()
@@ -5114,10 +5210,11 @@ class DealWindowTest(unittest.TestCase):
         a.refresh()
         self.assertEqual((a.advice_var.get(), a.warning_var.get()), (reason, warn))
         self.assertEqual(self.lines(a).count(warn), 1)
-        a.mon.status = monitor.Status(monitor.NO_GAME)          # between two worlds: not again
-        a.refresh()
-        a.mon.status = loaded("master", WD)
-        a.refresh()
+        # R75 (4): keyed on the MASTER's date: the main menu, then the slave at another date
+        # (the master's file still at its day), then the master again: not again
+        for status in (monitor.Status(monitor.NO_GAME), loaded("slave", D(2026, 7, 30)), loaded("master", WD)):
+            a.mon.status = status
+            a.refresh()
         self.assertEqual(self.lines(a).count(warn), 1)
         a.mon.status = loaded("master", D(2026, 8, 2))         # the next day: once more
         a.refresh()
@@ -5273,11 +5370,32 @@ class DealWindowRealControllerTest(tas.RecordingBase):
             self.assertFalse(w.confirm_btn.instate(["disabled"]))
             w._confirm()
         self.assertEqual([(d.number, d.kind, d.state) for d in self.pair_now().deals], [(1, "sale_ab", "new")])
+        self.assertEqual(self.pair_now().deals[0].wage // 12_500, 80)        # ¥1.000.000 = 80 units
         # the deal recorded makes the pair busy: the reason takes the form's place
         self.assertEqual(w.form_frame.winfo_manager(), "")
         self.assertEqual(w.refusal_var.get(), appsync.refusal_text(("pair_busy", ()), names, tas.A, tas.B))
         self.assertEqual(w.deal_list.size(), 1)
         self.assertTrue(w.deal_list.get(0).endswith(": registrato"))
+
+
+    def test_one_function_on_alone_the_other_side_is_refused(self):
+        """R75 (2), on the real controller: `sale_ab` alone on; B's player is a `sale_ba`:
+        greyed with its line, nothing recorded."""
+        c = self.rec()
+        a = self.app_on(c)
+        a._open_deals()
+        w = a.deal_win
+        names = c._names(self.master)
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ab"})):
+            w.refresh(force=True)
+            DealWindowTest.fill(w, "sale", tas.BP)
+            self.assertTrue(w.confirm_btn.instate(["disabled"]))
+            self.assertEqual(w.check_var.get(),
+                             appsync.refusal_text(("kind_not_proven", ("sale_ba",)), names, tas.A, tas.B))
+            w._confirm()
+            self.assertEqual(self.pair_now().deals, ())
+            DealWindowTest.fill(w, "sale", tas.AP)                    # its own side: on
+            self.assertFalse(w.confirm_btn.instate(["disabled"]))
 
 
 class StartMessageTest(unittest.TestCase):

@@ -3232,7 +3232,7 @@ class DealRecordingTest(RecordingBase):
             with mock.patch.object(proven, "DEAL_KINDS", ON):
                 c = self.rec()
                 for form in (sale(), sale(BP), swap_form(), loan_form(), loan_form(BP, months=12),
-                             loan_form(option_fee=4, option_wage=3, option_contract_years=2)):
+                             loan_form(option_fee=50_000, option_wage=37_500, option_contract_years=2)):
                     self.assertEqual(c.deal_check(form, self.st(), CURRENT), [])
 
     def test_newcomer_refusals_syncerror_is_a_stop_line(self):
@@ -3338,8 +3338,8 @@ class DealRecordingTest(RecordingBase):
             self.assertEqual(c.record_deal(sale(bonus_appearance=3), self.st(), CURRENT),
                              ("failed", self.lines(c, ("term_not_proven", ("bonus_appearance",)))))
             with mock.patch.object(proven, "DEAL_TERMS", frozenset({"bonus_appearance"})):
-                self.assertEqual(c.record_deal(sale(bonus_appearance=3), self.st(), CURRENT)[0], "ok")
-        self.assertEqual(self.pair_now().deals[0].bonus_appearance, 3)
+                self.assertEqual(c.record_deal(sale(bonus_appearance=37_500), self.st(), CURRENT)[0], "ok")
+        self.assertEqual(self.pair_now().deals[0].bonus_appearance, 37_500)
 
     def test_recorded_deal_becomes_the_master_step(self):
         with mock.patch.object(proven, "DEAL_KINDS", ON):
@@ -3944,6 +3944,68 @@ class DealTableStopSlaveTest(DealControllerTest):
             c = self.ctl(slave, "slave", filled)
             self.assertEqual(c.preflight(self.status(), CURRENT), appsync.Preflight((), stop=want))
         self.assert_no_write()
+
+
+class DealAmountTest(RecordingBase):
+    """Ruling R75 (1): amounts in yen as the game shows them; one that is not a multiple of
+    ¥12.500 (the game's unit) is refused at recording, never floored; 0 only for a fee."""
+
+    def test_an_amount_not_of_the_game_is_refused_never_floored(self):
+        option = dict(option_contract_years=1)
+        cases = {
+            "wage 46": (sale(wage=46), ("amount_not_unit", ("wage", 46))),
+            "fee 46": (sale(fee=46), ("amount_not_unit", ("fee", 46))),
+            "fee 46.012": (sale(fee=46_012), ("amount_not_unit", ("fee", 46_012))),
+            "the swap's cash paid by B": (swap_form(fee=-46), ("amount_not_unit", ("fee", -46))),
+            "the other wage": (swap_form(other_wage=12_501), ("amount_not_unit", ("other_wage", 12_501))),
+            "the option fee": (loan_form(option_fee=5_000_001, option_wage=1_000_000, **option),
+                               ("amount_not_unit", ("option_fee", 5_000_001))),
+            "the option wage": (loan_form(option_fee=5_000_000, option_wage=46, **option),
+                                ("amount_not_unit", ("option_wage", 46))),
+            "a wage of 0": (sale(wage=0), ("amount_zero", ("wage",))),
+            "an option wage of 0": (loan_form(option_fee=0, option_wage=0, **option), ("amount_zero", ("option_wage",))),
+        }
+        with mock.patch.object(proven, "DEAL_KINDS", ON):
+            for name, (form, item) in cases.items():
+                with self.subTest(name):
+                    c = self.rec()
+                    want = self.lines(c, item)
+                    self.assertEqual(c.deal_check(form, self.st(), CURRENT), want)
+                    self.assertEqual(c.record_deal(form, self.st(), CURRENT), ("failed", want))
+                    self.assertEqual(self.pair_now().deals, ())
+
+    def test_an_amount_of_the_game_is_recorded_as_given(self):
+        with mock.patch.object(proven, "DEAL_KINDS", ON):
+            c = self.rec()
+            self.assertEqual(c.record_deal(sale(wage=46_012_500), self.st(), CURRENT)[0], "ok")
+            d = self.pair_now().deals[0]
+            self.assertEqual((d.wage, d.wage % layout.MONEY_UNIT, d.wage // layout.MONEY_UNIT),
+                             (46_012_500, 0, 3681))
+            for form in (sale(fee=0), loan_form(fee=0), swap_form(fee=0),
+                         loan_form(option_fee=0, option_wage=12_500, option_contract_years=1)):
+                with self.subTest(form=form):
+                    c = self.rec()
+                    self.assertEqual(c.deal_check(form, self.st(), CURRENT), [])
+
+    def test_terms_switched_on_are_checked_too(self):
+        with mock.patch.object(proven, "DEAL_KINDS", ON), \
+                mock.patch.object(proven, "DEAL_TERMS", frozenset({"bonus_win"})):
+            c = self.rec()
+            self.assertEqual(c.deal_check(sale(bonus_win=46), self.st(), CURRENT),
+                             self.lines(c, ("amount_not_unit", ("bonus_win", 46))))
+            self.assertEqual(c.deal_check(sale(bonus_win=50_000), self.st(), CURRENT), [])
+
+    def test_riscatto_refuses_an_option_amount_not_of_the_game(self):
+        master, slave = map(bytes, stp.deal_pair("a"))
+        for field in ("option_fee", "option_wage"):
+            with self.subTest(field):
+                loan = dl.loan_with_option(deals_mod.LOAN_AB, **{field: 40_000_001})
+                c = self.rec(master, slave, deals_=(loan,))
+                want = self.lines(c, ("amount_not_unit", (field, 40_000_001)))
+                with mock.patch.object(proven, "DEAL_KINDS", ON):
+                    self.assertEqual(c.option_check(1, self.st(), CURRENT), want)
+                    self.assertEqual(c.record_option(1, self.st(), CURRENT), ("failed", want))
+                self.assertEqual(self.pair_now().deals, (loan,))
 
 
 class DealWindowChecksTest(RecordingBase):

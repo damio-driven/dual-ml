@@ -562,12 +562,20 @@ DualML dice quale copia ripristinare.
 
 Un affare registrato e non ancora scritto si toglie con «Annulla l'affare». Il
 riscatto di un prestito si esercita con «Esercita il riscatto»; 30 giorni prima
-della fine del prestito il consiglio lo ricorda, in una riga sotto il
-consiglio. Gli anni di contratto se riscattato li scegli tu: la finestra mostra
-la data che verrà scritta.
+della fine del prestito lo ricorda una riga sotto il consiglio. Gli anni di
+contratto se riscattato li scegli tu: la finestra mostra la data che verrà
+scritta.
 
-Per ora ogni tipo di affare è spento: compare in grigio con la scritta «non
-ancora provato sul gioco» e «Conferma» resta spento. Si accende un tipo alla
+Gli importi si scrivono in yen, come li mostra il gioco (per esempio 46012500
+oppure 46.012.500): accanto a ogni campo la finestra mostra l'importo che ha
+letto («= ¥46.012.500»). Il gioco conta il denaro a multipli di ¥12.500: un
+importo che non lo è (per esempio «46» scritto per 46 milioni) viene rifiutato,
+con gli importi validi più vicini, e l'affare non si registra. Il costo di
+trasferimento può essere 0 (il giocatore passa senza costo); un ingaggio no.
+
+Per ora ogni tipo di affare è spento: nella finestra, sotto «Tipi di affare»,
+compare in grigio con la scritta «non ancora provato sul gioco» e «Conferma»
+resta spento. Si accende un tipo alla
 volta, dopo la sua prova sul gioco. Costo di rescissione, bonus e solidarietà
 restano a «No»: DualML non li sa ancora scrivere.
 
@@ -589,8 +597,27 @@ nella finestra degli affari o nel consiglio, e nel Registro.
 - «L'affare n. … (…) non si scrive dalla finestra: la funzione non è ancora
   provata sul gioco.»: toglilo con «Annulla l'affare».
 - «L'affare n. … non si può scrivere: la rosa di … occupa già tutti i 40
-  posti …»: cedi o svincola un giocatore di quel club e premi di nuovo
-  «Esegui passaggio», oppure toglilo con «Annulla l'affare».
+  posti …» o «… una delle tabelle che DualML scrive per chi arriva non ha più
+  posti liberi», alla prima pressione (nella master): cedi o svincola un
+  giocatore di quel club e premi di nuovo «Esegui passaggio», oppure toglilo con
+  «Annulla l'affare».
+- Lo stesso fermo alla seconda pressione (nella slave), o «… DualML non riesce a
+  riconoscere con certezza un posto da liberare …», o «… ha ancora delle righe
+  nella rosa di …»: se l'affare è ancora solo registrato, toglilo con «Annulla
+  l'affare»; se è già scritto nella master, chiudi il gioco, ripristina la copia
+  che il messaggio indica (di prima che l'affare fosse scritto nella master) e
+  registralo di nuovo.
+- «L'affare n. … si porta nella slave solo alla stessa data della master»: non
+  avanzare in nessuno dei due mondi; se i due mondi non tornano alla stessa
+  data, chiudi il gioco, ripristina la copia di sicurezza di prima che l'affare
+  fosse scritto nella master e registralo di nuovo.
+- «L'affare n. … è scritto nella master e aspetta la slave, ma intanto la IA
+  della master ha spostato giocatori di …»: chiudi il gioco e ripristina la
+  copia di sicurezza di prima che l'affare fosse scritto nella master.
+- «Il prestito di … da … non è uguale nella master e nella slave»: un affare non
+  ancora portato nella slave, o un riscatto fatto nei menu del gioco. Chiudi il
+  gioco e ripristina una copia di sicurezza di prima dell'affare o del
+  riscatto.
 - «… la rosa di … nella slave non è più quella che la master ha visto …»: chiudi
   il gioco, ripristina la copia che il messaggio indica e registra di nuovo
   l'affare.

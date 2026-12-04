@@ -748,14 +748,19 @@ class App(tk.Tk):
     def _show_warning(self, view) -> None:
         """Task 14-3: the turn rule's warning of the pair's view (`SyncView.warning`: a
         loan's buy option ending within 30 days, plan L603) on its own line under the
-        advice, whatever the advice is; logged once per warning and game day (the day of
-        the last world seen loaded: going through the main menu tells nothing again)."""
+        advice, whatever the advice is; logged once per warning and MASTER's date (R75 (4):
+        the live date with the master loaded, else the date of the master's save file now in
+        its slot; a switch of world or the main menu tells nothing again)."""
         text = getattr(view, "warning", "") if view is not None else ""
         text = text if isinstance(text, str) else ""
         self.warning_var.set(text)
         st = self._status
-        if st is not None and st.state == monitor.LOADED and st.date is not None:
+        if self._master_loaded() and st.date is not None:
             self._warning_day = st.date
+        elif self.tracker is not None:
+            content = worldstate.content_of(self.state, self.tracker.current.get("master"))
+            if content is not None and content.role == "master" and content.date is not None:
+                self._warning_day = content.date
         if text and (text, self._warning_day) != self._warning_logged:
             self._warning_logged = (text, self._warning_day)
             self.log(text)
@@ -1823,6 +1828,9 @@ class App(tk.Tk):
             self.log("Seleziona prima una copia da ripristinare.")
             return
         number = self._versions[sel[0]].number
+        # R75 (4): the checks before the question, as «Recupera slot»
+        if self._restore_refused(number, None, "Ripristina"):
+            return
         if not messagebox.askyesno("Ripristina",
                                    "Ripristinare la copia n. %d? I salvataggi attuali "
                                    "verranno sostituiti." % number):
@@ -1847,8 +1855,13 @@ class App(tk.Tk):
         (rulings R54, R71 (4): `restore_check`, a master-only «Recupera slot» across a deal,
         a dry run of `pair.after_restore`). True, the line logged and shown in the restore's
         own warning box (the user is in this window, answering its restore), when the
-        restore must not run. A check that raises refuses too."""
-        line = self._pair_not_written()
+        restore must not run. A check that raises refuses too. R30 first: a pair file that
+        does not read now (the pair after a restore would be made from that failed read)."""
+        line = ""
+        if self.sync is not None and getattr(self.sync, "unreadable", False) is True:
+            hold = getattr(self.sync, "hold", "")
+            line = hold if isinstance(hold, str) and hold else synctext.PAIR_BROKEN
+        line = line or self._pair_not_written()
         if not line:
             check = getattr(self.sync, "restore_check", None) if self.sync is not None else None
             if callable(check):
@@ -1867,16 +1880,10 @@ class App(tk.Tk):
                     role: str | None = None) -> None:
         """Shared by Ripristina and Recupera slot: refuse while the game runs,
         run the restore, report the outcome in the log and a message box."""
-        if self.sync is not None and getattr(self.sync, "unreadable", False) is True:
-            # R30: coppia.json does not read now; the pair after a restore would be made
-            # from that failed read and written over the file: refused, saves untouched
-            hold = getattr(self.sync, "hold", "")
-            msg = hold if isinstance(hold, str) and hold else synctext.PAIR_BROKEN
-            self.log(msg)
-            messagebox.showwarning(title, msg)
-            return
-        # F-5b (R73): the pair decided is not on disk yet (a restore now could be lost with
-        # it at a close), then the deals' restore rule: refused before any file moves
+        # R30: coppia.json does not read now (the pair after a restore would be made from that
+        # failed read and written over the file); F-5b (R73): the pair decided is not on disk
+        # yet (a restore now could be lost with it at a close); then the deals' restore rule:
+        # all refused before any file moves, again after the question (it let events in)
         if self._restore_refused(number, role, title):
             return
         # NO_ACCESS means the game is running but cannot be inspected
@@ -1961,6 +1968,8 @@ _YEARS = tuple(str(y) for y in range(appsync.CONTRACT_YEARS[0], appsync.CONTRACT
 _OPTION_YEARS = tuple(str(y) for y in range(deals.OPTION_YEARS[0], deals.OPTION_YEARS[1] + 1))
 # the functions each kind of the form can be (`deals.FUNCTIONS`); the options are exercised
 # from the list
+# the terms in yen (R75 (1)); solidarity is a percent
+YEN_TERMS = ("release_fee", "bonus_appearance", "bonus_win", "bonus_clean_sheet")
 KIND_FUNCTIONS = {"sale": ("sale_ab", "sale_ba"), "swap": ("swap",),
                   "loan": tuple(f for f in deals.FUNCTIONS if f.startswith("loan_"))}
 
@@ -2079,13 +2088,25 @@ class DealWindow:
             watched.append(v)
             return v
 
-        def label(text, row, column=0):
-            ttk.Label(f, text=text).grid(row=row, column=column, sticky="w", padx=(0, 6), pady=1)
+        def label(text, row, column=0, field=None):
+            lbl = ttk.Label(f, text=synctext.money_label(text) if field else text)
+            lbl.grid(row=row, column=column, sticky="w", padx=(0, 6), pady=1)
+            if field:
+                self.field_labels[field] = lbl
 
-        def entry(v, row, column=1):
-            e = ttk.Entry(f, textvariable=v, width=16)
-            e.grid(row=row, column=column, sticky="w", pady=1)
+        def entry(v, row, column=1, field=None, parent=f):
+            """An amount's field, and next to it the amount read (R75 (1): «= ¥46.012.500»)."""
+            cell = ttk.Frame(parent)
+            cell.grid(row=row, column=column, sticky="w", pady=1)
+            e = ttk.Entry(cell, textvariable=v, width=16)
+            e.pack(side="left")
+            if field:
+                self.echo_vars[field] = tk.StringVar(top, "")
+                self._amount_vars[field] = v
+                ttk.Label(cell, textvariable=self.echo_vars[field]).pack(side="left", padx=(4, 0))
             return e
+
+        self.field_labels, self.echo_vars, self._amount_vars = {}, {}, {}
 
         def years(v, row, column, values):
             box = ttk.Combobox(f, textvariable=v, values=values, state="readonly", width=4)
@@ -2108,16 +2129,16 @@ class DealWindow:
         self.other_box = ttk.Combobox(f, textvariable=self.other_var, state="readonly", width=44)
         self.other_box.grid(row=2, column=1, columnspan=3, sticky="w", pady=1)
         self.fee_var = var()
-        label(names["fee"], 3)
-        self.fee_entry = entry(self.fee_var, 3)
+        label(names["fee"], 3, field="fee")
+        self.fee_entry = entry(self.fee_var, 3, field="fee")
         self.wage_var, self.years_var = var(), var()
-        label(names["wage"], 4)
-        self.wage_entry = entry(self.wage_var, 4)
+        label(names["wage"], 4, field="wage")
+        self.wage_entry = entry(self.wage_var, 4, field="wage")
         label(names["contract_years"], 4, 2)
         self.years_box = years(self.years_var, 4, 3, _YEARS)
         self.other_wage_var, self.other_years_var = var(), var()
-        label(names["other_wage"], 5)
-        self.other_wage_entry = entry(self.other_wage_var, 5)
+        label(names["other_wage"], 5, field="other_wage")
+        self.other_wage_entry = entry(self.other_wage_var, 5, field="other_wage")
         label(names["other_contract_years"], 5, 2)
         self.other_years_box = years(self.other_years_var, 5, 3, _YEARS)
         self.months_var = var()
@@ -2133,10 +2154,10 @@ class DealWindow:
         self.option_chk = ttk.Checkbutton(f, text=names["option"], variable=self.option_var)
         self.option_chk.grid(row=7, column=0, columnspan=4, sticky="w", pady=(4, 0))
         self.option_fee_var, self.option_wage_var, self.option_years_var = var(), var(), var()
-        label(names["option_fee"], 8)
-        self.option_fee_entry = entry(self.option_fee_var, 8)
-        label(names["option_wage"], 9)
-        self.option_wage_entry = entry(self.option_wage_var, 9)
+        label(names["option_fee"], 8, field="option_fee")
+        self.option_fee_entry = entry(self.option_fee_var, 8, field="option_fee")
+        label(names["option_wage"], 9, field="option_wage")
+        self.option_wage_entry = entry(self.option_wage_var, 9, field="option_wage")
         label(names["option_contract_years"], 10)
         self.option_years_box = years(self.option_years_var, 10, 1, _OPTION_YEARS)
         self.preview_var = tk.StringVar(top, "")      # OPTION_END_SHOWN under the field
@@ -2146,15 +2167,18 @@ class DealWindow:
         terms.grid(row=12, column=0, columnspan=4, sticky="we", pady=(6, 0))
         self.term_vars, self.term_value_vars = {}, {}
         self.term_boxes, self.term_entries, self.term_labels = {}, {}, {}
+        self.term_name_labels = {}
         for i, t in enumerate(deals.TERMS):
-            ttk.Label(terms, text=synctext.term_name(t)).grid(row=i, column=0, sticky="w", padx=4)
+            yen = t in YEN_TERMS                      # solidarity is a percent
+            name = synctext.term_name(t)
+            self.term_name_labels[t] = ttk.Label(terms, text=synctext.money_label(name) if yen else name)
+            self.term_name_labels[t].grid(row=i, column=0, sticky="w", padx=4)
             self.term_vars[t] = var(synctext.TERM_NO)
             self.term_boxes[t] = ttk.Combobox(terms, textvariable=self.term_vars[t], state="readonly",
                                               values=(synctext.TERM_NO, synctext.TERM_YES), width=4)
             self.term_boxes[t].grid(row=i, column=1, sticky="w")
             self.term_value_vars[t] = var()
-            self.term_entries[t] = ttk.Entry(terms, textvariable=self.term_value_vars[t], width=12)
-            self.term_entries[t].grid(row=i, column=2, sticky="w", padx=4)
+            self.term_entries[t] = entry(self.term_value_vars[t], i, 2, field=t if yen else None, parent=terms)
             self.term_labels[t] = ttk.Label(terms, text="", wraplength=380, justify="left")
             self.term_labels[t].grid(row=i, column=3, sticky="w", padx=4)
         functions = ttk.LabelFrame(f, text=synctext.DEAL_FUNCTIONS_FRAME)
@@ -2458,8 +2482,16 @@ class DealWindow:
     # -- changes -----------------------------------------------------------------------------
     def _changed(self, *_args) -> None:
         self._update_fields()
+        self._show_amounts()
         self._cancel_job()
         self._job = self.top.after(DEAL_CHECK_MS, self.check_now)
+
+    def _show_amounts(self) -> None:
+        """R75 (1): each amount as it was read, next to its field (a swap's cash may be
+        negative); nothing for an empty or unreadable one."""
+        swap = self.kind_var.get() == "swap"
+        for field, v in self._amount_vars.items():
+            self.echo_vars[field].set(synctext.amount_echo(_amount(v.get(), signed=swap and field == "fee")))
 
     def _cancel_job(self) -> None:
         if self._job is not None:

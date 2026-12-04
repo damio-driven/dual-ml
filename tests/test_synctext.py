@@ -1020,7 +1020,7 @@ class DealWindowTextTest(unittest.TestCase):
         self.assertEqual(T.DEAL_BUTTON, "Affare tra i due club")
         self.assertEqual(T.DEAL_WINDOW_TITLE, "Affari tra i due club")
         self.assertEqual((T.DEALS_FRAME, T.NEW_DEAL_FRAME), ("Affari della coppia", "Nuovo affare"))
-        self.assertEqual((T.DEAL_FUNCTIONS_FRAME, T.DEAL_TERMS_FRAME), ("Funzioni del gioco", "Clausole"))
+        self.assertEqual((T.DEAL_FUNCTIONS_FRAME, T.DEAL_TERMS_FRAME), ("Tipi di affare", "Clausole"))
         self.assertEqual((T.CANCEL_DEAL_BUTTON, T.EXERCISE_BUTTON, T.CONFIRM_BUTTON),
                          ("Annulla l'affare", "Esercita il riscatto", "Conferma"))
         self.assertEqual(T.DEAL_KIND_LABELS, {"sale": "Cessione", "swap": "Scambio", "loan": "Prestito"})
@@ -1040,6 +1040,32 @@ class DealWindowTextTest(unittest.TestCase):
             "option_wage": "Ingaggio annuale (acquistando un gioc.)",
             "option_contract_years": "Anni di contratto se riscattato",
         })
+
+    def test_amounts_of_the_game(self):
+        """R75 (1): yen as the game shows them, and the refusal of an amount not of the game."""
+        self.assertEqual((T.yen(46_012_500), T.yen(0), T.yen(-5_000_000), T.yen(12_500)),
+                         ("¥46.012.500", "¥0", "-¥5.000.000", "¥12.500"))
+        self.assertEqual(T.amount_echo(46_012_500), "= ¥46.012.500")
+        self.assertEqual(T.money_label("Ingaggio annuale"), "Ingaggio annuale (¥, come nel gioco)")
+        self.assertEqual(T.deal_refusal("amount_not_unit", N, ("wage", 46_012_501)),
+                         "Ingaggio annuale: ¥46.012.501 non è un importo del gioco (il gioco conta il denaro "
+                         "a multipli di ¥12.500). Gli importi validi più vicini sono ¥46.012.500 e "
+                         "¥46.025.000: correggi la cifra. L'affare non viene registrato.")
+        self.assertEqual(T.deal_refusal("amount_not_unit", N, ("fee", 46)),
+                         "Costo di trasferimento: ¥46 non è un importo del gioco (il gioco conta il denaro "
+                         "a multipli di ¥12.500). L'importo valido più vicino è ¥12.500: correggi la cifra. "
+                         "L'affare non viene registrato.")
+        self.assertEqual(T.deal_refusal("amount_not_unit", N, ("fee", -20_000)),
+                         "Costo di trasferimento: -¥20.000 non è un importo del gioco (il gioco conta il "
+                         "denaro a multipli di ¥12.500). Gli importi validi più vicini sono -¥12.500 e "
+                         "-¥25.000: correggi la cifra. L'affare non viene registrato.")
+        self.assertEqual(T.deal_refusal("amount_not_unit", N, ("bonus_win", 46)),
+                         "Bonus vittoria: ¥46 non è un importo del gioco (il gioco conta il denaro a multipli "
+                         "di ¥12.500). L'importo valido più vicino è ¥12.500: correggi la cifra. L'affare non "
+                         "viene registrato.")
+        self.assertEqual(T.deal_refusal("amount_zero", N, ("option_wage",)),
+                         "Ingaggio annuale (acquistando un gioc.): scrivi l'importo, non può essere ¥0. L'affare "
+                         "non viene registrato.")
 
     def test_deal_row_and_player_choice(self):
         names = T.Names("Milan", "Benevento", {}, {88: "Giulio Vinciati"})

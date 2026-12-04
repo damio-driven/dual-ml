@@ -2039,7 +2039,7 @@ class DealCommandTest(SyncStepCase):
 
     def test_affare_records_with_the_function_on_without_prova(self):
         with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ba"})):
-            self.assertEqual(self.run_cmd(["affare", "cessione", str(BP), "--costo", "0", "--ingaggio", "5",
+            self.assertEqual(self.run_cmd(["affare", "cessione", str(BP), "--costo", "0", "--ingaggio", "62500",
                                            "--anni", "1", "--si"]), 0)
         d = self.pair_now().deals[0]
         self.assertEqual((d.kind, d.rows), ("sale_ba", usertables.own_rows(self.slave, dl.B_SLOT, BP)))
@@ -2084,6 +2084,27 @@ class DealCommandTest(SyncStepCase):
         self.out.clear()
         self.assertEqual(self.run_cmd(SALE + ["--si", "--prova-affari", "--conferma-slot", "3"]), 1)
         self.assertEqual(self.out, [synctext.deal_refusal("b_not_returned", self.names)])
+
+    def test_affare_refuses_an_amount_not_of_the_game(self):
+        """R75 (1): the controller's check, so `syncstep affare` refuses as the window does."""
+        argv = ["affare", "cessione", str(AP), "--costo", "10000000", "--ingaggio", "46", "--anni", "3",
+                "--si", "--prova-affari", "--conferma-slot", "3"]
+        self.assertEqual(self.run_cmd(argv), 1)
+        self.assertEqual(self.out, [synctext.deal_refusal("amount_not_unit", self.names, ("wage", 46))])
+        self.assertEqual(self.pair_now(), self.born)
+        self.assert_no_write()
+        self.out.clear()
+        argv[6] = "46012500"
+        self.assertEqual(self.run_cmd(argv), 0)
+        self.assertEqual(self.pair_now().deals[0].wage, 46_012_500)
+
+    def test_riscatto_refuses_an_option_amount_not_of_the_game(self):
+        loan = dl.loan_with_option(deals.LOAN_AB, option_wage=40_000_001)
+        self.deal_env("a", (loan,))
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["riscatto", "1", "--si", "--prova-affari", "--conferma-slot", "3"]), 1)
+        self.assertEqual(self.out, [synctext.deal_refusal("amount_not_unit", self.names, ("option_wage", 40_000_001))])
+        self.assertEqual(self.pair_now(), self.born)
 
     def test_riscatto_for_a_loan_of_either_direction(self):
         for owner, function in (("a", "option_owner_a"), ("b", "option_owner_b")):
@@ -2212,11 +2233,11 @@ class DealCommandTest(SyncStepCase):
         self.assertEqual((proven.DEAL_KINDS, proven.DEAL_TERMS), (frozenset(), frozenset()))
         commands = {
             "sale_ab": SALE,
-            "sale_ba": ["affare", "cessione", str(BP), "--costo", "1", "--ingaggio", "2", "--anni", "1"],
-            "swap": ["affare", "scambio", str(AP), str(BP), "--costo", "-3", "--ingaggio", "2", "--anni", "1",
-                     "--ingaggio-altro", "2", "--anni-altro", "2"],
-            "loan_ab_1231": ["affare", "prestito", str(AP), "--costo", "1", "--mesi", "6"],
-            "loan_ba_0630": ["affare", "prestito", str(BP), "--costo", "1", "--mesi", "12"],
+            "sale_ba": ["affare", "cessione", str(BP), "--costo", "12500", "--ingaggio", "25000", "--anni", "1"],
+            "swap": ["affare", "scambio", str(AP), str(BP), "--costo", "-37500", "--ingaggio", "25000", "--anni", "1",
+                     "--ingaggio-altro", "25000", "--anni-altro", "2"],
+            "loan_ab_1231": ["affare", "prestito", str(AP), "--costo", "12500", "--mesi", "6"],
+            "loan_ba_0630": ["affare", "prestito", str(BP), "--costo", "12500", "--mesi", "12"],
         }
         for function, argv in commands.items():
             with self.subTest(function):

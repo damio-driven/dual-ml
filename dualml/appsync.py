@@ -531,6 +531,33 @@ def form_errors(form: DealForm, master: bytes, a: int, b: int) -> list[tuple[str
     return out
 
 
+# ruling R75 (1): the amounts a deal writes, in yen as the game shows them (the block holds
+# yen / `layout.MONEY_UNIT`); a wage is never 0 (a fee of 0 is a real choice: a free transfer)
+_MONEY_FIELDS = ("fee", "wage", "other_wage", "option_fee", "option_wage")
+_NEVER_ZERO = ("wage", "other_wage", "option_wage")
+_YEN_TERMS = ("release_fee", "bonus_appearance", "bonus_win", "bonus_clean_sheet")    # solidarity: a percent
+
+
+def _amount_items(values, enabled_terms=frozenset()) -> list[tuple[str, tuple]]:
+    """(field, yen) pairs judged: `amount_zero` for a wage of 0, `amount_not_unit` for an
+    amount that is not a multiple of `layout.MONEY_UNIT` (the writers would floor it: never
+    written). A term only when switched on (an off term is refused `term_not_proven`)."""
+    out = []
+    for field, value in values:
+        if value is None or (field in _YEN_TERMS and field not in enabled_terms):
+            continue
+        if field in _NEVER_ZERO and value == 0:
+            out.append(("amount_zero", (field,)))
+        elif value % L.MONEY_UNIT:
+            out.append(("amount_not_unit", (field, value)))
+    return out
+
+
+def amount_errors(form: DealForm, enabled_terms: frozenset[str] = frozenset()) -> list[tuple[str, tuple]]:
+    """Ruling R75 (1): the amounts of a whole form that the game could not hold as typed."""
+    return _amount_items([(f, getattr(form, f)) for f in _MONEY_FIELDS + _YEN_TERMS], enabled_terms)
+
+
 def _form_players(form: DealForm, master: bytes, a: int, b: int) -> list[tuple[int, int]]:
     """(player, club he leaves) of every player the form moves, A's first."""
     if form.kind == "swap":
@@ -677,6 +704,9 @@ def deal_refusals(form: DealForm, master: bytes, slave: bytes, p: pair.Pair, a: 
             out += on_loan_errors(form, master, slave, a, b)
         if not whole:
             return out
+        money = amount_errors(form, enabled_terms)          # R75 (1): never floored at the write
+        if money:
+            return out + money
         busy = pair_busy(p)
         date = blockmap.current_date(master)
         if form.kind == "loan" and (date is None or not deals.window_open(date)):
@@ -703,6 +733,9 @@ def option_refusals(number, master: bytes, slave: bytes, p: pair.Pair, a: int, b
                 or any(d.kind == deals.OPTION and d.of_deal == loan.number for d in p.deals)
                 or deals.loan_state(master, slave, loan) != "running"):
             return None, [("no_option", ())]
+        money = _amount_items([(f, getattr(loan, f)) for f in ("option_fee", "option_wage")])  # R75 (1)
+        if money:
+            return None, money
         date = blockmap.current_date(master)
         deal = option_deal(loan, p.next_deal, date)
         codes = deals.refusals(master, slave, a, b, p.b_digest, pair_busy(p), deal, enabled,

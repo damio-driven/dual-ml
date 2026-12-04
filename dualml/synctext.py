@@ -612,6 +612,21 @@ def deal_refusal(code: str, n: Names, data: tuple = ()) -> str:
         return "%s: il valore non può essere negativo." % term_name(_at(data, 0, UNKNOWN))
     if code == "form_option_fee_negative":   # R74 (5): the option's own field
         return "Costo del riscatto: il valore non può essere negativo."
+    if code == "amount_not_unit":            # (field, amount); R75 (1)
+        amount = _at(data, 1, 0)
+        amount = amount if isinstance(amount, int) else 0
+        low = abs(amount) // MONEY_UNIT * MONEY_UNIT
+        sign = -1 if amount < 0 else 1
+        if low == 0:
+            near = "L'importo valido più vicino è %s" % yen(sign * MONEY_UNIT)
+        else:
+            near = "Gli importi validi più vicini sono %s e %s" % (yen(sign * low), yen(sign * (low + MONEY_UNIT)))
+        return ("%s: %s non è un importo del gioco (il gioco conta il denaro a multipli di %s). %s: "
+                "correggi la cifra. L'affare non viene registrato."
+                % (money_field(_at(data, 0)), yen(amount), yen(MONEY_UNIT), near))
+    if code == "amount_zero":                # (field,); R75 (1): 0 only for a fee
+        return ("%s: scrivi l'importo, non può essere ¥0. L'affare non viene registrato."
+                % money_field(_at(data, 0)))
     if code == "player_on_loan":             # N14 (R64 OPEN-9)
         return ("%s è in prestito: finché il prestito non finisce, o non viene riscattato, non si "
                 "può fare un altro affare con lui." % n.player(_at(data, 0)))
@@ -704,7 +719,7 @@ DEAL_BUTTON = "Affare tra i due club"                      # plan L613
 DEAL_WINDOW_TITLE = "Affari tra i due club"
 DEALS_FRAME = "Affari della coppia"                        # N39
 NEW_DEAL_FRAME = "Nuovo affare"                            # N39
-DEAL_FUNCTIONS_FRAME = "Funzioni del gioco"
+DEAL_FUNCTIONS_FRAME = "Tipi di affare"                    # the README's word
 DEAL_TERMS_FRAME = "Clausole"                              # as `syncstep`'s USAGE (N40)
 CANCEL_DEAL_BUTTON = "Annulla l'affare"                    # N39
 EXERCISE_BUTTON = "Esercita il riscatto"                   # plan L610
@@ -727,6 +742,29 @@ DEAL_FIELD_LABELS = {
 }
 TERM_NO, TERM_YES = "No", "Sì"                             # a term starts at «No» (plan L610)
 DEAL_WINDOW_ERROR = "Errore nella finestra degli affari: %s"
+
+
+MONEY_UNIT = L.MONEY_UNIT     # the game counts money in units of ¥12.500
+
+
+def yen(amount: int) -> str:
+    """An amount as the game shows it: «¥46.012.500», «-¥5.000.000»."""
+    return "%s¥%s" % ("-" if amount < 0 else "", format(abs(amount), ",").replace(",", "."))
+
+
+def amount_echo(amount) -> str:
+    """R75 (1): the amount a field was read as, next to it: «= ¥46.012.500»; "" for none."""
+    return "= %s" % yen(amount) if isinstance(amount, int) and not isinstance(amount, bool) else ""
+
+
+def money_label(label: str) -> str:
+    """R75 (1): a money field's label names the unit: «Ingaggio annuale (¥, come nel gioco)»."""
+    return "%s (¥, come nel gioco)" % label
+
+
+def money_field(field: str) -> str:
+    """The name of a money field of the deal form or of a term (`deals.TERMS`)."""
+    return DEAL_FIELD_LABELS.get(field) or DEAL_TERM_NAMES.get(field) or str(field)
 
 
 def deal_row(number, function: str, player, state: str, n: Names) -> str:
