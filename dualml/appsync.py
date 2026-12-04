@@ -14,6 +14,7 @@ reload, `do_write` / `do_verify` of a pair not born run the two birth recipes,
 `do_born` checks the born pair. The window drives the stages (`app.App`).
 """
 import dataclasses
+import datetime
 import hashlib
 import json
 import os
@@ -23,8 +24,8 @@ from dataclasses import dataclass
 
 from dualml import (advisor, blockmap, config, fileio, monitor, pair, syncchain, synctext,
                     syncwrite, worldstate)
-from dualml.sync import (SyncError, birthcheck, gate, giro, layout as L, overlay, proven, standings,
-                         steps, transplant, verify)
+from dualml.sync import (SyncError, birthcheck, clubs, deals, gate, giro, layout as L, overlay, proven,
+                         standings, steps, transplant, usertables, verify)
 
 READ_FAILED = "blocco del mondo caricato non leggibile"
 OK, NOTHING, AGAIN, FAILED = "ok", "nothing", "again", "failed"
@@ -422,6 +423,416 @@ def _loaded_role(status) -> str | None:
     return None
 
 
+# -- the deals between the two clubs (Task 14-2), shared by the window and `syncstep` --------
+
+FORM_KINDS = ("sale", "swap", "loan")         # `DealForm.kind`
+CONTRACT_YEARS = (1, 5)                       # the contract years the form takes (N9)
+_FORM_OPTION = ("option_fee", "option_wage", "option_contract_years")
+
+
+@dataclass(frozen=True)
+class DealForm:
+    """A deal as the user fills it in (plan L604): `kind` one of `FORM_KINDS`; the
+    direction comes from the club of `player` in the live master (A's player: `sale_ab` /
+    `loan_ab`; B's: `sale_ba` / `loan_ba`); a `swap` takes A's player as `player`, B's as
+    `other_player` and a signed `fee` (cash paid by A; negative: by B). Money in yen;
+    `option_contract_years`: the contract years if the option is exercised (O-3). The five
+    terms as in `deals.TERMS`."""
+    kind: str
+    player: int | None
+    other_player: int | None = None
+    fee: int | None = None
+    wage: int | None = None
+    contract_years: int | None = None
+    other_wage: int | None = None
+    other_contract_years: int | None = None
+    months: int | None = None
+    option_fee: int | None = None
+    option_wage: int | None = None
+    option_contract_years: int | None = None
+    release_fee: int | None = None
+    bonus_appearance: int | None = None
+    bonus_win: int | None = None
+    bonus_clean_sheet: int | None = None
+    solidarity: int | None = None
+
+
+def _whole(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _squad_ids(block: bytes, club: int) -> list[int]:
+    return [pid for _slot, pid in clubs.squad(block, club)]
+
+
+def _squad_slot(block: bytes, club: int, player: int) -> int:
+    for slot, pid in clubs.squad(block, club):
+        if pid == player:
+            return slot
+    raise SyncError("player %d is not in the squad of club 0x%X" % (player, club))
+
+
+def deal_choices(master: bytes, a: int, b: int) -> dict[str, list[tuple[int, str]]]:
+    """(player id, name) of A's and B's squads in the live master (plan L605)."""
+    known = synctext.player_names(master)
+    return {key: [(pid, known.get(pid) or synctext.UNKNOWN_PLAYER % pid) for pid in _squad_ids(master, club)]
+            for key, club in (("a", a), ("b", b))}
+
+
+def form_errors(form: DealForm, master: bytes, a: int, b: int) -> list[tuple[str, tuple]]:
+    """The errors of `form` against the live master (plan L606, N4-N13), as (code,
+    `synctext.deal_refusal` data), in the order the form shows its fields."""
+    out = []
+    kind = form.kind
+    if kind not in FORM_KINDS:
+        return [("sync_error", ("deal form of kind %r" % (kind,),))]
+    a_ids, b_ids = _squad_ids(master, a), _squad_ids(master, b)
+    if form.player is None:
+        out.append(("form_player_missing", ()))
+    elif kind == "swap":
+        if form.player not in a_ids or form.other_player not in b_ids:
+            out.append(("form_swap_sides", ()))
+    elif form.player not in a_ids and form.player not in b_ids:
+        out.append(("form_player_unknown", (form.player,)))
+    if form.fee is None or not _whole(form.fee):
+        out.append(("form_fee_missing", ()))
+    elif form.fee < 0 and kind != "swap":
+        out.append(("form_fee_negative", ()))
+    if kind in ("sale", "swap"):
+        sides = [(form.player, form.wage, form.contract_years)]
+        if kind == "swap":
+            sides.append((form.other_player, form.other_wage, form.other_contract_years))
+        for who, wage, years in sides:
+            if not _whole(wage) or wage < 0:
+                out.append(("form_wage_missing", (who,)))
+            if not (_whole(years) and CONTRACT_YEARS[0] <= years <= CONTRACT_YEARS[1]):
+                out.append(("form_years", (who,)))
+    if kind == "loan" and form.months not in (6, 12):
+        out.append(("form_months", ()))
+    option = [getattr(form, f) for f in _FORM_OPTION]
+    if kind != "loan":
+        if any(v is not None for v in option):
+            out.append(("form_option_not_loan", ()))
+    elif any(v is not None for v in option):
+        fee, wage, years = option
+        if fee is None or wage is None:
+            out.append(("form_option_half", ()))
+        else:
+            if not _whole(fee) or fee < 0:
+                out.append(("form_fee_negative", ()))
+            if not _whole(wage) or wage < 0:
+                out.append(("form_wage_missing", (form.player,)))
+            if not (_whole(years) and deals.OPTION_YEARS[0] <= years <= deals.OPTION_YEARS[1]):
+                out.append(("option_years_missing", ()))
+    for term in deals.TERMS:
+        v = getattr(form, term)
+        if v is not None and (not _whole(v) or v < 0):
+            out.append(("form_term_negative", (term,)))
+    return out
+
+
+def _form_players(form: DealForm, master: bytes, a: int, b: int) -> list[tuple[int, int]]:
+    """(player, club he leaves) of every player the form moves, A's first."""
+    if form.kind == "swap":
+        return [(form.player, a), (form.other_player, b)]
+    return [(form.player, a if form.player in _squad_ids(master, a) else b)]
+
+
+def on_loan_errors(form: DealForm, master: bytes, slave: bytes, a: int, b: int) -> list[tuple[str, tuple]]:
+    """`player_on_loan` (R64 OPEN-9) for each player the form moves whose record shows a
+    running loan: A's player in the live master, B's in the slave's photograph
+    (`deals.on_loan`). Raises SyncError when a player is not in his club's list."""
+    out = []
+    for player, club in _form_players(form, master, a, b):
+        try:
+            loaned = deals.on_loan(master if club == a else slave, club, player)
+        except SyncError:
+            # not in his list of that world (a stale slave): `deals.refusals` says
+            # `b_not_returned`, or its SyncError stops (R60); never a pass
+            continue
+        if loaned:
+            out.append(("player_on_loan", (player,)))
+    return out
+
+
+def deal_of(form: DealForm, master: bytes, slave: bytes, a: int, b: int, number: int,
+            rows: bool = True) -> deals.Deal:
+    """The `Deal` of a whole form (plan L608): number `number`, dated the live master's
+    date; the ends from `deals.contract_end_for` / `loan_end_for` / `option_end_for` (the
+    user's option years, never the player's +0x108); the terms as given. `rows`: the own
+    rows of each moving player from the world he leaves (A's player from the live master,
+    B's from the slave's photograph), as `usertables.own_rows` reads them. Raises
+    SyncError (a closed window for a loan, a player not in his list, rows not readable)."""
+    date = blockmap.current_date(master)
+    if date is None:
+        raise SyncError("the master block has no valid date")
+    a_player = form.player in _squad_ids(master, a)
+    fields = dict(number=number, date=date, player=form.player, fee=form.fee,
+                  **{t: getattr(form, t) for t in deals.TERMS})
+    if form.kind == "sale":
+        fields.update(kind=deals.SALE_AB if a_player else deals.SALE_BA, wage=form.wage,
+                      contract_end=deals.contract_end_for(date, form.contract_years))
+    elif form.kind == "swap":
+        fields.update(kind=deals.SWAP, wage=form.wage,
+                      contract_end=deals.contract_end_for(date, form.contract_years),
+                      other_player=form.other_player, other_wage=form.other_wage,
+                      other_contract_end=deals.contract_end_for(date, form.other_contract_years))
+    elif form.kind == "loan":
+        loan_end = deals.loan_end_for(date, form.months)
+        fields.update(kind=deals.LOAN_AB if a_player else deals.LOAN_BA, months=form.months,
+                      loan_end=loan_end)
+        if form.option_fee is not None:
+            fields.update(option_fee=form.option_fee, option_wage=form.option_wage,
+                          option_end=deals.option_end_for(loan_end, form.option_contract_years))
+    else:
+        raise SyncError("deal form of kind %r" % (form.kind,))
+    if rows:
+        if fields["kind"] == deals.SWAP:
+            fields["rows"] = usertables.own_rows(master, _squad_slot(master, a, form.player), form.player)
+            fields["other_rows"] = usertables.own_rows(
+                slave, _squad_slot(slave, b, form.other_player), form.other_player)
+        elif a_player:
+            fields["rows"] = usertables.own_rows(master, _squad_slot(master, a, form.player), form.player)
+        else:
+            fields["rows"] = usertables.own_rows(slave, _squad_slot(slave, b, form.player), form.player)
+    return deals.Deal(**fields)
+
+
+def option_end_preview(form: DealForm, master: bytes) -> datetime.date | None:
+    """The contract end an exercise of the form's option would write (plan L607): for a
+    loan form with an option, valid months and valid years at an open window, else None."""
+    date = blockmap.current_date(master)
+    if (form.kind != "loan" or form.option_fee is None or date is None or form.months not in (6, 12)
+            or not _whole(form.option_contract_years)):
+        return None
+    try:
+        return deals.option_end_for(deals.loan_end_for(date, form.months), form.option_contract_years)
+    except SyncError:
+        return None
+
+
+def option_deal(loan: deals.Deal, number: int, date: datetime.date) -> deals.Deal:
+    """The exercise of `loan`'s buy option (plan L609): `of_deal` the loan, fee, wage and
+    contract end copied from its option."""
+    return deals.Deal(number=number, kind=deals.OPTION, date=date, player=loan.player,
+                      fee=loan.option_fee, wage=loan.option_wage, contract_end=loan.option_end,
+                      of_deal=loan.number)
+
+
+def pair_busy(p: pair.Pair) -> bool:
+    """Ruling R51: a pending write, a blocked pair, or a deal in `new` / `master_written`."""
+    return p.pending is not None or bool(p.blocked) or deals.busy(p.deals)
+
+
+def _receiving(deal: deals.Deal, a: int, b: int) -> tuple[int, ...]:
+    return {deals.SALE_AB: (b,), deals.LOAN_AB: (b,), deals.SALE_BA: (a,), deals.LOAN_BA: (a,),
+            deals.SWAP: (a, b)}.get(deal.kind, ())
+
+
+def _refusal_items(codes, deal: deals.Deal, loan, master: bytes, slave: bytes, a: int,
+                   b: int) -> list[tuple[str, tuple]]:
+    """`deals.refusals`' codes with the data of their texts: the function, each term set,
+    the club whose entries cannot be read, the details of `deals.newcomer_details`."""
+    out, details = [], False
+    for code in codes:
+        if code == "kind_not_proven":
+            out.append((code, (deals.function_of(deal, loan),)))
+        elif code == "term_not_proven":
+            out += [(code, (t,)) for t in deals.TERMS if t in deals.terms_of(deal)]
+        elif code == "club_entries_unknown":
+            moving = frozenset(x for x in (deal.player, deal.other_player) if x is not None)
+            club = None
+            for c in _receiving(deal, a, b):
+                try:
+                    deals.club_entries(master, c, moving)
+                except SyncError:
+                    club = c
+                    break
+            out.append((code, (club,)))
+        elif code in ("table_full", "newcomer_has_rows"):
+            # one line per receiving club, with its club and case or player (R64 OPEN-10)
+            if not details:
+                details = True
+                out += [(c, (club, data[0]))
+                        for c, club, data in deals.newcomer_details(master, slave, a, b, deal, loan)]
+        else:
+            out.append((code, ()))
+    return out
+
+
+def deal_refusals(form: DealForm, master: bytes, slave: bytes, p: pair.Pair, a: int, b: int,
+                  enabled: frozenset[str], enabled_terms: frozenset[str]) -> list[tuple[str, tuple]]:
+    """Every reason against recording `form` now (`deal_check`, `syncstep affare`), as
+    (code, `synctext.deal_refusal` data): the form errors first, then `player_on_loan`,
+    then, when the form is whole, `deals.refusals` (`enabled` / `enabled_terms`: the
+    switches the caller applies, ruling R42) with `pair_busy` per R51. A loan at a closed
+    window has no end and no function: the common refusals (its `window_closed`). A
+    SyncError (R60: also out of `newcomer_refusals`) is one `sync_error` stop."""
+    try:
+        out = form_errors(form, master, a, b)
+        whole = not out
+        players_known = not any(c in ("form_player_missing", "form_player_unknown", "form_swap_sides")
+                                for c, _ in out)
+        if form.kind in FORM_KINDS and players_known:
+            out += on_loan_errors(form, master, slave, a, b)
+        if not whole:
+            return out
+        busy = pair_busy(p)
+        date = blockmap.current_date(master)
+        if form.kind == "loan" and (date is None or not deals.window_open(date)):
+            return out + [(c, ()) for c in deals.common_refusals(master, slave, a, b, p.b_digest, busy)]
+        deal = deal_of(form, master, slave, a, b, p.next_deal, rows=False)
+        codes = deals.refusals(master, slave, a, b, p.b_digest, busy, deal, enabled, enabled_terms)
+        return out + _refusal_items(codes, deal, None, master, slave, a, b)
+    except SyncError as e:
+        return [("sync_error", (str(e),))]
+
+
+def option_refusals(number, master: bytes, slave: bytes, p: pair.Pair, a: int, b: int,
+                    enabled: frozenset[str], enabled_terms: frozenset[str]
+                    ) -> tuple[deals.Deal | None, list[tuple[str, tuple]]]:
+    """(the option deal, its refusals) of «Esercita il riscatto» on the loan `number`
+    (plan L609, R51): only a `done` loan with `option_fee`, no option recorded yet and
+    `deals.loan_state` "running" (else `no_option`); then `deals.refusals` (an option is
+    not refused `window_closed`). A SyncError is one `sync_error` stop."""
+    try:
+        found = [d for d in p.deals if d.number == number]
+        loan = found[0] if len(found) == 1 else None
+        if (loan is None or loan.kind not in deals.LOANS or loan.state != "done"
+                or loan.option_fee is None or loan.option_wage is None or loan.option_end is None
+                or any(d.kind == deals.OPTION and d.of_deal == loan.number for d in p.deals)
+                or deals.loan_state(master, slave, loan) != "running"):
+            return None, [("no_option", ())]
+        date = blockmap.current_date(master)
+        deal = option_deal(loan, p.next_deal, date)
+        codes = deals.refusals(master, slave, a, b, p.b_digest, pair_busy(p), deal, enabled,
+                               enabled_terms, loan)
+        return deal, _refusal_items(codes, deal, loan, master, slave, a, b)
+    except SyncError as e:
+        return None, [("sync_error", (str(e),))]
+
+
+def refusal_text(item: tuple[str, tuple], names: synctext.Names) -> str:
+    """The line of one (code, data) of `deal_refusals` / `option_refusals`."""
+    code, data = item
+    if code == "sync_error":
+        return synctext.finding(gate.Finding("sync_error", gate.STOP, data), names)
+    return synctext.deal_refusal(code, names, data)
+
+
+def with_deal(p: pair.Pair, deal: deals.Deal) -> pair.Pair:
+    """`p` with `deal` recorded (`new`) and the next number one higher."""
+    return dataclasses.replace(p, deals=p.deals + (deal,), next_deal=max(p.next_deal, deal.number) + 1)
+
+
+def deal_function(deal: deals.Deal, all_deals) -> str:
+    """`deals.function_of` of `deal` (an option's loan from `all_deals`); its kind when it
+    cannot be told."""
+    try:
+        loan = deals.loan_of(deal, all_deals) if deal.kind == deals.OPTION else None
+        return deals.function_of(deal, loan)
+    except SyncError:
+        return deal.kind
+
+
+def deal_line(deal: deals.Deal, all_deals, names: synctext.Names) -> str:
+    return synctext.deal_line(deal.number, deal_function(deal, all_deals), deal.player, names)
+
+
+def deal_switch_stop(step: steps.Step | None, all_deals, names: synctext.Names,
+                     enabled: frozenset[str], enabled_terms: frozenset[str]) -> str:
+    """Ruling R42, the caller's switch: "" unless `step` is a master step of recipe
+    `steps.DEAL` (the lowest-numbered `new` deal, `steps.master_step`) whose function is
+    not in `enabled` (`deal_not_proven_step`) or which sets a term not in `enabled_terms`
+    (`term_not_proven`). A deal step with no `new` deal, or whose function cannot be told,
+    stops too (the technical line). The slave's step is never checked."""
+    if step is None or step.recipe != steps.DEAL:
+        return ""
+    new = sorted((d for d in all_deals if d.state == "new"), key=lambda d: d.number)
+    if not new:
+        return synctext.finding(gate.Finding("sync_error", gate.STOP, ("deal step without a new deal",)),
+                                names)
+    deal = new[0]
+    try:
+        loan = deals.loan_of(deal, all_deals) if deal.kind == deals.OPTION else None
+        function = deals.function_of(deal, loan)
+    except SyncError as e:
+        return synctext.finding(gate.Finding("sync_error", gate.STOP, (str(e),)), names)
+    if function not in enabled:
+        return synctext.deal_not_proven_step(deal.number, function, names)
+    off = [t for t in deals.TERMS if t in deals.terms_of(deal) and t not in enabled_terms]
+    if off:
+        return synctext.deal_refusal("term_not_proven", names, (off[0],))
+    return ""
+
+
+def market_rows(step: steps.Step, live: bytes, role: str, all_deals, a: int, b: int
+                ) -> list[tuple[int, tuple[int, int], tuple[int, int]]]:
+    """Rulings R61 (4), R63 (6): the market rows of the user club's short table that the
+    write of `step` over `live` overwrites (`usertables.overwritten_market_rows`, kinds read
+    before the write): club A at the master's deal write, club B at the slave's delivery
+    (a loop with `master_written` deals). [] for any other step."""
+    if step.block is None:
+        return []
+    if role == "master" and step.recipe == steps.DEAL:
+        return usertables.overwritten_market_rows(live, step.block, a)
+    if (role == "slave" and step.recipe == steps.LOOP_SLAVE
+            and any(d.state == "master_written" for d in all_deals)):
+        return usertables.overwritten_market_rows(live, step.block, b)
+    return []
+
+
+def market_lines(rows, role: str, names: synctext.Names) -> list[str]:
+    club = names.a if role == "master" else names.b
+    return [synctext.market_row_overwritten(club, old[1], new[1], names) for _i, old, new in rows]
+
+
+def verified_deals(p: pair.Pair, pend: pair.Pending, master: bytes | None, slave: bytes | None
+                   ) -> tuple[tuple[deals.Deal, ...], list[tuple[str, deals.Deal]]]:
+    """Ruling R39: the pair's deals once `pend` is verified, and the events to tell, as
+    (code, deal). Recipe `steps.DEAL`: the lowest-numbered `new` deal `master_written`
+    with the pending's version and digest (R68); recipe `steps.LOOP_SLAVE` with
+    `master_written` deals: every one `done` with the pending's version, and the loan of
+    each option among them `exercised`; then, on every verified check with both worlds
+    known (`master`, `slave`: the live block and the other world's photograph of its
+    current save file; None: not known, no change), every `done` loan whose
+    `deals.loan_state` is "ended" `ended`. Raises SyncError (no `new` deal for a deal
+    write; an option's loan not `done`)."""
+    old = p.deals
+    now = old
+    if pend.recipe == steps.DEAL:
+        now = deals.with_master_written(now, pend.version, pend.b_digest)
+    elif pend.recipe == steps.LOOP_SLAVE and any(d.state == "master_written" for d in now):
+        now = deals.with_delivered(now, pend.version)
+    if master is not None and slave is not None:
+        now = deals.with_ended(now, master, slave)
+    before = {d.number: d for d in old}
+    events = []
+    for d in now:
+        was = before.get(d.number)
+        if was is None or was.state == d.state:
+            continue
+        code = {"master_written": "deal_master_written", "done": "deal_done",
+                "exercised": "deal_exercised", "ended": "deal_ended"}.get(d.state)
+        if code is not None:
+            events.append((code, d))
+    return now, events
+
+
+def event_lines(events, names: synctext.Names, a: int, b: int) -> list[str]:
+    """The Registro lines of `verified_deals`' events: an exercised loan names the club
+    the player stays at (the borrower), an ended one the club he is back at (the owner)."""
+    out = []
+    for code, d in events:
+        club = None
+        if d.kind in deals.LOANS:
+            owner, borrower = (a, b) if d.kind == deals.LOAN_AB else (b, a)
+            club = borrower if code == "deal_exercised" else owner
+        out.append(synctext.deal_event(code, d.number, d.player,
+                                       names, names.a if club == a else names.b if club == b else None))
+    return out
+
+
 @dataclass(frozen=True)
 class Preflight:
     """What one click of a born pair does: the `stages` (syncchain), or the
@@ -540,23 +951,199 @@ class SyncController:
         pair.clear_broken(self.pair_path)      # after the save: a crash between keeps the hold
         self._end_hold()
 
-    def restored(self, version: int | None = None, partial: bool = False) -> None:
+    def restore_check(self, version: int | None, role: str | None = None) -> str:
+        """Step 0 of the restore rule (rulings R41, R54, R71 (4)), before any file is
+        touched: "" when the restore of copy `version` may go on, else the line that
+        refuses it. `role`: the world a «Recupera slot» restores ("master" / "slave"),
+        None for «Ripristina» (both slots). In order: a pair file not written (F-5); a
+        restore of the master's slot alone across a deal's master write
+        (`pair.restore_refusal`, `RECOVER_DEAL_REFUSED`); a dry run of
+        `pair.after_restore` on the pair in memory that raises (an orphan option, a bad
+        role): the technical line. Changes nothing."""
+        unsaved = self.retry_save()
+        if unsaved:
+            return unsaved
+        refused = pair.restore_refusal(self.pair, version, role)
+        if refused:
+            return synctext.recover_deal_refused(version, refused)
+        try:
+            pair.after_restore(self.pair, version, newest_backup(self.backups),
+                               partial=role is not None, role=role)
+        except Exception as e:
+            return self._error(str(e) or type(e).__name__)
+        return ""
+
+    def restored(self, version: int | None = None, partial: bool = False,
+                 role: str | None = None) -> list[str]:
         """A restore of backup `version` (None: not known) succeeded; `partial`: only
-        one slot was restored («Recupera slot»). The base follows it
-        (`pair.after_restore`, with the newest backup listed now). A pair file that
-        could not be read at the start (`unreadable`): OSError, nothing written (the
-        pair in memory is not the one on disk; the window refuses the restore before)."""
+        one slot was restored («Recupera slot»), `role` the world it restored (None: not
+        known, which `pair.after_restore` judges an unknown copy for the deals). The base
+        and the deals follow it (`pair.after_restore`, with the newest backup listed now);
+        the Registro lines of the deals (`pair.restore_report`) are returned. The files
+        have moved: when `after_restore` still raises (`restore_check` ran before), the
+        pair is held `deals_unknown` with no base and no digest, never left describing
+        the worlds before the restore (R71 (4)); its line is returned. A pair file that
+        could not be read at the start (`unreadable`): OSError, nothing written (the pair
+        in memory is not the one on disk; the window refuses the restore before)."""
         if self.unreadable:
             raise OSError(self.hold)
         self._settle = self._birth_written = None
-        self._set_pair(pair.after_restore(self.pair, version, newest_backup(self.backups),
-                                          partial=partial))
+        old = self.pair
+        names = self._names()
+        try:
+            new = pair.after_restore(old, version, newest_backup(self.backups), partial=partial,
+                                     role=role)
+            lines = [synctext.restore_line(code, number, version, names)
+                     for code, number in pair.restore_report(old, new, version)]
+        except Exception:
+            numbers = tuple(d.number for d in old.deals)
+            new = pair.Pair(a=old.a, b=old.b, born=old.born, born_on=old.born_on,
+                            birth_stage=old.birth_stage if old.born else "",
+                            born_version=old.born_version, deals=old.deals, next_deal=old.next_deal,
+                            blocked=pair.DEALS_UNKNOWN,
+                            blocked_detail=encode_detail(numbers, version))
+            lines = [synctext.blocked(pair.DEALS_UNKNOWN, names, numbers, version)]
+        self._set_pair(new)
         pair.clear_broken(self.pair_path)      # after the save: a crash between keeps the hold
         self._end_hold()
+        return lines
 
     def _end_hold(self) -> None:
         self.broken = self.unreadable = False
         self.hold = self.notice = ""
+
+    # -- the deals between the two clubs (Task 14-2) -------------------------------------
+    def _deal_worlds(self, status, current: dict[str, str | None]
+                     ) -> tuple[bytes, bytes, synctext.Names] | str:
+        """(the live master, the slave's photograph of its save file in `current`, the
+        names) for a deal action, or the line that refuses it, the first that applies: the
+        pair file not written (F-5, `retry_save`); a pair file held or not readable; a pair
+        not born; the hold of an unknown restore (`deals_unknown`, R53); the master not
+        loaded; the slave's photograph not of its save file now. Fresh reads."""
+        unsaved = self.retry_save()
+        if unsaved:
+            return unsaved
+        if self.broken:
+            return self.hold
+        p = self.pair
+        if not p.born or p.a is None or p.b is None:
+            return self._error("pair not born")
+        if p.blocked == pair.DEALS_UNKNOWN:
+            return self._blocked_text()
+        needs_master = synctext.DEAL_NEEDS_MASTER.format(slot=self.cfg.master.slot)
+        if _loaded_role(status) != "master":
+            return needs_master
+        try:
+            live = self._read_live()
+            if config.role_of(self.cfg, blockmap.user_club_token(live)) != "master":
+                return needs_master
+            photo = self._photograph("slave", current.get("slave"))
+        except Exception as e:
+            return self._failed(e)
+        if photo is None:
+            return self._no_snapshot("slave")
+        return live, photo, self._names(live)
+
+    def deal_choices(self, status) -> dict[str, list[tuple[int, str]]]:
+        """(player id, name) of A's and B's squads in the live master (plan L605); empty
+        lists when the master is not loaded or cannot be read."""
+        p = self.pair
+        try:
+            if _loaded_role(status) != "master" or p.a is None or p.b is None:
+                raise ValueError("no master")
+            return deal_choices(self._read_live(), p.a, p.b)
+        except Exception:
+            return {"a": [], "b": []}
+
+    def option_end_preview(self, form: DealForm, status) -> datetime.date | None:
+        """The contract end the form's option would write (plan L607; `OPTION_END_SHOWN`),
+        from the live master's date; None when not known."""
+        try:
+            if _loaded_role(status) != "master":
+                return None
+            return option_end_preview(form, self._read_live())
+        except Exception:
+            return None
+
+    def deal_check(self, form: DealForm, status, current: dict[str, str | None]) -> list[str]:
+        """The lines against recording `form` now (plan L606, R42, R51, R60, R64 OPEN-9):
+        [] when it may be recorded. The window's switches (`proven.DEAL_KINDS`,
+        `proven.DEAL_TERMS`). Writes nothing."""
+        found = self._deal_worlds(status, current)
+        if isinstance(found, str):
+            return [found]
+        master, slave, names = found
+        p = self.pair
+        return [refusal_text(item, names) for item in deal_refusals(
+            form, master, slave, p, p.a, p.b, proven.DEAL_KINDS, proven.DEAL_TERMS)]
+
+    def record_deal(self, form: DealForm, status, current: dict[str, str | None]) -> tuple[str, list[str]]:
+        """Plan L608: `form` checked again (`deal_check`'s refusals), the `Deal` built
+        (`deal_of`: rows from the world each player leaves) and recorded `new` with the
+        next number (`_set_pair`). ("ok", [DEAL_RECORDED, the deal's line]) or ("failed",
+        the lines); nothing recorded on a refusal."""
+        found = self._deal_worlds(status, current)
+        if isinstance(found, str):
+            return FAILED, [found]
+        master, slave, names = found
+        p = self.pair
+        refused = deal_refusals(form, master, slave, p, p.a, p.b, proven.DEAL_KINDS, proven.DEAL_TERMS)
+        if refused:
+            return FAILED, [refusal_text(item, names) for item in refused]
+        try:
+            deal = deal_of(form, master, slave, p.a, p.b, p.next_deal)
+        except SyncError as e:
+            return FAILED, [refusal_text(("sync_error", (str(e),)), names)]
+        try:
+            self._set_pair(with_deal(p, deal))
+        except Exception as e:
+            return FAILED, [self._failed(e)]
+        return OK, [synctext.DEAL_RECORDED, deal_line(deal, self.pair.deals, names)]
+
+    def record_option(self, number: int, status, current: dict[str, str | None]) -> tuple[str, list[str]]:
+        """Plan L609, R51: the exercise of the buy option of the `done` loan `number`
+        (`option_refusals`, the window's switches), recorded `new`. As `record_deal`."""
+        found = self._deal_worlds(status, current)
+        if isinstance(found, str):
+            return FAILED, [found]
+        master, slave, names = found
+        p = self.pair
+        deal, refused = option_refusals(number, master, slave, p, p.a, p.b, proven.DEAL_KINDS,
+                                        proven.DEAL_TERMS)
+        if refused or deal is None:
+            return FAILED, [refusal_text(item, names) for item in refused]
+        try:
+            self._set_pair(with_deal(p, deal))
+        except Exception as e:
+            return FAILED, [self._failed(e)]
+        return OK, [synctext.DEAL_RECORDED, deal_line(deal, self.pair.deals, names)]
+
+    def cancel_deal(self, number: int) -> tuple[str, list[str]]:
+        """«Annulla l'affare» (R43 part 2): a `new` deal, with no pending write
+        (`cancel_pending`), removed and its number retired (`pair.cancel_deal`;
+        `cancel_not_new`, `cancel_unknown`). Works with every switch off."""
+        unsaved = self.retry_save()
+        if unsaved:
+            return FAILED, [unsaved]
+        if self.broken:
+            return FAILED, [self.hold]
+        p = self.pair
+        if p.blocked == pair.DEALS_UNKNOWN:
+            return FAILED, [self._blocked_text()]
+        if p.pending is not None:
+            return FAILED, [synctext.cancel_refusal("cancel_pending", number)]
+        try:
+            new = pair.cancel_deal(p, number)
+        except ValueError as e:
+            code = str(e)
+            if code in ("cancel_not_new", "cancel_unknown"):
+                return FAILED, [synctext.cancel_refusal(code, number)]
+            return FAILED, [self._error(code)]
+        try:
+            self._set_pair(new)
+        except Exception as e:
+            return FAILED, [self._failed(e)]
+        return OK, [synctext.deal_event("deal_cancelled", number, None, self._names())]
 
     # -- read side -------------------------------------------------------------
     def _world(self, role: str) -> config.World:
@@ -700,7 +1287,7 @@ class SyncController:
         if p.a is None or p.b is None:
             raise ValueError("born pair without its clubs")
         names = self._names(master)
-        move = giro.next_move(master, slave, p.a, p.b, p.b_digest)
+        move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals)
         if move.blocked:
             return advisor.SyncView(world=move.world,
                                     blocked=synctext.blocked(move.blocked, names, move.data))
@@ -709,12 +1296,13 @@ class SyncController:
         step = None
         base = self._base()
         if loaded == "master":
-            step = steps.master_step(master, slave, p.a, p.b, base)
+            step = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals)
         elif loaded == "slave" and move.world == "slave":
-            step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base)
+            step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base, pending_deals=p.deals)
             if _stale_digest_only(step):
                 step = None
-        stop = _step_stop(step, names)
+        # ruling R42: a deal the window may not write is a stop before any other
+        stop = self._deal_switch(step, names) or _step_stop(step, names)
         if stop:
             return advisor.SyncView(world=move.world, blocked=stop)
         # F-4 (D6): a jump the loaded slave's step writes comes before B's match
@@ -727,6 +1315,11 @@ class SyncController:
     def _error(self, detail) -> str:
         """The "nessuna scrittura" sentence with a technical detail."""
         return synctext.finding(gate.Finding("sync_error", gate.STOP, (detail,)), self._names())
+
+    def _deal_switch(self, step: steps.Step | None, names: synctext.Names) -> str:
+        """Ruling R42 for the window: `deal_switch_stop` with `proven.DEAL_KINDS` and
+        `proven.DEAL_TERMS` (read now)."""
+        return deal_switch_stop(step, self.pair.deals, names, proven.DEAL_KINDS, proven.DEAL_TERMS)
 
     def _no_snapshot(self, role: str) -> str:
         w = self._world(role)
@@ -777,19 +1370,20 @@ class SyncController:
                 return Preflight((), stop=self._no_snapshot(other))
             master, slave = (live, photo) if loaded == "master" else (photo, live)
             names = self._names(master)
-            move = giro.next_move(master, slave, p.a, p.b, p.b_digest)
+            move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals)
             if move.blocked:
                 return Preflight((), stop=synctext.blocked(move.blocked, names, move.data))
             target = move.world
             here = None
             base = self._base()
             if loaded == "master":
-                here = steps.master_step(master, slave, p.a, p.b, base)
+                here = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals)
             elif target == "slave":
-                here = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base)
+                here = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base,
+                                        pending_deals=p.deals)
                 if _stale_digest_only(here):          # staying: no transplant now
                     here = None
-            stop = _step_stop(here, names)
+            stop = self._deal_switch(here, names) or _step_stop(here, names)    # R42 first
             if stop:
                 return Preflight((), stop=stop)
             there = None
@@ -798,10 +1392,15 @@ class SyncController:
                 if target == "slave":       # the master's block as the step here leaves it
                     digest = (here.b_digest if here is not None and here.b_digest is not None
                               else p.b_digest)
-                    there = steps.slave_step(after, slave, p.a, p.b, digest, base)
+                    # the hand-over (R45, R66 (6)): the deal the step here writes reaches the
+                    # slave's step as `master_written`; two presses never come here (giro keeps
+                    # a `new` deal in the master), one press may later
+                    handed = (deals.with_master_written(p.deals, None)
+                              if here is not None and here.recipe == steps.DEAL else p.deals)
+                    there = steps.slave_step(after, slave, p.a, p.b, digest, base, pending_deals=handed)
                 else:                       # leaving the slave: it is saved as it is
-                    there = steps.master_step(master, after, p.a, p.b, base)
-                stop = _step_stop(there, names)
+                    there = steps.master_step(master, after, p.a, p.b, base, pending_deals=p.deals)
+                stop = self._deal_switch(there, names) or _step_stop(there, names)
                 if stop:
                     return Preflight((), stop=stop)
             # a step with a block to write, or one that only gives a new digest
@@ -894,12 +1493,13 @@ class SyncController:
             names = self._names(master)
             base = self._base()
             if role == "master":
-                step = steps.master_step(master, slave, p.a, p.b, base)
+                step = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals)
             else:
-                step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base)
+                step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base, pending_deals=p.deals)
         except Exception as e:
             return FAILED, [self._failed(e)]
-        stop = _step_stop(step, names)        # a stop's recipe is not reliable: the verdict decides
+        # ruling R42 first; then a stop's recipe is not reliable: the verdict decides
+        stop = self._deal_switch(step, names) or _step_stop(step, names)
         if stop:
             return FAILED, [stop]
         new = [f for f in step.verdict.findings if f.kind == gate.ASK and f.code not in accepted]
@@ -908,12 +1508,17 @@ class SyncController:
                 or [synctext.question(new, names)]
         if step.block is None:
             return self._nothing(step)
+        try:
+            # R61 (4), R63 (6): the market rows the write overwrites, read before it
+            told = market_lines(market_rows(step, live, role, p.deals, p.a, p.b), role, names)
+        except Exception as e:
+            return FAILED, [self._failed(e)]
         return self._write_step(role, slot, live, step, names, lambda: self._nothing(step),
-                                current.get(role))
+                                current.get(role), told)
 
     def _write_step(self, role: str, slot: int, live: bytes, step: steps.Step,
                     names: synctext.Names, nothing,
-                    slot_sha: str | None) -> tuple[str, list[str]]:
+                    slot_sha: str | None, told: list[str] = ()) -> tuple[str, list[str]]:
         """`step.block` through the write gate, over `live` (the block it was
         made from); `nothing()` answers when the gate finds nothing to write.
         The written block and its `Pending` reach the disk inside the gate,
@@ -936,7 +1541,7 @@ class SyncController:
             return FAILED, [self._failed(e)]
         if got.code == "ok":
             notes = (synctext.finding(f, names) for f in step.verdict.findings if f.kind == gate.NOTE)
-            return OK, [synctext.safety_done(got.dump, got.version)] + [t for t in notes if t]
+            return OK, [synctext.safety_done(got.dump, got.version)] + [t for t in notes if t] + list(told)
         if got.code == "nothing":
             return nothing()
         lines = [synctext.write_refusal(got.code, got.detail, slot)]
@@ -1324,14 +1929,25 @@ class SyncController:
                     if found != "ok":
                         return FAILED, [self._block_tables(
                             TABLES_BLOCKED.get(found, "tables_differ"), pend)]
+                # ruling R39: the deal states move with this check, in the same pair save;
+                # decided before any file changes (a SyncError keeps the pending)
+                pm = ps = None              # both worlds, only when a loan's end may be read
+                if p.deals:
+                    other = _other(role)
+                    photo = self._photograph(other, current.get(other))
+                    if photo is not None:
+                        pm, ps = (live, photo) if role == "master" else (photo, live)
+                kept, events = verified_deals(p, pend, pm, ps)
                 lines = save_photographs(self.snaps, role, live, date, sha, region)
                 digest = pend.b_digest if pend.b_digest is not None else p.b_digest
-                self._set_pair(self._new_base(dataclasses.replace(p, pending=None, b_digest=digest),
+                self._set_pair(self._new_base(dataclasses.replace(p, pending=None, b_digest=digest,
+                                                                  deals=kept),
                                               pend, written))
                 lines += cleared(self.written) + self._clear_tables()     # F-5b: left behind, told
                 prune_bases(self.pair, self.base)
                 # F-4: the known change of the load the check accepted (R65), in the Registro
                 lines += synctext.reload_notes(check.notes)
+                lines += event_lines(events, names, p.a, p.b)
                 if pend.recipe == steps.LOOP_SLAVE:
                     return OK, lines + [synctext.transplant_done(names, date,
                                                                  tables=pend.region_sha256 is not None)]

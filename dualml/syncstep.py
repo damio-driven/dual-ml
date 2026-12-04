@@ -83,8 +83,23 @@ CFG_PATH = os.path.join(APP_DIR, "dualml.json")
 PAIR_PATH = os.path.join(APP_DIR, "coppia.json")
 
 # Italian lines of this command line only (the sync's own texts live in synctext).
-USAGE = ("Uso: python -m dualml.syncstep stato | esegui [--si] [--prova-passi-6-7] | verifica "
-         "| fotografa | nascita [--si] | tabelle [--si] [--prova-tabelle] | misura [--volte N]")
+USAGE = ("Uso: python -m dualml.syncstep stato | esegui [--si] [--prova-passi-6-7] [--prova-affari] "
+         "| verifica | fotografa | nascita [--si] | tabelle [--si] [--prova-tabelle] | misura [--volte N] "
+         "| affare cessione GIOCATORE --costo N --ingaggio N --anni N [--si] [--prova-affari] "
+         "| affare scambio GIOCATORE_A GIOCATORE_B --costo N --ingaggio N --anni N --ingaggio-altro N "
+         "--anni-altro N [--si] [--prova-affari] "
+         "| affare prestito GIOCATORE --costo N --mesi 6|12 [--riscatto N --ingaggio-riscatto N "
+         "--anni-riscatto N] [--si] [--prova-affari] "
+         "| affare annulla NUMERO [--si] | riscatto NUMERO [--si] [--prova-affari]\n"
+         "Clausole (ancora spente): --rescissione N --bonus-presenze N --bonus-vittoria N --zero-gol N "
+         "--solidarieta N")
+# `stato`'s list of the deals (N40)
+DEALS_HEADER = "Affari:"
+DEAL_ITEM = "  n. %s %s, %s: %s"
+# after a market row's Registro line (N33), what acceptance check D-7 (a) needs (N40)
+MARKET_DETAIL = "Dettaglio tecnico: riga %d, slot %d, id %d."
+PROVA_AFFARI = ("PROVA DI ACCETTAZIONE (--prova-affari): l'affare si scrive anche se la sua funzione "
+                "è ancora spenta nella finestra. Solo su copie di prova, mai sulla carriera vera.")
 NASCITA_SLAVE_FIRST = ("La coppia nasce prima nella slave: carica lo slot %d, poi: "
                        "python -m dualml.syncstep nascita")
 NASCITA_MASTER = ("La slave è nata: ora carica la master (slot %d), poi: "
@@ -143,10 +158,31 @@ TABLES_LINE = "Classifiche della master: %d da copiare, %d senza posto nella sla
 YES_FLAG = "--si"
 PROVA_FLAG = "--prova-passi-6-7"
 PROVA_TABELLE_FLAG = "--prova-tabelle"
-_COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG), "verifica": (), "fotografa": (),
-             "nascita": (YES_FLAG,), "tabelle": (YES_FLAG, PROVA_TABELLE_FLAG), "misura": ()}
+PROVA_AFFARI_FLAG = "--prova-affari"
+_COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG, PROVA_AFFARI_FLAG), "verifica": (),
+             "fotografa": (), "nascita": (YES_FLAG,), "tabelle": (YES_FLAG, PROVA_TABELLE_FLAG),
+             "misura": ()}
 VOLTE_FLAG = "--volte"
 MISURA_DEFAULT = 20
+
+# `affare` / `riscatto` (Task 14-2): the sub-commands, their positional arguments (plain
+# digits: player ids, a deal number), their valued options (an integer each) and flags.
+# `_parse` carries a sub-command as "@sub=<name>", a positional as "@<i>=<value>" and a
+# valued option as "<option>=<value>"
+_TERM_OPTIONS = {"--rescissione": "release_fee", "--bonus-presenze": "bonus_appearance",
+                 "--bonus-vittoria": "bonus_win", "--zero-gol": "bonus_clean_sheet",
+                 "--solidarieta": "solidarity"}
+_DEAL_FLAGS = (YES_FLAG, PROVA_AFFARI_FLAG)
+_AFFARE = {
+    "cessione": (1, ("--costo", "--ingaggio", "--anni") + tuple(_TERM_OPTIONS), _DEAL_FLAGS),
+    "scambio": (2, ("--costo", "--ingaggio", "--anni", "--ingaggio-altro", "--anni-altro")
+                + tuple(_TERM_OPTIONS), _DEAL_FLAGS),
+    "prestito": (1, ("--costo", "--mesi", "--riscatto", "--ingaggio-riscatto", "--anni-riscatto")
+                 + tuple(_TERM_OPTIONS), _DEAL_FLAGS),
+    "annulla": (1, (), (YES_FLAG,)),
+}
+_RISCATTO = (1, (), _DEAL_FLAGS)
+_SIGNED = ("scambio", "--costo")          # the one option whose value may be negative
 
 # Italian names of the block's regions for the `verifica` listing; the first match wins
 # (the pointer, the date unit, the day calendar and the agenda lie inside the tail).
@@ -194,9 +230,64 @@ class Env:
 
 # -- small helpers -------------------------------------------------------------------
 
+def _digits(text: str, signed: bool = False) -> bool:
+    body = text[1:] if signed and text.startswith("-") else text
+    return body.isascii() and body.isdigit()
+
+
+def _parse_deal(command: str, args: list[str]) -> tuple[str, frozenset[str]] | None:
+    """`affare <sub> …` / `riscatto <n> …`: positionals (plain digits), valued options (an
+    integer, a leading minus only for `--costo` of `scambio`), flags; each option at most
+    once; None for anything else."""
+    if command == "affare":
+        if not args or args[0] not in _AFFARE:
+            return None
+        sub, args = args[0], args[1:]
+        positional, valued, flags = _AFFARE[sub]
+        out = {"@sub=" + sub}
+    else:
+        sub, (positional, valued, flags), out = "", _RISCATTO, set()
+    seen, given = set(), 0
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in seen:
+            return None
+        if a in flags:
+            seen.add(a)
+            out.add(a)
+        elif a in valued:
+            if i + 1 >= len(args) or not _digits(args[i + 1], (sub, a) == _SIGNED):
+                return None
+            seen.add(a)
+            out.add("%s=%d" % (a, int(args[i + 1])))
+            i += 1
+        elif not a.startswith("-") and _digits(a) and given < positional:
+            out.add("@%d=%d" % (given, int(a)))
+            given += 1
+        else:
+            return None
+        i += 1
+    if given != positional:
+        return None
+    return command, frozenset(out)
+
+
+def _value(flags, key: str) -> int | None:
+    """The integer `_parse` carried for `key` ("--costo", "@0", ...), None when absent."""
+    prefix = key + "="
+    return next((int(f[len(prefix):]) for f in flags if f.startswith(prefix)), None)
+
+
+def _sub(flags) -> str:
+    return next((f[len("@sub="):] for f in flags if f.startswith("@sub=")), "")
+
+
 def _parse(argv) -> tuple[str, frozenset[str]] | None:
     """(command, flags); None for a wrong usage."""
     args = list(argv)
+    if args and args[0] in ("affare", "riscatto"):
+        return _parse_deal(args[0], args[1:])
     if not args or args[0] not in _COMMANDS:
         return None
     flags = args[1:]
@@ -389,6 +480,22 @@ def _photograph(env: Env, role: str, live: bytes, date, sha: str, say, region=_F
     return True
 
 
+def _quiet_photo(env: Env, role: str) -> bytes | None:
+    """`role`'s photograph when it belongs to its slot file as it is now; None (nothing
+    said) otherwise, also when the store cannot be read (ruling R39: no photograph, no
+    change of a loan's state)."""
+    world = _world(env.cfg, role)
+    try:
+        found = env.snaps.load(role)
+    except (OSError, ValueError):
+        return None
+    sha = _slot_sha(env.cfg, role)
+    if (found is None or sha is None or found[1].save_sha256 != sha
+            or blockmap.user_club_token(found[0]) != world.club_token):
+        return None
+    return found[0]
+
+
 def _photo(env: Env, role: str, names: synctext.Names, say) -> bytes | None:
     """The photograph of `role`'s world when it belongs to its slot file as it is now
     (Review Focus 3); None (the `no_snapshot` text said) otherwise."""
@@ -424,7 +531,7 @@ def _without_steps_6_7(r: transplant.LoopResult, world: bytes) -> bytes:
 
 
 def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
-                     base: bytes | None = None) -> steps.Step:
+                     base: bytes | None = None, pending_deals=()) -> steps.Step:
     """Acceptance check 10 only (`--prova-passi-6-7`): `steps.slave_step`, except that the
     stops `result_not_returned` and `master_played_b` coming from the loop's
     `kept_b_matches` / `replaced_master_results` become notes, and the overlay check
@@ -436,9 +543,12 @@ def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str 
     flag is passed: a B match played in both worlds is not one the master's AI
     "played alone" (`ai_played_b_matches`), so the loop builds it without
     `accept_ai_played`; a match only the master played still makes the loop raise,
-    which stays a stop.
+    which stays a stop. `pending_deals`: every deal of the pair (R66 (6)); a step that
+    delivers a deal (`master_written` deals) is returned as the product gives it.
     """
-    step = steps.slave_step(master, slave, a, b, b_digest, base)
+    step = steps.slave_step(master, slave, a, b, b_digest, base, pending_deals=pending_deals)
+    if any(d.state == "master_written" for d in pending_deals):
+        return step                                    # no acceptance shortcut over a delivery
     stops = [f for f in step.verdict.findings if f.kind == gate.STOP]
     if not stops or any(f.code not in _PROVA_CODES for f in stops):
         return step
@@ -470,11 +580,12 @@ def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str 
 
 def _step(role: str, live: bytes, photo: bytes, p: pair.Pair, prova: bool,
           base: bytes | None) -> steps.Step:
+    """The step of the loaded world, every deal of the pair passed (R66 (6))."""
     if role == "master":
-        return steps.master_step(live, photo, p.a, p.b, base)
+        return steps.master_step(live, photo, p.a, p.b, base, pending_deals=p.deals)
     if prova:
-        return prova_slave_step(photo, live, p.a, p.b, p.b_digest, base)
-    return steps.slave_step(photo, live, p.a, p.b, p.b_digest, base)
+        return prova_slave_step(photo, live, p.a, p.b, p.b_digest, base, pending_deals=p.deals)
+    return steps.slave_step(photo, live, p.a, p.b, p.b_digest, base, pending_deals=p.deals)
 
 
 def _finding_text(f: gate.Finding, names: synctext.Names, prova: bool) -> str:
@@ -523,6 +634,7 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     if p is None or not _born(p, env.cfg):
         say(NOT_BORN)
         return 0
+    _say_deals(p, names, say)
     if p.blocked:
         say(_blocked_text(p, names))
         return 0
@@ -531,7 +643,7 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
         return 0
     master, slave = (live, photo) if role == "master" else (photo, live)
     try:
-        move = giro.next_move(master, slave, p.a, p.b, p.b_digest)
+        move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals)
         step = _step(role, live, photo, p, False, _base(env, p))
     except Exception as e:
         say(synctext.blocked("unreadable", names, (str(e),)))
@@ -549,9 +661,22 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
         say(MOVE_BLOCKED % text)
     elif not stops:
         say(MOVE_LINE % (move.world, text))
+    warning = synctext.warning(move, names)            # option_due (plan L603)
+    if warning:
+        say(warning)
     for line in _step_lines(role, live, step, names):
         say(line)
     return 0
+
+
+def _say_deals(p: pair.Pair, names: synctext.Names, say) -> None:
+    """`stato`'s list of the pair's deals (N40): the header, then one line each, by number."""
+    if not p.deals:
+        return
+    say(DEALS_HEADER)
+    for d in sorted(p.deals, key=lambda d: d.number):
+        say(DEAL_ITEM % (d.number, synctext.function_name(appsync.deal_function(d, p.deals), names),
+                         names.player(d.player), synctext.deal_state(d.state)))
 
 
 def _ms(values: list[float]) -> tuple[float, float]:
@@ -574,7 +699,7 @@ def _measure_compute(env: Env, role: str, live: bytes, p: pair.Pair | None) -> f
             return None
         photo = found[0]
         master, slave = (live, photo) if role == "master" else (photo, live)
-        giro.next_move(master, slave, p.a, p.b, p.b_digest)
+        giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals)
         _step(role, live, photo, p, False, _base(env, p))
     except Exception:
         return None
@@ -697,23 +822,58 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
         return 1
     for line in _step_lines(role, live, step, names, prova):
         say(line)
+    if role == "master" and step.recipe == steps.DEAL:
+        if not _deal_step_allowed(p, step, names, PROVA_AFFARI_FLAG in flags, say):
+            return 1
     # a stop's recipe is not reliable: only the verdict decides
     if step.verdict.kind == gate.STOP:
         return 1
     if step.block is None:
         return _nothing(env, p, step, say)
+    try:
+        # R61 (4), R63 (6): the market rows the write overwrites, read before it
+        rows = appsync.market_rows(step, live, role, p.deals, p.a, p.b)
+    except SyncError as e:
+        say(synctext.finding(gate.Finding("sync_error", gate.STOP, (str(e),)), names))
+        return 1
+    told = []
+    for line, (index, old, _new) in zip(appsync.market_lines(rows, role, names), rows):
+        told += [line, MARKET_DETAIL % (index, old[0], old[1])]
     return _write(env, p, role, live, step, names, flags, say, ask, clock,
-                  lambda: _nothing(env, p, step, say))
+                  lambda: _nothing(env, p, step, say), told)
+
+
+def _deal_step_allowed(p: pair.Pair, step: steps.Step, names: synctext.Names, prova: bool, say) -> bool:
+    """Ruling R42 for `esegui`: the master's step of recipe `steps.DEAL` (the lowest `new`
+    deal, its line said) is written only when its function is in `proven.DEAL_KINDS`
+    (else `NOT_PROVEN_DEAL`) and no term outside `proven.DEAL_TERMS` is set; with
+    `--prova-affari` only when the function is in `proven.PROBED_DEALS` (else `NOT_PROBED`)
+    and no term is set (`term_not_proven`, R64 OPEN-12). False (said) when refused."""
+    new = sorted((d for d in p.deals if d.state == "new"), key=lambda d: d.number)
+    if new:
+        say(appsync.deal_line(new[0], p.deals, names))
+    enabled, terms = (proven.PROBED_DEALS, frozenset()) if prova else (proven.DEAL_KINDS, proven.DEAL_TERMS)
+    if new and appsync.deal_function(new[0], p.deals) not in enabled:
+        say(synctext.NOT_PROBED if prova else synctext.NOT_PROVEN_DEAL)
+        return False
+    refused = appsync.deal_switch_stop(step, p.deals, names, enabled, terms)
+    if refused:
+        say(refused)
+        return False
+    if prova and new and appsync.deal_function(new[0], p.deals) not in proven.DEAL_KINDS:
+        say(PROVA_AFFARI)
+    return True
 
 
 def _write(env: Env, p: pair.Pair, role: str, live: bytes, step: steps.Step,
-           names: synctext.Names, flags, say, ask, clock, nothing) -> int:
+           names: synctext.Names, flags, say, ask, clock, nothing, told=()) -> int:
     """The asks and the confirmation, then `step.block` through the write gate
     over `live`. The written block and the pending are stored inside the gate,
     after its last check and before the first byte (ruling F3): a write that
     fails keeps its pending and blocks the pair `write_failed`; a record that
     cannot be stored refuses the write. `nothing()` answers when the gate
-    finds nothing to write."""
+    finds nothing to write. `told`: lines said once the write is done (the market
+    rows it overwrote)."""
     asks = [f for f in step.verdict.findings if f.kind == gate.ASK]
     if asks:
         say(synctext.question(asks, names))
@@ -743,6 +903,8 @@ def _write(env: Env, p: pair.Pair, role: str, live: bytes, step: steps.Step,
         return 1
     if got.code == "ok":
         say(synctext.safety_done(got.dump, got.version))
+        for line in told:
+            say(line)
         say(SAVE_NOW % slot)
         return 0
     if got.code == "nothing":
@@ -1110,11 +1272,24 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
                            env, say)
                 say(synctext.blocked(code, names, (), version=pend.version))
                 return 1
+        # ruling R39: the deal states move with this check, in the same pair save; decided
+        # before any file changes (a SyncError keeps the pending, nothing moves)
+        pm = ps = None                                 # both worlds, only for a loan's end
+        if p.deals:
+            other = _quiet_photo(env, _other(role))
+            if other is not None:
+                pm, ps = (live, other) if role == "master" else (other, live)
+        try:
+            kept, events = appsync.verified_deals(p, pend, pm, ps)
+        except SyncError as e:
+            say(synctext.finding(gate.Finding("sync_error", gate.STOP, (str(e),)), names))
+            return 1
         if not _photograph(env, role, live, blockmap.current_date(live), sha, say, region):
             return 1
         digest = pend.b_digest if pend.b_digest is not None else p.b_digest
         try:
-            new = _new_base(env, dataclasses.replace(p, pending=None, b_digest=digest), pend, written)
+            new = _new_base(env, dataclasses.replace(p, pending=None, b_digest=digest, deals=kept),
+                            pend, written)
         except (OSError, ValueError) as e:
             say(_file_failed(e))
             return 1
@@ -1125,6 +1300,8 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         appsync.prune_bases(new, pair.base_store(env.written))
         say(ZERO_DIFF)
         for line in synctext.reload_notes(check.notes):    # F-4: R65's accepted change of the load
+            say(line)
+        for line in appsync.event_lines(events, names, p.a, p.b):
             say(line)
         if pend.region_sha256 is not None:
             say(synctext.transplant_done(names, blockmap.current_date(live), tables=True))
@@ -1165,8 +1342,181 @@ def _fotografa(env: Env, flags, say, ask, clock) -> int:
     return 0
 
 
+def _deal_pair(env: Env, say) -> pair.Pair | None:
+    """The pair for a deal command: born and bound to the two clubs (`NOT_BORN`), not held
+    by an unknown restore (R53: the `deals_unknown` text); None (said) otherwise."""
+    p = _load(env, say)
+    if p is None:
+        return None
+    if not _born(p, env.cfg):
+        say(NOT_BORN)
+        return None
+    if p.blocked == pair.DEALS_UNKNOWN:
+        say(_blocked_text(p, _names(env.cfg)))
+        return None
+    return p
+
+
+def _deal_worlds(env: Env, say) -> tuple[bytes, bytes, synctext.Names] | None:
+    """(the live master, the slave's photograph of its slot file now, the names); None
+    (said) unless the master is loaded (`DEAL_NEEDS_MASTER`) and the photograph is current."""
+    world = _loaded(env, say)
+    if world is None:
+        return None
+    role, live = world
+    if role != "master":
+        say(synctext.DEAL_NEEDS_MASTER.format(slot=env.cfg.master.slot))
+        return None
+    names = _names(env.cfg, live)
+    photo = _photo(env, "slave", names, say)
+    if photo is None:
+        return None
+    return live, photo, _names(env.cfg, live, photo)
+
+
+def _deal_lines(items, names: synctext.Names, prova: bool) -> list[str]:
+    """The refusal lines of a deal command: `kind_not_proven` is `NOT_PROVEN_DEAL` without
+    `--prova-affari` (R44) and `NOT_PROBED` with it (R64 OPEN-12); the others as the
+    window says them."""
+    out = []
+    for item in items:
+        if item[0] == "kind_not_proven":
+            line = synctext.NOT_PROBED if prova else synctext.NOT_PROVEN_DEAL
+        else:
+            line = appsync.refusal_text(item, names)
+        if line not in out:
+            out.append(line)
+    return out
+
+
+def _switches(prova: bool) -> tuple[frozenset[str], frozenset[str]]:
+    """Ruling R42: the functions and terms a deal command records - the window's switches,
+    or with `--prova-affari` every function probed and no term."""
+    return (proven.PROBED_DEALS, frozenset()) if prova else (proven.DEAL_KINDS, proven.DEAL_TERMS)
+
+
+def _form(flags) -> appsync.DealForm:
+    sub = _sub(flags)
+    terms = {field: _value(flags, opt) for opt, field in _TERM_OPTIONS.items()}
+    if sub == "cessione":
+        return appsync.DealForm("sale", _value(flags, "@0"), fee=_value(flags, "--costo"),
+                                wage=_value(flags, "--ingaggio"), contract_years=_value(flags, "--anni"),
+                                **terms)
+    if sub == "scambio":
+        return appsync.DealForm("swap", _value(flags, "@0"), other_player=_value(flags, "@1"),
+                                fee=_value(flags, "--costo"), wage=_value(flags, "--ingaggio"),
+                                contract_years=_value(flags, "--anni"),
+                                other_wage=_value(flags, "--ingaggio-altro"),
+                                other_contract_years=_value(flags, "--anni-altro"), **terms)
+    return appsync.DealForm("loan", _value(flags, "@0"), fee=_value(flags, "--costo"),
+                            months=_value(flags, "--mesi"), option_fee=_value(flags, "--riscatto"),
+                            option_wage=_value(flags, "--ingaggio-riscatto"),
+                            option_contract_years=_value(flags, "--anni-riscatto"), **terms)
+
+
+def _record(env: Env, p: pair.Pair, deal, names: synctext.Names, flags, say, ask) -> int:
+    """The deal said, the question (unless `--si`), then the pair with the deal `new`."""
+    line = appsync.deal_line(deal, p.deals + (deal,), names)
+    say(line)
+    if deal.option_end is not None:                    # a loan with option (plan L617)
+        say(synctext.option_end_shown(deal.option_end))
+    if YES_FLAG not in flags and _answer(ask, ASK_PROMPT) != YES_ANSWER:
+        say(restoredump.CANCELLED)
+        return 1
+    if not _save_pair(appsync.with_deal(p, deal), env, say):
+        return 1
+    say(synctext.DEAL_RECORDED)
+    return 0
+
+
+def _affare(env: Env, flags, say, ask, clock) -> int:
+    """`affare cessione|scambio|prestito …`: a deal recorded as the window records it
+    (`appsync.deal_refusals`, `appsync.deal_of`: rows from the world each player leaves),
+    with the live master and the slave's photograph; `affare annulla <n>`: a `new` deal
+    cancelled. Takes the mutex (R27); nothing is written to the game."""
+    if _sub(flags) == "annulla":
+        return _annulla(env, flags, say, ask)
+    prova = PROVA_AFFARI_FLAG in flags
+    p = _deal_pair(env, say)
+    if p is None:
+        return 1
+    worlds = _deal_worlds(env, say)
+    if worlds is None:
+        return 1
+    master, slave, names = worlds
+    form = _form(flags)
+    enabled, terms = _switches(prova)
+    refused = appsync.deal_refusals(form, master, slave, p, p.a, p.b, enabled, terms)
+    if refused:
+        for line in _deal_lines(refused, names, prova):
+            say(line)
+        return 1
+    try:
+        deal = appsync.deal_of(form, master, slave, p.a, p.b, p.next_deal)
+    except SyncError as e:
+        say(appsync.refusal_text(("sync_error", (str(e),)), names))
+        return 1
+    if prova:
+        say(PROVA_AFFARI)
+    return _record(env, p, deal, names, flags, say, ask)
+
+
+def _riscatto(env: Env, flags, say, ask, clock) -> int:
+    """`riscatto <n>`: the exercise of the buy option of the `done` loan `n`, recorded as
+    the window's «Esercita il riscatto» (`appsync.option_refusals`, R51)."""
+    prova = PROVA_AFFARI_FLAG in flags
+    p = _deal_pair(env, say)
+    if p is None:
+        return 1
+    worlds = _deal_worlds(env, say)
+    if worlds is None:
+        return 1
+    master, slave, names = worlds
+    enabled, terms = _switches(prova)
+    deal, refused = appsync.option_refusals(_value(flags, "@0"), master, slave, p, p.a, p.b,
+                                            enabled, terms)
+    if refused or deal is None:
+        for line in _deal_lines(refused, names, prova):
+            say(line)
+        return 1
+    if prova:
+        say(PROVA_AFFARI)
+    return _record(env, p, deal, names, flags, say, ask)
+
+
+def _annulla(env: Env, flags, say, ask) -> int:
+    """`affare annulla <n>` (R43 part 2): a `new` deal removed, its number retired; refused
+    while a write waits for its check (`cancel_pending`), for a deal past `new`
+    (`cancel_not_new`) or no such deal (`cancel_unknown`). No game needed."""
+    number = _value(flags, "@0")
+    p = _deal_pair(env, say)
+    if p is None:
+        return 1
+    if p.pending is not None:
+        say(synctext.cancel_refusal("cancel_pending", number))
+        return 1
+    try:
+        new = pair.cancel_deal(p, number)
+    except ValueError as e:
+        code = str(e)
+        say(synctext.cancel_refusal(code, number) if code in ("cancel_not_new", "cancel_unknown")
+            else synctext.finding(gate.Finding("sync_error", gate.STOP, (code,)), _names(env.cfg)))
+        return 1
+    names = _names(env.cfg)
+    deal = next(d for d in p.deals if d.number == number)
+    say(appsync.deal_line(deal, p.deals, names))
+    if YES_FLAG not in flags and _answer(ask, ASK_PROMPT) != YES_ANSWER:
+        say(restoredump.CANCELLED)
+        return 1
+    if not _save_pair(new, env, say):
+        return 1
+    say(synctext.deal_event("deal_cancelled", number, deal.player, names))
+    return 0
+
+
 _RUN = {"stato": _stato, "esegui": _esegui, "verifica": _verifica, "fotografa": _fotografa,
-        "nascita": _nascita, "tabelle": _tabelle, "misura": _misura}
+        "nascita": _nascita, "tabelle": _tabelle, "misura": _misura, "affare": _affare,
+        "riscatto": _riscatto}
 
 
 # the commands that take no mutex and write nothing (they read the pair through

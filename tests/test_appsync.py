@@ -679,13 +679,13 @@ class PreflightTest(ControllerTest):
         p_move, p_master, p_slave = self.patched(to_slave, step_of(out, digest="new"))
         with p_move, p_master as m_step, p_slave as s_step:
             c.preflight(loaded("master"), CURRENT)
-        m_step.assert_called_once_with(self.live, self.photo, A, B, None)
-        s_step.assert_called_once_with(out, self.photo, A, B, "new", None)
+        m_step.assert_called_once_with(self.live, self.photo, A, B, None, pending_deals=())
+        s_step.assert_called_once_with(out, self.photo, A, B, "new", None, pending_deals=())
         # nothing to write in the master: the slave's step runs on the live block
         p_move, p_master, p_slave = self.patched(to_slave, step_of(None))
         with p_move, p_master, p_slave as s_step:
             pre = c.preflight(loaded("master"), CURRENT)
-        s_step.assert_called_once_with(self.live, self.photo, A, B, "old", None)
+        s_step.assert_called_once_with(self.live, self.photo, A, B, "old", None, pending_deals=())
         self.assertEqual(pre.stages, syncchain.plan("master", "slave", False))
         # leaving the slave: no slave step, the master's predicted on its photograph
         c = self.ctl("slave", b_digest="old")
@@ -693,7 +693,7 @@ class PreflightTest(ControllerTest):
         with p_move, p_master as m_step, p_slave as s_step:
             pre = c.preflight(loaded("slave"), CURRENT)
         s_step.assert_not_called()
-        m_step.assert_called_once_with(self.photo, self.live, A, B, None)
+        m_step.assert_called_once_with(self.photo, self.live, A, B, None, pending_deals=())
         self.assertEqual(pre.stages, syncchain.plan("slave", "master", False))
 
     def test_master_step_in_the_window_passes_the_base(self):
@@ -2692,6 +2692,1050 @@ class PendingDigestTest(unittest.TestCase):
         self.assertEqual(appsync.pending_digest(loop, B), overlay.club_digest(block, B))
         self.assertEqual(appsync.pending_digest(ret, B), "d")
         self.assertIsNone(appsync.pending_digest(birth, B))
+
+
+# ---------------------------------------------------------------- deals (Task 14-2)
+
+from dualml.sync import deals as deals_mod, usertables          # noqa: E402
+from tests import test_sync_deals as dl                         # noqa: E402
+
+AP, BP = dl.A_PLAYER, dl.B_PLAYER
+DEAL_DAY = stp.DEAL_DAY
+ON = frozenset(deals_mod.FUNCTIONS)
+RELOAD_NOISE = [layout.POINTER[0] + 2]            # a reload's change the check accepts
+STEP_CALLS = ("master_step", "slave_step", "next_move", "prova_slave_step")
+
+
+def step_callers(paths) -> list[tuple[str, int]]:
+    """(file name, line) of every call of a step or of the turn rule (`STEP_CALLS`) in
+    `paths` that does not pass the keyword `pending_deals` (a `**` call counts as not
+    passing it: the scan cannot see inside)."""
+    import ast
+    import pathlib
+    hits = []
+    for path in paths:
+        path = pathlib.Path(path)
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                f = node.func
+                name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+                if name in STEP_CALLS and not any(k.arg == "pending_deals" for k in node.keywords):
+                    hits.append((path.name, node.lineno))
+    return sorted(hits)
+
+
+def deal_new(kind, number=1, **kw):
+    """A `new` deal of `kind` dated `DEAL_DAY` (`test_sync_steps.a_deal`)."""
+    return stp.a_deal(kind, "new", number=number, **kw)
+
+
+def full_names(block):
+    """The controller's names for a deal world: the registered clubs, the block's clubs and
+    players."""
+    return synctext.Names("AS Roma", "Frosinone", {t: c.name for t, c in blockmap.clubs(block).items()},
+                          synctext.player_names(block))
+
+
+class Listed:
+    """backups.BackupStore's `list`: the numbers given (newest first does not matter)."""
+    def __init__(self, *numbers):
+        self.numbers = numbers
+
+    def list(self):
+        return [types.SimpleNamespace(number=n) for n in self.numbers]
+
+
+class CallerScanTest(unittest.TestCase):
+    def test_every_step_and_turn_call_passes_the_deals(self):
+        import pathlib
+        import tempfile as tf
+        # RED: the scan finds a call without the keyword (a temporary tree)
+        with tf.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp, "caller.py")
+            path.write_text("from dualml.sync import giro, steps\n"
+                            "steps.master_step(m, s, a, b, base, pending_deals=p.deals)\n"
+                            "steps.slave_step(m, s, a, b, d, base)\n"
+                            "giro.next_move(m, s, a, b, d, **kw)\n"
+                            "prova_slave_step(m, s, a, b, d, base, pending_deals=())\n"
+                            "next_move(m, s, a, b, d)\n", encoding="utf-8")
+            self.assertEqual(step_callers([path]), [("caller.py", 3), ("caller.py", 4), ("caller.py", 6)])
+        root = pathlib.Path(appsync.__file__).parent
+        self.assertEqual(step_callers([root / "appsync.py", root / "syncstep.py"]), [])
+
+
+class DealCase(unittest.TestCase):
+    """`ControllerTest`'s set-up and helpers without its tests."""
+    setUp = ControllerTest.setUp
+    born = ControllerTest.born
+    make = ControllerTest.make
+
+
+class DealControllerTest(DealCase):
+    """The controller with deals on the deal worlds of `test_sync_steps.deal_pair`
+    (01/08/2026, the window open), through the real write gate on a fake game."""
+
+    def ctl(self, live, role, other, current=None, backups=None):
+        current = current or CURRENT
+        self.log = []
+        self.game = FakeGame(self.log, live)
+        self.mon = WriteMonitor(self.game, loaded(role, blockmap.current_date(live)))
+        self.snaps = snapshots.SnapshotStore(os.path.join(self.dir, "snapshots"))
+        other_role = "slave" if role == "master" else "master"
+        if other is not None:
+            self.snaps.save(other_role, other, blockmap.current_date(other), current[other_role])
+        self.predumps = predump.PreDumpStore(os.path.join(self.dir, "predump"))
+        self.backups = backups or FakeBackups(self.log)
+        self.written = pair.WrittenStore(os.path.join(self.dir, "sync"))
+        return self.controller()
+
+    def controller(self):
+        return appsync.SyncController(cfg(), pair_path=self.pair_path, written=self.written,
+                                      snaps=self.snaps, predumps=self.predumps, backups=self.backups,
+                                      mon=self.mon, game=self.game)
+
+    def status(self):
+        return self.mon.status
+
+    def assert_no_write(self):
+        self.assertEqual(self.game.writes, [])
+        self.assertNotIn("write_ranges", self.log)
+        self.assertEqual(self.backups.created, [])
+
+    def pair_now(self):
+        return pair.load(self.pair_path)
+
+    def worlds(self, owner=None):
+        master, slave = stp.deal_pair(owner)
+        return bytes(master), bytes(slave)
+
+    def born_with(self, slave, deals_, **fields):
+        fields.setdefault("b_digest", overlay.club_digest(slave, B))
+        fields.setdefault("next_deal", max((d.number for d in deals_), default=0) + 1)
+        return self.born(deals=tuple(deals_), **fields)
+
+
+class DealWiringTest(DealControllerTest):
+    """R66 (6): every step and turn call passes the pair's deals; the hand-over; the two
+    presses (the owner's decision on OPEN-6)."""
+
+    def test_window_master_step_with_a_written_deal_does_not_return_b(self):
+        after, slave, d, every = stp.written_pair(deals_mod.SALE_AB)
+        digest = overlay.club_digest(slave, B)
+        self.born_with(slave, every, b_digest=digest)
+        c = self.ctl(after, "master", slave)
+        n = full_names(after)
+        move = giro.next_move(after, slave, A, B, digest, pending_deals=every)
+        self.assertEqual(c.view(self.status(), CURRENT),
+                         advisor.SyncView(world="slave", text=synctext.reason(move, n), step_needed=False))
+        # nothing written, the digest of the deal's step kept (no return over the deal)
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("nothing", []))
+        self.assert_no_write()
+        self.assertEqual(self.pair_now().b_digest, digest)
+        # without the deals the same master step stops: the moved player
+        self.assertIn("user_clubs_deal", [f.code for f in steps.master_step(after, slave, A, B).verdict.findings])
+
+    def test_window_slave_step_delivers_an_owner_b_option(self):
+        after, slave, d, every = stp.written_pair("b")
+        self.born_with(slave, every)
+        c = self.ctl(slave, "slave", after)
+        result, lines = c.do_write(self.status(), frozenset(), CURRENT)
+        self.assertEqual(result, "ok")
+        received = synctext.finding(gate.Finding("deal_received", gate.NOTE, (d.number, d.kind, d.player)),
+                                    full_names(after))
+        self.assertIn(received, lines)
+        # without the deals the slave step delivers nothing (since R67 it stops on the loan)
+        plain = steps.slave_step(after, slave, A, B, overlay.club_digest(slave, B))
+        self.assertNotIn("deal_received", [f.code for f in plain.verdict.findings])
+        self.assertEqual(plain.verdict.kind, gate.STOP)
+
+    def test_preflight_hands_the_written_deal_to_the_slave_step(self):
+        for kind in (deals_mod.SALE_AB, "b"):
+            with self.subTest(kind):
+                if kind == "b":
+                    master, slave = self.worlds("b")
+                    loan, d = stp.option_deals("b")
+                    every = (loan, d)
+                else:
+                    master, slave = self.worlds()
+                    loan, d = None, deal_new(kind)
+                    every = (d,)
+                self.born_with(slave, every)
+                real, seen = steps.slave_step, []
+
+                def spy(*args, **kw):
+                    step = real(*args, **kw)
+                    seen.append((kw.get("pending_deals"), step))
+                    return step
+                to_slave = giro.Move("slave", "b_match_first", True, None, None)
+                with mock.patch.object(proven, "DEAL_KINDS", ON), \
+                        mock.patch.object(giro, "next_move", return_value=to_slave), \
+                        mock.patch.object(steps, "slave_step", side_effect=spy):
+                    c = self.ctl(master, "master", slave)
+                    pre = c.preflight(self.status(), CURRENT)
+                self.assertEqual(pre.stop, "")
+                self.assertEqual(pre.stages, syncchain.plan("master", "slave", True))
+                handed, step = seen[-1]
+                self.assertEqual({x.number: x.state for x in handed}[d.number], "master_written")
+                self.assertIn("deal_received", [f.code for f in step.verdict.findings])
+                # the deal states as the pair holds them (no hand-over): no delivery, a stop
+                # (task-13-report's silent GO of an owner-B option is a `loan_differs` stop since R67)
+                after = bytes(deals_mod.master_side(master, slave, A, B, d, loan))
+                plain = real(after, slave, A, B, overlay.club_digest(slave, B), None, pending_deals=every)
+                codes = [f.code for f in plain.verdict.findings]
+                self.assertEqual((plain.verdict.kind, "deal_received" in codes), (gate.STOP, False))
+                self.assertIn("loan_differs" if kind == "b" else "user_clubs_deal", codes)
+                self.assertEqual(self.pair_now().deals, every)          # the pair untouched
+
+    def test_two_presses_for_a_deal(self):
+        master, slave = self.worlds()
+        d = deal_new(deals_mod.SALE_AB)
+        digest = overlay.club_digest(slave, B)
+        self.born_with(slave, (d,))
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ab"})):
+            c = self.ctl(master, "master", slave)
+            n = full_names(master)
+            move = giro.next_move(master, slave, A, B, digest, pending_deals=(d,))
+            self.assertEqual((move.world, move.reason, move.may_advance), ("master", "deal_to_write", False))
+            self.assertEqual(c.view(self.status(), CURRENT),
+                             advisor.SyncView(world="master", text=synctext.reason(move, n), step_needed=True))
+            # first press: write, reload, check, in the master only
+            pre = c.preflight(self.status(), CURRENT)
+            self.assertEqual([(s.kind, s.role) for s in pre.stages],
+                             [("write", "master"), ("reload", "master"), ("verify", "master")])
+            result, _lines = c.do_write(self.status(), frozenset(), CURRENT)
+            self.assertEqual(result, "ok")
+            pend = self.pair_now().pending
+            written = self.written.load(pend.written_sha256)
+            self.assertEqual((pend.recipe, pend.b_digest), ("deal", digest))
+            self.assertEqual(written, bytes(deals_mod.master_side(master, slave, A, B, d)))
+            self.assertEqual(self.pair_now().deals, (d,))               # moves only at the check
+            reloaded = stp.noisy(written, RELOAD_NOISE)
+            self.game.memory[BASE] = reloaded
+            got = c.do_verify(self.status(), saved("master"))
+        self.assertEqual(got, ("ok", [synctext.deal_event("deal_master_written", 1, AP, full_names(reloaded)),
+                                      synctext.VERIFIED]))
+        p = self.pair_now()
+        self.assertEqual(p.deals, (dataclasses.replace(d, state="master_written", master_version=12,
+                                                       master_digest=digest),))
+        self.assertEqual((p.pending, p.b_digest), (None, digest))
+        # the advice: the second press, to the slave
+        current = saved("master")
+        move = giro.next_move(reloaded, slave, A, B, digest, pending_deals=p.deals)
+        self.assertEqual((move.world, move.reason, move.may_advance), ("slave", "deal_to_slave", False))
+        self.assertEqual(c.view(self.status(), current),
+                         advisor.SyncView(world="slave", text=synctext.reason(move, full_names(reloaded)),
+                                          step_needed=False))
+        pre = c.preflight(self.status(), current)
+        self.assertEqual([(s.kind, s.role) for s in pre.stages],
+                         [("switch", "slave"), ("write", "slave"), ("reload", "slave"), ("verify", "slave")])
+        # second press, in the slave, whatever the switch (R42): delivered and checked
+        c = self.ctl(slave, "slave", reloaded, current)
+        result, lines = c.do_write(self.status(), frozenset(), current)
+        self.assertEqual(result, "ok")
+        self.assertIn(synctext.finding(gate.Finding("deal_received", gate.NOTE, (1, d.kind, AP)),
+                                       full_names(reloaded)), lines)
+        pend = self.pair_now().pending
+        self.assertEqual(pend.recipe, "loop_slave")
+        self.game.memory[BASE] = stp.noisy(self.written.load(pend.written_sha256), RELOAD_NOISE)
+        result, lines = c.do_verify(self.status(), saved("slave", current))
+        self.assertEqual(result, "ok")
+        self.assertIn(synctext.deal_event("deal_done", 1, AP, full_names(self.game.memory[BASE])), lines)
+        self.assertEqual(self.pair_now().deals[0].state, "done")
+        self.assertEqual((self.pair_now().deals[0].slave_version, self.pair_now().pending), (12, None))
+
+
+class DealSwitchTest(DealControllerTest):
+    """Ruling R42: the window writes a `new` deal only when its function is on."""
+
+    def test_window_master_step_stops_a_deal_whose_function_is_off(self):
+        cases = {
+            "function off": (None, deal_new(deals_mod.SALE_AB), frozenset(),
+                             lambda n: synctext.deal_not_proven_step(1, "sale_ab", n)),
+            "an option off": ("b", stp.option_deals("b")[1], frozenset(),
+                              lambda n: synctext.deal_not_proven_step(2, "option_owner_b", n)),
+            "a term set": (None, deal_new(deals_mod.SALE_AB, bonus_win=5), ON,
+                           lambda n: synctext.deal_refusal("term_not_proven", n, ("bonus_win",))),
+        }
+        for name, (owner, d, kinds, text) in cases.items():
+            with self.subTest(name):
+                master, slave = self.worlds(owner)
+                every = (stp.option_deals("b")[0], d) if owner == "b" else (d,)
+                self.born_with(slave, every)
+                with mock.patch.object(proven, "DEAL_KINDS", kinds):
+                    c = self.ctl(master, "master", slave)
+                    want = text(full_names(master))
+                    self.assertEqual(c.view(self.status(), CURRENT).blocked, want)
+                    self.assertEqual(c.preflight(self.status(), CURRENT), appsync.Preflight((), stop=want))
+                    self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("failed", [want]))
+                self.assert_no_write()
+                self.assertEqual((self.pair_now().pending, self.pair_now().deals), (None, every))
+
+    def test_window_writes_a_deal_whose_function_is_on(self):
+        master, slave = self.worlds()
+        d = deal_new(deals_mod.SALE_BA)
+        self.born_with(slave, (d,))
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ba"})):
+            c = self.ctl(master, "master", slave)
+            self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
+        self.assertEqual(self.pair_now().pending.recipe, "deal")
+        self.assertEqual(self.game.memory[BASE], bytes(deals_mod.master_side(master, slave, A, B, d)))
+
+    def test_slave_receives_a_master_written_deal_whatever_the_switch(self):
+        for kinds in (frozenset(), ON):
+            with self.subTest(on=bool(kinds)):
+                after, slave, d, every = stp.written_pair(deals_mod.SALE_BA)
+                self.born_with(slave, every)
+                with mock.patch.object(proven, "DEAL_KINDS", kinds):
+                    c = self.ctl(slave, "slave", after)
+                    self.assertTrue(c.view(self.status(), CURRENT).step_needed)
+                    self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
+                self.assertEqual(self.pair_now().pending.recipe, "loop_slave")
+
+    def test_deal_switch_stop_reads_the_lowest_new_deal(self):
+        first, second = deal_new(deals_mod.SALE_BA, number=3), deal_new(deals_mod.SALE_AB, number=7)
+        step = steps.Step("deal", b"x", gate.verdict([]))
+        n = names()
+        self.assertEqual(appsync.deal_switch_stop(step, (second, first), n, frozenset({"sale_ab"}), frozenset()),
+                         synctext.deal_not_proven_step(3, "sale_ba", n))
+        self.assertEqual(appsync.deal_switch_stop(step, (second, first), n, frozenset({"sale_ba"}), frozenset()), "")
+        self.assertEqual(appsync.deal_switch_stop(steps.Step("return_b", b"x", gate.verdict([])), (first,), n,
+                                                  frozenset(), frozenset()), "")
+        self.assertTrue(appsync.deal_switch_stop(step, (), n, ON, frozenset()).startswith(
+            "Sincronizzazione non possibile"))
+
+
+class DealVerifyTest(DealControllerTest):
+    """Ruling R39: the deal states move at the verification, only on "verified"."""
+
+    def verify_ready(self, role, before, written, other, deals_, recipe, live=None, digest="step-digest"):
+        c = self.ctl(stp.noisy(written, RELOAD_NOISE) if live is None else live, role, other)
+        number = self.predumps.save(role, A if role == "master" else B, "x", before,
+                                    blockmap.current_date(before)).number
+        self.pend = pair.Pending(role, recipe, self.written.save(written), number, 12, digest)
+        self.born(b_digest="old", pending=self.pend, deals=tuple(deals_), next_deal=9)
+        return self.controller()
+
+    def test_verified_deal_write_moves_the_lowest_new_deal(self):
+        master, slave = self.worlds()
+        low, high = deal_new(deals_mod.SALE_AB, number=2), deal_new(deals_mod.SALE_BA, number=5)
+        written = bytes(deals_mod.master_side(master, slave, A, B, low))
+        c = self.verify_ready("master", master, written, slave, (high, low), "deal")
+        result, lines = c.do_verify(self.status(), saved("master"))
+        self.assertEqual(result, "ok")
+        self.assertEqual(lines, [synctext.deal_event("deal_master_written", 2, AP,
+                                                     full_names(stp.noisy(written, RELOAD_NOISE))),
+                                 synctext.VERIFIED])
+        p = self.pair_now()
+        self.assertEqual(p.deals, (high, dataclasses.replace(low, state="master_written", master_version=12,
+                                                             master_digest="step-digest")))
+        self.assertEqual((p.b_digest, p.pending), ("step-digest", None))
+
+    def test_verified_delivery_moves_every_master_written_deal(self):
+        master, slave = self.worlds("a")
+        loan, option = stp.option_deals("a", "master_written")
+        sale = stp.a_deal(deals_mod.SALE_BA, "master_written", number=3)
+        written = edited(slave)
+        c = self.verify_ready("slave", slave, written, master, (loan, option, sale), "loop_slave")
+        result, lines = c.do_verify(self.status(), saved("slave"))
+        self.assertEqual(result, "ok")
+        n = full_names(stp.noisy(written, RELOAD_NOISE))
+        self.assertEqual(lines[:-1], [synctext.deal_event("deal_exercised", 1, AP, n, "Frosinone"),
+                                      synctext.deal_event("deal_done", 2, AP, n),
+                                      synctext.deal_event("deal_done", 3, BP, n)])
+        self.assertEqual([(x.number, x.state, x.slave_version) for x in self.pair_now().deals],
+                         [(1, "exercised", None), (2, "done", 12), (3, "done", 12)])
+
+    def test_lost_differs_and_failed_move_no_deal(self):
+        master, slave = self.worlds()
+        d = deal_new(deals_mod.SALE_AB)
+        written = bytes(deals_mod.master_side(master, slave, A, B, d))
+        cases = {
+            "lost": stp.noisy(master, RELOAD_NOISE),
+            "differs": stp.noisy(written, RELOAD_NOISE + [layout.club_off(stp.C) + 0x40]),
+            "not reloaded": written,
+        }
+        for name, live in cases.items():
+            with self.subTest(name):
+                c = self.verify_ready("master", master, written, slave, (d,), "deal", live=live)
+                self.assertEqual(c.do_verify(self.status(), saved("master"))[0], "failed")
+                self.assertEqual(self.pair_now().deals, (d,))
+        with self.subTest("failed"):
+            c = self.verify_ready("master", master, written, slave, (d,), "deal")
+            with mock.patch.object(appsync, "check_pending", side_effect=SyncError("not whole")):
+                self.assertEqual(c.do_verify(self.status(), saved("master"))[0], "failed")
+            self.assertEqual((self.pair_now().deals, self.pair_now().pending), ((d,), self.pend))
+        with self.subTest("a deal write with no new deal: the pending kept"):
+            c = self.verify_ready("master", master, written, slave, (), "deal")
+            self.assertEqual(c.do_verify(self.status(), saved("master"))[0], "failed")
+            self.assertEqual(self.pair_now().pending, self.pend)
+
+    def test_ended_at_a_verified_check(self):
+        master, slave = self.worlds()
+        loan = dataclasses.replace(dl.loan_with_option(deals_mod.LOAN_BA), option_fee=None)
+        written = edited(master)
+        c = self.verify_ready("master", master, written, slave, (loan,), "return_b")
+        seen = []
+
+        def state(m, s, deal):
+            seen.append((m, s, deal))
+            return "ended"
+        with mock.patch.object(deals_mod, "loan_state", side_effect=state):
+            result, lines = c.do_verify(self.status(), saved("master"))
+        live = stp.noisy(written, RELOAD_NOISE)
+        self.assertEqual((result, lines), ("ok", [synctext.deal_event("deal_ended", 1, BP, full_names(live),
+                                                                      "Frosinone"), synctext.VERIFIED]))
+        self.assertEqual(seen, [(live, slave, loan)])
+        self.assertEqual(self.pair_now().deals, (dataclasses.replace(loan, state="ended"),))
+
+    def test_ended_waits_without_the_other_photograph(self):
+        master, slave = self.worlds()
+        loan = dl.loan_with_option(deals_mod.LOAN_AB)
+        written = edited(master)
+        c = self.verify_ready("master", master, written, slave, (loan,), "return_b")
+        with mock.patch.object(deals_mod, "loan_state", side_effect=AssertionError("read")):
+            self.assertEqual(c.do_verify(self.status(), {"master": SAVED["master"], "slave": SHA_OLD}),
+                             ("ok", [synctext.VERIFIED]))
+        self.assertEqual(self.pair_now().deals, (loan,))
+
+
+def sale(player=AP, **kw):
+    return appsync.DealForm("sale", player, **{"fee": 10_000_000, "wage": 1_000_000, "contract_years": 3, **kw})
+
+
+def loan_form(player=AP, **kw):
+    return appsync.DealForm("loan", player, **{"fee": 1_000_000, "months": 6, **kw})
+
+
+def swap_form(**kw):
+    return appsync.DealForm("swap", AP, **{"other_player": BP, "fee": -5_000_000, "wage": 1_000_000,
+                                           "contract_years": 2, "other_wage": 2_000_000,
+                                           "other_contract_years": 4, **kw})
+
+
+def on_loan(block, slot):
+    out = bytearray(block)
+    p = layout.player_off(slot)
+    out[p + layout.PLAYER_LOAN_FLAG] = 1
+    return bytes(out)
+
+
+class RecordingBase(DealCase):
+    """The controller on the deal worlds with a fake monitor and photographs (no game)."""
+
+    def rec(self, master=None, slave=None, *, deals_=(), **fields):
+        if master is None:
+            master, slave = map(bytes, stp.deal_pair())
+        fields.setdefault("b_digest", overlay.club_digest(slave, B))
+        self.born(deals=tuple(deals_), next_deal=fields.pop("next_deal", len(deals_) + 1), **fields)
+        self.master, self.slave = master, slave
+        return self.make(FakeMonitor(master), FakeSnaps(slave=(slave, SHA_S)))
+
+    def st(self):
+        return loaded("master", blockmap.current_date(self.master))
+
+    def pair_now(self):
+        return pair.load(self.pair_path)
+
+    def lines(self, c, *items):
+        n = c._names(self.master)
+        return [appsync.refusal_text(item, n) for item in items]
+
+
+class DealRecordingTest(RecordingBase):
+    """Recording a deal from the window (plan L604-L609, R42, R51, R60, R64 OPEN-9)."""
+
+    def test_deal_check_lists_every_reason(self):
+        forms = {
+            "form_player_missing": (sale(None), [("form_player_missing", ())]),
+            "form_player_unknown": (sale(4321), [("form_player_unknown", (4321,))]),
+            "form_swap_sides": (swap_form(other_player=AP + 1), [("form_swap_sides", ())]),
+            "form_fee_missing": (sale(fee=None), [("form_fee_missing", ())]),
+            "form_fee_negative": (sale(fee=-1), [("form_fee_negative", ())]),
+            "form_wage_missing": (sale(wage=None), [("form_wage_missing", (AP,))]),
+            "form_years": (sale(contract_years=6), [("form_years", (AP,))]),
+            "form_years of the other": (swap_form(other_contract_years=0), [("form_years", (BP,))]),
+            "form_months": (loan_form(months=3), [("form_months", ())]),
+            "form_option_not_loan": (sale(option_fee=5), [("form_option_not_loan", ())]),
+            "form_option_half": (loan_form(option_fee=5), [("form_option_half", ())]),
+            "option_years_missing": (loan_form(option_fee=5, option_wage=5), [("option_years_missing", ())]),
+            "form_term_negative": (sale(solidarity=-1), [("form_term_negative", ("solidarity",))]),
+        }
+        with mock.patch.object(proven, "DEAL_KINDS", ON):
+            for code, (form, want) in forms.items():
+                with self.subTest(code):
+                    c = self.rec()
+                    self.assertEqual(c.deal_check(form, self.st(), CURRENT), self.lines(c, *want))
+            with self.subTest("player_on_loan, A's player in the master"):
+                master, slave = map(bytes, stp.deal_pair())
+                c = self.rec(on_loan(master, dl.A_SLOT), slave)
+                self.assertEqual(c.deal_check(sale(), self.st(), CURRENT),
+                                 self.lines(c, ("player_on_loan", (AP,))))
+            with self.subTest("player_on_loan, B's player in the slave"):
+                master, slave = map(bytes, stp.deal_pair())
+                c = self.rec(master, on_loan(slave, dl.B_SLOT))
+                self.assertEqual(c.deal_check(sale(BP), self.st(), CURRENT),
+                                 self.lines(c, ("player_on_loan", (BP,))))
+            with self.subTest("term_not_proven"):
+                c = self.rec()
+                self.assertEqual(c.deal_check(sale(bonus_win=5, release_fee=1), self.st(), CURRENT),
+                                 self.lines(c, ("term_not_proven", ("release_fee",)),
+                                            ("term_not_proven", ("bonus_win",))))
+            with self.subTest("pair_busy"):
+                c = self.rec(deals_=(deal_new(deals_mod.SALE_BA),))
+                self.assertEqual(c.deal_check(sale(), self.st(), CURRENT), self.lines(c, ("pair_busy", ())))
+            with self.subTest("dates_differ"):
+                master, slave = stp.deal_pair()
+                syncfake.set_date(slave, DEAL_DAY + datetime.timedelta(1))
+                c = self.rec(bytes(master), bytes(slave))
+                self.assertEqual(c.deal_check(sale(), self.st(), CURRENT), self.lines(c, ("dates_differ", ())))
+            with self.subTest("b_not_returned"):
+                c = self.rec(b_digest=None)
+                self.assertEqual(c.deal_check(sale(), self.st(), CURRENT),
+                                 self.lines(c, ("b_not_returned", ())))
+            with self.subTest("window_closed"):
+                master, slave = stp.deal_pair()
+                for block in (master, slave):
+                    syncfake.set_date(block, datetime.date(2026, 9, 15))
+                c = self.rec(bytes(master), bytes(slave))
+                for form in (sale(), loan_form()):
+                    self.assertEqual(c.deal_check(form, self.st(), CURRENT),
+                                     self.lines(c, ("window_closed", ())))
+            with self.subTest("club_entries_unknown"):
+                c = self.rec()
+                with mock.patch.object(deals_mod, "club_entries", side_effect=SyncError("club_entries")):
+                    self.assertEqual(c.deal_check(sale(), self.st(), CURRENT),
+                                     self.lines(c, ("club_entries_unknown", (B,))))
+            with self.subTest("table_full and newcomer_has_rows, from the details"):
+                c = self.rec()
+                details = [("table_full", B, ("full", layout.SHORT_TABLE)), ("table_full", A, ("table", 7)),
+                           ("newcomer_has_rows", B, (AP,))]
+                with mock.patch.object(deals_mod, "newcomer_refusals",
+                                       return_value=["table_full", "newcomer_has_rows"]), \
+                        mock.patch.object(deals_mod, "newcomer_details", return_value=details):
+                    self.assertEqual(c.deal_check(sale(), self.st(), CURRENT),
+                                     self.lines(c, ("table_full", (B, "full")), ("table_full", (A, "table")),
+                                                ("newcomer_has_rows", (B, AP))))
+        with self.subTest("kind_not_proven"):
+            c = self.rec()
+            self.assertEqual(c.deal_check(sale(), self.st(), CURRENT),
+                             self.lines(c, ("kind_not_proven", ("sale_ab",))))
+        with self.subTest("no_option"):
+            c = self.rec(deals_=(dataclasses.replace(deal_new(deals_mod.SALE_AB), state="done"),))
+            self.assertEqual(c.record_option(1, self.st(), CURRENT),
+                             ("failed", self.lines(c, ("no_option", ()))))
+        with self.subTest("a form that is whole: no line"):
+            with mock.patch.object(proven, "DEAL_KINDS", ON):
+                c = self.rec()
+                for form in (sale(), sale(BP), swap_form(), loan_form(), loan_form(BP, months=12),
+                             loan_form(option_fee=4, option_wage=3, option_contract_years=2)):
+                    self.assertEqual(c.deal_check(form, self.st(), CURRENT), [])
+
+    def test_newcomer_refusals_syncerror_is_a_stop_line(self):
+        with mock.patch.object(proven, "DEAL_KINDS", ON):
+            c = self.rec()
+            with mock.patch.object(deals_mod, "newcomer_refusals", side_effect=SyncError("player 6000 gone")):
+                self.assertEqual(c.deal_check(sale(BP), self.st(), CURRENT),
+                                 self.lines(c, ("sync_error", ("player 6000 gone",))))
+                self.assertEqual(c.record_deal(sale(BP), self.st(), CURRENT)[0], "failed")
+        self.assertEqual(self.pair_now().deals, ())
+
+    def test_deal_commands_refuse_before_the_master(self):
+        c = self.rec()
+        refusal = synctext.DEAL_NEEDS_MASTER.format(slot=cfg().master.slot)
+        self.assertEqual(c.deal_check(sale(), loaded("slave"), CURRENT), [refusal])
+        self.assertEqual(c.record_deal(sale(), NO_GAME, CURRENT), ("failed", [refusal]))
+        self.assertEqual(c.deal_check(sale(), self.st(), {"master": SHA_M, "slave": SHA_OLD}),
+                         [synctext.blocked("no_snapshot", names(), ("Frosinone", cfg().slave.slot))])
+        # the hold of an unknown restore (R53): its text, every deal command
+        held = synctext.blocked("deals_unknown", names(), (3,), 12)
+        c = self.rec(blocked=pair.DEALS_UNKNOWN, blocked_detail=appsync.encode_detail((3,), 12))
+        self.assertEqual(c.deal_check(sale(), self.st(), CURRENT), [held])
+        self.assertEqual(c.record_deal(sale(), self.st(), CURRENT), ("failed", [held]))
+        self.assertEqual(c.record_option(3, self.st(), CURRENT), ("failed", [held]))
+        self.assertEqual(c.cancel_deal(3), ("failed", [held]))
+
+    def test_record_deal_reads_the_rows_from_the_world_he_leaves(self):
+        master, slave = map(bytes, stp.deal_pair())
+        a_rows = usertables.own_rows(master, dl.A_SLOT, AP)
+        b_rows = usertables.own_rows(slave, dl.B_SLOT, BP)
+        self.assertNotEqual(a_rows, b_rows)
+        cases = {"sale_ab": (sale(), a_rows, None), "sale_ba": (sale(BP), b_rows, None),
+                 "swap": (swap_form(), a_rows, b_rows), "loan_ba": (loan_form(BP), b_rows, None)}
+        with mock.patch.object(proven, "DEAL_KINDS", ON):
+            for name, (form, rows, other) in cases.items():
+                with self.subTest(name):
+                    c = self.rec(master, slave)
+                    result, lines = c.record_deal(form, self.st(), CURRENT)
+                    self.assertEqual(result, "ok")
+                    d = self.pair_now().deals[0]
+                    self.assertEqual((d.kind, d.state, d.number, d.rows, d.other_rows),
+                                     (name, "new", 1, rows, other))
+                    self.assertEqual(lines, [synctext.DEAL_RECORDED,
+                                             synctext.deal_line(1, appsync.deal_function(d, (d,)), d.player,
+                                                                c._names(master))])
+                    self.assertEqual(self.pair_now().next_deal, 2)
+
+    def test_record_deal_sets_contract_loan_and_option_ends(self):
+        cases = (
+            (datetime.date(2026, 8, 10), datetime.date(2029, 8, 31), datetime.date(2027, 6, 30),
+             1, datetime.date(2028, 8, 31), 3),
+            (datetime.date(2027, 1, 15), datetime.date(2029, 8, 31), datetime.date(2027, 12, 31),
+             3, datetime.date(2030, 8, 31), 2),
+        )
+        for date, contract, loan_end, years, option_end, sale_years in cases:
+            with self.subTest(date=date):
+                master, slave = stp.deal_pair()
+                for block in (master, slave):
+                    syncfake.set_date(block, date)
+                # +0x108 of A's player (his contract end in the game): never read
+                master[layout.player_off(dl.A_SLOT) + 0x108:layout.player_off(dl.A_SLOT) + 0x10C] = \
+                    bytes([0xE8, 0x07, 1, 1])
+                master, slave = bytes(master), bytes(slave)
+                d = appsync.deal_of(sale(contract_years=sale_years), master, slave, A, B, 4, rows=False)
+                self.assertEqual((d.date, d.contract_end, d.number), (date, contract, 4))
+                d = appsync.deal_of(loan_form(months=12, option_fee=5, option_wage=6,
+                                              option_contract_years=years), master, slave, A, B, 4, rows=False)
+                self.assertEqual((d.loan_end, d.option_end, d.option_fee, d.option_wage),
+                                 (loan_end, option_end, 5, 6))
+                # through the window: the recorded deal holds the same ends
+                with mock.patch.object(proven, "DEAL_KINDS", ON):
+                    c = self.rec(master, slave)
+                    self.assertEqual(c.record_deal(sale(contract_years=sale_years), self.st(), CURRENT)[0], "ok")
+                self.assertEqual(self.pair_now().deals[0].contract_end, contract)
+
+    def test_option_end_preview_shows_the_date_to_be_written(self):
+        c = self.rec()
+        st = self.st()
+        self.assertEqual(c.option_end_preview(loan_form(months=12, option_fee=5, option_wage=5,
+                                                        option_contract_years=1), st),
+                         datetime.date(2028, 8, 31))
+        self.assertEqual(c.option_end_preview(loan_form(option_fee=5, option_wage=5, option_contract_years=2), st),
+                         datetime.date(2028, 8, 31))
+        for form in (sale(), loan_form(option_fee=5, option_wage=5), loan_form(),
+                     loan_form(option_fee=5, option_wage=5, option_contract_years=6)):
+            self.assertIsNone(c.option_end_preview(form, st))
+        self.assertIsNone(c.option_end_preview(loan_form(option_fee=5, option_wage=5, option_contract_years=1),
+                                               loaded("slave")))
+
+    def test_record_deal_refused_while_function_off(self):
+        c = self.rec()
+        before = open(self.pair_path, "rb").read()
+        for form, function in ((sale(), "sale_ab"), (sale(BP), "sale_ba"), (swap_form(), "swap"),
+                               (loan_form(), "loan_ab_1231"), (loan_form(BP, months=12), "loan_ba_0630")):
+            with self.subTest(function):
+                self.assertEqual(c.record_deal(form, self.st(), CURRENT),
+                                 ("failed", self.lines(c, ("kind_not_proven", (function,)))))
+        self.assertEqual(open(self.pair_path, "rb").read(), before)
+
+    def test_term_refused_while_off(self):
+        with mock.patch.object(proven, "DEAL_KINDS", ON):
+            c = self.rec()
+            self.assertEqual(c.record_deal(sale(bonus_appearance=3), self.st(), CURRENT),
+                             ("failed", self.lines(c, ("term_not_proven", ("bonus_appearance",)))))
+            with mock.patch.object(proven, "DEAL_TERMS", frozenset({"bonus_appearance"})):
+                self.assertEqual(c.record_deal(sale(bonus_appearance=3), self.st(), CURRENT)[0], "ok")
+        self.assertEqual(self.pair_now().deals[0].bonus_appearance, 3)
+
+    def test_recorded_deal_becomes_the_master_step(self):
+        with mock.patch.object(proven, "DEAL_KINDS", ON):
+            c = self.rec()
+            self.assertEqual(c.record_deal(sale(), self.st(), CURRENT)[0], "ok")
+            view = c.view(self.st(), CURRENT)
+        p = self.pair_now()
+        move = giro.next_move(self.master, self.slave, A, B, p.b_digest, pending_deals=p.deals)
+        self.assertEqual(move.reason, "deal_to_write")
+        self.assertEqual(view, advisor.SyncView(world="master", text=synctext.reason(move, c._names(self.master)),
+                                                step_needed=True))
+
+    def test_pair_busy_follows_r51(self):
+        d = deal_new(deals_mod.SALE_AB)
+        for state, busy in (("new", True), ("master_written", True), ("done", False), ("ended", False),
+                            ("exercised", False)):
+            with self.subTest(state):
+                self.assertEqual(appsync.pair_busy(pair.Pair(deals=(dataclasses.replace(d, state=state),))), busy)
+        with self.subTest("a pending write"):
+            self.assertTrue(appsync.pair_busy(pair.Pair(pending=pair.Pending("master", "return_b", "x", 1, 2, None))))
+        with self.subTest("a blocked pair"):
+            self.assertTrue(appsync.pair_busy(pair.Pair(blocked="write_failed")))
+        self.assertFalse(appsync.pair_busy(pair.Pair()))
+
+    def test_running_loan_player_refused_at_recording_and_a_stop_at_the_write(self):
+        master, slave = map(bytes, stp.deal_pair())
+        loaned = on_loan(master, dl.A_SLOT)
+        with mock.patch.object(proven, "DEAL_KINDS", ON):
+            c = self.rec(loaned, slave)
+            self.assertEqual(c.record_deal(sale(), self.st(), CURRENT),
+                             ("failed", self.lines(c, ("player_on_loan", (AP,)))))
+            # recorded before the loan (another way): the master's step stops (R61 (5)), no write
+            step = steps.master_step(loaned, slave, A, B, None, pending_deals=(deal_new(deals_mod.SALE_AB),))
+            self.assertEqual((step.recipe, step.block, [f.code for f in step.verdict.findings]),
+                             ("deal", None, ["sync_error"]))
+            c = self.rec(loaned, slave, deals_=(deal_new(deals_mod.SALE_AB),))
+            self.assertEqual(c.view(self.st(), CURRENT).blocked, appsync._step_stop(step, c._names(loaned)))
+
+    def test_cancel_refused_while_a_write_waits(self):
+        d = deal_new(deals_mod.SALE_AB)
+        c = self.rec(deals_=(d,), pending=pair.Pending("master", "return_b", "x", 1, 2, None))
+        self.assertEqual(c.cancel_deal(1), ("failed", [synctext.cancel_refusal("cancel_pending", 1)]))
+        self.assertEqual(self.pair_now().deals, (d,))
+
+    def test_cancel_retires_the_number(self):
+        d = deal_new(deals_mod.SALE_AB)
+        written = stp.a_deal(deals_mod.SALE_BA, "master_written", number=2)
+        c = self.rec(deals_=(d, written), next_deal=3)
+        self.assertEqual(c.cancel_deal(2), ("failed", [synctext.cancel_refusal("cancel_not_new", 2)]))
+        self.assertEqual(c.cancel_deal(9), ("failed", [synctext.cancel_refusal("cancel_unknown", 9)]))
+        self.assertEqual(c.cancel_deal(1), ("ok", [synctext.deal_event("deal_cancelled", 1, None, names())]))
+        p = self.pair_now()
+        self.assertEqual((p.deals, p.next_deal), ((written,), 3))
+        # the next deal takes number 3, never 1 again
+        c = self.rec(deals_=(), next_deal=3)
+        with mock.patch.object(proven, "DEAL_KINDS", ON):
+            self.assertEqual(c.record_deal(sale(), self.st(), CURRENT)[0], "ok")
+        self.assertEqual([x.number for x in self.pair_now().deals], [3])
+
+    def test_record_option_for_a_loan_of_either_direction(self):
+        for owner, function in (("a", "option_owner_a"), ("b", "option_owner_b")):
+            with self.subTest(owner):
+                master, slave = map(bytes, stp.deal_pair(owner))
+                loan = dl.loan_with_option(deals_mod.LOAN_AB if owner == "a" else deals_mod.LOAN_BA)
+                c = self.rec(master, slave, deals_=(loan,))
+                self.assertEqual(c.record_option(1, self.st(), CURRENT),
+                                 ("failed", self.lines(c, ("kind_not_proven", (function,)))))
+                with mock.patch.object(proven, "DEAL_KINDS", frozenset({function})):
+                    result, lines = c.record_option(1, self.st(), CURRENT)
+                self.assertEqual(result, "ok")
+                d = self.pair_now().deals[1]
+                self.assertEqual(d, appsync.option_deal(loan, 2, DEAL_DAY))
+                self.assertEqual(lines, [synctext.DEAL_RECORDED,
+                                         synctext.deal_line(2, function, loan.player, c._names(master))])
+                # an option already recorded, or a loan not done: no_option
+                self.assertEqual(c.record_option(1, self.st(), CURRENT),
+                                 ("failed", self.lines(c, ("no_option", ()))))
+
+    def test_record_option_only_for_a_running_done_loan_with_an_option(self):
+        master, slave = map(bytes, stp.deal_pair("a"))
+        loan = dl.loan_with_option(deals_mod.LOAN_AB)
+        cases = {"written, not done": dataclasses.replace(loan, state="master_written"),
+                 "exercised": dataclasses.replace(loan, state="exercised"),
+                 "no option fee": dataclasses.replace(loan, option_fee=None),
+                 "a sale": dataclasses.replace(deal_new(deals_mod.SALE_AB), state="done")}
+        with mock.patch.object(proven, "DEAL_KINDS", ON):
+            for name, d in cases.items():
+                with self.subTest(name):
+                    c = self.rec(master, slave, deals_=(d,))
+                    self.assertEqual(c.record_option(1, self.st(), CURRENT),
+                                     ("failed", self.lines(c, ("no_option", ()))))
+            for state in ("ended", "not_ended"):
+                with self.subTest(loan_state=state):
+                    c = self.rec(master, slave, deals_=(loan,))
+                    with mock.patch.object(deals_mod, "loan_state", return_value=state):
+                        self.assertEqual(c.record_option(1, self.st(), CURRENT),
+                                         ("failed", self.lines(c, ("no_option", ()))))
+            c = self.rec(master, slave, deals_=(loan,))
+            self.assertEqual(c.record_option(1, self.st(), CURRENT)[0], "ok")
+
+
+class DealRestoreTest(DealControllerTest):
+    """The restore rule's controller side (R41, R54, R71 (4)): step 0 before any file
+    moves, the Registro lines after, a hold when the rule still raises."""
+
+    def written_deal(self, **kw):
+        return stp.a_deal(deals_mod.SALE_AB, "master_written", master_version=12, master_digest="D", **kw)
+
+    def test_restore_check_refuses_a_master_only_restore_across_a_deal(self):
+        self.born(deals=(self.written_deal(),), next_deal=2)
+        c = self.make()
+        before = open(self.pair_path, "rb").read()
+        self.assertEqual(c.restore_check(12, "master"), synctext.recover_deal_refused(12, (1,)))
+        self.assertEqual(c.restore_check(13, "master"), "")
+        self.assertEqual(c.restore_check(12, None), "")
+        self.assertEqual(c.restore_check(12, "slave"), "")
+        # the dry run of the rule raises: refused too, nothing changed
+        with mock.patch.object(pair, "after_restore", side_effect=ValueError("orphan option 4")):
+            self.assertEqual(c.restore_check(13, None), c._error("orphan option 4"))
+        self.assertEqual(open(self.pair_path, "rb").read(), before)
+        # a pair file not written first (F-5)
+        c.unsaved = "non scritto"
+        with mock.patch.object(pair, "save", side_effect=fileio.Busy("coppia.json")):
+            self.assertTrue(c.restore_check(13, None))
+
+    def test_restored_returns_the_registro_lines(self):
+        new = deal_new(deals_mod.SALE_BA)
+        done = stp.a_deal(deals_mod.SALE_AB, "done", number=2, master_version=15, slave_version=20,
+                          master_digest="D2")
+        self.born(deals=(new, done), next_deal=3, b_digest="after")
+        c = self.make()
+        lines = c.restored(20)
+        self.assertEqual(lines, [synctext.restore_line("deal_dropped_restore", 1, 20, names()),
+                                 synctext.restore_line("deal_rolled_back", 2, 20, names())])
+        p = self.pair_now()
+        self.assertEqual([(x.number, x.state) for x in p.deals], [(2, "master_written")])
+        self.assertEqual((p.b_digest, p.next_deal, p.blocked), ("D2", 3, ""))
+        # «Recupera slot» of the slave passes its world: a known one-slot restore
+        self.born(deals=(new, done), next_deal=3, b_digest="after")
+        c = self.make()
+        self.assertEqual(c.restored(20, partial=True, role="slave"), lines)
+        self.assertEqual(self.pair_now().blocked, "")
+        # without the world: an unknown copy (R53): nothing rolled back, no digest; a done
+        # sale alone holds nothing (R64 OPEN-3), a written deal holds
+        self.born(deals=(new, done), next_deal=3, b_digest="after")
+        c = self.make()
+        c.restored(20, partial=True)
+        p = self.pair_now()
+        self.assertEqual(([(x.number, x.state) for x in p.deals], p.b_digest, p.blocked), ([(2, "done")], None, ""))
+        self.born(deals=(self.written_deal(),), next_deal=2, b_digest="after")
+        c = self.make()
+        c.restored(20, partial=True)
+        self.assertEqual(self.pair_now().blocked, pair.DEALS_UNKNOWN)
+
+    def test_restored_holds_when_the_rule_still_raises(self):
+        d = self.written_deal()
+        self.born(deals=(d,), next_deal=2, b_digest="D", base_sha256="77" * 32,
+                  bases=((10, "77" * 32),), pending=pair.Pending("slave", "loop_slave", "x", 1, 2, None))
+        c = self.make()
+        with mock.patch.object(pair, "after_restore", side_effect=ValueError("restore_refused")):
+            lines = c.restored(12, partial=True, role="master")
+        p = self.pair_now()
+        self.assertEqual(lines, [synctext.blocked(pair.DEALS_UNKNOWN, names(), (1,), 12)])
+        self.assertEqual((p.blocked, appsync.decode_detail(p.blocked_detail)), (pair.DEALS_UNKNOWN, ((1,), 12)))
+        self.assertEqual((p.deals, p.next_deal, p.b_digest, p.base_sha256, p.bases, p.pending, p.born),
+                         ((d,), 2, None, None, (), None, True))
+        self.assertEqual(c.view(loaded("master"), CURRENT).blocked, lines[0])
+
+    def test_copy_without_the_master_write_above_master_version_stops(self):
+        # "Before Task 14" case (a): copy 13 of the master lacks the deal's master write
+        # (written at 12); the restore keeps the deal written and its digest; the delivery stops
+        master, slave = self.worlds()
+        d = stp.a_deal(deals_mod.SALE_AB, "done", master_version=12, slave_version=14,
+                       master_digest=overlay.club_digest(slave, B))
+        self.born_with(slave, (d,), b_digest="after the delivery")
+        c = self.ctl(master, "master", slave)
+        c.restored(13)
+        p = self.pair_now()
+        self.assertEqual((p.deals[0].state, p.b_digest), ("master_written", overlay.club_digest(slave, B)))
+        pre = c.preflight(self.status(), CURRENT)
+        self.assertEqual(pre.stages, ())
+        self.assertTrue(pre.stop.startswith("Sincronizzazione non possibile"))
+        c = self.ctl(slave, "slave", master)
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "failed")
+        self.assert_no_write()
+
+    def test_restore_of_the_pre_restore_copy_with_an_unchecked_deal_stops(self):
+        # case (c): the deal's write saved but not checked, a restore of copy 10 (its
+        # "prima del ripristino" copy 11 holds the write), then a restore of copy 11
+        master, slave = self.worlds()
+        d = deal_new(deals_mod.SALE_AB)
+        after = bytes(deals_mod.master_side(master, slave, A, B, d))
+        self.born_with(slave, (d,), pending=pair.Pending("master", "deal", "x", 1, 10, "D"))
+        c = self.ctl(after, "master", slave, backups=Listed(10, 11))
+        self.assertEqual(c.restored(10), [synctext.restore_line("deal_dropped_restore", 1, 10, names())])
+        c.restored(11)
+        p = self.pair_now()
+        self.assertEqual((p.deals, p.pending, p.next_deal), ((), None, 2))
+        # the master holds the deal, the pair does not: the master's step stops, no write
+        p = dataclasses.replace(p, b_digest=overlay.club_digest(slave, B))
+        pair.save(p, self.pair_path)
+        c = self.ctl(after, "master", slave)
+        want = appsync._step_stop(steps.master_step(after, slave, A, B), full_names(after))
+        self.assertIn("passato tra", want)                                  # user_clubs_deal
+        self.assertEqual(c.view(self.status(), CURRENT).blocked, want)
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("failed", [want]))
+        self.assert_no_write()
+
+
+class DealDigestTest(DealControllerTest):
+    """R66 (1), R68: what the advice shows while a deal waits, and after a restore."""
+
+    def changed(self, slave):
+        out = bytearray(slave)
+        out[layout.player_off(dl.B_SLOT + 2) + stp.CONTRACT_END_REL] = 9      # renewed in the slave
+        return bytes(out)
+
+    def test_slave_edit_after_the_deal_write_shows_slave_changed_not_a_dead_press(self):
+        after, slave, d, every = stp.written_pair(deals_mod.SALE_AB)
+        d = dataclasses.replace(d, master_version=12)
+        self.born_with(slave, (d,))
+        edited_slave = self.changed(slave)
+        want = synctext.blocked("deal_slave_changed", full_names(after), (1, 12))
+        c = self.ctl(after, "master", edited_slave)
+        self.assertEqual(c.view(self.status(), CURRENT).blocked, want)
+        self.assertEqual(c.preflight(self.status(), CURRENT), appsync.Preflight((), stop=want))
+        c = self.ctl(edited_slave, "slave", after)
+        self.assertEqual(c.view(self.status(), CURRENT).blocked, want)
+        self.assertEqual(c.preflight(self.status(), CURRENT), appsync.Preflight((), stop=want))
+
+    def delivered_pair(self, slave):
+        d = stp.a_deal(deals_mod.SALE_AB, "done", master_version=12, slave_version=20,
+                       master_digest=overlay.club_digest(slave, B))
+        self.born_with(slave, (d,), b_digest="the delivered block's")
+        return d
+
+    def test_restored_slave_matching_master_digest_is_delivered_again(self):
+        after, slave, _d, _every = stp.written_pair(deals_mod.SALE_AB)
+        for name, how in (("one slot, the slave", dict(partial=True, role="slave")), ("whole copy", {})):
+            with self.subTest(name):
+                d = self.delivered_pair(slave)
+                c = self.ctl(after, "master", slave)
+                self.assertEqual(c.restored(20, **how),
+                                 [synctext.restore_line("deal_rolled_back", 1, 20, names())])
+                p = self.pair_now()
+                self.assertEqual((p.deals[0].state, p.b_digest), ("master_written", d.master_digest))
+                move = giro.next_move(after, slave, A, B, p.b_digest, pending_deals=p.deals)
+                self.assertEqual(move.reason, "deal_to_slave")
+                self.assertEqual(c.view(self.status(), CURRENT).world, "slave")
+                c = self.ctl(slave, "slave", after)
+                result, lines = c.do_write(self.status(), frozenset(), CURRENT)
+                self.assertEqual(result, "ok")
+                self.assertIn(synctext.finding(gate.Finding("deal_received", gate.NOTE, (1, "sale_ab", AP)),
+                                               full_names(after)), lines)
+                self.game.memory[BASE] = stp.noisy(self.written.load(self.pair_now().pending.written_sha256),
+                                                   RELOAD_NOISE)
+                result, lines = c.do_verify(self.status(), saved("slave"))
+                self.assertEqual(result, "ok")
+                self.assertEqual((self.pair_now().deals[0].state, self.pair_now().deals[0].slave_version),
+                                 ("done", 12))
+
+    def test_restored_slave_differing_from_master_digest_still_stops_slave_changed(self):
+        after, slave, _d, _every = stp.written_pair(deals_mod.SALE_AB)
+        edited_slave = self.changed(slave)
+        for name, how in (("one slot, the slave", dict(partial=True, role="slave")), ("whole copy", {})):
+            with self.subTest(name):
+                self.delivered_pair(slave)
+                c = self.ctl(after, "master", edited_slave)
+                c.restored(20, **how)
+                want = synctext.blocked("deal_slave_changed", full_names(after), (1, 12))
+                self.assertEqual(c.view(self.status(), CURRENT).blocked, want)
+                with mock.patch.object(deals_mod, "slave_side", side_effect=AssertionError("delivered")):
+                    c = self.ctl(edited_slave, "slave", after)
+                    self.assertEqual(c.view(self.status(), CURRENT).blocked, want)
+                    self.assertEqual(c.preflight(self.status(), CURRENT), appsync.Preflight((), stop=want))
+                    self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "failed")
+                self.assert_no_write()
+
+
+class DealRegistroTest(DealControllerTest):
+    """The Registro lines at the write (R61 (4), R63 (6), R66 (7))."""
+
+    def test_market_row_overwritten_logged_in_the_master(self):
+        master, slave = self.worlds()
+        d = deal_new(deals_mod.SALE_BA)
+        self.born_with(slave, (d,))
+        block = bytes(deals_mod.master_side(master, slave, A, B, d))
+        rows = [(31, (77, 9001), (dl.B_SLOT, BP))]
+        with mock.patch.object(proven, "DEAL_KINDS", ON), \
+                mock.patch.object(usertables, "overwritten_market_rows", return_value=rows) as found:
+            c = self.ctl(master, "master", slave)
+            result, lines = c.do_write(self.status(), frozenset(), CURRENT)
+        self.assertEqual(result, "ok")
+        found.assert_called_once_with(master, block, A)
+        self.assertEqual(lines[-1], synctext.market_row_overwritten("AS Roma", 9001, BP, full_names(master)))
+
+    def test_market_row_overwritten_logged_in_the_slave(self):
+        after, slave, d, every = stp.written_pair(deals_mod.SALE_AB)
+        self.born_with(slave, every)
+        real = steps.slave_step(after, slave, A, B, overlay.club_digest(slave, B), None, pending_deals=every)
+        rows = [(4, (88, 9002), (dl.A_SLOT, AP))]
+        with mock.patch.object(usertables, "overwritten_market_rows", return_value=rows) as found:
+            c = self.ctl(slave, "slave", after)
+            result, lines = c.do_write(self.status(), frozenset(), CURRENT)
+        self.assertEqual(result, "ok")
+        found.assert_called_once_with(slave, real.block, B)
+        self.assertEqual(lines[-1], synctext.market_row_overwritten("Frosinone", 9002, AP, full_names(after)))
+
+    def test_no_market_line_for_a_free_row(self):
+        master, slave = self.worlds()
+        d = deal_new(deals_mod.SALE_BA)
+        self.born_with(slave, (d,))
+        with mock.patch.object(proven, "DEAL_KINDS", ON):
+            c = self.ctl(master, "master", slave)
+            result, lines = c.do_write(self.status(), frozenset(), CURRENT)
+        self.assertEqual((result, lines), ("ok", [synctext.safety_done(1, 12)]))
+        # a loop with no deal to deliver never reads the market rows
+        master, slave = sstep.slave_go()
+        self.born(b_digest=overlay.club_digest(slave, B))
+        with mock.patch.object(usertables, "overwritten_market_rows", side_effect=AssertionError("read")):
+            c = self.ctl(slave, "slave", master)
+            self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
+
+    def test_loan_end_notes_and_stops_reach_the_window_without_deals(self):
+        # R66 (7): a written master step's note `loan_end_waits` is logged; `loan_end_jump`
+        # is the advice's stop
+        master, slave = sstep.master_go()
+        self.born()
+        waits = gate.Finding("loan_end_waits", gate.NOTE, (AP, datetime.date(2026, 12, 31)))
+        out = edited(master)
+        with mock.patch.object(steps, "master_step", return_value=step_of(out, waits)):
+            c = self.ctl(master, "master", slave)
+            result, lines = c.do_write(self.status(), frozenset(), CURRENT)
+        self.assertEqual(result, "ok")
+        self.assertIn(synctext.finding(waits, block_names(master)), lines)
+        jump = gate.Finding("loan_end_jump", gate.STOP, (AP, datetime.date(2026, 12, 31)))
+        self.born()
+        with mock.patch.object(steps, "master_step", return_value=steps.Step("none", None, gate.verdict([jump]))):
+            c = self.ctl(master, "master", slave)
+            self.assertEqual(c.view(self.status(), CURRENT).blocked, synctext.finding(jump, block_names(master)))
+
+
+class EverythingOffWindowTest(RecordingBase):
+    """What the owner sees with every switch off (points 2, 5, 6, 7 of the brief)."""
+
+    def test_everything_off_record_deal_and_record_option_refuse_every_function(self):
+        self.assertEqual((proven.DEAL_KINDS, proven.DEAL_TERMS), (frozenset(), frozenset()))
+        seen = set()
+        for date in (DEAL_DAY, datetime.date(2027, 1, 15)):
+            master, slave = stp.deal_pair()
+            for block in (master, slave):
+                syncfake.set_date(block, date)
+            master, slave = bytes(master), bytes(slave)
+            for form in (sale(), sale(BP), swap_form(), loan_form(), loan_form(BP), loan_form(months=12),
+                         loan_form(BP, months=12)):
+                c = self.rec(master, slave)
+                function = appsync.deal_function(appsync.deal_of(form, master, slave, A, B, 1, rows=False), ())
+                seen.add(function)
+                with self.subTest(function=function, date=date):
+                    self.assertEqual(c.record_deal(form, self.st(), CURRENT),
+                                     ("failed", self.lines(c, ("kind_not_proven", (function,)))))
+                    self.assertEqual(self.pair_now().deals, ())
+        for owner in ("a", "b"):
+            master, slave = map(bytes, stp.deal_pair(owner))
+            loan = dl.loan_with_option(deals_mod.LOAN_AB if owner == "a" else deals_mod.LOAN_BA)
+            c = self.rec(master, slave, deals_=(loan,))
+            function = "option_owner_" + owner
+            seen.add(function)
+            self.assertEqual(c.record_option(1, self.st(), CURRENT),
+                             ("failed", self.lines(c, ("kind_not_proven", (function,)))))
+            self.assertEqual(self.pair_now().deals, (loan,))
+        self.assertEqual(seen, set(deals_mod.FUNCTIONS))
+
+    def test_everything_off_a_new_deal_is_never_written_from_the_window(self):
+        master, slave = map(bytes, stp.deal_pair())
+        d = deal_new(deals_mod.SALE_AB)
+        c = self.rec(master, slave, deals_=(d,))
+        want = synctext.deal_not_proven_step(1, "sale_ab", c._names(master))
+        self.assertEqual(c.view(self.st(), CURRENT).blocked, want)
+        self.assertEqual(c.preflight(self.st(), CURRENT), appsync.Preflight((), stop=want))
+        # from the slave: the step predicted in the master stops the click
+        c = self.make(FakeMonitor(slave), FakeSnaps(master=(master, SHA_M)))
+        self.assertEqual(c.preflight(loaded("slave", DEAL_DAY), CURRENT), appsync.Preflight((), stop=want))
+        self.assertEqual(self.pair_now().deals, (d,))
+
+    def test_everything_off_a_written_deal_is_delivered(self):
+        after, slave, d, every = stp.written_pair(deals_mod.SALE_AB)
+        c = self.rec(after, slave, deals_=every)
+        c = self.make(FakeMonitor(slave), FakeSnaps(master=(after, SHA_M)))
+        view = c.view(loaded("slave", DEAL_DAY), CURRENT)
+        self.assertEqual((view.world, view.blocked, view.step_needed), ("slave", "", True))
+        pre = c.preflight(loaded("slave", DEAL_DAY), CURRENT)
+        self.assertEqual([(s.kind, s.role) for s in pre.stages],
+                         [("write", "slave"), ("reload", "slave"), ("verify", "slave")])
+
+    def test_everything_off_cancel_works(self):
+        d = deal_new(deals_mod.SALE_AB)
+        c = self.rec(deals_=(d,))
+        self.assertEqual(c.cancel_deal(1)[0], "ok")
+        self.assertEqual(self.pair_now().deals, ())
 
 
 if __name__ == "__main__":

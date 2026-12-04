@@ -851,5 +851,130 @@ class DealTextTest(unittest.TestCase):
                          "slot insieme).")
 
 
+# Task 14-2: every refusal of a deal's recording, with the data `appsync.deal_refusals` gives
+DEAL_REFUSALS = {
+    "kind_not_proven": (("sale_ab",),
+                        "Cessione da Milan a Benevento: non ancora provato sul gioco. Resta spento finché "
+                        "l'accettazione non lo riprova."),
+    "term_not_proven": (("bonus_win",),
+                        "Bonus vittoria: non ancora provato sul gioco (il gioco lo tiene fuori dalla parte "
+                        "di memoria che DualML scrive, e un modo per scriverlo non è conosciuto). Per fare "
+                        "l'affare lascialo a «No»."),
+    "pair_busy": ((), "C'è ancora un passaggio da finire: prima «Esegui passaggio»."),
+    "dates_differ": ((), "Gli affari tra i due club si fanno con i due mondi alla stessa data: prima "
+                         "allinea la slave."),
+    "b_not_returned": ((), "Prima riporta nella master la rosa di Benevento."),
+    "window_closed": ((), "Il mercato è chiuso."),
+    "club_entries_unknown": ((B_TOK,), "Non riesco a leggere da un compagno di squadra le competizioni "
+                                       "di Benevento: l'affare non si registra."),
+    "no_option": ((), "Questo prestito non ha un diritto di riscatto ancora valido."),
+    "newcomer_has_rows": ((A_TOK, 88),
+                          "Giulio Vinciati ha ancora delle righe nella rosa di Milan (c'è già stato, oppure "
+                          "il gioco lo tiene lì tra i giocatori del mercato): come il gioco lo riprende in "
+                          "quel club non è ancora noto. L'affare non viene registrato e niente è stato "
+                          "scritto; per ora con questo giocatore non si può fare."),
+    "option_years_missing": ((), "Diritto di riscatto: scegli gli anni di contratto se riscattato (da 1 a "
+                                 "5). Il gioco non li mostra nella richiesta di prestito, quindi li decidi "
+                                 "tu."),
+    "form_player_missing": ((), "Scegli il giocatore dell'affare."),
+    "form_player_unknown": ((88,), "Giulio Vinciati non è più nella rosa di Milan né in quella di "
+                                   "Benevento nella master: chiudi e riapri la finestra dell'affare."),
+    "form_swap_sides": ((), "Scambio: scegli un giocatore di Milan e uno di Benevento."),
+    "form_fee_missing": ((), "Scrivi il costo di trasferimento (0 se il giocatore passa senza costo)."),
+    "form_fee_negative": ((), "Il costo di trasferimento non può essere negativo. Solo nello scambio il "
+                              "conguaglio si scrive negativo, quando lo paga Benevento."),
+    "form_wage_missing": ((88,), "Scrivi l'ingaggio annuale di Giulio Vinciati."),
+    "form_years": ((88,), "Anni di contratto di Giulio Vinciati: da 1 a 5."),
+    "form_months": ((), "Prestito: scegli «6 mesi» o «1 anno»."),
+    "form_option_not_loan": ((), "Il diritto di riscatto si mette solo in un prestito."),
+    "form_option_half": ((), "Diritto di riscatto: scrivi sia il costo del riscatto sia l'ingaggio se "
+                             "riscattato."),
+    "form_term_negative": (("solidarity",), "Solidarietà: il valore non può essere negativo."),
+    "player_on_loan": ((88,), "Giulio Vinciati è in prestito: finché il prestito non finisce, o non viene "
+                              "riscattato, non si può fare un altro affare con lui."),
+}
+TABLE_FULL = {
+    "full": "La rosa di Milan occupa già tutti i 40 posti (giocatori in squadra e in prestito altrove): "
+            "cedi o svincola un giocatore, oppure attendi la fine di un prestito in entrata, poi ripeti "
+            "l'affare; mandare un giocatore in prestito non libera il posto.",
+    "unknown": "DualML non riesce a riconoscere con certezza un posto da liberare nella rosa di Milan: "
+               "l'affare non viene registrato e niente è stato scritto. Riprova dopo la prossima "
+               "giornata; se il messaggio resta, segnalalo.",
+    "table": "Nella rosa di Milan una delle tabelle che DualML scrive per chi arriva non ha più posti "
+             "liberi: l'affare non viene registrato e niente è stato scritto. Riprova dopo la prossima "
+             "giornata; se il messaggio resta, segnalalo.",
+}
+
+
+class DealRecordingTextTest(unittest.TestCase):
+    """Task 14-2: the texts of recording a deal, its switch and its Registro lines, verbatim."""
+
+    def test_every_refusal_text(self):
+        for code, (data, want) in DEAL_REFUSALS.items():
+            with self.subTest(code):
+                self.assertEqual(T.deal_refusal(code, N, data), want)
+        for case, want in TABLE_FULL.items():
+            with self.subTest("table_full", case=case):
+                self.assertEqual(T.deal_refusal("table_full", N, (A_TOK, case)), want)
+        self.assertEqual(T.deal_refusal("no_such_code", N),
+                         "Sincronizzazione non possibile: nessuna scrittura. Dettaglio tecnico: no_such_code")
+
+    def test_term_names_cover_the_terms(self):
+        from dualml.sync import deals
+        self.assertEqual(set(T.DEAL_TERM_NAMES), set(deals.TERMS))
+        self.assertEqual(T.DEAL_TERM_NAMES, {
+            "release_fee": "Costo di rescissione", "bonus_appearance": "Bonus presenze",
+            "bonus_win": "Bonus vittoria", "bonus_clean_sheet": "Zero gol subiti",
+            "solidarity": "Solidarietà"})
+
+    def test_fixed_lines(self):
+        self.assertEqual(T.DEAL_RECORDED, "Affare registrato: si scrive nella master con «Esegui "
+                                          "passaggio», poi passa alla slave.")
+        self.assertEqual(T.option_end_shown(D(2028, 8, 31)),
+                         "Se riscattato, il contratto scade il 31/08/2028 (data scelta da te: la regola "
+                         "del gioco non è ancora nota).")
+        self.assertEqual(T.NOT_PROBED, "Questa funzione non è mai stata fatta sul gioco: non ancora provato "
+                                       "sul gioco, nemmeno per la prova di accettazione. Nessuna scrittura.")
+        self.assertEqual(T.NOT_PROVEN_DEAL,
+                         "Questa funzione è stata provata sul gioco solo con gli strumenti di prova, mai "
+                         "con DualML: resta spenta finché l'accettazione non la riprova. Per la prova di "
+                         "accettazione: --prova-affari.")
+        self.assertEqual(T.DEAL_NEEDS_MASTER.format(slot=3),
+                         "Gli affari tra i due club si registrano con la master caricata: carica lo slot 3.")
+
+    def test_deal_not_proven_step(self):
+        self.assertEqual(T.deal_not_proven_step(4, "loan_ba_1231", N),
+                         "L'affare n. 4 (Prestito da Benevento a Milan fino al 31/12) non si scrive dalla "
+                         "finestra: la funzione non è ancora provata sul gioco. Nessuna scrittura. "
+                         "Annullalo dall'elenco degli affari oppure, per la prova di accettazione, "
+                         "scrivilo con «syncstep esegui --prova-affari».")
+
+    def test_deal_events(self):
+        want = {
+            "deal_master_written": "Affare n. 3 scritto nella master e controllato: Giulio Vinciati.",
+            "deal_done": "Affare n. 3 completato in entrambi i mondi: Giulio Vinciati.",
+            "deal_exercised": "Prestito dell'affare n. 3 riscattato: Giulio Vinciati resta a Benevento.",
+            "deal_ended": "Prestito dell'affare n. 3 finito: Giulio Vinciati è tornato a Benevento in "
+                          "entrambi i mondi.",
+            "deal_cancelled": "Affare n. 3 annullato: non era ancora stato scritto nella master.",
+        }
+        for code, text in want.items():
+            with self.subTest(code):
+                self.assertEqual(T.deal_event(code, 3, 88, N, "Benevento"), text)
+
+    def test_cancel_refusals(self):
+        self.assertEqual(T.cancel_refusal("cancel_not_new", 3),
+                         "L'affare n. 3 è già scritto nella master: non si può più annullare.")
+        self.assertEqual(T.cancel_refusal("cancel_pending", 3),
+                         "C'è una scrittura ancora da controllare: annulla l'affare dopo il controllo.")
+        self.assertEqual(T.cancel_refusal("cancel_unknown", 3), "Non c'è nessun affare n. 3.")
+
+    def test_market_row_overwritten(self):
+        names = T.Names("Milan", "Benevento", {}, {88: "Giulio Vinciati", 99: "Mario Rossi"})
+        self.assertEqual(T.market_row_overwritten("Milan", 99, 88, names),
+                         "Nella rosa di Milan il posto di Mario Rossi (giocatore del mercato) è andato a "
+                         "Giulio Vinciati.")
+
+
 if __name__ == "__main__":
     unittest.main()

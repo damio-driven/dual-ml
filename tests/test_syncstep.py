@@ -1923,5 +1923,532 @@ class MisuraTest(SyncStepCase):
         self.assertTrue(os.path.exists(self.pair_path))
         self.assertFalse(os.path.exists(self.pair_path + ".rotto"))
 
+
+# ---------------------------------------------------------------- deals (Task 14-2)
+
+from dualml.sync import deals, proven, usertables                    # noqa: E402
+from tests import test_sync_deals as dl                              # noqa: E402
+
+AP, BP = dl.A_PLAYER, dl.B_PLAYER
+SALE = ["affare", "cessione", str(AP), "--costo", "10000000", "--ingaggio", "1000000", "--anni", "3"]
+
+
+def deal_names(cfg, *blocks):
+    return syncstep._names(cfg, *blocks)
+
+
+class DealUsageTest(SyncStepCase):
+    def test_usage_names_the_deal_commands(self):
+        self.assertEqual(syncstep.USAGE, (
+            "Uso: python -m dualml.syncstep stato | esegui [--si] [--prova-passi-6-7] [--prova-affari] | "
+            "verifica | fotografa | nascita [--si] | tabelle [--si] [--prova-tabelle] | misura [--volte N] | "
+            "affare cessione GIOCATORE --costo N --ingaggio N --anni N [--si] [--prova-affari] | "
+            "affare scambio GIOCATORE_A GIOCATORE_B --costo N --ingaggio N --anni N --ingaggio-altro N "
+            "--anni-altro N [--si] [--prova-affari] | affare prestito GIOCATORE --costo N --mesi 6|12 "
+            "[--riscatto N --ingaggio-riscatto N --anni-riscatto N] [--si] [--prova-affari] | "
+            "affare annulla NUMERO [--si] | riscatto NUMERO [--si] [--prova-affari]\n"
+            "Clausole (ancora spente): --rescissione N --bonus-presenze N --bonus-vittoria N --zero-gol N "
+            "--solidarieta N"))
+
+    def test_wrong_deal_usages(self):
+        self.env(slave_go()[1], "slave")
+        for argv in (["affare"], ["affare", "boh"], ["affare", "cessione"], ["affare", "cessione", "x"],
+                     ["affare", "cessione", "5000", "--costo"], ["affare", "cessione", "5000", "--costo", "-5"],
+                     ["affare", "cessione", "5000", "--costo", "1", "--costo", "2"],
+                     ["affare", "cessione", "5000", "5001"], ["affare", "cessione", "5000", "--mesi", "6"],
+                     ["affare", "cessione", "5000", "--si", "--si"], ["affare", "cessione", "5000", "--boh"],
+                     ["affare", "scambio", "5000", "--costo", "1"], ["affare", "scambio", "5000", "6000", "--anni", "-1"],
+                     ["affare", "prestito", "5000", "--costo", "1.5"], ["affare", "annulla", "1", "--prova-affari"],
+                     ["affare", "annulla"], ["riscatto"], ["riscatto", "1", "2"], ["riscatto", "1", "--costo", "3"],
+                     ["riscatto", "-1"], ["affare", "cessione", "５"]):
+            with self.subTest(argv=argv):
+                self.out.clear()
+                self.assertEqual(self.run_cmd(argv), 2)
+                self.assertEqual(self.out, [syncstep.USAGE])
+        self.assertEqual(self.log, [])
+        self.assertFalse(os.path.exists(self.pair_path))
+
+    def test_deal_usages_parsed(self):
+        self.assertEqual(syncstep._parse(["affare", "scambio", "5000", "6000", "--costo", "-5", "--si"]),
+                         ("affare", frozenset({"@sub=scambio", "@0=5000", "@1=6000", "--costo=-5", "--si"})))
+        self.assertEqual(syncstep._parse(["riscatto", "3", "--prova-affari"]),
+                         ("riscatto", frozenset({"@0=3", "--prova-affari"})))
+        flags = syncstep._parse(SALE + ["--bonus-vittoria", "4"])[1]
+        self.assertEqual(syncstep._form(flags), appsync.DealForm("sale", AP, fee=10_000_000, wage=1_000_000,
+                                                                 contract_years=3, bonus_win=4))
+        flags = syncstep._parse(["affare", "prestito", "6000", "--costo", "1", "--mesi", "12", "--riscatto", "2",
+                                 "--ingaggio-riscatto", "3", "--anni-riscatto", "4"])[1]
+        self.assertEqual(syncstep._form(flags), appsync.DealForm("loan", BP, fee=1, months=12, option_fee=2,
+                                                                 option_wage=3, option_contract_years=4))
+
+
+class DealCommandTest(SyncStepCase):
+    def setUp(self):
+        super().setUp()
+        self.deal_env()
+
+    def deal_env(self, owner=None, deals_=(), role="master", worlds=None, **fields):
+        self.master, self.slave = worlds or map(bytes, ts.deal_pair(owner))
+        fields.setdefault("b_digest", overlay.club_digest(self.slave, B))
+        self.born = self.set_pair(deals=tuple(deals_), next_deal=fields.pop("next_deal", len(deals_) + 1),
+                                  **fields)
+        if role == "master":
+            self.env(self.master, "master", self.slave)
+        else:
+            self.env(self.slave, "slave", self.master)
+        self.names = deal_names(self.cfg, self.master, self.slave)
+
+    def test_affare_without_prova_says_not_proven_deal(self):
+        self.assertEqual(self.run_cmd(SALE + ["--si"]), 1)
+        self.assertEqual(self.out, [synctext.NOT_PROVEN_DEAL])
+        self.assertEqual(self.pair_now(), self.born)
+        self.assert_no_write()
+
+    def test_affare_prova_records_and_esegui_writes(self):
+        self.assertEqual(self.run_cmd(SALE + ["--si", "--prova-affari"]), 0)
+        d = self.pair_now().deals[0]
+        self.assertEqual((d.kind, d.state, d.number, d.player, d.fee, d.wage, d.contract_end),
+                         ("sale_ab", "new", 1, AP, 10_000_000, 1_000_000, D(2029, 8, 31)))
+        self.assertEqual(d.rows, usertables.own_rows(self.master, dl.A_SLOT, AP))
+        line = synctext.deal_line(1, "sale_ab", AP, self.names)
+        self.assertEqual(self.out, [syncstep.PROVA_AFFARI, line, synctext.DEAL_RECORDED])
+        self.assertEqual((self.pair_now().next_deal, self.game.writes), (2, []))
+        # esegui: written only with --prova-affari (R42)
+        self.out.clear()
+        self.env(self.master, "master", self.slave)
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(self.out[-2:], [line, synctext.NOT_PROVEN_DEAL])
+        self.assert_no_write()
+        self.assertIsNone(self.pair_now().pending)
+        self.out.clear()
+        self.env(self.master, "master", self.slave)
+        self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-affari"]), 0)
+        self.assertEqual(self.game.memory[BASE], bytes(deals.master_side(self.master, self.slave, A, B, d)))
+        self.assertEqual(self.pair_now().pending.recipe, "deal")
+        self.assertIn(syncstep.PROVA_AFFARI, self.out)
+
+    def test_affare_records_with_the_function_on_without_prova(self):
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ba"})):
+            self.assertEqual(self.run_cmd(["affare", "cessione", str(BP), "--costo", "0", "--ingaggio", "5",
+                                           "--anni", "1", "--si"]), 0)
+        d = self.pair_now().deals[0]
+        self.assertEqual((d.kind, d.rows), ("sale_ba", usertables.own_rows(self.slave, dl.B_SLOT, BP)))
+        self.assertNotIn(syncstep.PROVA_AFFARI, self.out)
+
+    def test_affare_prova_refuses_a_function_not_probed(self):
+        with mock.patch.object(proven, "PROBED_DEALS", proven.PROBED_DEALS - {"sale_ab"}):
+            self.assertEqual(self.run_cmd(SALE + ["--si", "--prova-affari"]), 1)
+        self.assertEqual(self.out, [synctext.NOT_PROBED])
+        loan = dl.loan_with_option(deals.LOAN_BA)
+        self.deal_env("b", (loan,))
+        self.out.clear()
+        with mock.patch.object(proven, "PROBED_DEALS", proven.PROBED_DEALS - {"option_owner_b"}):
+            self.assertEqual(self.run_cmd(["riscatto", "1", "--si", "--prova-affari"]), 1)
+        self.assertEqual(self.out, [synctext.NOT_PROBED])
+        self.assertEqual(self.pair_now(), self.born)
+
+    def test_affare_anni_riscatto_sets_option_end(self):
+        argv = ["affare", "prestito", str(AP), "--costo", "1000000", "--mesi", "6", "--riscatto", "400000000",
+                "--ingaggio-riscatto", "40000000", "--si", "--prova-affari"]
+        self.assertEqual(self.run_cmd(argv), 1)
+        self.assertEqual(self.out, [synctext.deal_refusal("option_years_missing", self.names)])
+        self.assertEqual(self.pair_now(), self.born)
+        self.out.clear()
+        self.assertEqual(self.run_cmd(argv + ["--anni-riscatto", "1"]), 0)
+        d = self.pair_now().deals[0]
+        self.assertEqual((d.kind, d.loan_end, d.option_end), ("loan_ab", D(2026, 12, 31), D(2027, 8, 31)))
+        self.assertIn(synctext.option_end_shown(D(2027, 8, 31)), self.out)
+
+    def test_affare_prova_refuses_terms(self):
+        self.assertEqual(self.run_cmd(SALE + ["--bonus-vittoria", "5", "--si", "--prova-affari"]), 1)
+        self.assertEqual(self.out, [synctext.deal_refusal("term_not_proven", self.names, ("bonus_win",))])
+        self.assertIn("Bonus vittoria: non ancora provato sul gioco", self.out[0])
+        self.assertEqual(self.pair_now(), self.born)
+
+    def test_affare_lines_are_the_windows(self):
+        self.assertEqual(self.run_cmd(["affare", "cessione", str(AP), "--costo", "1", "--anni", "9",
+                                       "--si", "--prova-affari"]), 1)
+        self.assertEqual(self.out, [synctext.deal_refusal("form_wage_missing", self.names, (AP,)),
+                                    synctext.deal_refusal("form_years", self.names, (AP,))])
+        self.deal_env(b_digest=None)
+        self.out.clear()
+        self.assertEqual(self.run_cmd(SALE + ["--si", "--prova-affari"]), 1)
+        self.assertEqual(self.out, [synctext.deal_refusal("b_not_returned", self.names)])
+
+    def test_riscatto_for_a_loan_of_either_direction(self):
+        for owner, function in (("a", "option_owner_a"), ("b", "option_owner_b")):
+            with self.subTest(owner):
+                loan = dl.loan_with_option(deals.LOAN_AB if owner == "a" else deals.LOAN_BA)
+                self.deal_env(owner, (loan,))
+                self.out.clear()
+                self.assertEqual(self.run_cmd(["riscatto", "1", "--si"]), 1)
+                self.assertEqual(self.out, [synctext.NOT_PROVEN_DEAL])
+                self.out.clear()
+                self.assertEqual(self.run_cmd(["riscatto", "1", "--si", "--prova-affari"]), 0)
+                d = self.pair_now().deals[1]
+                self.assertEqual(d, appsync.option_deal(loan, 2, ts.DEAL_DAY))
+                self.assertEqual(self.out, [syncstep.PROVA_AFFARI,
+                                            synctext.deal_line(2, function, loan.player, self.names),
+                                            synctext.DEAL_RECORDED])
+                self.out.clear()
+                self.assertEqual(self.run_cmd(["riscatto", "1", "--si", "--prova-affari"]), 1)
+                self.assertEqual(self.out, [synctext.deal_refusal("no_option", self.names)])
+
+    def test_affare_asks_unless_si(self):
+        for answers in (["no"], [""], [EOFError()]):
+            with self.subTest(answers=answers):
+                self.out.clear()
+                self.assertEqual(self.run_cmd(SALE + ["--prova-affari"], answers), 1)
+                self.assertEqual(self.out[-1], restoredump.CANCELLED)
+                self.assertEqual(self.pair_now(), self.born)
+        self.prompts.clear()
+        self.assertEqual(self.run_cmd(SALE + ["--prova-affari"], ["sì"]), 0)
+        self.assertEqual(self.prompts, [syncstep.ASK_PROMPT])
+        self.assertEqual(len(self.pair_now().deals), 1)
+
+    def test_affare_needs_the_master_and_a_current_photograph(self):
+        self.deal_env(role="slave")
+        self.assertEqual(self.run_cmd(SALE + ["--si", "--prova-affari"]), 1)
+        self.assertEqual(self.out[-1], synctext.DEAL_NEEDS_MASTER.format(slot=MASTER_SLOT))
+        self.deal_env()
+        self.save_in_game("slave")                         # the photograph is of an older save
+        self.out.clear()
+        self.assertEqual(self.run_cmd(SALE + ["--si", "--prova-affari"]), 1)
+        self.assertTrue(self.out[-1].startswith("Non ho la fotografia aggiornata"))
+        self.assertEqual(self.pair_now(), self.born)
+
+    def test_deal_commands_stop_on_the_hold_of_an_unknown_restore(self):
+        detail = appsync.encode_detail((2,), 12)
+        self.deal_env(blocked=pair.DEALS_UNKNOWN, blocked_detail=detail)
+        held = synctext.blocked(pair.DEALS_UNKNOWN, deal_names(self.cfg), (2,), 12)
+        for argv in (SALE + ["--si", "--prova-affari"], ["riscatto", "2", "--si"], ["affare", "annulla", "2", "--si"]):
+            with self.subTest(argv=argv):
+                self.out.clear()
+                self.assertEqual(self.run_cmd(argv), 1)
+                self.assertEqual(self.out, [held])
+        self.assertEqual(self.pair_now(), self.born)
+
+    def test_affare_annulla(self):
+        d, w = ts.a_deal(deals.SALE_AB, "new"), ts.a_deal(deals.SALE_BA, "master_written", number=2)
+        self.deal_env(deals_=(d, w), next_deal=5)
+        self.assertEqual(self.run_cmd(["affare", "annulla", "2", "--si"]), 1)
+        self.assertEqual(self.out, [synctext.cancel_refusal("cancel_not_new", 2)])
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["affare", "annulla", "7", "--si"]), 1)
+        self.assertEqual(self.out, [synctext.cancel_refusal("cancel_unknown", 7)])
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["affare", "annulla", "1"], ["no"]), 1)
+        self.assertEqual(self.pair_now(), self.born)
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["affare", "annulla", "1", "--si"]), 0)
+        names = deal_names(self.cfg)
+        self.assertEqual(self.out, [synctext.deal_line(1, "sale_ab", AP, names),
+                                    synctext.deal_event("deal_cancelled", 1, AP, names)])
+        self.assertEqual((self.pair_now().deals, self.pair_now().next_deal), ((w,), 5))
+        self.assertEqual(self.log, [])                     # no game needed
+        # a write waiting for its check
+        self.deal_env(deals_=(d,), pending=pair.Pending("master", "return_b", "x", 1, 2, None))
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["affare", "annulla", "1", "--si"]), 1)
+        self.assertEqual(self.out, [synctext.cancel_refusal("cancel_pending", 1)])
+        self.assertEqual(self.pair_now(), self.born)
+
+    def test_everything_off_affare_records_only_with_prova(self):
+        # point 4: without --prova-affari nothing; with it every function in PROBED_DEALS, terms at «No»
+        self.assertEqual((proven.DEAL_KINDS, proven.DEAL_TERMS), (frozenset(), frozenset()))
+        commands = {
+            "sale_ab": SALE,
+            "sale_ba": ["affare", "cessione", str(BP), "--costo", "1", "--ingaggio", "2", "--anni", "1"],
+            "swap": ["affare", "scambio", str(AP), str(BP), "--costo", "-3", "--ingaggio", "2", "--anni", "1",
+                     "--ingaggio-altro", "2", "--anni-altro", "2"],
+            "loan_ab_1231": ["affare", "prestito", str(AP), "--costo", "1", "--mesi", "6"],
+            "loan_ba_0630": ["affare", "prestito", str(BP), "--costo", "1", "--mesi", "12"],
+        }
+        for function, argv in commands.items():
+            with self.subTest(function):
+                self.deal_env()
+                self.out.clear()
+                self.assertEqual(self.run_cmd(argv + ["--si"]), 1)
+                self.assertEqual(self.out, [synctext.NOT_PROVEN_DEAL])
+                self.assertEqual(self.pair_now(), self.born)
+                self.out.clear()
+                self.assertEqual(self.run_cmd(argv + ["--si", "--prova-affari"]), 0)
+                d = self.pair_now().deals[0]
+                self.assertEqual((appsync.deal_function(d, (d,)), deals.terms_of(d)), (function, frozenset()))
+
+
+class DealMutexTest(SyncStepCase):
+    """R27: `affare` (every sub-command) and `riscatto` take the mutex and refuse a held or
+    unreadable pair file first."""
+    COMMANDS = (SALE + ["--si", "--prova-affari"], ["riscatto", "1", "--si"], ["affare", "annulla", "1", "--si"])
+
+    def setUp(self):
+        super().setUp()
+        self.master, self.slave = map(bytes, ts.deal_pair())
+        self.born = self.set_pair(b_digest=overlay.club_digest(self.slave, B),
+                                  deals=(ts.a_deal(deals.SALE_AB, "new"),), next_deal=2)
+        self.env(self.master, "master", self.slave)
+
+    def test_affare_takes_the_mutex(self):
+        for argv in self.COMMANDS:
+            with self.subTest(argv=argv):
+                seen = []
+                real = syncstep._RUN[argv[0]]
+
+                def probe(env, flags, say, ask, clock, real=real):
+                    seen.append(self.held)
+                    return real(env, flags, say, ask, clock)
+                before = self.acquired
+                with mock.patch.dict(syncstep._RUN, {argv[0]: probe}):
+                    self.run_cmd(argv)
+                self.assertEqual((seen, self.acquired, self.held), ([True], before + 1, False))
+        self.taken = True
+        for argv in self.COMMANDS:
+            with self.subTest("taken", argv=argv):
+                self.out.clear()
+                self.assertEqual(self.run_cmd(argv), 1)
+                self.assertEqual(self.out, [syncstep.WINDOW_OPEN])
+
+    def refused(self, text, argv):
+        self.env(self.master, "master", self.slave)
+        self.out.clear()
+        before = pair_t.folder_state(self.root)
+        self.assertEqual(self.run_cmd(argv), 1)
+        self.assertEqual(self.out, [text])
+        self.assertEqual(self.log, [])
+        self.assertEqual(pair_t.folder_state(self.root), before)
+
+    def test_affare_refuses_a_held_pair(self):
+        with open(self.pair_path + ".rotto", "w", encoding="utf-8") as f:
+            f.write("{rotto")
+        for argv in self.COMMANDS:
+            with self.subTest(argv=argv):
+                self.refused(synctext.PAIR_BROKEN, argv)
+
+    def test_affare_refuses_an_unreadable_pair(self):
+        text = synctext.PAIR_UNREADABLE.format(detail="[Errno 13] file in uso da un altro processo")
+        with pair_t.unreadable(self.pair_path):
+            for argv in self.COMMANDS:
+                with self.subTest(argv=argv):
+                    self.refused(text, argv)
+        self.assertEqual(self.pair_now(), self.born)
+
+
+class DealEseguiTest(SyncStepCase):
+    def ready(self, deal, owner=None, kinds=None):
+        self.master, self.slave = map(bytes, ts.deal_pair(owner))
+        every = deal if isinstance(deal, tuple) else (deal,)
+        self.set_pair(b_digest=overlay.club_digest(self.slave, B), deals=every, next_deal=9)
+        self.env(self.master, "master", self.slave)
+        self.names = deal_names(self.cfg, self.master, self.slave)
+
+    def test_esegui_writes_a_deal_off_only_with_prova_affari(self):
+        d = ts.a_deal(deals.SALE_BA, "new")
+        self.ready(d)
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertEqual(self.out[-2:], [synctext.deal_line(1, "sale_ba", BP, self.names),
+                                         synctext.NOT_PROVEN_DEAL])
+        self.assert_no_write()
+        self.ready(d)
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-affari"]), 0)
+        self.assertEqual(self.game.memory[BASE], bytes(deals.master_side(self.master, self.slave, A, B, d)))
+        # with the function on, no flag needed
+        self.ready(d)
+        self.out.clear()
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ba"})):
+            self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+        self.assertNotIn(syncstep.PROVA_AFFARI, self.out)
+
+    def test_esegui_prova_affari_refuses_a_function_not_probed(self):
+        loan, option = ts.option_deals("a")
+        self.ready((loan, option), "a")
+        with mock.patch.object(proven, "PROBED_DEALS", proven.PROBED_DEALS - {"option_owner_a"}):
+            self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-affari"]), 1)
+        self.assertEqual(self.out[-2:], [synctext.deal_line(2, "option_owner_a", AP, self.names),
+                                         synctext.NOT_PROBED])
+        self.assert_no_write()
+        # a term set: refused with --prova-affari (R64 OPEN-12)
+        self.ready(ts.a_deal(deals.SALE_AB, "new", bonus_win=3))
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-affari"]), 1)
+        self.assertEqual(self.out[-1], synctext.deal_refusal("term_not_proven", self.names, ("bonus_win",)))
+        self.assert_no_write()
+
+    def test_esegui_says_the_market_row_and_its_detail(self):
+        d = ts.a_deal(deals.SALE_BA, "new")
+        self.ready(d)
+        block = bytes(deals.master_side(self.master, self.slave, A, B, d))
+        rows = [(31, (77, 9001), (dl.B_SLOT, BP))]
+        with mock.patch.object(usertables, "overwritten_market_rows", return_value=rows) as found:
+            self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-affari"]), 0)
+        found.assert_called_once_with(self.master, block, A)
+        i = self.out.index(synctext.market_row_overwritten("A", 9001, BP, self.names))
+        self.assertEqual(self.out[i + 1:], [syncstep.MARKET_DETAIL % (31, 77, 9001), syncstep.SAVE_NOW % MASTER_SLOT])
+        self.assertEqual(syncstep.MARKET_DETAIL % (31, 77, 9001), "Dettaglio tecnico: riga 31, slot 77, id 9001.")
+
+    def test_esegui_delivers_a_written_deal_whatever_the_switch(self):
+        after, slave, d, every = ts.written_pair(deals.SALE_AB)
+        self.set_pair(b_digest=overlay.club_digest(slave, B), deals=tuple(every), next_deal=2)
+        self.env(slave, "slave", after)
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+        names = deal_names(self.cfg, slave, after)
+        received = gate.Finding("deal_received", gate.NOTE, (1, "sale_ab", AP))
+        self.assertIn(syncstep.FINDING_LINE % ("nota", "deal_received", synctext.finding(received, names)), self.out)
+        self.assertEqual(self.pair_now().pending.recipe, "loop_slave")
+
+    def test_prova_passi_never_rebuilds_a_delivery(self):
+        # --prova-passi-6-7 reruns the loop without `slave_side`: never over a deal to deliver
+        after, slave, d, every = ts.written_pair(deals.SALE_AB)
+        kept = steps.Step("loop_slave", None, gate.verdict(
+            [gate.Finding("result_not_returned", gate.STOP, (3684,))]))
+        with mock.patch.object(steps, "slave_step", return_value=kept), \
+                mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("rebuilt")):
+            self.assertIs(syncstep.prova_slave_step(after, slave, A, B, "x", None, pending_deals=every), kept)
+            with self.assertRaises(AssertionError):           # without a deal the shortcut runs
+                syncstep.prova_slave_step(after, slave, A, B, "x", None, pending_deals=())
+
+    def test_stato_and_esegui_show_loan_differs_and_deal_waits_ai_moves(self):
+        loan = dataclasses.replace(ts.option_deals("a")[0], state="done")
+        master, slave = map(bytes, ts.deal_pair("a"))
+        s = bytearray(slave)
+        p = layout.player_off(dl.A_SLOT)
+        s[p + layout.PLAYER_LOAN_FLAG] = 0
+        s[p + layout.PLAYER_LOAN_END:p + layout.PLAYER_LOAN_END + 4] = layout.LOAN_END_NONE
+        slave = bytes(s)
+        self.set_pair(b_digest=overlay.club_digest(slave, B), deals=(loan,), next_deal=2)
+        self.env(master, "master", slave)
+        names = deal_names(self.cfg, master, slave)
+        differs = gate.Finding("loan_differs", gate.STOP, (AP, A))
+        line = syncstep.FINDING_LINE % ("stop", "loan_differs", synctext.finding(differs, names))
+        for argv in (["stato"], ["esegui", "--si"]):
+            with self.subTest(argv=argv):
+                self.out.clear()
+                self.run_cmd(argv)
+                self.assertIn(line, self.out)
+        self.assert_no_write()
+        # a written deal and the master's AI moves on B at the same date (R66 (3))
+        after, slave, d, every = ts.written_pair(deals.SALE_AB)
+        self.set_pair(b_digest=overlay.club_digest(slave, B), deals=tuple(every), next_deal=2)
+        self.env(after, "master", slave)
+        names = deal_names(self.cfg, after, slave)
+        waits = gate.Finding("deal_waits_ai_moves", gate.STOP, (1, 2))
+        moves = (ts.aimoves.AiMove(dl.B_SLOT + 3, BP + 3, "departure", C, B),
+                 ts.aimoves.AiMove(dl.B_SLOT + 4, BP + 4, "departure", C, B))
+        for argv in (["stato"], ["esegui", "--si"]):
+            with self.subTest(argv=argv):
+                self.out.clear()
+                with mock.patch.object(ts.aimoves, "classify", return_value=(moves, ())):
+                    self.run_cmd(argv)
+                self.assertIn(syncstep.FINDING_LINE % ("stop", "deal_waits_ai_moves", synctext.finding(waits, names)),
+                              self.out)
+        self.assert_no_write()
+
+
+class DealStatoTest(SyncStepCase):
+    def test_stato_lists_the_deals_and_the_warning(self):
+        master, slave = ts.deal_pair("a")
+        for block in (master, slave):
+            syncfake.set_date(block, D(2026, 12, 15))          # 16 days before the loan's end
+        master, slave = bytes(master), bytes(slave)
+        loan = dl.loan_with_option(deals.LOAN_AB)
+        sale = ts.a_deal(deals.SALE_BA, "new", number=3)
+        self.set_pair(b_digest=overlay.club_digest(slave, B), deals=(sale, loan), next_deal=4)
+        self.env(master, "master", slave)
+        self.assertEqual(self.run_cmd(["stato"]), 0)
+        names = deal_names(self.cfg, master, slave)
+        i = self.out.index(syncstep.DEALS_HEADER)
+        self.assertEqual(self.out[i:i + 3], [
+            syncstep.DEALS_HEADER,
+            "  n. 1 %s, %s: fatto" % (synctext.function_name("loan_ab_1231", names), names.player(AP)),
+            "  n. 3 %s, %s: registrato" % (synctext.function_name("sale_ba", names), names.player(BP))])
+        move = giro.next_move(master, slave, A, B, overlay.club_digest(slave, B), pending_deals=(sale, loan))
+        self.assertEqual(move.warning, "option_due")
+        self.assertIn(synctext.warning(move, names), self.out)
+        self.assertIn("con diritto di riscatto finisce il 31/12/2026", synctext.warning(move, names))
+        # the new reasons and blocked codes of the deals: the deal's date passed (R64 OPEN-7)
+        self.assertIn(syncstep.MOVE_BLOCKED % synctext.reason(move, names), self.out)
+        self.assertEqual(move.blocked, "deal_date_passed")
+
+
+class DealVerificaTest(SyncStepCase):
+    """Ruling R39 in `verifica`: the same moves as the window's check."""
+
+    def ready(self, role, before, written, other, deals_, recipe, live=None):
+        self.dumps = predump.PreDumpStore(os.path.join(self.root, "predump"))
+        number = self.dumps.save(role, A if role == "master" else B, "x", before,
+                                 blockmap.current_date(before)).number
+        self.pending = pair.Pending(role, recipe, self.written.save(written), number, VERSION, "step-digest")
+        self.born = self.set_pair(b_digest="old", pending=self.pending, deals=tuple(deals_), next_deal=9)
+        self.env(ts.noisy(written, [layout.POINTER[0] + 2]) if live is None else live, role, other,
+                 predumps=self.dumps)
+        return ts.noisy(written, [layout.POINTER[0] + 2]) if live is None else live
+
+    def test_verifica_moves_the_states(self):
+        master, slave = map(bytes, ts.deal_pair())
+        low, high = ts.a_deal(deals.SALE_AB, "new", number=2), ts.a_deal(deals.SALE_BA, "new", number=5)
+        written = bytes(deals.master_side(master, slave, A, B, low))
+        live = self.ready("master", master, written, slave, (high, low), "deal")
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual(self.pair_now().deals, (high, dataclasses.replace(
+            low, state="master_written", master_version=VERSION, master_digest="step-digest")))
+        self.assertIn(synctext.deal_event("deal_master_written", 2, AP, deal_names(self.cfg, live)), self.out)
+        self.assertEqual(self.out[-1], synctext.VERIFIED)
+
+    def test_verifica_delivery_moves_every_master_written_deal(self):
+        master, slave = map(bytes, ts.deal_pair("a"))
+        loan, option = ts.option_deals("a", "master_written")
+        sale = ts.a_deal(deals.SALE_BA, "master_written", number=3)
+        written = bytes(bytearray(slave[:-1]) + b"\x01")
+        live = self.ready("slave", slave, written, master, (loan, option, sale), "loop_slave")
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual([(x.number, x.state, x.slave_version) for x in self.pair_now().deals],
+                         [(1, "exercised", None), (2, "done", VERSION), (3, "done", VERSION)])
+        n = deal_names(self.cfg, live)
+        for line in (synctext.deal_event("deal_exercised", 1, AP, n, "B"), synctext.deal_event("deal_done", 2, AP, n),
+                     synctext.deal_event("deal_done", 3, BP, n)):
+            self.assertIn(line, self.out)
+
+    def test_verifica_lost_differs_and_failed_move_no_deal(self):
+        master, slave = map(bytes, ts.deal_pair())
+        d = ts.a_deal(deals.SALE_AB, "new")
+        written = bytes(deals.master_side(master, slave, A, B, d))
+        for name, live in (("lost", ts.noisy(master, [layout.POINTER[0] + 2])),
+                           ("differs", ts.noisy(written, [layout.POINTER[0] + 2, layout.club_off(C) + 0x40])),
+                           ("not reloaded", written)):
+            with self.subTest(name):
+                self.ready("master", master, written, slave, (d,), "deal", live=live)
+                self.assertEqual(self.run_cmd(["verifica"]), 1)
+                self.assertEqual(self.pair_now().deals, (d,))
+        with self.subTest("a deal write with no new deal"):
+            self.ready("master", master, written, slave, (), "deal")
+            self.out.clear()
+            self.assertEqual(self.run_cmd(["verifica"]), 1)
+            self.assertEqual(self.pair_now(), self.born)
+            self.assertTrue(self.out[-1].startswith("Sincronizzazione non possibile"))
+
+    def test_verifica_ended_and_waits_without_the_photograph(self):
+        master, slave = map(bytes, ts.deal_pair())
+        loan = dataclasses.replace(dl.loan_with_option(deals.LOAN_BA), option_fee=None)
+        written = bytes(bytearray(master[:-1]) + b"\x01")
+        live = self.ready("master", master, written, slave, (loan,), "return_b")
+        seen = []
+
+        def state(m, s, deal):
+            seen.append((m, s, deal))
+            return "ended"
+        with mock.patch.object(deals, "loan_state", side_effect=state):
+            self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual(seen, [(live, slave, loan)])
+        self.assertEqual(self.pair_now().deals, (dataclasses.replace(loan, state="ended"),))
+        self.assertIn(synctext.deal_event("deal_ended", 1, BP, deal_names(self.cfg, live), "B"), self.out)
+        # no current photograph of the other world: no change
+        self.ready("master", master, written, slave, (loan,), "return_b")
+        self.save_in_game("slave")
+        with mock.patch.object(deals, "loan_state", side_effect=AssertionError("read")):
+            self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual(self.pair_now().deals, (loan,))
+
+
 if __name__ == "__main__":
     unittest.main()

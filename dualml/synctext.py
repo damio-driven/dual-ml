@@ -508,6 +508,165 @@ def recover_deal_refused(version, numbers: Sequence) -> str:
     return RECOVER_DEALS_REFUSED.format(version=version, numbers=_numbers(tuple(numbers)))
 
 
+# -- recording a deal, its switch and its Registro lines (Task 14-2) ---------------------
+# plan L616-L618
+DEAL_RECORDED = "Affare registrato: si scrive nella master con «Esegui passaggio», poi passa alla slave."
+# the terms of `deals.TERMS` (plan L615)
+DEAL_TERM_NAMES = {
+    "release_fee": "Costo di rescissione",
+    "bonus_appearance": "Bonus presenze",
+    "bonus_win": "Bonus vittoria",
+    "bonus_clean_sheet": "Zero gol subiti",
+    "solidarity": "Solidarietà",
+}
+OPTION_END_SHOWN = ("Se riscattato, il contratto scade il {date} (data scelta da te: la regola del "
+                    "gioco non è ancora nota).")
+NOT_PROBED = ("Questa funzione non è mai stata fatta sul gioco: non ancora provato sul gioco, nemmeno "
+              "per la prova di accettazione. Nessuna scrittura.")
+# N21 (ruling R44): `syncstep` without --prova-affari, a function not yet in `proven.DEAL_KINDS`
+NOT_PROVEN_DEAL = ("Questa funzione è stata provata sul gioco solo con gli strumenti di prova, mai "
+                   "con DualML: resta spenta finché l'accettazione non la riprova. Per la prova di "
+                   "accettazione: --prova-affari.")
+# a deal command with the slave (or nothing) loaded: the deals are recorded on the live master
+DEAL_NEEDS_MASTER = "Gli affari tra i due club si registrano con la master caricata: carica lo slot {slot}."
+
+
+def term_name(term: str) -> str:
+    """The name of a term of `deals.TERMS`; the code itself when unknown."""
+    return DEAL_TERM_NAMES.get(term, term)
+
+
+def deal_refusal(code: str, n: Names, data: tuple = ()) -> str:
+    """The line of a refusal of a deal at its recording (`appsync.deal_refusals`): the
+    reasons of `deals.refusals`, the form errors and `player_on_loan`. `data` per code:
+    `kind_not_proven` (function,); `term_not_proven`, `form_term_negative` (term,);
+    `club_entries_unknown` (club token or name,); `table_full` (club, case "full" /
+    "unknown" / "table"); `newcomer_has_rows` (club, player); `form_player_unknown`,
+    `form_wage_missing`, `form_years`, `player_on_loan` (player,); the others nothing."""
+    if code == "kind_not_proven":
+        return ("%s: non ancora provato sul gioco. Resta spento finché l'accettazione non lo "
+                "riprova." % function_name(_at(data, 0, UNKNOWN), n))
+    if code == "term_not_proven":
+        return ("%s: non ancora provato sul gioco (il gioco lo tiene fuori dalla parte di memoria "
+                "che DualML scrive, e un modo per scriverlo non è conosciuto). Per fare l'affare "
+                "lascialo a «No»." % term_name(_at(data, 0, UNKNOWN)))
+    if code == "pair_busy":
+        return "C'è ancora un passaggio da finire: prima «Esegui passaggio»."
+    if code == "dates_differ":
+        return "Gli affari tra i due club si fanno con i due mondi alla stessa data: prima allinea la slave."
+    if code == "b_not_returned":
+        return "Prima riporta nella master la rosa di %s." % n.b
+    if code == "window_closed":
+        return "Il mercato è chiuso."
+    if code == "club_entries_unknown":
+        return ("Non riesco a leggere da un compagno di squadra le competizioni di %s: l'affare non "
+                "si registra." % _club_arg(n, _at(data, 0, UNKNOWN_CLUB)))
+    if code == "no_option":
+        return "Questo prestito non ha un diritto di riscatto ancora valido."
+    if code == "table_full":                 # (club, case); R43, R48, R64 OPEN-10
+        club, case = _club_arg(n, _at(data, 0, UNKNOWN_CLUB)), _at(data, 1, "")
+        if case == "full":                   # N2
+            return ("La rosa di %s occupa già tutti i 40 posti (giocatori in squadra e in prestito "
+                    "altrove): cedi o svincola un giocatore, oppure attendi la fine di un prestito in "
+                    "entrata, poi ripeti l'affare; mandare un giocatore in prestito non libera il "
+                    "posto." % club)
+        if case == "table":                  # N3
+            return ("Nella rosa di %s una delle tabelle che DualML scrive per chi arriva non ha più "
+                    "posti liberi: l'affare non viene registrato e niente è stato scritto. Riprova "
+                    "dopo la prossima giornata; se il messaggio resta, segnalalo." % club)
+        return ("DualML non riesce a riconoscere con certezza un posto da liberare nella rosa di %s: "
+                "l'affare non viene registrato e niente è stato scritto. Riprova dopo la prossima "
+                "giornata; se il messaggio resta, segnalalo." % club)
+    if code == "newcomer_has_rows":          # (club, player); N1 (R52, R59)
+        return ("%s ha ancora delle righe nella rosa di %s (c'è già stato, oppure il gioco lo tiene "
+                "lì tra i giocatori del mercato): come il gioco lo riprende in quel club non è ancora "
+                "noto. L'affare non viene registrato e niente è stato scritto; per ora con questo "
+                "giocatore non si può fare." % (n.player(_at(data, 1)), _club_arg(n, _at(data, 0, UNKNOWN_CLUB))))
+    if code == "option_years_missing":
+        return ("Diritto di riscatto: scegli gli anni di contratto se riscattato (da 1 a 5). Il "
+                "gioco non li mostra nella richiesta di prestito, quindi li decidi tu.")
+    if code == "form_player_missing":        # N4
+        return "Scegli il giocatore dell'affare."
+    if code == "form_player_unknown":        # N5
+        return ("%s non è più nella rosa di %s né in quella di %s nella master: chiudi e riapri la "
+                "finestra dell'affare." % (n.player(_at(data, 0)), n.a, n.b))
+    if code == "form_swap_sides":            # N6
+        return "Scambio: scegli un giocatore di %s e uno di %s." % (n.a, n.b)
+    if code == "form_fee_missing":           # not in the brief's list: the fee left empty
+        return "Scrivi il costo di trasferimento (0 se il giocatore passa senza costo)."
+    if code == "form_fee_negative":          # N7
+        return ("Il costo di trasferimento non può essere negativo. Solo nello scambio il "
+                "conguaglio si scrive negativo, quando lo paga %s." % n.b)
+    if code == "form_wage_missing":          # N8
+        return "Scrivi l'ingaggio annuale di %s." % n.player(_at(data, 0))
+    if code == "form_years":                 # N9
+        return "Anni di contratto di %s: da 1 a 5." % n.player(_at(data, 0))
+    if code == "form_months":                # N10
+        return "Prestito: scegli «6 mesi» o «1 anno»."
+    if code == "form_option_not_loan":       # N11
+        return "Il diritto di riscatto si mette solo in un prestito."
+    if code == "form_option_half":           # N12
+        return ("Diritto di riscatto: scrivi sia il costo del riscatto sia l'ingaggio se "
+                "riscattato.")
+    if code == "form_term_negative":         # N13
+        return "%s: il valore non può essere negativo." % term_name(_at(data, 0, UNKNOWN))
+    if code == "player_on_loan":             # N14 (R64 OPEN-9)
+        return ("%s è in prestito: finché il prestito non finisce, o non viene riscattato, non si "
+                "può fare un altro affare con lui." % n.player(_at(data, 0)))
+    return _error(code)
+
+
+def option_end_shown(date) -> str:
+    """`OPTION_END_SHOWN` with the contract end an exercise would write (plan L617)."""
+    return OPTION_END_SHOWN.format(date=_date(date))
+
+
+def deal_not_proven_step(number, function: str, n: Names) -> str:
+    """N20 (ruling R42): the window's master step of a `new` deal whose function is off."""
+    return ("L'affare n. %s (%s) non si scrive dalla finestra: la funzione non è ancora provata "
+            "sul gioco. Nessuna scrittura. Annullalo dall'elenco degli affari oppure, per la prova "
+            "di accettazione, scrivilo con «syncstep esegui --prova-affari»."
+            % (number, function_name(function, n)))
+
+
+def deal_event(code: str, number, player, n: Names, club=None) -> str:
+    """A Registro line of a deal's life: `deal_master_written` (N24), `deal_done` (N25),
+    `deal_exercised` (N26, `club` where the player stays), `deal_ended` (N27, `club` he is
+    back at), `deal_cancelled` (N28)."""
+    who = n.player(player)
+    if code == "deal_master_written":
+        return "Affare n. %s scritto nella master e controllato: %s." % (number, who)
+    if code == "deal_done":
+        return "Affare n. %s completato in entrambi i mondi: %s." % (number, who)
+    if code == "deal_exercised":
+        return ("Prestito dell'affare n. %s riscattato: %s resta a %s."
+                % (number, who, _club_arg(n, club if club is not None else UNKNOWN_CLUB)))
+    if code == "deal_ended":
+        return ("Prestito dell'affare n. %s finito: %s è tornato a %s in entrambi i mondi."
+                % (number, who, _club_arg(n, club if club is not None else UNKNOWN_CLUB)))
+    if code == "deal_cancelled":
+        return "Affare n. %s annullato: non era ancora stato scritto nella master." % number
+    return _error(code)
+
+
+def cancel_refusal(code: str, number) -> str:
+    """«Annulla l'affare» / `syncstep affare annulla` refused (N35-N37)."""
+    if code == "cancel_not_new":
+        return "L'affare n. %s è già scritto nella master: non si può più annullare." % number
+    if code == "cancel_pending":
+        return "C'è una scrittura ancora da controllare: annulla l'affare dopo il controllo."
+    if code == "cancel_unknown":
+        return "Non c'è nessun affare n. %s." % number
+    return _error(code)
+
+
+def market_row_overwritten(club, market, player, n: Names) -> str:
+    """N33 (rulings R61 (4), R63 (6)): the market player's row of `club`'s short table that a
+    newcomer took."""
+    return ("Nella rosa di %s il posto di %s (giocatore del mercato) è andato a %s."
+            % (_club_arg(n, club), n.player(market), n.player(player)))
+
+
 def finding(f: gate.Finding, n: Names) -> str:
     """The line of one finding; "" for a finding that is not told."""
     c, d = f.code, f.data
