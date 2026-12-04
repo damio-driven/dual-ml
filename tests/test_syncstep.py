@@ -2550,5 +2550,40 @@ class DealFixRoundTest(SyncStepCase):
         self.assertEqual(seen, [("giro", p.deals), ("step", p.deals)])
 
 
+
+class ProvaAffariOtherStepsTest(SyncStepCase):
+    """`--prova-affari` on a step that is not the master's deal write: no question, no
+    warning (re-review of f6d0aa3)."""
+
+    def runs_as_without_the_flag(self):
+        self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-affari"]), 0)
+        self.assertEqual(self.prompts, [])
+        self.assertFalse(prova_said(self.out))
+        self.assertNotIn(syncstep.PROVA_SLOT_WRONG % MASTER_SLOT, self.out)
+        self.assertEqual(len(self.game.writes), 1)
+
+    def test_a_slave_delivery(self):
+        after, slave, d, every = ts.written_pair(deals.SALE_AB)
+        self.set_pair(b_digest=overlay.club_digest(slave, B), deals=tuple(every), next_deal=2)
+        self.env(slave, "slave", after)
+        self.runs_as_without_the_flag()
+        self.assertEqual(self.pair_now().pending.recipe, "loop_slave")
+
+    def test_a_master_step_that_is_no_deal(self):
+        master, slave = master_go()
+        self.set_pair()
+        self.env(master, "master", slave)
+        self.runs_as_without_the_flag()
+        self.assertEqual(self.pair_now().pending.recipe, "return_b")
+
+    def test_the_masters_deal_write_asks(self):
+        master, slave = map(bytes, ts.deal_pair())
+        self.set_pair(b_digest=overlay.club_digest(slave, B), deals=(ts.a_deal(deals.SALE_AB, "new"),), next_deal=2)
+        self.env(master, "master", slave)
+        self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-affari"], ["3"]), 0)
+        self.assertEqual(self.prompts, [syncstep.PROVA_SLOT_PROMPT])
+        self.assertIn(syncstep.PROVA_AFFARI_WRITE % (MASTER_SLOT, "A", SLAVE_SLOT, "B"), self.out)
+
+
 if __name__ == "__main__":
     unittest.main()

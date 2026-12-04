@@ -3869,5 +3869,82 @@ class FixRoundMinorTest(DealControllerTest):
                          "Costo del riscatto: il valore non può essere negativo.")
 
 
+
+def b_without_place(slave, case, leaver_keeps=True):
+    """`slave` with club B's tables leaving no place: every free row of the points table
+    ("table") or of the short table ("unknown") keyed by no player, B's own players keeping
+    their rows; `leaver_keeps` False: B's deal player (a swap's leaver) loses his row there
+    too, so his leaving frees nothing."""
+    out = bytearray(slave)
+    table = next(t for t in layout.USER_TABLES if (t[0] == dl.POINTS_TABLE if case == "table" else t[3] == "short"))
+    start, stride, n, _ = table
+    for k in range(n):
+        off = start + stride * k
+        key = struct.unpack_from("<II", out, off)
+        if key in layout.ROW_FREE_KEYS or (not leaver_keeps and key == (dl.B_SLOT, BP)):
+            struct.pack_into("<II", out, off, 7000 + k, 0)
+    assert usertables.missing_tables(bytes(out), B), case
+    return bytes(out)
+
+
+class DealTableStopSlaveTest(DealControllerTest):
+    """R74 (1) at the slave's delivery, rule by rule (re-review of f6d0aa3)."""
+
+    def delivery(self, kind, slave_of):
+        after, slave, d, every = stp.written_pair(kind)
+        d = dataclasses.replace(d, master_version=12)
+        other = [x for x in every if x.number != d.number]
+        changed = slave_of(slave)
+        self.assertEqual(overlay.club_digest(changed, B), overlay.club_digest(slave, B))
+        self.born_with(changed, other + [d], b_digest=overlay.club_digest(slave, B))
+        return after, changed, d
+
+    def test_loan_ab_and_swap_are_judged_at_the_delivery(self):
+        for kind in (deals_mod.LOAN_AB, deals_mod.SWAP):
+            for case in ("table", "unknown"):
+                with self.subTest(kind, case=case):
+                    after, filled, d = self.delivery(kind, lambda s: b_without_place(s, case, False))
+                    want = synctext.deal_write_refusal("table_full", full_names(after), 1, "Frosinone", (case,),
+                                                       "slave", 12)
+                    c = self.ctl(filled, "slave", after)
+                    self.assertEqual(c.view(self.status(), CURRENT).blocked, want)
+                    self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("failed", [want]))
+                    self.assert_no_write()
+
+    def test_the_swaps_b_player_leaves_before_the_place_is_counted(self):
+        for case in ("table", "unknown"):
+            with self.subTest(case):
+                after, filled, d = self.delivery(deals_mod.SWAP, lambda s: b_without_place(s, case))
+                self.assertTrue(usertables.missing_tables(filled, B))       # full while he is there
+                self.assertEqual(appsync._arrivals_in_b(after, filled, B, [d]), [])
+                c = self.ctl(filled, "slave", after)
+                view = c.view(self.status(), CURRENT)
+                self.assertEqual((view.blocked, view.step_needed), ("", True))
+                self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
+
+    def test_newcomer_with_rows_in_b_stops_at_the_delivery(self):
+        def kept(slave):
+            out = bytearray(slave)
+            dl.keep_status_row(out, dl.A_SLOT, AP)
+            return bytes(out)
+        after, slave, d = self.delivery(deals_mod.SALE_AB, kept)
+        want = synctext.deal_write_refusal("newcomer_has_rows", full_names(after), 1, "Frosinone", (AP,),
+                                           "slave", 12)
+        c = self.ctl(slave, "slave", after)
+        self.assertEqual(c.view(self.status(), CURRENT).blocked, want)
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("failed", [want]))
+        self.assert_no_write()
+
+    def test_a_press_from_the_slave_stops_before_switching_to_the_master(self):
+        master, slave = self.worlds()
+        filled = fill_a(master, "table")
+        self.born_with(slave, (deal_new(deals_mod.SALE_BA),))
+        want = synctext.deal_write_refusal("table_full", full_names(filled), 1, "AS Roma", ("table",))
+        with mock.patch.object(proven, "DEAL_KINDS", ON):
+            c = self.ctl(slave, "slave", filled)
+            self.assertEqual(c.preflight(self.status(), CURRENT), appsync.Preflight((), stop=want))
+        self.assert_no_write()
+
+
 if __name__ == "__main__":
     unittest.main()

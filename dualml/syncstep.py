@@ -868,7 +868,10 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
     told = []
     for line, (index, old, _new) in zip(appsync.market_lines(rows, role, names), rows):
         told += [line, MARKET_DETAIL % (index, old[0], old[1])]
-    if PROVA_AFFARI_FLAG in flags and not _prova_confirmed(env, flags, names, PROVA_AFFARI_WRITE, say, ask):
+    # R74 (7): the slot asked and the warning said only for the master's deal write, the one
+    # step the flag lets through; any other step runs as without it
+    if (PROVA_AFFARI_FLAG in flags and role == "master" and step.recipe == steps.DEAL
+            and not _prova_confirmed(env, flags, names, PROVA_AFFARI_WRITE, say, ask)):
         return 1
     return _write(env, p, role, live, step, names, flags, say, ask, clock,
                   lambda: _nothing(env, p, step, say), told)
