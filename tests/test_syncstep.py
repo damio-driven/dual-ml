@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 from dualml import backups, blockmap, config, menustate, monitor, pair, predump, restoredump, snapshots
-from dualml import appsync, instance, syncstep, synctext, syncwrite
+from dualml import appsync, fileio, instance, syncstep, synctext, syncwrite
 from dualml.sync import SyncError, birthcheck, gate, giro, layout, overlay, steps, transplant, verify
 from tests import syncfake
 from tests import test_pair as pair_t
@@ -789,7 +789,7 @@ class EseguiTest(SyncStepCase):
         with mock.patch.object(self.written, "save", side_effect=OSError("disco pieno")):
             self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
         self.assertEqual(self.game.writes, [])
-        self.assertEqual(self.out[-1], synctext.write_refusal("safety", "disco pieno"))
+        self.assertEqual(self.out[-1], synctext.write_refusal("record", "disco pieno"))
         self.assertEqual(self.pair_now(), before)
         # the pair file cannot be written: the same refusal, the pair as it was
         self.log.clear()
@@ -798,7 +798,7 @@ class EseguiTest(SyncStepCase):
         with mock.patch.object(pair, "save", side_effect=OSError("sola lettura")):
             self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
         self.assertEqual(self.game.writes, [])
-        self.assertEqual(self.out[-1], synctext.write_refusal("safety", "sola lettura"))
+        self.assertEqual(self.out[-1], synctext.write_refusal("record", "sola lettura"))
         self.assertEqual(self.pair_now(), before)
 
 
@@ -1159,10 +1159,39 @@ class VerificaTest(SyncStepCase):
         self.assertEqual(self.run_cmd(["verifica"]), 0)                    # run again: verified
         self.assertIsNone(self.pair_now().pending)
 
+    def test_verifica_with_the_written_block_unreadable_now_stops_plainly(self):
+        # F-5b (R73 (2)): not "missing" -> reload_differs on disk; a plain stop, nothing changed
+        from tests import test_fileio as fio
+        self.verify_env(ts.noisy(self.written_block, self.noise))
+        before = self.pair_now()
+        r = fio.Reader(self.written._path(), deny_read=True)
+        try:
+            with mock.patch.object(fileio.time, "sleep"):
+                self.assertEqual(self.run_cmd(["verifica"]), 1)
+        finally:
+            r.done()
+        self.assertEqual(self.out, [synctext.FILE_UNREADABLE.format(
+            name=os.path.basename(self.written._path()), again=synctext.AGAIN_COMMAND)])
+        self.assertEqual(self.pair_now(), before)
+
+    def test_verifica_with_the_written_block_held_verifies_and_says_so(self):
+        # F-5b (R73 (3)): the verified pair is saved; the block left behind is one plain line
+        from tests import test_fileio as fio
+        self.verify_env(ts.noisy(self.written_block, self.noise))
+        r = fio.Reader(self.written._path())
+        try:
+            with mock.patch.object(fileio.time, "sleep"):
+                self.assertEqual(self.run_cmd(["verifica"]), 0)
+        finally:
+            r.done()
+        self.assert_said(synctext.FILE_NOT_REMOVED.format(name=os.path.basename(self.written._path())))
+        self.assert_said(synctext.VERIFIED)
+        self.assertIsNone(self.pair_now().pending)
+
     def test_verifica_waits_for_a_reader_of_the_pair_file(self):
         from tests import test_fileio as fio
         self.verify_env(ts.noisy(self.written_block, self.noise))
-        r = fio.Reader(self.pair_path, secs=1.5)              # e.g. `syncstep stato` reading it
+        r = fio.Reader(self.pair_path, secs=0.5)              # e.g. `syncstep stato` reading it
         try:
             self.assertEqual(self.run_cmd(["verifica"]), 0)
         finally:

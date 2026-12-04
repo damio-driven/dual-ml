@@ -1,7 +1,8 @@
 import dataclasses, datetime, json, os, shutil, tempfile, time, tkinter, unittest
 from unittest import mock
-from dualml import (advisor, app, appsync, autoswitch, backups, blockmap as bm, config, menustate,
-                    monitor, pair, slots, syncchain, synctext, worldstate)
+from dualml import (advisor, app, appsync, autoswitch, backups, blockmap as bm, config, fileio,
+                    menustate, monitor, pair, slots, syncchain, synctext, worldstate)
+from tests import test_fileio as fio
 
 class StubMonitor:
     fresh = None   # read_menu: None gives the menu of `status`; an exception is raised
@@ -3115,6 +3116,136 @@ class FakeSync:
     def restored(self, version=None, partial=False):
         self.calls.append(("restored", version, partial))
     def names(self): return [c[0] for c in self.calls if c[0] != "view"]
+
+
+class UnsavedSync(FakeSync):
+    """A controller whose pair file could not be written (F-5): `retry_save` fails
+    `fails` times, then writes it."""
+    TEXT = "coppia.json non scritto (prova)"
+
+    def __init__(self, fails=1):
+        super().__init__(advisor.SyncView(blocked=self.TEXT))
+        self.unsaved, self.fails, self.retries = self.TEXT, fails, 0
+
+    def retry_save(self):
+        if not self.unsaved:
+            return ""
+        self.retries += 1
+        if self.retries <= self.fails:
+            return self.unsaved
+        self.unsaved = ""
+        return ""
+
+
+class PairNotWrittenWindowTest(unittest.TestCase):
+    """F-5b (ruling R73): the window while coppia.json cannot be written."""
+    setUp = SwitchPanelTest.setUp
+    make = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+    register_app = SwitchPanelTest.register_app
+    INTER = SwitchPanelTest.INTER
+
+    def controller(self, store):
+        return appsync.SyncController(
+            both_cfg(), pair_path=os.path.join(self.tmp.name, "coppia.json"),
+            written=pair.WrittenStore(os.path.join(self.tmp.name, "sync")), snaps=object(),
+            predumps=object(), backups=store, mon=object(), game=object())
+
+    def unsaved(self, sync):
+        """A stop decided while coppia.json is held (call inside `fio.held`)."""
+        with self.assertRaises(fileio.Busy):
+            sync._set_pair(pair.Pair(a=1, b=2, born=True, born_on=D(2026, 8, 1),
+                                     blocked="reload_differs"))
+
+    def test_no_restore_while_the_pair_file_is_not_written(self):
+        store = PanelStore(7)
+        sync = self.controller(store)
+        a = self.make(monitor.Status(monitor.NO_GAME), store=store, sync=sync)
+        with fio.held("coppia.json"):
+            self.unsaved(sync)
+            with mock.patch("tkinter.messagebox.showwarning") as warn, \
+                    mock.patch("tkinter.messagebox.showinfo") as info:
+                a._run_restore(7)
+        self.assertEqual(store.restored, [])                    # no save file moved
+        warn.assert_called_once_with("Ripristina", synctext.PAIR_NOT_SAVED)
+        info.assert_not_called()
+        self.assertEqual(sync.pair.blocked, "reload_differs")   # the decided stop kept
+        # the other program let go: the pair is written first, then the restore runs
+        with mock.patch("tkinter.messagebox.showinfo"):
+            a._run_restore(7)
+        self.assertEqual([r[0] for r in store.restored], [7])
+        self.assertEqual(sync.unsaved, "")
+        self.assertEqual(self.logs(a).count(synctext.PAIR_SAVED_AGAIN), 1)
+
+    def test_no_registration_while_the_pair_file_is_not_written(self):
+        a = self.register_app()
+        sync = self.controller(PanelStore(7))
+        a.sync = sync
+        before = a.cfg
+        with fio.held("coppia.json"):
+            self.unsaved(sync)
+            with mock.patch("tkinter.messagebox.askyesno", return_value=True) as ask, \
+                    mock.patch("dualml.config.save") as save, \
+                    mock.patch("tkinter.messagebox.showwarning") as warn:
+                a._register_world("master")
+        save.assert_not_called()
+        ask.assert_not_called()
+        warn.assert_called_once_with("Registra", synctext.PAIR_NOT_SAVED)
+        self.assertIs(a.cfg, before)
+        self.assertEqual(sync.pair.blocked, "reload_differs")
+
+    def test_closing_with_the_pair_file_not_written_asks_first(self):
+        import inspect
+        sync = self.controller(PanelStore(7))
+        a = self.make(monitor.Status(monitor.NO_GAME), sync=sync)
+        with fio.held("coppia.json"):
+            self.unsaved(sync)
+            with mock.patch("tkinter.messagebox.askyesno", return_value=False) as ask:
+                self.assertFalse(a.confirm_close())
+            ask.assert_called_once_with(app.CLOSE_TITLE, synctext.CLOSE_UNSAVED,
+                                        icon="warning", default="no")
+            with mock.patch("tkinter.messagebox.askyesno", return_value=True):
+                self.assertTrue(a.confirm_close())
+        with mock.patch("tkinter.messagebox.askyesno") as ask:
+            self.assertTrue(a.confirm_close())          # written by the last try: nothing asked
+        ask.assert_not_called()
+        self.assertEqual(sync.unsaved, "")
+        self.assertIn("if not win.confirm_close():", inspect.getsource(app._run))
+
+    def test_the_pair_file_is_tried_again_every_30_ticks_and_at_close(self):
+        sync = UnsavedSync(fails=2)
+        a = self.make(monitor.Status(monitor.NO_GAME), sync=sync)
+        a.refresh()
+        a.refresh()
+        self.assertEqual(sync.retries, 1)                       # the window's first check
+        for _ in range(app.STATE_RETRY_TICKS - 2):
+            a.refresh()
+        self.assertEqual(sync.retries, 1)
+        a.refresh()
+        self.assertEqual(sync.retries, 2)                       # still held
+        self.assertNotIn(synctext.PAIR_SAVED_AGAIN, self.logs(a))
+        a.flush_on_close()                                      # at close: once more, at once
+        self.assertEqual((sync.retries, sync.unsaved), (3, ""))
+        self.assertEqual(self.logs(a).count(synctext.PAIR_SAVED_AGAIN), 1)
+        a.refresh()
+        self.assertEqual(sync.retries, 3)
+        self.assertEqual(self.logs(a).count(synctext.PAIR_SAVED_AGAIN), 1)
+
+    def test_a_press_that_writes_the_pair_file_is_told_too(self):
+        sync = UnsavedSync(fails=99)
+        a = self.make(monitor.Status(monitor.NO_GAME), sync=sync)
+        a.refresh()
+        sync.unsaved = ""                       # an action's own retry wrote it
+        a.refresh()
+        a.refresh()
+        self.assertEqual(self.logs(a).count(synctext.PAIR_SAVED_AGAIN), 1)
+
+    def test_the_plain_run_is_held_while_the_pair_file_is_not_written(self):
+        sync = UnsavedSync()
+        a = self.make(monitor.Status(monitor.NO_GAME), sync=sync)
+        self.assertEqual(a._birth_hold(), UnsavedSync.TEXT)
+        sync.unsaved = ""
+        self.assertEqual(a._birth_hold(), "")
 
 
 class SyncWindowTest(unittest.TestCase):

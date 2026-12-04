@@ -6,7 +6,7 @@ import json
 import os
 import re
 
-from . import blockmap, config, snapshots
+from . import blockmap, config, fileio, snapshots
 
 KEEP = 10
 
@@ -155,14 +155,20 @@ class PreDumpStore:
 
     def load(self, number: int) -> tuple[bytes, DumpInfo] | None:
         """The block and its info; None if missing, broken or not matching its
-        fingerprint. Never raises."""
+        fingerprint. A file of the dump that exists but cannot be read now (another
+        program holds it, after the retries): `fileio.Unreadable` (F-5b, ruling R73),
+        never None, which would turn a "lost" check into "differs"."""
+        bin_path, json_path = self._paths(number)
         try:
-            found = self._read_meta(number)
+            raw_meta = fileio.read_bytes(json_path)
+            packed = fileio.read_bytes(bin_path)
+        except FileNotFoundError:
+            return None
+        try:
+            found = _parse_meta(number, json.loads(raw_meta.decode("utf-8")))
             if found is None:
                 return None
             info, meta = found
-            with open(self._paths(number)[0], "rb") as f:
-                packed = f.read()
             block = snapshots.unpack(packed, meta["packed_size"], meta["block_sha256"])
         except Exception:
             return None

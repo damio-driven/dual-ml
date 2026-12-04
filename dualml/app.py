@@ -89,6 +89,7 @@ REASON_TEXT = {"manuale": "manuale", "automatico": "automatica",
                "prima del ripristino": "prima del ripristino",
                syncwrite.BACKUP_REASON: "prima della sincronizzazione"}
 PAIR_SAVE_FAILED = synctext.PAIR_SAVE_FAILED
+CLOSE_TITLE = "Dual Master League"   # F-5b: the question at close while coppia.json is not written
 # folder of the program: parent of the package folder, wherever the program is started from
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -214,6 +215,7 @@ class App(tk.Tk):
         self._state_error_shown: tuple | None = None
         self._state_wait = 0
         self._pair_wait = 0        # F-5: ticks before the pair file not written is tried again
+        self._pair_unsaved_seen = False   # F-5b: a pair not written was seen (PAIR_SAVED_AGAIN)
         # automatic switch: buttons exist only with a switcher (and the panel)
         self.switcher, self.sender, self.clock = switcher, sender, clock
         self.predumps = predumps   # dump store; None: no dump before a run
@@ -613,11 +615,22 @@ class App(tk.Tk):
         text = getattr(self.sync, "unsaved", "") if self.sync is not None else ""
         return text if isinstance(text, str) else ""
 
+    def _pair_saved_check(self) -> None:
+        """F-5b: PAIR_SAVED_AGAIN logged once whenever a pair not written is on disk
+        again, whoever wrote it (this window's timer, an action's own retry, a
+        restore)."""
+        if self._unsaved_pair():
+            self._pair_unsaved_seen = True
+        elif self._pair_unsaved_seen:
+            self._pair_unsaved_seen = False
+            self.log(synctext.PAIR_SAVED_AGAIN)
+
     def _flush_pair(self, force: bool = False) -> None:
         """F-5 (ruling R72): a pair the controller could not write to coppia.json is
         written again every STATE_RETRY_TICKS ticks (and once more, `force`, when the
         window closes); the line is logged once it is on disk. Every action of the
         controller tries first as well."""
+        self._pair_saved_check()
         if not self._unsaved_pair():
             self._pair_wait = 0
             return
@@ -628,7 +641,32 @@ class App(tk.Tk):
             self._pair_wait = STATE_RETRY_TICKS
             return
         self._pair_wait = 0
-        self.log(synctext.PAIR_SAVED_AGAIN)
+        self._pair_saved_check()
+
+    def _pair_not_written(self) -> str:
+        """F-5b (ruling R73): before a restore or a registration, the pair the
+        controller could not write is written first (`retry_save`); "" when memory
+        and disk agree, else the line that refuses the action (nothing moved)."""
+        retry = getattr(self.sync, "retry_save", None) if self.sync is not None else None
+        if not callable(retry):
+            return ""
+        self._pair_saved_check()
+        line = retry()
+        self._pair_saved_check()
+        return line if isinstance(line, str) else ""
+
+    def confirm_close(self) -> bool:
+        """F-5b (ruling R73): whether the window may close. A pair the controller
+        could not write is tried once more; while it still cannot be written the user
+        is asked (CLOSE_UNSAVED: the pair decided is lost), "no" by default."""
+        try:
+            self._flush_pair(force=True)
+        except Exception:
+            pass
+        if not self._unsaved_pair():
+            return True
+        return bool(messagebox.askyesno(CLOSE_TITLE, synctext.CLOSE_UNSAVED,
+                                        icon=messagebox.WARNING, default=messagebox.NO))
 
     def _sync_startup(self) -> None:
         """Once, at startup: a slot already holding its own world's save is
@@ -1623,6 +1661,12 @@ class App(tk.Tk):
         except Exception as e:
             self.log("Registrazione non riuscita per un errore imprevisto: %s" % e)
             return
+        unsaved = self._pair_not_written()
+        if unsaved:
+            # F-5b (R73): the pair decided is not on disk yet: no new registration over it
+            self.log(unsaved)
+            messagebox.showwarning("Registra", unsaved)
+            return
         current = self._world_of(role)
         replacing = current.club_token is not None and current.club_token != st.club.token
         if replacing and not messagebox.askyesno(
@@ -1711,6 +1755,13 @@ class App(tk.Tk):
             msg = hold if isinstance(hold, str) and hold else synctext.PAIR_BROKEN
             self.log(msg)
             messagebox.showwarning(title, msg)
+            return
+        unsaved = self._pair_not_written()
+        if unsaved:
+            # F-5b (R73): the pair decided is not on disk yet; a restore now could be lost
+            # with it at a close: refused before any file moves
+            self.log(unsaved)
+            messagebox.showwarning(title, unsaved)
             return
         # NO_ACCESS means the game is running but cannot be inspected
         running = self.mon.game_running() or (
@@ -1855,6 +1906,8 @@ def _run() -> None:
         win.log(note)
 
     def on_close():
+        if not win.confirm_close():     # F-5b: coppia.json not written yet: asked, "no" kept
+            return
         try:
             win.flush_on_close()
             mon.close()

@@ -151,6 +151,18 @@ PAIR_NOT_SAVED = ("Non riesco a scrivere il file coppia.json di DualML: " + _HOL
                   "premuto. Chiudi il programma che sta usando il file, se lo conosci, e non "
                   "chiudere DualML finché questo messaggio non sparisce.")
 PAIR_SAVED_AGAIN = "Il file coppia.json è stato scritto: DualML riprende."
+# F-5b (ruling R73): the same hold for a save error of another cause (after its detail)
+PAIR_KEPT = ("Non si è perso nulla: DualML ricorda lo stato della coppia e non fa nient'altro "
+             "finché non riesce a scriverlo; ci riprova da solo ogni mezzo minuto e a ogni "
+             "pulsante premuto. Non chiudere DualML finché questo messaggio non sparisce.")
+# closing the window while the pair decided is still not on disk (asked, "no" by default)
+CLOSE_UNSAVED = ("Il file coppia.json non è ancora scritto: probabilmente un altro programma lo "
+                 "tiene aperto. Se chiudi DualML adesso, l'ultimo stato della coppia (per esempio "
+                 "un ripristino, uno stop o un controllo appena fatto) va perso e al prossimo avvio "
+                 "DualML riparte da quello di prima. Chiudere lo stesso?")
+# a written block DualML could not remove after a check (harmless: the next write replaces it)
+FILE_NOT_REMOVED = ("Non riesco a cancellare il file {name} di DualML: un altro programma lo tiene "
+                    "aperto. Non serve fare niente: la prossima scrittura lo sostituisce.")
 
 
 def _file_name(e) -> str:
@@ -166,10 +178,11 @@ def file_busy(e, again: str) -> str:
 
 def pair_not_saved(e) -> str:
     """The window's line when the pair file could not be written: PAIR_NOT_SAVED
-    after the retries (`fileio.Busy`), else PAIR_SAVE_FAILED with the error."""
+    after the retries (`fileio.Busy`), else PAIR_SAVE_FAILED with the error and the
+    same hold (PAIR_KEPT: DualML keeps it, do not close; F-5b)."""
     if isinstance(e, fileio.Busy):
         return PAIR_NOT_SAVED
-    return PAIR_SAVE_FAILED % (str(e) or type(e).__name__)
+    return PAIR_SAVE_FAILED % (str(e) or type(e).__name__) + " " + PAIR_KEPT
 
 
 # a pair file written before the digest unit changed: its squad digest was dropped; logged once
@@ -648,6 +661,10 @@ def write_refusal(code: str, detail: str = "", slot: int = 0) -> str:
         return "Nessuna Master League caricata, oppure più di una: non scrivo nulla."
     if code == "safety":
         return "Copia di sicurezza non riuscita (%s): non scrivo nulla." % detail
+    if code == "record":            # F-5b: the record of the write before its first byte
+        return ("Non riesco a registrare la scrittura nei file di DualML (%s): non scrivo nulla "
+                "nel gioco e non si è perso nulla. Riprova; se un altro programma tiene aperto "
+                "un file di DualML, chiudilo prima." % detail)
     if code == "bad_block":
         return "Blocco da scrivere non valido: non scrivo nulla."
     if code == "write_failed":

@@ -16,6 +16,7 @@ reload, `do_write` / `do_verify` of a pair not born run the two birth recipes,
 import dataclasses
 import hashlib
 import json
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -290,6 +291,16 @@ def reload_stop(check: PendingCheck) -> tuple[str, tuple]:
 NOT_FOUND = "not_found"
 # the blocked code of each failed `tables_check` (ruling R25)
 TABLES_BLOCKED = {"differs": "tables_differ", NOT_FOUND: "tables_unchecked"}
+
+
+def cleared(store) -> list[str]:
+    """`store.clear()` (a written block after its check, retried: F-5b); [] once it is
+    gone, else the plain line of the file left behind (harmless, the next save
+    replaces it). A store without a folder (None): []."""
+    if store is None or store.clear() is not False:
+        return []
+    path = store._path() if callable(getattr(store, "_path", None)) else ""
+    return [synctext.FILE_NOT_REMOVED.format(name=os.path.basename(path) or "?")]
 
 
 def tables_check(pend: pair.Pending, store, region: tuple[int, bytes] | None) -> str:
@@ -1297,9 +1308,8 @@ class SyncController:
                 return FAILED, [synctext.NOT_RELOADED]
             if state == "lost":
                 self._set_pair(dataclasses.replace(p, pending=None))
-                self.written.clear()
-                self._clear_tables()
-                return FAILED, [synctext.WRITE_LOST]
+                left = cleared(self.written) + self._clear_tables()
+                return FAILED, left + [synctext.WRITE_LOST]
             if state == "verified":
                 sha = current.get(role)
                 if sha is None:
@@ -1318,8 +1328,7 @@ class SyncController:
                 digest = pend.b_digest if pend.b_digest is not None else p.b_digest
                 self._set_pair(self._new_base(dataclasses.replace(p, pending=None, b_digest=digest),
                                               pend, written))
-                self.written.clear()
-                self._clear_tables()
+                lines += cleared(self.written) + self._clear_tables()     # F-5b: left behind, told
                 prune_bases(self.pair, self.base)
                 # F-4: the known change of the load the check accepted (R65), in the Registro
                 lines += synctext.reload_notes(check.notes)
@@ -1346,18 +1355,17 @@ class SyncController:
             self._set_pair(self._new_base(dataclasses.replace(self.pair, pending=None, a=a, b=b,
                                                               birth_stage="slave_done"),
                                           pend, written))
-            self.written.clear()
+            lines += cleared(self.written)
             prune_bases(self.pair, self.base)
         else:
             self._set_pair(dataclasses.replace(self.pair, pending=None))
             self._birth_written = (written, pend.version)
         return OK, lines + [synctext.VERIFIED]
 
-    def _clear_tables(self) -> None:
-        """The written region goes with its pending (the copy made before it stays)."""
-        store = pair.tables_store(self.written)
-        if store is not None:
-            store.clear()
+    def _clear_tables(self) -> list[str]:
+        """The written region goes with its pending (the copy made before it stays);
+        the line of a file left behind (`cleared`)."""
+        return cleared(pair.tables_store(self.written))
 
     def _block_tables(self, code: str, pend: pair.Pending) -> str:
         """Block the pair `code` (`tables_differ` or `tables_unchecked`, the copy of

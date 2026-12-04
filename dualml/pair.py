@@ -612,19 +612,21 @@ class WrittenStore:
         return sha
 
     def load(self, sha256: str) -> bytes | None:
-        """The stored block, or None unless it is intact and has this hash."""
+        """The stored block, or None when there is none or it is not intact with this
+        hash. A file that exists but cannot be read now (another program holds it,
+        after the retries): `fileio.Unreadable` (F-5b, ruling R73), never None, which
+        would make a check of the pending write say "differs"."""
         try:
-            with open(self._path(), "rb") as f:
-                packed = f.read()
-        except OSError:
+            packed = fileio.read_bytes(self._path())
+        except FileNotFoundError:
             return None
         return snapshots.unpack(packed, len(packed), sha256, self.size)
 
-    def clear(self) -> None:
-        try:
-            os.remove(self._path())
-        except FileNotFoundError:
-            pass
+    def clear(self) -> bool:
+        """Remove the stored block, retried (F-5b): True once it is gone; False when
+        another program still holds it, which is harmless (the next save replaces
+        it, every load checks the hash). Never raises."""
+        return fileio.discard(self._path())
 
 
 class BaseStore:

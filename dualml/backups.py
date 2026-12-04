@@ -22,9 +22,13 @@ def _retry_rename(src: str, dst: str, rename=os.rename, sleep=None,
                   attempts: int = RENAME_ATTEMPTS) -> None:
     """rename(src, dst), retried on PermissionError: antivirus or indexer often
     hold a just-written file open for a moment on Windows. The sleeps grow
-    (50 ms, 100 ms, ...); after the last attempt the error is raised. The retry
-    of every DualML file (`fileio.retry`, F-5)."""
-    fileio.retry(rename, src, dst, sleep=sleep, attempts=attempts)
+    (50 ms, 100 ms, ...); after the last attempt `fileio.Busy` (a PermissionError
+    naming `dst`, with a plain text: F-5b) is raised. The retry of every DualML
+    file (`fileio.retry`, F-5)."""
+    try:
+        fileio.retry(rename, src, dst, sleep=sleep, attempts=attempts)
+    except PermissionError as e:
+        raise fileio.Busy(dst, e) from e
 
 
 class RestoreRefused(Exception):
@@ -216,22 +220,13 @@ class BackupStore:
         restored. Return True if the flag was written, False otherwise
         (no exception)."""
         meta = os.path.join(self._folder(number), "meta.json")
-        tmp = meta + ".tmp"
         try:
-            with open(meta, "r", encoding="utf-8") as f:
-                m = json.load(f)
+            m = json.loads(fileio.read_bytes(meta).decode("utf-8"))
             m["incompleta"] = True
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(m, f, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
-            _retry_rename(tmp, meta, rename=os.replace)
+            # F-5b: the meta write through fileio (temp file, replace retried, temp removed)
+            fileio.write_atomic(meta, json.dumps(m, indent=2), prefix=".meta-")
             return True
         except (OSError, ValueError, TypeError):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
             return False
 
     # -- creating --------------------------------------------------------
@@ -266,10 +261,8 @@ class BackupStore:
             created = datetime.datetime.now()
             meta = {"number": number, "created": created.isoformat(), "reason": reason,
                     "files": list(present), "missing": list(missing), "sha256": sha}
-            with open(os.path.join(tmp, "meta.json"), "w", encoding="utf-8") as f:
-                json.dump(meta, f, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
+            fileio.write_atomic(os.path.join(tmp, "meta.json"), json.dumps(meta, indent=2),
+                                prefix=".meta-")         # F-5b: through fileio
             final = self._folder(number)
             _retry_rename(tmp, final)
         except BaseException:

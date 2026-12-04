@@ -207,7 +207,10 @@ def _load_dump(arg: str, store):
         number = int(_DUMP_FILE_RE.fullmatch(os.path.basename(path)).group(1))
         source = predump.PreDumpStore(os.path.dirname(path))
         own = _same_folder(source.root, getattr(store, "root", None))
-    found = source.load(number)
+    try:
+        found = source.load(number)
+    except fileio.Unreadable:           # F-5b: held by another program now: not loaded, refused
+        found = None
     protect = number if own else None
     if found is None:
         return None, Unread(number), protect

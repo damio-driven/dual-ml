@@ -33,7 +33,7 @@ interface (`MonitorGame` is the real one, tests pass a fake):
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from . import blockmap, blockwrite, menustate
+from . import blockmap, blockwrite, fileio, menustate
 from .sync import layout as L, standings, verify
 
 BACKUP_REASON = "prima della sincronizzazione"
@@ -42,7 +42,8 @@ BACKUP_REASON = "prima della sincronizzazione"
 @dataclass(frozen=True)
 class Outcome:
     """What `write_block` did. `code`: "ok", "nothing", "bad_block",
-    "no_world", "changed", "menu", "safety" or "write_failed". `wrote`: the
+    "no_world", "changed", "menu", "safety", "record" (the caller's record before the
+    write failed) or "write_failed". `wrote`: the
     game's memory may have been changed (True from the write call on, also
     when it failed). `ranges` / `nbytes`: the ranges to write and their bytes;
     `dump` / `version`: numbers of the safety copies made (version None when
@@ -71,8 +72,9 @@ def _menu_ready(state) -> bool:
 
 
 def _detail(e: BaseException) -> str:
-    """The text of an exception; its type's name when the text is empty."""
-    return str(e) or type(e).__name__
+    """The text of an exception; its type's name when the text is empty; a file held by
+    another program said plainly (`fileio.plain`, F-5b: no raw WinError)."""
+    return fileio.plain(e)
 
 
 def write_block(game, expected: bytes, out: bytes, *, role: str, club_name: str,
@@ -96,7 +98,7 @@ def write_block(game, expected: bytes, out: bytes, *, role: str, club_name: str,
        "changed"; menu ready, else "menu";
     6b. `before_write(dump, version)`, so that a write is on record before
        its first byte (a crash inside the write leaves something to check
-       at the next start); any exception: "safety", nothing written;
+       at the next start); any exception: "record", nothing written;
     7. one write of the ranges, then one read-back: "ok" when it equals
        `out`; a false return, an exception or another read-back:
        "write_failed".
@@ -143,8 +145,8 @@ def write_block(game, expected: bytes, out: bytes, *, role: str, club_name: str,
     if before_write is not None:
         try:
             before_write(dump, version)
-        except Exception as e:
-            return Outcome(False, False, "safety", _detail(e), n, nbytes, dump, version)
+        except Exception as e:              # F-5b: the record, not a safety copy
+            return Outcome(False, False, "record", _detail(e), n, nbytes, dump, version)
 
     try:
         if game.write_ranges(base, out, ranges) is not True:
@@ -224,7 +226,7 @@ def write_region(game, expected: bytes, out: bytes, *, role: str, copy_store, ba
        exception: "safety";
     6. the region and the menu read again: same base and bytes, else "changed";
        menu ready, else "menu"; then `still_there()`: False gives "changed";
-    6b. `before_write(version)`; any exception: "safety", nothing written;
+    6b. `before_write(version)`; any exception: "record", nothing written;
     7. one write of the blocks, then one read-back of the region at that base:
        "ok" when it equals `out`; a false return, an exception or another
        read-back: "write_failed".
@@ -276,8 +278,8 @@ def write_region(game, expected: bytes, out: bytes, *, role: str, copy_store, ba
     if before_write is not None:
         try:
             before_write(version)
-        except Exception as e:
-            return Outcome(False, False, "safety", _detail(e), n, nbytes, None, version)
+        except Exception as e:              # F-5b: the record, not a safety copy
+            return Outcome(False, False, "record", _detail(e), n, nbytes, None, version)
 
     try:
         if game.write_region_ranges(base, out, ranges) is not True:

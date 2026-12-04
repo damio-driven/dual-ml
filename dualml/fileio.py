@@ -44,6 +44,18 @@ class Unreadable(OSError):
         return self.strerror
 
 
+def plain(e: BaseException) -> str:
+    """The text of an error for a line the user reads: a PermissionError (a file held
+    by another program, even after the retries) as `Busy` says it, naming the file;
+    any other error its own text (its type's name when it has none)."""
+    if isinstance(e, PermissionError) and not isinstance(e, Busy):
+        name = getattr(e, "filename", None)
+        if not name:
+            return "un file è aperto in un altro programma"
+        return str(Busy(str(name), e))
+    return str(e) or type(e).__name__
+
+
 def retry(op, *args, sleep=None, attempts: int = ATTEMPTS):
     """op(*args), retried on PermissionError with growing waits; after the last
     attempt the PermissionError itself is raised. The result of op."""

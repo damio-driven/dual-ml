@@ -10,8 +10,8 @@ import types
 import unittest
 from unittest import mock
 
-from dualml import (advisor, appsync, blockmap, config, menustate, monitor, pair, predump, snapshots,
-                    syncchain, synctext, worldstate)
+from dualml import (advisor, appsync, blockmap, config, fileio, menustate, monitor, pair, predump,
+                    snapshots, syncchain, synctext, worldstate)
 from dualml.sync import (SyncError, birthcheck, gate, giro, layout, overlay, proven, standings, steps,
                          transplant, verify)
 from tests import golden, syncfake
@@ -1027,14 +1027,15 @@ class WriteSideTest(ControllerTest):
         c = self.slave_ready()
         with mock.patch.object(self.written, "save", side_effect=OSError("disco pieno")):
             got = c.do_write(self.status(), frozenset(), CURRENT)
-        self.assertEqual(got, ("failed", [synctext.write_refusal("safety", "disco pieno")]))
+        # F-5b: the record of the write is not called a safety copy
+        self.assertEqual(got, ("failed", [synctext.write_refusal("record", "disco pieno")]))
         self.assertEqual(self.game.writes, [])
         p = pair.load(self.pair_path)
         self.assertEqual((p.blocked, p.pending, c.pair.pending), ("", None, None))
         c = self.slave_ready()
         with mock.patch.object(pair, "save", side_effect=OSError("sola lettura")):
             got = c.do_write(self.status(), frozenset(), CURRENT)
-        self.assertEqual(got, ("failed", [synctext.write_refusal("safety", "sola lettura")]))
+        self.assertEqual(got, ("failed", [synctext.write_refusal("record", "sola lettura")]))
         self.assertEqual(self.game.writes, [])
         self.assertEqual((pair.load(self.pair_path).pending, c.pair.pending), (None, None))
         # the pair file cannot be written after a failed write: one more line says so
@@ -1050,7 +1051,7 @@ class WriteSideTest(ControllerTest):
         with mock.patch.object(pair, "save", side_effect=save_once):
             got = c.do_write(self.status(), frozenset(), CURRENT)
         self.assertEqual(got, ("failed", [synctext.write_refusal("write_failed", slot=slot),
-                                          synctext.PAIR_SAVE_FAILED % "sola lettura"]))
+                                          synctext.pair_not_saved(OSError("sola lettura"))]))
         # the predump store is the same folder: its number grows with each write
         self.assertEqual(dataclasses.replace(pair.load(self.pair_path).pending, dump=1), want)
 
@@ -1264,9 +1265,62 @@ class WriteSideTest(ControllerTest):
         self.assertEqual(fresh.do_verify(self.status(), CURRENT)[0], "ok")
         self.assertIsNone(pair.load(self.pair_path).pending)
 
+    def test_every_action_refuses_while_the_pair_file_is_not_written(self):
+        # F-5b (R73 (6)): the guards of do_tables and do_born (and do_write, do_verify)
+        c = self.slave_ready()
+        with fio.held("coppia.json"):
+            with self.assertRaises(fileio.Busy):
+                c._set_pair(dataclasses.replace(c.pair, b_digest="decided"))
+            stop = ("failed", [synctext.PAIR_NOT_SAVED])
+            with mock.patch.object(proven, "TABLE_COPY", True):
+                self.assertEqual(c.do_tables(self.status(), CURRENT), stop)
+            self.assertEqual(c.do_born(CURRENT), stop)
+            self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), stop)
+            self.assertEqual(c.do_verify(self.status(), CURRENT), stop)
+        self.assert_no_write()
+        self.assertEqual(c.retry_save(), "")
+        self.assertEqual(pair.load(self.pair_path).b_digest, "decided")
+
+    def test_a_written_block_or_predump_that_cannot_be_read_now_is_no_reload_differs(self):
+        # F-5b (R73 (2)): a store another program holds is a plain stop, the pending kept;
+        # never "missing", which would block the pair reload_differs on disk
+        cases = (("written", stp.noisy(self.written_block, self.noise),
+                  lambda: self.written._path()),
+                 ("predump", stp.noisy(self.before, self.noise),
+                  lambda: os.path.join(self.dir, "predump", "%06d.bin.z" % self.pending.dump)))
+        for name, live, path in cases:
+            with self.subTest(store=name):
+                c = self.pending_ready(live)
+                r = fio.Reader(path(), deny_read=True)
+                try:
+                    with mock.patch.object(fileio.time, "sleep"):
+                        got = c.do_verify(self.status(), CURRENT)
+                finally:
+                    r.done()
+                self.assertEqual(got, ("failed", [synctext.FILE_UNREADABLE.format(
+                    name=os.path.basename(path()), again=synctext.AGAIN_WINDOW)]))
+                p = pair.load(self.pair_path)
+                self.assertEqual((p.blocked, p.pending), ("", self.pending))
+                self.assertEqual(c.unsaved, "")
+
+    def test_a_written_block_held_after_a_verified_check_is_only_told(self):
+        # F-5b (R73 (3)): the check is done and saved; a written block another program
+        # holds stays behind (harmless), one plain line, no failure
+        c = self.pending_ready(stp.noisy(self.written_block, self.noise))
+        r = fio.Reader(self.written._path())
+        try:
+            with mock.patch.object(fileio.time, "sleep"):
+                result, lines = c.do_verify(self.status(), CURRENT)
+        finally:
+            r.done()
+        self.assertEqual(result, "ok")
+        self.assertIn(synctext.FILE_NOT_REMOVED.format(name=os.path.basename(self.written._path())),
+                      lines)
+        self.assertIsNone(pair.load(self.pair_path).pending)
+
     def test_a_file_held_while_the_window_saves_is_waited_for(self):
         c = self.pending_ready(stp.noisy(self.written_block, self.noise))
-        r = fio.Reader(self.pair_path, secs=1.5)            # a real reader, e.g. `syncstep stato`
+        r = fio.Reader(self.pair_path, secs=0.5)            # a real reader, e.g. `syncstep stato`
         try:
             got = c.do_verify(self.status(), CURRENT)
         finally:

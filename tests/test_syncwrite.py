@@ -330,6 +330,13 @@ class WriteBlockTest(unittest.TestCase):
                 self.assertEqual(self.log, ["loaded", "menu", "predump save"])
                 self.assertEqual(self.backups.created, [])
 
+    def test_a_backup_held_by_another_program_is_told_plainly(self):
+        # F-5b (R73 (4)): a copy that still fails after the retries: no raw WinError
+        self.backups.exc = PermissionError(13, "Accesso negato", "C:\\x\\backups\\000012")
+        got = self.write()
+        self.assert_refused(got, "safety")
+        self.assertEqual(got.detail, "il file 000012 è aperto in un altro programma")
+
     def test_backup_failure_refuses(self):
         self.backups.exc = OSError("unità di backup assente")
         got = self.write()
@@ -385,7 +392,7 @@ class WriteBlockTest(unittest.TestCase):
                     self.log.append("before_write")
                     raise exc
                 got = self.write_with(record)
-                self.assert_refused(got, "safety")
+                self.assert_refused(got, "record")
                 self.assertEqual(got.detail, detail)
                 self.assertEqual((got.dump, got.version), (7, 12))
                 self.assertEqual(self.log[-1], "before_write")
@@ -720,7 +727,7 @@ class WriteRegionTest(unittest.TestCase):
             raise OSError("sola lettura")
         self.backups.exc = None
         got = self.write(before_write=record)
-        self.assert_refused(got, "safety")
+        self.assert_refused(got, "record")
         self.assertEqual(got.detail, "sola lettura")
 
     def test_region_readback_mismatch_is_write_failed(self):

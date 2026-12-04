@@ -363,11 +363,10 @@ def _loaded(env: Env, say) -> tuple[str, bytes] | None:
     return role, live
 
 
-def _clear_tables(env: Env) -> None:
-    """The written region goes with its pending (the copy made before it stays)."""
-    store = pair.tables_store(env.written)
-    if store is not None:
-        store.clear()
+def _clear_tables(env: Env) -> list[str]:
+    """The written region goes with its pending (the copy made before it stays); the
+    line of a file left behind (`appsync.cleared`)."""
+    return appsync.cleared(pair.tables_store(env.written))
 
 
 _FRESH = object()       # `_photograph`: the region found now
@@ -884,8 +883,7 @@ def _born_check(env: Env, p: pair.Pair, written: bytes, slave: bytes, version: i
                                    env.cfg.slave.club_token, version, names)
     if not _save_pair(new, env, say):
         return 1
-    env.written.clear()
-    for line in lines:
+    for line in appsync.cleared(env.written) + lines:
         say(line)
     return 0 if new.born else 1
 
@@ -914,7 +912,8 @@ def _birth_verified(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes, 
             return 1
         if not _save_pair(rest, env, say):
             return 1
-        env.written.clear()
+        for line in appsync.cleared(env.written):
+            say(line)
         appsync.prune_bases(rest, pair.base_store(env.written))
         say(ZERO_DIFF)
         say(synctext.VERIFIED)
@@ -1073,6 +1072,9 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         # lost; M1: verified only once the slot file changed since the write
         check = appsync.check_pending(pend, env.written, env.predumps, live,
                                       appsync.saved_since(pend, sha))
+    except fileio.Unreadable as e:                     # F-5b: a store held now, nothing changed
+        say(_file_failed(e))
+        return 1
     except Exception as e:                             # a block that is not whole: fail closed
         say(synctext.blocked("unreadable", names, (str(e) or type(e).__name__,)))
         return 1
@@ -1083,8 +1085,8 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
     if state == "lost":
         if not _save_pair(dataclasses.replace(p, pending=None), env, say):
             return 1
-        env.written.clear()
-        _clear_tables(env)
+        for line in appsync.cleared(env.written) + _clear_tables(env):
+            say(line)
         say(synctext.WRITE_LOST)
         say(RUN_AGAIN % ("esegui" if p.born else "nascita"))
         return 1
@@ -1096,7 +1098,11 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
             return _birth_verified(env, p, pend, written, live, sha, names, say)
         region = env.region()                          # found afresh: its base moves at every load
         if pend.region_sha256 is not None:
-            found = appsync.tables_check(pend, pair.tables_store(env.written), region)
+            try:
+                found = appsync.tables_check(pend, pair.tables_store(env.written), region)
+            except fileio.Unreadable as e:             # F-5b: the stored tables held now
+                say(_file_failed(e))
+                return 1
             if found != "ok":
                 code = appsync.TABLES_BLOCKED.get(found, "tables_differ")
                 _save_pair(dataclasses.replace(p, blocked=code,
@@ -1114,8 +1120,8 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
             return 1
         if not _save_pair(new, env, say):
             return 1
-        env.written.clear()
-        _clear_tables(env)
+        for line in appsync.cleared(env.written) + _clear_tables(env):     # F-5b: told, no error
+            say(line)
         appsync.prune_bases(new, pair.base_store(env.written))
         say(ZERO_DIFF)
         for line in synctext.reload_notes(check.notes):    # F-4: R65's accepted change of the load

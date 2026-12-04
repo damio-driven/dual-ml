@@ -76,14 +76,16 @@ def quick_after(flag):
 class Reader:
     """A real second handle on `path`, as another program holds it: `share` 0 lets
     nobody else even read; the default (Python's open) lets others read but not
-    rename or delete. Closed by a timer after `secs` seconds (None: by close())."""
+    rename or delete; `share_delete_only` lets others rename or delete it but not read
+    it. Closed by a timer after `secs` seconds (None: by close())."""
 
-    def __init__(self, path, secs=None, deny_read=False):
-        if deny_read:
+    def __init__(self, path, secs=None, deny_read=False, share_delete_only=False):
+        if deny_read or share_delete_only:
             k32 = ctypes.WinDLL("kernel32", use_last_error=True)
             k32.CreateFileW.restype = ctypes.c_void_p
             self._k32 = k32
-            self._h = k32.CreateFileW(path, 0x80000000, 0, None, 3, 0x80, None)
+            share = 0x4 if share_delete_only else 0      # FILE_SHARE_DELETE
+            self._h = k32.CreateFileW(path, 0x80000000, share, None, 3, 0x80, None)
             if self._h in (None, ctypes.c_void_p(-1).value):
                 raise OSError(ctypes.get_last_error(), "CreateFileW")
             self._f = None
@@ -277,6 +279,69 @@ class RealHandleTest(Case):
         self.assertEqual(sorted(os.listdir(self.dir)), ["coppia.json.rotto"])
 
 
+class StoreTest(Case):
+    """F-5b (R73): the stores of a pending write. A file that exists and cannot be read
+    now is no missing file (that would turn a check into `reload_differs`); a written
+    block that cannot be removed now is left behind, never an error."""
+
+    def test_a_written_block_that_cannot_be_read_now_is_unreadable_not_missing(self):
+        store = pair.WrittenStore(self.dir, size=10)
+        sha = store.save(b"x" * 10)
+        self.no_sleep()
+        r = Reader(store._path(), deny_read=True)
+        try:
+            with self.assertRaises(fileio.Unreadable):
+                store.load(sha)
+        finally:
+            r.done()
+        self.assertIsNotNone(store.load(sha))
+        store.clear()
+        self.assertIsNone(store.load(sha))                       # gone: missing, as before
+
+    def test_a_predump_that_cannot_be_read_now_is_unreadable_not_missing(self):
+        from dualml import blockmap, predump
+        from tests import syncfake
+        dumps = predump.PreDumpStore(self.dir)
+        block = bytes(syncfake.blank_block())
+        n = dumps.save("slave", 7, "B", block, blockmap.current_date(block)).number
+        self.no_sleep()
+        for path in dumps._paths(n):
+            with self.subTest(file=os.path.basename(path)):
+                r = Reader(path, deny_read=True)
+                try:
+                    with self.assertRaises(fileio.Unreadable):
+                        dumps.load(n)
+                finally:
+                    r.done()
+        self.assertEqual(dumps.load(n)[0], block)
+        self.assertIsNone(dumps.load(n + 1))                     # missing: None, as before
+
+    def test_a_written_block_held_open_is_left_behind_without_an_error(self):
+        store = pair.WrittenStore(self.dir)
+        store.save(b"x" * 10)
+        r = Reader(store._path())
+        try:
+            with mock.patch.object(fileio.time, "sleep"):
+                self.assertIs(store.clear(), False)
+        finally:
+            r.done()
+        self.assertTrue(os.path.exists(store._path()))
+        r = Reader(store._path(), secs=0.3)                     # let go in time: removed
+        try:
+            self.assertIs(store.clear(), True)
+        finally:
+            r.done()
+        self.assertFalse(os.path.exists(store._path()))
+
+    def test_a_backup_rename_that_still_fails_is_busy_and_plain(self):
+        from dualml import backups
+        def rename(a, b):
+            raise PermissionError(13, "Accesso negato", a)
+        with self.assertRaises(fileio.Busy) as got:
+            backups._retry_rename("x", os.path.join("y", "000012"), rename=rename, sleep=lambda s: None)
+        self.assertEqual(str(got.exception), "il file 000012 è aperto in un altro programma")
+
+
 class LoadTest(Case):
     """A file that exists but cannot be read now: retried; still unreadable, a plain
     stop with the file left alone; never the defaults (slots 1 and 2: the owner's
@@ -406,14 +471,19 @@ class LoadTest(Case):
                 self.assertFalse(os.path.exists(path + ".rotto"))
 
     def test_restoredump_role_of_leaves_unreadable_settings_alone(self):
+        # a holder that lets others rename the file but not read it: settings that cannot
+        # be read now are never set aside as .rotto (the old load did, and fell back)
         self.no_sleep()
+        before = self.read("dualml.json")
         game = restoredump.RealGame(self.cfg_path, self.dir)
-        r = Reader(self.cfg_path, deny_read=True)
+        r = Reader(self.cfg_path, share_delete_only=True)
         try:
             self.assertEqual(game.role_of(ROMA), "sconosciuto")
+            self.assertTrue(os.path.exists(self.cfg_path))
+            self.assertFalse(os.path.exists(self.cfg_path + ".rotto"))
         finally:
             r.done()
-        self.assertFalse(os.path.exists(self.cfg_path + ".rotto"))
+        self.assertEqual(self.read("dualml.json"), before)
         self.assertEqual(game.role_of(ROMA), "master")
 
 
@@ -428,11 +498,26 @@ class TextTest(unittest.TestCase):
         self.assertTrue(synctext.file_busy(u, synctext.AGAIN_START).startswith(
             "Non riesco a leggere il file dualml.json di DualML: "))
         self.assertEqual(synctext.pair_not_saved(e), synctext.PAIR_NOT_SAVED)
-        self.assertEqual(synctext.pair_not_saved(OSError("sola lettura")),
-                         synctext.PAIR_SAVE_FAILED % "sola lettura")
-        for t in (text, synctext.PAIR_NOT_SAVED, str(e), str(u)):
+        # F-5b: a hold of another cause keeps its detail and says the same about closing
+        other = synctext.pair_not_saved(OSError("sola lettura"))
+        self.assertEqual(other, synctext.PAIR_SAVE_FAILED % "sola lettura" + " " + synctext.PAIR_KEPT)
+        self.assertIn("Non chiudere DualML", other)
+        self.assertIn("Non chiudere DualML", synctext.PAIR_KEPT)
+        self.assertIn("non è ancora scritto", synctext.CLOSE_UNSAVED)
+        record = synctext.write_refusal("record", "il file coppia.json è aperto in un altro programma")
+        self.assertNotIn("Copia di sicurezza", record)
+        self.assertTrue(record.startswith("Non riesco a registrare"))
+        for t in (text, synctext.PAIR_NOT_SAVED, str(e), str(u), record, synctext.CLOSE_UNSAVED,
+                  synctext.FILE_NOT_REMOVED):
             self.assertNotIn("WinError", t)
             self.assertNotIn("Errno", t)
+
+    def test_a_raw_sharing_violation_reads_plainly(self):
+        # a copy that still fails after the retries (backups) is told as the file held
+        e = PermissionError(13, "Accesso negato", os.path.join("x", "000012"))
+        self.assertEqual(fileio.plain(e), "il file 000012 è aperto in un altro programma")
+        self.assertEqual(fileio.plain(OSError("disco pieno")), "disco pieno")
+        self.assertEqual(fileio.plain(ValueError()), "ValueError")
 
 
 if __name__ == "__main__":
