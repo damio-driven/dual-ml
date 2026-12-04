@@ -463,18 +463,23 @@ class DealsInThePairFileTests(unittest.TestCase):
         self.assertEqual(pair.load_checked(self.path), (self.with_deals(), False))
 
     def test_after_restore_carries_the_deals_unchanged(self):
-        # R50: R41's deal rule (drop or roll back by version) is Task 14's; until then
-        # every restore that keeps the pair keeps the deals and the counter as they are
+        # R50 until Task 14; R41 (Task 14-1) replaces it: the `new` deal (2) is dropped by
+        # every restore, and the swap (4, `master_written`, written after copy 41) is kept
+        # only where no version says otherwise; the counter is never lowered
         p = dataclasses.replace(self.with_deals(), born_version=10, birth_stage="slave_done")
         p = pair.with_base(pair.with_base(p, S1, 20), S2, 30)
-        for version, newest, partial in ((None, None, False), (35, None, False), (30, 40, False),
-                                         (25, 40, True), (11, None, True), (None, None, True)):
-            with self.subTest(version=version, newest=newest, partial=partial):
-                r = pair.after_restore(p, version, newest, partial)
+        swap = p.deals[1]
+        for version, newest, partial, role, want in (
+                (None, None, False, None, (swap,)), (35, None, False, None, ()),
+                (30, 40, False, None, ()), (25, 40, True, "slave", (swap,)),
+                (11, None, True, "slave", (swap,)), (None, None, True, None, (swap,)),
+                (42, None, False, None, (swap,)), (45, None, True, "slave", (swap,))):
+            with self.subTest(version=version, newest=newest, partial=partial, role=role):
+                r = pair.after_restore(p, version, newest, partial, role)
                 self.assertTrue(r.born)
-                self.assertEqual((r.deals, r.next_deal), (p.deals, 5))
+                self.assertEqual((r.deals, r.next_deal), (want, 5))
         half = dataclasses.replace(p, born=False)            # a pair not born: kept too
-        self.assertEqual(pair.after_restore(half, 50).deals, p.deals)
+        self.assertEqual(pair.after_restore(half, 50).deals, (swap,))
         # the copy before the birth, and a forget: nothing of the pair holds
         for version in (10, 3):
             with self.subTest(version=version):
@@ -694,6 +699,383 @@ class WrittenStoreTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.store.save(b"\x03" * blockmap.SIZE)
         self.assertEqual(os.listdir(self.tmp.name), [])
+
+
+# -- Task 14-1: the restore rule for the deals (R41 = R53-R57 with R64, R68) ------------
+
+DAY = datetime.date(2026, 8, 10)
+DIG = {n: ("%02d" % n) * 32 for n in range(1, 10)}       # a master step digest per deal
+
+
+def dl(number, state="done", kind="sale_ab", mv=None, sv=None, of_deal=None, digest=None) -> Deal:
+    """A deal of the pair: `mv` / `sv` its master / slave versions."""
+    return Deal(number, kind, DAY, 1000 + number, 1_000_000, state=state, master_version=mv,
+                slave_version=sv, of_deal=of_deal, master_digest=digest,
+                months=6 if kind in ("loan_ab", "loan_ba") else None)
+
+
+def born(*deals_, bases=((10, S1), (20, S2), (30, S3)), next_deal=None) -> pair.Pair:
+    """A born pair (birth before copy 5) with the bases of copies 10, 20, 30, a digest, and
+    `deals_` (next number one above the highest, unless given)."""
+    top = max((d.number for d in deals_), default=0)
+    return pair.Pair(a=3, b=7, born=True, born_version=5, b_digest="ab" * 32, base_sha256=S3,
+                     bases=bases, deals=deals_, next_deal=next_deal or top + 1)
+
+
+def numbers(p: pair.Pair) -> list[int]:
+    return [d.number for d in p.deals]
+
+
+def state_of(p: pair.Pair, number: int) -> str | None:
+    return next((d.state for d in p.deals if d.number == number), None)
+
+
+class DealRestoreRuleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "coppia.json")
+
+    # -- step 2: an unknown copy (R53, R64 OPEN-3, OPEN-4) ---------------------------------
+    def test_restore_unknown_copy_drops_new_deals_and_holds(self):
+        loan = dl(2, "done", "loan_ab", mv=12, sv=13)
+        known = born(dl(1, "new"), loan)
+        control = pair.after_restore(known, 35)
+        self.assertEqual((numbers(control), control.blocked), ([2], ""))       # known: no hold
+        cases = {
+            "version None": (known, dict(version=None)),
+            "the base below is a marker": (born(dl(1, "new"), loan, bases=((10, S1), (20, None), (30, S3))),
+                                           dict(version=25)),
+            "a written deal without master_version": (born(dl(1, "new"), loan, dl(3, "master_written")),
+                                                      dict(version=35)),
+            "a done deal without slave_version": (born(dl(1, "new"), loan, dl(3, "done", mv=31)),
+                                                  dict(version=35)),
+            "an ended loan without slave_version": (born(dl(1, "new"), loan, dl(3, "ended", "loan_ba", mv=31)),
+                                                    dict(version=35)),
+            "an exercised loan without slave_version": (
+                born(dl(1, "new"), loan, dl(3, "exercised", "loan_ba", mv=31),
+                     dl(4, "done", "option", mv=32, sv=33, of_deal=3)), dict(version=35)),
+            "one slot, its world not known": (known, dict(version=35, partial=True)),
+        }
+        for name, (p, kw) in cases.items():
+            with self.subTest(name):
+                r = pair.after_restore(p, **kw)
+                self.assertNotIn(1, numbers(r))                                  # the new deal dropped
+                self.assertEqual(numbers(r), [d.number for d in p.deals if d.state != "new"])
+                self.assertEqual(r.blocked, "deals_unknown")
+                self.assertEqual(json.loads(r.blocked_detail),
+                                 {"data": numbers(r), "version": kw["version"]})
+                self.assertEqual(r.next_deal, p.next_deal)
+                self.assertIsNone(r.b_digest)
+                # nothing dropped or rolled back by version: the deals left are as they were,
+                # an ended loan back to done (R56)
+                self.assertEqual(r.deals, tuple(dataclasses.replace(d, state="done") if d.state == "ended"
+                                                else d for d in p.deals if d.state != "new"))
+
+    def test_restore_unknown_copy_with_only_done_sales_does_not_hold(self):
+        sales = (dl(1, "done", "sale_ab", mv=21, sv=22), dl(2, "done", "sale_ba", mv=23, sv=24),
+                 dl(3, "done", "swap", mv=25, sv=26))
+        r = pair.after_restore(born(*sales, dl(4, "new")), None)
+        self.assertEqual((r.deals, r.blocked, r.blocked_detail, r.next_deal), (sales, "", "", 5))
+        r = pair.after_restore(born(dl(4, "new"), next_deal=7), None)          # nothing left
+        self.assertEqual((r.deals, r.blocked, r.next_deal), ((), "", 7))
+
+    def test_restore_unknown_copy_with_a_done_loan_holds(self):
+        sale = dl(1, "done", "sale_ab", mv=21, sv=22)
+        for other in (dl(2, "done", "loan_ab", mv=23, sv=24), dl(2, "done", "loan_ba", mv=23, sv=24),
+                      dl(2, "ended", "loan_ab", mv=23, sv=24), dl(2, "master_written", "sale_ab", mv=23),
+                      dl(2, "master_written", "swap", mv=23)):
+            with self.subTest(kind=other.kind, state=other.state):
+                r = pair.after_restore(born(sale, other), None)
+                self.assertEqual((r.blocked, json.loads(r.blocked_detail)),
+                                 ("deals_unknown", {"data": [1, 2], "version": None}))
+        loan = dl(2, "exercised", "loan_ba", mv=23, sv=24)
+        opt = dl(3, "done", "option", mv=25, sv=26, of_deal=2)
+        r = pair.after_restore(born(sale, loan, opt), None)
+        self.assertEqual((numbers(r), r.blocked), ([1, 2, 3], "deals_unknown"))
+
+    def test_restore_after_a_recover_slot_marker_holds(self):
+        # R64 OPEN-4: a «Recupera slot» leaves a marker (R16) at the newest copy; a later
+        # restore of a copy after it finds the marker below and holds, although the copy
+        # may be fine (accepted)
+        p = born(dl(1, "done", "loan_ab", mv=12, sv=13))
+        after = pair.after_restore(p, 30, newest=40, partial=True, role="slave")
+        self.assertEqual(after.bases[-1], (40, None))
+        self.assertEqual(after.blocked, "")
+        r = pair.after_restore(after, 41)
+        self.assertEqual((r.blocked, json.loads(r.blocked_detail)),
+                         ("deals_unknown", {"data": [1], "version": 41}))
+        # the same restore with only done sales: no hold
+        q = pair.after_restore(pair.after_restore(born(dl(1, "done", mv=12, sv=13)), 30, newest=40,
+                                                  partial=True, role="slave"), 41)
+        self.assertEqual(q.blocked, "")
+
+    def test_hold_names_the_deals_and_the_copy(self):
+        from dualml import appsync
+        p = born(dl(1, "new"), dl(2, "done", "loan_ab", mv=12, sv=13), dl(4, "master_written", mv=31))
+        for version in (None, 25):
+            with self.subTest(version=version):
+                r = pair.after_restore(dataclasses.replace(p, bases=((10, S1), (20, None))), version)
+                self.assertEqual(appsync.decode_detail(r.blocked_detail), ((2, 4), version))
+                self.assertEqual(r.blocked_detail, appsync.encode_detail((2, 4), version))
+
+    def test_hold_exits_by_restoring_a_listed_copy(self):
+        p = born(dl(1, "done", "loan_ab", mv=12, sv=13), dl(2, "done", mv=31, sv=32))
+        held = pair.after_restore(p, None)
+        self.assertEqual(held.blocked, "deals_unknown")
+        pair.save(held, self.path)
+        self.assertEqual(pair.load(self.path), held)                   # the hold outlives a restart
+        r = pair.after_restore(held, 25)                                # judged again from step 1
+        self.assertEqual((r.blocked, r.blocked_detail, numbers(r)), ("", "", [1]))
+        self.assertEqual(pair.after_restore(held, 3), pair.Pair())      # before the birth
+
+    # -- steps 3 and 4: a known copy (R41, R54, R64 OPEN-5) --------------------------------
+    def test_restore_drops_deals_written_after_the_copy(self):
+        p = born(dl(1, "done", mv=19, sv=19), dl(2, "done", mv=20, sv=21), dl(3, "master_written", mv=21),
+                 dl(4, "master_written", mv=19))
+        r = pair.after_restore(p, 20)
+        self.assertEqual(numbers(r), [1, 4])                            # 20 and 21 dropped, 19 kept
+        self.assertEqual((state_of(r, 1), state_of(r, 4), r.blocked), ("done", "master_written", ""))
+        self.assertEqual(numbers(pair.after_restore(p, 21)), [1, 2, 4])
+
+    def test_restore_rolls_back_a_delivery_after_the_copy(self):
+        p = born(dl(1, "done", mv=15, sv=19, digest=DIG[1]), dl(2, "done", mv=15, sv=20, digest=DIG[2]),
+                 dl(3, "done", mv=15, sv=25, digest=DIG[3]))
+        r = pair.after_restore(p, 20)
+        self.assertEqual([(d.number, d.state, d.slave_version, d.master_version) for d in r.deals],
+                         [(1, "done", 19, 15), (2, "master_written", None, 15), (3, "master_written", None, 15)])
+        self.assertEqual(r.b_digest, DIG[2])                            # R68: the lowest rolled back
+        self.assertEqual(r.deals[1], dataclasses.replace(p.deals[1], state="master_written", slave_version=None))
+
+    def test_one_slot_restore_of_the_slave_rolls_back_the_delivery(self):
+        p = born(dl(1, "done", mv=25, sv=26, digest=DIG[1]), dl(2, "done", mv=15, sv=19),
+                 dl(3, "master_written", mv=22, digest=DIG[3]), dl(4, "new"))
+        r = pair.after_restore(p, 20, newest=40, partial=True, role="slave")
+        self.assertEqual([(d.number, d.state, d.slave_version) for d in r.deals],
+                         [(1, "master_written", None), (2, "done", 19), (3, "master_written", None)])
+        self.assertEqual((r.b_digest, r.blocked), (DIG[1], ""))
+        # the base rule of a one-slot restore is unchanged (R16)
+        self.assertEqual((r.base_sha256, r.bases),
+                         (pair.after_restore(born(), 20, newest=40, partial=True).base_sha256,
+                          pair.after_restore(born(), 20, newest=40, partial=True).bases))
+
+    def test_one_slot_restore_drops_new_deals(self):
+        for role, version in (("slave", 20), ("master", 35)):
+            with self.subTest(role=role):
+                p = born(dl(1, "done", mv=12, sv=13), dl(2, "new"), dl(3, "new"), next_deal=6)
+                r = pair.after_restore(p, version, partial=True, role=role)
+                self.assertEqual((numbers(r), r.next_deal, r.blocked), ([1], 6, ""))
+                self.assertEqual(pair.restore_report(p, r, version),
+                                 [("deal_dropped_restore", 2), ("deal_dropped_restore", 3)])
+
+    def test_master_only_restore_across_a_deal_is_refused(self):
+        p = born(dl(1, "done", mv=20, sv=21), dl(2, "master_written", mv=25), dl(3, "new"),
+                 dl(4, "done", mv=12, sv=13))
+        for version, want in ((19, (1, 2)), (20, (1, 2)), (21, (2,)), (25, (2,)), (26, ())):
+            with self.subTest(version=version):
+                self.assertEqual(pair.restore_refusal(p, version, "master"), want)
+                if want:
+                    with self.assertRaises(ValueError):
+                        pair.after_restore(p, version, partial=True, role="master")
+                else:
+                    r = pair.after_restore(p, version, partial=True, role="master")
+                    self.assertEqual([(d.number, d.state) for d in r.deals],
+                                     [(1, "done"), (2, "master_written"), (4, "done")])
+        for role in ("slave", None):
+            self.assertEqual(pair.restore_refusal(p, 20, role), ())
+        self.assertEqual(pair.restore_refusal(p, None, "master"), ())
+        self.assertEqual(pair.restore_refusal(born(dl(3, "new")), 1, "master"), ())
+        # only a deal past `new` counts (a new deal is never in a world)
+        self.assertEqual(pair.restore_refusal(born(dl(3, "new", mv=30)), 20, "master"), ())
+        # the master's slot alone after the master write: a delivery stays delivered (the
+        # slave keeps it); only the slave's restore rolls it back
+        q = born(dl(1, "done", mv=10, sv=30, digest=DIG[1]))
+        r = pair.after_restore(q, 20, partial=True, role="master")
+        self.assertEqual((r.deals, r.b_digest), (q.deals, None))
+
+    def test_role_must_be_a_world_of_a_one_slot_restore(self):
+        p = born(dl(1, "done", mv=12, sv=13))
+        for kw in (dict(partial=False, role="slave"), dict(partial=True, role="both"),
+                   dict(partial=False, role="master")):
+            with self.subTest(**kw):
+                with self.assertRaises(ValueError):
+                    pair.after_restore(p, 20, **kw)
+
+    # -- step 5: exercise and options (R55) --------------------------------------------------
+    def test_restore_keeps_exercised_only_with_its_done_option(self):
+        p = born(dl(1, "exercised", "loan_ab", mv=10, sv=11), dl(2, "done", "option", mv=15, sv=16, of_deal=1))
+        for version, loan_state, opt_state, lines in (
+                (20, "exercised", "done", []),
+                (16, "done", "master_written", [("deal_loan_back", 1), ("deal_rolled_back", 2)]),
+                (15, "done", None, [("deal_loan_back", 1), ("deal_dropped_restore", 2)])):
+            with self.subTest(version=version):
+                r = pair.after_restore(p, version)
+                self.assertEqual((state_of(r, 1), state_of(r, 2)), (loan_state, opt_state))
+                self.assertEqual(pair.restore_report(p, r, version), lines)
+        # one slot of the slave: the option's delivery rolled back, the loan back in course
+        r = pair.after_restore(p, 16, partial=True, role="slave")
+        self.assertEqual((state_of(r, 1), state_of(r, 2)), ("done", "master_written"))
+
+    def test_dropped_loan_drops_its_option(self):
+        # a full restore drops the loan (written after the copy): its option goes with it
+        p = born(dl(1, "done", "loan_ba", mv=20, sv=21), dl(2, "master_written", "option", mv=15, of_deal=1),
+                 dl(3, "done", mv=12, sv=13))
+        r = pair.after_restore(p, 20)
+        self.assertEqual(numbers(r), [3])
+        self.assertEqual(pair.restore_report(p, r, 20),
+                         [("deal_dropped_restore", 1), ("deal_dropped_restore", 2)])
+        # an unknown copy drops the new loan, and its option
+        q = born(dl(1, "new", "loan_ab"), dl(2, "master_written", "option", mv=15, of_deal=1))
+        r = pair.after_restore(q, None)
+        self.assertEqual((numbers(r), r.blocked), ([], ""))
+
+    def test_orphan_option_raises_and_is_rotto_at_load(self):
+        for orphan in (dl(2, "done", "option", mv=15, sv=16, of_deal=9),
+                       dl(2, "done", "option", mv=15, sv=16, of_deal=1)):        # deal 1 is a sale
+            p = born(dl(1, "done", mv=12, sv=13), orphan)
+            with self.subTest(of_deal=orphan.of_deal):
+                for version in (None, 20, 35):
+                    with self.assertRaises(ValueError):
+                        pair.after_restore(p, version)
+                pair.save(p, self.path)
+                self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
+                self.assertTrue(os.path.exists(self.path + ".rotto"))
+                os.remove(self.path + ".rotto")
+        # with its loan the same file loads
+        p = born(dl(1, "exercised", "loan_ab", mv=10, sv=11), dl(2, "done", "option", mv=15, sv=16, of_deal=1))
+        pair.save(p, self.path)
+        self.assertEqual(pair.load_checked(self.path), (p, False))
+
+    # -- steps 6-8 ---------------------------------------------------------------------------
+    def test_restore_turns_ended_back_to_done(self):
+        p = born(dl(1, "ended", "loan_ab", mv=10, sv=11), dl(2, "ended", "loan_ba", mv=12, sv=13))
+        for kw in (dict(version=20), dict(version=35, partial=True, role="slave"),
+                   dict(version=35, partial=True, role="master"), dict(version=None)):
+            with self.subTest(**kw):
+                r = pair.after_restore(p, **kw)
+                self.assertEqual([d.state for d in r.deals], ["done", "done"])
+                self.assertEqual(r.deals, tuple(dataclasses.replace(d, state="done") for d in p.deals))
+                self.assertEqual(pair.restore_report(p, r, kw["version"]), [])    # no line
+
+    def test_restore_never_lowers_next_deal(self):
+        p = born(dl(1, "new"), dl(2, "done", mv=20, sv=21), dl(3, "master_written", mv=22), next_deal=9)
+        for kw in (dict(version=None), dict(version=20), dict(version=21, partial=True, role="slave"),
+                   dict(version=30, partial=True, role="master"), dict(version=35)):
+            with self.subTest(**kw):
+                self.assertEqual(pair.after_restore(p, **kw).next_deal, 9)
+
+    def test_restore_report_one_line_per_dropped_deal(self):
+        p = born(dl(1, "new"), dl(2, "done", mv=20, sv=21), dl(3, "done", mv=10, sv=20),
+                 dl(4, "exercised", "loan_ab", mv=10, sv=11), dl(5, "done", "option", mv=12, sv=20, of_deal=4),
+                 dl(6, "done", mv=10, sv=11), dl(7, "master_written", mv=25))
+        r = pair.after_restore(p, 20)
+        self.assertEqual(pair.restore_report(p, r, 20),
+                         [("deal_dropped_restore", 1), ("deal_dropped_restore", 2),
+                          ("deal_rolled_back", 3), ("deal_loan_back", 4), ("deal_rolled_back", 5),
+                          ("deal_dropped_restore", 7)])
+        self.assertEqual(pair.restore_report(p, p, 20), [])
+
+    def test_restore_before_the_birth_forgets_the_deals(self):
+        p = born(dl(1, "done", mv=12, sv=13), dl(2, "new"), next_deal=8)
+        r = pair.after_restore(p, 5)
+        self.assertEqual(r, pair.Pair())
+        self.assertEqual(r.next_deal, 1)                                # R64 OPEN-14
+        self.assertEqual(pair.restore_report(p, r, 5),
+                         [("deal_dropped_restore", 1), ("deal_dropped_restore", 2)])
+
+    def test_base_rule_unchanged_with_deals(self):
+        sales = (dl(1, "done", mv=2, sv=3),)                    # kept by every restore below
+        for version, newest, partial, role in ((None, None, False, None), (35, None, False, None),
+                                               (30, 40, False, None), (25, 40, True, "slave"),
+                                               (11, None, True, "master"), (20, 40, True, "slave")):
+            with self.subTest(version=version, newest=newest, partial=partial, role=role):
+                with_deals = pair.after_restore(born(*sales), version, newest, partial, role)
+                without = pair.after_restore(born(), version, newest, partial, role)
+                self.assertEqual(dataclasses.replace(with_deals, deals=(), next_deal=1), without)
+
+    def test_restore_drops_the_digest(self):
+        p = born(dl(1, "done", mv=12, sv=13, digest=DIG[1]), dl(2, "master_written", mv=14, digest=DIG[2]))
+        for kw in (dict(version=None), dict(version=20), dict(version=35, partial=True, role="slave"),
+                   dict(version=35, partial=True, role="master"), dict(version=14), dict(version=2)):
+            with self.subTest(**kw):
+                self.assertIsNone(pair.after_restore(p, **kw).b_digest)
+
+    def test_rolled_back_deal_puts_its_digest_back(self):
+        p = born(dl(1, "done", mv=12, sv=13), dl(2, "done", mv=14, sv=21, digest=DIG[2]),
+                 dl(3, "done", mv=14, sv=21, digest=DIG[3]))
+        for kw in (dict(version=20), dict(version=21, partial=True, role="slave")):
+            with self.subTest(**kw):
+                r = pair.after_restore(p, **kw)
+                self.assertEqual(r.b_digest, DIG[2])
+        # a deal written before R68 (no digest): None, so the delivery stops
+        q = born(dl(2, "done", mv=14, sv=21))
+        self.assertIsNone(pair.after_restore(q, 20).b_digest)
+        # nothing rolled back: None
+        self.assertIsNone(pair.after_restore(p, 22).b_digest)
+
+    # -- cancel (R43 part 2) and the file ----------------------------------------------------
+    def test_cancel_deal_only_new(self):
+        p = born(dl(1, "done", mv=12, sv=13), dl(2, "new"), dl(3, "master_written", mv=14), next_deal=5)
+        before = p
+        r = pair.cancel_deal(p, 2)
+        self.assertEqual((numbers(r), r.next_deal), ([1, 3], 5))        # the number is retired
+        self.assertEqual(r, dataclasses.replace(p, deals=(p.deals[0], p.deals[2])))
+        self.assertIs(p, before)
+        for number, code in ((1, "cancel_not_new"), (3, "cancel_not_new"), (4, "cancel_unknown"),
+                             (2 + 10, "cancel_unknown")):
+            with self.subTest(number=number):
+                with self.assertRaises(ValueError) as e:
+                    pair.cancel_deal(p, number)
+                self.assertEqual(str(e.exception), code)
+        for state in ("ended", "exercised"):
+            with self.subTest(state=state):
+                with self.assertRaises(ValueError) as e:
+                    pair.cancel_deal(born(dl(1, state, "loan_ab", mv=1, sv=2)), 1)
+                self.assertEqual(str(e.exception), "cancel_not_new")
+        # a new loan an option names (not reachable by recording: `no_option`): never an
+        # orphan option left in the file
+        with self.assertRaises(ValueError) as e:
+            pair.cancel_deal(born(dl(1, "new", "loan_ab"), dl(2, "new", "option", of_deal=1)), 1)
+        self.assertEqual(str(e.exception), "cancel_has_option")
+
+    def test_master_digest_round_trip_and_old_files(self):
+        p = born(dl(1, "master_written", mv=12, digest=DIG[1]), dl(2, "new"))
+        pair.save(p, self.path)
+        self.assertEqual(pair.load(self.path), p)
+        with open(self.path, encoding="utf-8") as f:
+            raw = json.load(f)
+        self.assertEqual([d["master_digest"] for d in raw["deals"]], [DIG[1], None])
+        # a file written before R68: no `master_digest` key, loads None
+        for d in raw["deals"]:
+            del d["master_digest"]
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        self.assertEqual(pair.load(self.path),
+                         dataclasses.replace(p, deals=(dataclasses.replace(p.deals[0], master_digest=None),
+                                                       p.deals[1])))
+        # a wrong type: .rotto
+        for bad in (5, ["ab"], True):
+            with self.subTest(bad=bad):
+                raw["deals"][0]["master_digest"] = bad
+                with open(self.path, "w", encoding="utf-8") as f:
+                    json.dump(raw, f)
+                self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
+                os.remove(self.path + ".rotto")
+
+    def test_old_pair_file_of_task_13_loads(self):
+        # a pair file written by the code before Task 14: deals without `master_digest`,
+        # the base rule's fields; it loads, and a restore judges its deals
+        p = born(dl(1, "done", "loan_ab", mv=12, sv=13), dl(2, "new"))
+        pair.save(p, self.path)
+        with open(self.path, encoding="utf-8") as f:
+            raw = json.load(f)
+        for d in raw["deals"]:
+            del d["master_digest"]
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        old, held = pair.load_checked(self.path)
+        self.assertEqual((old, held), (p, False))
+        self.assertEqual(numbers(pair.after_restore(old, 20)), [1])
 
 
 if __name__ == "__main__":

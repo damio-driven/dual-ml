@@ -270,6 +270,31 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
     if code == "not_settled":
         return ("Il salvataggio di %s cambia ancora a ogni caricamento: nascita annullata, "
                 "nessuna scrittura." % _club_arg(n, _at(data, 0, UNKNOWN_CLUB)))
+    if code == "loan_not_ended":            # (number, player, loan end); plan L619
+        return ("Il prestito di %s doveva finire il %s, ma in un mondo non è finito: nessuna "
+                "scrittura, serve un controllo." % (n.player(_at(data, 1)), _date(_at(data, 2, None))))
+    if code == "deal_date_passed":          # (number, date); R64 OPEN-7
+        return ("L'affare n. %s è stato registrato il %s, ma la master ora è a un'altra data: non "
+                "si può più scrivere. Nessuna scrittura: annullalo dall'elenco degli affari e, se "
+                "vuoi, registralo di nuovo." % (_at(data, 0), _date(_at(data, 1, None))))
+    if code == "deal_slave_changed":        # (number, master_version); R66 (1), R68
+        mv = _at(data, 1, None)
+        copy = ("la copia n. %s (di prima che l'affare fosse scritto nella master)" % mv
+                if mv is not None else
+                "una copia di sicurezza di prima che l'affare fosse scritto nella master")
+        return ("L'affare n. %s è scritto nella master, ma la rosa di %s nella slave non è più "
+                "quella che la master ha visto quando l'ha scritto (cambiata nella slave, o "
+                "riportata indietro da un ripristino): non si può portare nella slave. Nessuna "
+                "scrittura: chiudi il gioco, ripristina %s e registra di nuovo l'affare."
+                % (_at(data, 0), n.b, copy))
+    if code == "deals_unknown":             # (numbers...) with `version`; R53 (Part 14-4: N19b)
+        if len(data) == 1:
+            return ("ATTENZIONE: la copia ripristinata non dice se contiene l'affare n. %s: DualML "
+                    "non sa più in che stato è e non scrive nulla. Chiudi il gioco e ripristina "
+                    "un'altra copia dell'elenco." % _at(data, 0))
+        return ("ATTENZIONE: la copia ripristinata non dice se contiene gli affari n. %s: DualML "
+                "non sa più in che stato sono e non scrive nulla. Chiudi il gioco e ripristina "
+                "un'altra copia dell'elenco." % (_numbers(data) or UNKNOWN))
     return _error(code)
 
 
@@ -325,7 +350,103 @@ def reason(move: giro.Move, n: Names, jump: tuple | None = None) -> str:
     if r == "b_fixture_unknown":
         return ("La prossima partita di %s non è ancora nel calendario della master: avanza "
                 "con %s." % (n.b, n.a))
+    if r == "deal_to_write":                 # (number,); R45, the first press
+        return ("Affare n. %s registrato: premi «Esegui passaggio» per scriverlo nella master. "
+                "Non avanzare." % _at(move.data, 0))
+    if r == "deal_to_slave":                 # (number,); R45, the second press
+        return ("Affare n. %s scritto nella master: premi «Esegui passaggio» per portarlo nella "
+                "slave. Non avanzare in nessuno dei due mondi." % _at(move.data, 0))
     return _error(r or "reason")
+
+
+def warning(move: giro.Move, n: Names) -> str:
+    """The line of a turn-rule move's warning (`giro.Move.warning`), "" for none."""
+    w, d = move.warning, move.warning_data
+    if not w:
+        return ""
+    if w == "option_due":                    # (number, player, loan end); plan L619
+        return ("Il prestito di %s con diritto di riscatto finisce il %s: se vuoi esercitarlo, "
+                "fallo prima." % (n.player(_at(d, 1)), _date(_at(d, 2, None))))
+    return _error(w)
+
+
+# -- the deals between the two clubs (Task 14) ---------------------------------------------
+# the function names of `deals.FUNCTIONS` (plan L614; {a}, {b}: the clubs' names)
+DEAL_FUNCTION_NAMES = {
+    "sale_ab": "Cessione da {a} a {b}",
+    "sale_ba": "Cessione da {b} a {a}",
+    "swap": "Scambio con conguaglio",
+    "loan_ab_1231": "Prestito da {a} a {b} fino al 31/12",
+    "loan_ab_0630": "Prestito da {a} a {b} fino al 30/06",
+    "loan_ba_1231": "Prestito da {b} a {a} fino al 31/12",
+    "loan_ba_0630": "Prestito da {b} a {a} fino al 30/06",
+    "loan_ab_jan_1y": ("Prestito di 1 anno da {a} a {b} chiesto a gennaio (fino al 31/12, dopo il "
+                       "cambio di stagione)"),
+    "loan_ba_jan_1y": ("Prestito di 1 anno da {b} a {a} chiesto a gennaio (fino al 31/12, dopo il "
+                       "cambio di stagione)"),
+    "option_owner_a": "Riscatto di un giocatore prestato da {a}",
+    "option_owner_b": "Riscatto di un giocatore prestato da {b}",
+}
+# the states of `deals.STATES` (N34)
+DEAL_STATE_NAMES = {
+    "new": "registrato",
+    "master_written": "scritto nella master",
+    "done": "fatto",
+    "ended": "prestito finito",
+    "exercised": "riscattato",
+}
+# «Recupera slot» refused (ruling R54; `pair.restore_refusal`): {version}, {number(s)}
+RECOVER_DEAL_REFUSED = ("Recupero non eseguito, niente è stato toccato. La copia n. {version} è di "
+                        "prima dell'affare n. {number}: la master tornerebbe senza l'affare e la slave "
+                        "resterebbe com'è adesso. Ripristina tutta la copia con «Ripristina» (i due "
+                        "slot insieme).")
+RECOVER_DEALS_REFUSED = ("Recupero non eseguito, niente è stato toccato. La copia n. {version} è di "
+                         "prima degli affari n. {numbers}: la master tornerebbe senza quegli affari e "
+                         "la slave resterebbe com'è adesso. Ripristina tutta la copia con «Ripristina» "
+                         "(i due slot insieme).")
+
+
+def function_name(function: str, n: Names) -> str:
+    """The name of a deal's function (`deals.function_of`); the code itself when unknown."""
+    text = DEAL_FUNCTION_NAMES.get(function)
+    return function if text is None else text.format(a=n.a, b=n.b)
+
+
+def deal_line(number, function: str, player, n: Names) -> str:
+    """One deal: «Affare n. {number}: {function}, {player}.» (N23)."""
+    return "Affare n. %s: %s, %s." % (number, function_name(function, n), n.player(player))
+
+
+def deal_state(state: str) -> str:
+    """The state of a deal (N34); the code itself when unknown."""
+    return DEAL_STATE_NAMES.get(state, state)
+
+
+def _of_copy(version) -> str:
+    return "della copia n. %s" % version if version is not None else "di una copia di sicurezza"
+
+
+def restore_line(code: str, number, version, n: Names) -> str:
+    """The Registro line of `pair.restore_report`'s (code, number) after the restore of
+    copy `version` (None: not known)."""
+    if code == "deal_dropped_restore":       # N29 (R57)
+        return "Affare n. %s annullato dal ripristino %s." % (number, _of_copy(version))
+    if code == "deal_rolled_back":           # N30 (R54, R68)
+        return ("Affare n. %s: con il ripristino %s la slave è tornata a prima dell'affare. Si "
+                "riporta nella slave solo se la rosa di %s nella slave è quella che la master ha "
+                "visto; altrimenti DualML si ferma e dice quale copia ripristinare."
+                % (number, _of_copy(version), n.b))
+    if code == "deal_loan_back":             # N31 (R55)
+        return ("Prestito dell'affare n. %s: dopo il ripristino %s il riscatto non c'è più e il "
+                "prestito torna in corso." % (number, _of_copy(version)))
+    return _error(code)
+
+
+def recover_deal_refused(version, numbers: Sequence) -> str:
+    """«Recupera slot» refused across deals (N22): `pair.restore_refusal`'s numbers."""
+    if len(numbers) == 1:
+        return RECOVER_DEAL_REFUSED.format(version=version, number=numbers[0])
+    return RECOVER_DEALS_REFUSED.format(version=version, numbers=_numbers(tuple(numbers)))
 
 
 def finding(f: gate.Finding, n: Names) -> str:

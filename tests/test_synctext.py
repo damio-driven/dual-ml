@@ -1,4 +1,5 @@
 """Italian texts of the sync: pure string tests."""
+import dataclasses
 import datetime
 import unittest
 
@@ -692,6 +693,156 @@ class TextTest(unittest.TestCase):
             self.assertNotIn(str(B_TOK), t)
         # a technical detail may carry anything
         self.assertIn("0x52", T.finding(gate.Finding("sync_error", gate.STOP, ("0x52 bad",)), N))
+
+
+# Task 14-1: the codes the pure layer produces, with the data shape it gives
+DEAL_BLOCKED = {
+    "loan_not_ended": (3, 88, D(2026, 12, 31)),
+    "deal_date_passed": (3, D(2026, 8, 10)),
+    "deal_slave_changed": (3, 17),
+    "deals_unknown": (2, 4),
+}
+DEAL_REASONS = {"deal_to_write": ("master", (3,)), "deal_to_slave": ("slave", (3,))}
+DEAL_RESTORE_LINES = ("deal_dropped_restore", "deal_rolled_back", "deal_loan_back")
+
+
+def warned(code, data=()):
+    """A Move with the warning `code` (Task 14-1)."""
+    return dataclasses.replace(move("clash"), warning=code, warning_data=data)
+
+
+class DealTextTest(unittest.TestCase):
+    def test_every_deal_code_has_a_text(self):
+        from dualml.sync import deals
+        for code, data in DEAL_BLOCKED.items():
+            with self.subTest(code):
+                text = T.blocked(code, N, data, 9)
+                self.assertTrue(text)
+                self.assertNotIn("Dettaglio tecnico", text)
+                self.assertEqual(T.reason(move("", may=False, blocked=code, data=data), N),
+                                 T.blocked(code, N, data))
+        for code, (world, data) in DEAL_REASONS.items():
+            with self.subTest(code):
+                text = T.reason(move(code, world, False, data=data), N)
+                self.assertTrue(text)
+                self.assertNotIn("Dettaglio tecnico", text)
+        for code in DEAL_RESTORE_LINES:
+            for version in (12, None):
+                with self.subTest(code, version=version):
+                    self.assertNotIn("Dettaglio tecnico", T.restore_line(code, 3, version, N))
+        self.assertEqual(set(T.DEAL_FUNCTION_NAMES), set(deals.FUNCTIONS))
+        self.assertEqual(set(T.DEAL_STATE_NAMES), set(deals.STATES))
+        self.assertTrue(T.warning(warned("option_due", (3, 88, D(2026, 12, 31))), N))
+
+    def test_deal_reason_texts(self):
+        self.assertEqual(T.reason(move("deal_to_write", may=False, data=(3,)), N),
+                         "Affare n. 3 registrato: premi «Esegui passaggio» per scriverlo nella master. "
+                         "Non avanzare.")
+        self.assertEqual(T.reason(move("deal_to_slave", "slave", False, data=(3,)), N),
+                         "Affare n. 3 scritto nella master: premi «Esegui passaggio» per portarlo nella "
+                         "slave. Non avanzare in nessuno dei due mondi.")
+
+    def test_deal_blocked_texts(self):
+        self.assertEqual(T.blocked("loan_not_ended", N, (3, 88, D(2026, 12, 31))),
+                         "Il prestito di Giulio Vinciati doveva finire il 31/12/2026, ma in un mondo non "
+                         "è finito: nessuna scrittura, serve un controllo.")
+        self.assertEqual(T.blocked("deal_date_passed", N, (3, D(2026, 8, 10))),
+                         "L'affare n. 3 è stato registrato il 10/08/2026, ma la master ora è a un'altra "
+                         "data: non si può più scrivere. Nessuna scrittura: annullalo dall'elenco degli "
+                         "affari e, se vuoi, registralo di nuovo.")
+        self.assertEqual(T.blocked("deal_slave_changed", N, (3, 17)),
+                         "L'affare n. 3 è scritto nella master, ma la rosa di Benevento nella slave non è "
+                         "più quella che la master ha visto quando l'ha scritto (cambiata nella slave, o "
+                         "riportata indietro da un ripristino): non si può portare nella slave. Nessuna "
+                         "scrittura: chiudi il gioco, ripristina la copia n. 17 (di prima che l'affare "
+                         "fosse scritto nella master) e registra di nuovo l'affare.")
+        self.assertEqual(T.blocked("deal_slave_changed", N, (3, None)),
+                         "L'affare n. 3 è scritto nella master, ma la rosa di Benevento nella slave non è "
+                         "più quella che la master ha visto quando l'ha scritto (cambiata nella slave, o "
+                         "riportata indietro da un ripristino): non si può portare nella slave. Nessuna "
+                         "scrittura: chiudi il gioco, ripristina una copia di sicurezza di prima che "
+                         "l'affare fosse scritto nella master e registra di nuovo l'affare.")
+        self.assertEqual(T.blocked("deals_unknown", N, (2, 4), 25),
+                         "ATTENZIONE: la copia ripristinata non dice se contiene gli affari n. 2, 4: "
+                         "DualML non sa più in che stato sono e non scrive nulla. Chiudi il gioco e "
+                         "ripristina un'altra copia dell'elenco.")
+        self.assertEqual(T.blocked("deals_unknown", N, (4,)),
+                         "ATTENZIONE: la copia ripristinata non dice se contiene l'affare n. 4: DualML "
+                         "non sa più in che stato è e non scrive nulla. Chiudi il gioco e ripristina "
+                         "un'altra copia dell'elenco.")
+        # the detail the pair file holds reads back into the same text (appsync's shape)
+        from dualml import appsync, pair
+        from dualml.sync.deals import Deal
+        held = pair.after_restore(pair.Pair(a=3, b=7, born=True, deals=(
+            Deal(2, "loan_ab", D(2026, 8, 10), 88, 1, months=6, state="done", master_version=1,
+                 slave_version=2),), next_deal=3), None)
+        data, version = appsync.decode_detail(held.blocked_detail)
+        self.assertEqual(T.blocked(held.blocked, N, data, version), T.blocked("deals_unknown", N, (2,)))
+
+    def test_option_due_warning(self):
+        m = warned("option_due", (3, 88, D(2026, 12, 31)))
+        self.assertEqual(T.warning(m, N),
+                         "Il prestito di Giulio Vinciati con diritto di riscatto finisce il "
+                         "31/12/2026: se vuoi esercitarlo, fallo prima.")
+        self.assertEqual(T.warning(move("clash"), N), "")
+        self.assertEqual(T.warning(warned("zzz"), N),
+                         "Sincronizzazione non possibile: nessuna scrittura. Dettaglio tecnico: zzz")
+
+    def test_deal_lines_and_states(self):
+        self.assertEqual(T.deal_line(3, "sale_ab", 88, N), "Affare n. 3: Cessione da Milan a Benevento, "
+                                                           "Giulio Vinciati.")
+        self.assertEqual(T.deal_line(4, "loan_ba_jan_1y", 77, N),
+                         "Affare n. 4: Prestito di 1 anno da Benevento a Milan chiesto a gennaio (fino al "
+                         "31/12, dopo il cambio di stagione), giocatore n. 77.")
+        names = {f: T.function_name(f, N) for f in T.DEAL_FUNCTION_NAMES}
+        self.assertEqual(names, {
+            "sale_ab": "Cessione da Milan a Benevento", "sale_ba": "Cessione da Benevento a Milan",
+            "swap": "Scambio con conguaglio",
+            "loan_ab_1231": "Prestito da Milan a Benevento fino al 31/12",
+            "loan_ab_0630": "Prestito da Milan a Benevento fino al 30/06",
+            "loan_ba_1231": "Prestito da Benevento a Milan fino al 31/12",
+            "loan_ba_0630": "Prestito da Benevento a Milan fino al 30/06",
+            "loan_ab_jan_1y": "Prestito di 1 anno da Milan a Benevento chiesto a gennaio (fino al 31/12, "
+                              "dopo il cambio di stagione)",
+            "loan_ba_jan_1y": "Prestito di 1 anno da Benevento a Milan chiesto a gennaio (fino al 31/12, "
+                              "dopo il cambio di stagione)",
+            "option_owner_a": "Riscatto di un giocatore prestato da Milan",
+            "option_owner_b": "Riscatto di un giocatore prestato da Benevento"})
+        self.assertEqual(T.function_name("zzz", N), "zzz")
+        self.assertEqual([T.deal_state(s) for s in ("new", "master_written", "done", "ended", "exercised")],
+                         ["registrato", "scritto nella master", "fatto", "prestito finito", "riscattato"])
+        self.assertEqual(T.deal_state("zzz"), "zzz")
+
+    def test_restore_lines(self):
+        self.assertEqual(T.restore_line("deal_dropped_restore", 3, 12, N),
+                         "Affare n. 3 annullato dal ripristino della copia n. 12.")
+        self.assertEqual(T.restore_line("deal_dropped_restore", 3, None, N),
+                         "Affare n. 3 annullato dal ripristino di una copia di sicurezza.")
+        self.assertEqual(T.restore_line("deal_rolled_back", 3, 12, N),
+                         "Affare n. 3: con il ripristino della copia n. 12 la slave è tornata a prima "
+                         "dell'affare. Si riporta nella slave solo se la rosa di Benevento nella slave è "
+                         "quella che la master ha visto; altrimenti DualML si ferma e dice quale copia "
+                         "ripristinare.")
+        self.assertEqual(T.restore_line("deal_loan_back", 3, 12, N),
+                         "Prestito dell'affare n. 3: dopo il ripristino della copia n. 12 il riscatto non "
+                         "c'è più e il prestito torna in corso.")
+        self.assertIn("con il ripristino di una copia di sicurezza la slave",
+                      T.restore_line("deal_rolled_back", 3, None, N))
+        self.assertIn("dopo il ripristino di una copia di sicurezza il riscatto",
+                      T.restore_line("deal_loan_back", 3, None, N))
+        self.assertEqual(T.restore_line("zzz", 3, 12, N),
+                         "Sincronizzazione non possibile: nessuna scrittura. Dettaglio tecnico: zzz")
+
+    def test_recover_deal_refused(self):
+        self.assertEqual(T.recover_deal_refused(20, (3,)),
+                         "Recupero non eseguito, niente è stato toccato. La copia n. 20 è di prima "
+                         "dell'affare n. 3: la master tornerebbe senza l'affare e la slave resterebbe "
+                         "com'è adesso. Ripristina tutta la copia con «Ripristina» (i due slot insieme).")
+        self.assertEqual(T.recover_deal_refused(20, (3, 5)),
+                         "Recupero non eseguito, niente è stato toccato. La copia n. 20 è di prima "
+                         "degli affari n. 3, 5: la master tornerebbe senza quegli affari e la slave "
+                         "resterebbe com'è adesso. Ripristina tutta la copia con «Ripristina» (i due "
+                         "slot insieme).")
 
 
 if __name__ == "__main__":

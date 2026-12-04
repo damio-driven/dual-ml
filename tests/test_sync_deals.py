@@ -186,9 +186,10 @@ class ModelTest(unittest.TestCase):
             "loan_end", "other_player", "other_wage", "other_contract_end", "option_fee",
             "option_wage", "option_end", "of_deal", "release_fee", "bonus_appearance",
             "bonus_win", "bonus_clean_sheet", "solidarity", "rows", "other_rows", "state",
-            "master_version", "slave_version"])
+            "master_version", "slave_version", "master_digest"])        # master_digest: R68, Task 14
         d = Deal(1, deals.SALE_AB, SUMMER, 7, 100)
-        self.assertEqual((d.state, d.master_version, d.slave_version, d.rows), ("new", None, None, None))
+        self.assertEqual((d.state, d.master_version, d.slave_version, d.rows, d.master_digest),
+                         ("new", None, None, None, None))
         with self.assertRaises(dataclasses.FrozenInstanceError):
             d.state = "done"
 
@@ -2512,6 +2513,298 @@ class RealMoveEntriesTest(unittest.TestCase):
                  ((0x12, 0x0340), (0x18, 0x0280), (0x02, 0x02C0)), False)):
             with self.subTest(pre):
                 self.check(folder, pre, post, slot, A, read, equal)
+
+
+# -- Task 14-1: the deal states and the pure helpers -----------------------------------
+
+LOAN_END = D(2026, 12, 31)
+
+
+def loan_worlds(owner: str, dm: D, ds: D | None = None, returned: str = ""):
+    """(master, slave) of a running loan with option (`loaned_world(owner)`,
+    `loaned_slave(owner)`) at `dm` / `ds`. `returned`: the worlds ("m", "s", "ms") where
+    the player is back at his owner as the game's loan return leaves him (+0xFC the
+    owner, +0x13C FF FF 00 00, +0x11A 0); his squad lists are left as they are."""
+    master, slave = loaned_world(owner), loaned_slave(owner)
+    syncfake.set_date(master, dm)
+    syncfake.set_date(slave, ds or dm)
+    slot, club = (A_SLOT, A) if owner == "a" else (B_SLOT, B)
+    for name, blk in (("m", master), ("s", slave)):
+        if name in returned:
+            p = L.player_off(slot)
+            struct.pack_into("<I", blk, p + L.PLAYER_CLUB_FIELD, club)
+            blk[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + 4] = L.LOAN_END_NONE
+            blk[p + L.PLAYER_LOAN_FLAG] = 0
+    return bytes(master), bytes(slave)
+
+
+def done_loan(kind=deals.LOAN_AB, **kw) -> Deal:
+    return loan_with_option(kind, **kw)
+
+
+class LoanStateTest(unittest.TestCase):
+    def test_loan_state_running_ended_not_ended(self):
+        after = D(2027, 1, 1)
+        for owner, kind in (("a", deals.LOAN_AB), ("b", deals.LOAN_BA)):
+            loan = done_loan(kind)
+            with self.subTest(kind):
+                # either world on or before the end: running, whatever the records show
+                for dm, ds in ((LOAN_END, LOAN_END), (after, LOAN_END), (LOAN_END, after),
+                               (D(2026, 11, 18), D(2026, 11, 18))):
+                    self.assertEqual(deals.loan_state(*loan_worlds(owner, dm, ds, "ms"), loan),
+                                     "running", (dm, ds))
+                # both later: back at the owner in both blocks -> ended
+                m, s = loan_worlds(owner, after, after, "ms")
+                self.assertEqual(deals.loan_state(m, s, loan), "ended")
+                # back in one world only -> not_ended
+                for returned in ("m", "s", ""):
+                    self.assertEqual(deals.loan_state(*loan_worlds(owner, after, after, returned), loan),
+                                     "not_ended", returned)
+                # each of the three fields alone keeps it not ended (in either world)
+                slot, club = (A_SLOT, A) if owner == "a" else (B_SLOT, B)
+                p = L.player_off(slot)
+                borrower = B if owner == "a" else A
+                for what in ("club", "loan_end", "flag"):
+                    for world in (0, 1):
+                        blocks = [bytearray(m), bytearray(s)]
+                        blk = blocks[world]
+                        if what == "club":
+                            struct.pack_into("<I", blk, p + L.PLAYER_CLUB_FIELD, borrower)
+                        elif what == "loan_end":
+                            blk[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + 4] = date4(LOAN_END)
+                        else:
+                            blk[p + L.PLAYER_LOAN_FLAG] = 1
+                        self.assertEqual(deals.loan_state(bytes(blocks[0]), bytes(blocks[1]), loan),
+                                         "not_ended", (what, world))
+                # found in neither squad list: not_ended
+                gone = bytearray(m)
+                syncfake.put_squad(gone, A, [])
+                syncfake.put_squad(gone, B, [])
+                self.assertEqual(deals.loan_state(bytes(gone), s, loan), "not_ended")
+                # the slot of the list holds another player: not_ended
+                other = bytearray(s)
+                struct.pack_into("<I", other, p + L.PLAYER_ID, 999_999)
+                self.assertEqual(deals.loan_state(m, bytes(other), loan), "not_ended")
+
+    def test_loan_state_reads_the_owners_list_first(self):
+        # the player listed by his owner (his slot there) and by the borrower at another
+        # slot that shows the loan: the owner's entry decides
+        m, s = loan_worlds("a", D(2027, 1, 1), D(2027, 1, 1), "ms")
+        blocks = []
+        for blk in (m, s):
+            blk = bytearray(blk)
+            syncfake.put_squad(blk, A, [(A_SLOT + i, A_PLAYER + i) for i in range(6)])
+            syncfake.put_squad(blk, B, [(B_SLOT + i, B_PLAYER + i) for i in range(6)] + [(300, A_PLAYER)])
+            syncfake.put_player(blk, 300, A_PLAYER, B)
+            blocks.append(bytes(blk))
+        self.assertEqual(deals.loan_state(*blocks, done_loan()), "ended")
+
+    def test_loan_state_refuses_what_is_not_a_loan(self):
+        m, s = loan_worlds("a", D(2027, 1, 1))
+        for bad in (deal(deals.SALE_AB), deal(deals.SALE_AB, loan_end=LOAN_END),
+                    option_of(done_loan(), loan_end=LOAN_END), done_loan(loan_end=None)):
+            with self.subTest(bad.kind):
+                with self.assertRaises(SyncError):
+                    deals.loan_state(m, s, bad)
+        m0, s0 = bytes(m), bytes(s)
+        deals.loan_state(m, s, done_loan())
+        self.assertEqual((m, s), (m0, s0))
+
+    def spike(self, folder, *names):
+        spike = real_spike_dir()
+        paths = [spike / folder / (n + ".bin.z") for n in names] if spike else []
+        if not paths or not all(p.is_file() for p in paths):
+            self.skipTest("spike dumps not found (set %s)" % SPIKE_ENV)
+        return [zlib.decompress(p.read_bytes()) for p in paths]
+
+    def test_loan_state_on_real_data(self):
+        mora = Deal(1, deals.LOAN_AB, D(2026, 11, 18), 170711, 20_000_000, months=6,
+                    loan_end=LOAN_END, state="done")
+        mannini = Deal(1, deals.LOAN_BA, D(2026, 8, 27), 166143, 20_000_000, months=6,
+                       loan_end=LOAN_END, state="done")
+        for folder, names, loan, want in (
+                ("dumps8", ("L_M_0103", "L_S_0103"), mora, "ended"),
+                ("dumps18", ("0208_20270101_s", "0168_20270101_s"), mannini, "ended"),
+                ("dumps18", ("0206_20261231_s", "0166_20261231_s"), mannini, "running")):
+            with self.subTest(names):
+                master, slave = self.spike(folder, *names)
+                self.assertEqual(deals.loan_state(master, slave, loan), want)
+
+
+def states(*pairs, kind=deals.SALE_AB) -> tuple[Deal, ...]:
+    """Deals numbered from 1, one per (state, extra fields) pair."""
+    return tuple(deal(kind, number=i + 1, state=s, **kw) for i, (s, kw) in enumerate(pairs))
+
+
+class DealStatesTest(unittest.TestCase):
+    def test_busy_counts_only_new_and_master_written(self):
+        for state, want in (("new", True), ("master_written", True), ("done", False),
+                            ("ended", False), ("exercised", False)):
+            with self.subTest(state):
+                self.assertEqual(deals.busy((deal(deals.SALE_AB, state="done", number=9),
+                                             deal(deals.SALE_AB, state=state))), want)
+        self.assertFalse(deals.busy(()))
+
+    def test_with_master_written_moves_the_lowest_new(self):
+        all_deals = (deal(deals.SALE_AB, number=3, state="new"), deal(deals.SALE_BA, number=1, state="done"),
+                     deal(deals.SWAP, number=2, state="new"))
+        before = copy.deepcopy(all_deals)
+        got = deals.with_master_written(all_deals, 17, "ab" * 32)
+        self.assertEqual(all_deals, before)
+        self.assertEqual(got, (all_deals[0], all_deals[1],
+                               dataclasses.replace(all_deals[2], state="master_written",
+                                                   master_version=17, master_digest="ab" * 32)))
+        # the hand-over: no version, no digest
+        got = deals.with_master_written(all_deals, None)
+        self.assertEqual((got[2].state, got[2].master_version, got[2].master_digest),
+                         ("master_written", None, None))
+        for none_new in ((), (deal(deals.SALE_AB, state="master_written"),), (deal(deals.SALE_AB, state="done"),)):
+            with self.subTest(none_new):
+                with self.assertRaises(SyncError):
+                    deals.with_master_written(none_new, 5)
+
+    def test_with_delivered_moves_every_master_written_and_exercises_the_loan(self):
+        loan = done_loan(number=1)
+        opt = option_of(loan, number=2, state="master_written", master_version=8)
+        sale = deal(deals.SALE_BA, number=3, state="master_written", master_version=8)
+        new = deal(deals.SALE_AB, number=4, state="new")
+        other = done_loan(deals.LOAN_BA, number=5, player=B_PLAYER)
+        all_deals = (loan, opt, sale, new, other)
+        got = deals.with_delivered(all_deals, 9)
+        self.assertEqual(got, (dataclasses.replace(loan, state="exercised"),
+                               dataclasses.replace(opt, state="done", slave_version=9),
+                               dataclasses.replace(sale, state="done", slave_version=9), new, other))
+        self.assertEqual(all_deals, (loan, opt, sale, new, other))
+        # nothing written: nothing moves
+        self.assertEqual(deals.with_delivered((loan, new), 9), (loan, new))
+        # an option whose loan cannot be found, or is not done: never guessed
+        for bad in ((opt,), (dataclasses.replace(loan, state="new"), opt)):
+            with self.subTest(bad=bad):
+                with self.assertRaises(SyncError):
+                    deals.with_delivered(bad, 9)
+
+    def test_with_ended_from_loan_state(self):
+        m, s = loan_worlds("a", D(2027, 1, 1), D(2027, 1, 1), "ms")
+        loan = done_loan(number=1)
+        sale = deal(deals.SALE_AB, number=2, state="done")
+        running = done_loan(number=3, loan_end=D(2027, 6, 30))
+        broken = done_loan(number=4, loan_end=None)
+        newloan = done_loan(number=5, state="new")
+        got = deals.with_ended((loan, sale, running, broken, newloan), m, s)
+        self.assertEqual(got, (dataclasses.replace(loan, state="ended"), sale, running, broken, newloan))
+        m2, s2 = loan_worlds("a", D(2027, 1, 1), D(2027, 1, 1), "m")       # not ended in the slave
+        self.assertEqual(deals.with_ended((loan,), m2, s2), (loan,))
+
+    def test_option_due_window_of_30_days(self):
+        today = D(2026, 12, 1)
+        cases = (done_loan(number=1, loan_end=today + datetime.timedelta(days=29)),
+                 done_loan(number=2, loan_end=today + datetime.timedelta(days=30)),
+                 done_loan(number=3, loan_end=today + datetime.timedelta(days=31)),
+                 done_loan(number=4, loan_end=today, option_fee=None),
+                 done_loan(number=5, loan_end=today, state="exercised"),
+                 done_loan(number=6, loan_end=today - datetime.timedelta(days=1)),
+                 done_loan(deals.LOAN_BA, number=7, player=B_PLAYER, loan_end=today),
+                 done_loan(number=8, loan_end=today, state="master_written"),
+                 deal(deals.SALE_AB, number=9, state="done"))
+        self.assertEqual(deals.option_due(tuple(reversed(cases)), today),
+                         [(1, A_PLAYER, cases[0].loan_end), (2, A_PLAYER, cases[1].loan_end),
+                          (7, B_PLAYER, today)])
+        self.assertEqual(deals.option_due((), today), [])
+
+    def test_on_loan_is_master_sides_rule(self):
+        master = loaned_world("a")                     # A's player at B, on loan
+        self.assertTrue(deals.on_loan(bytes(master), B, A_PLAYER))
+        self.assertFalse(deals.on_loan(bytes(master), B, B_PLAYER))
+        for loan_end, flag, want in ((L.LOAN_END_NONE, 0, False), (L.LOAN_END_NONE, 1, True),
+                                     (date4(LOAN_END), 0, True)):
+            blk = bytearray(master)
+            p = L.player_off(A_SLOT)
+            blk[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + 4] = loan_end
+            blk[p + L.PLAYER_LOAN_FLAG] = flag
+            with self.subTest(flag=flag, loan_end=loan_end):
+                self.assertEqual(deals.on_loan(bytes(blk), B, A_PLAYER), want)
+                self.assertEqual(deals.on_loan(bytes(blk), B, A_PLAYER),
+                                 deals._on_loan(bytes(blk), A_SLOT))
+        # not in the club's list, or his record at another club: never guessed
+        for club, player in ((A, A_PLAYER), (B, 424242)):
+            with self.subTest(club=club, player=player):
+                with self.assertRaises(SyncError):
+                    deals.on_loan(bytes(master), club, player)
+
+
+class NewcomerDetailsTest(unittest.TestCase):
+    def details_cases(self):
+        """(label, master, slave, deal): every shape newcomer_refusals knows."""
+        out = []
+        for kind in (deals.SALE_AB, deals.SALE_BA, deals.SWAP, deals.LOAN_AB, deals.LOAN_BA):
+            m, s = pair_at(SUMMER)
+            out.append((kind + " free", m, s, deal(kind)))
+            for target in ("master", "slave"):
+                for what in ("fill", "rows", "both"):
+                    mm, ss = bytearray(m), bytearray(s)
+                    blk = mm if target == "master" else ss
+                    if what in ("fill", "both"):
+                        fill_table(blk)
+                    if what in ("rows", "both"):
+                        newcomer = (B_SLOT, B_PLAYER) if target == "master" else (A_SLOT, A_PLAYER)
+                        keep_status_row(blk, *newcomer)
+                    out.append(("%s %s %s" % (kind, target, what), bytes(mm), bytes(ss), deal(kind)))
+        loan = done_loan()
+        out.append(("option", *pair_at(SUMMER), option_of(loan)))
+        return out
+
+    def test_newcomer_details_agree_with_newcomer_refusals(self):
+        seen = set()
+        for label, m, s, d in self.details_cases():
+            with self.subTest(label):
+                loan = done_loan() if d.kind == deals.OPTION else None
+                codes = [c for c, _club, _data in deals.newcomer_details(m, s, A, B, d, loan)]
+                want = deals.newcomer_refusals(m, s, A, B, d, loan)
+                self.assertEqual(list(dict.fromkeys(codes)), want)
+                seen.add(tuple(want))
+        self.assertEqual(seen, {(), ("table_full",), ("newcomer_has_rows",),
+                                ("table_full", "newcomer_has_rows")})
+
+    def test_newcomer_details_full_unknown_and_table(self):
+        m, s = pair_at(SUMMER)
+        # a fill table full in the slave: case "table", that table, club B
+        ss = bytearray(s)
+        fill_table(ss)
+        self.assertEqual(deals.newcomer_details(m, bytes(ss), A, B, deal(deals.SALE_AB)),
+                         [("table_full", B, ("table", POINTS_TABLE))])
+        # the short table: every row an own player -> "full"; a row of no player -> "unknown"
+        short = next(t for t in L.USER_TABLES if t[3] == "short")
+        for case in ("full", "unknown"):
+            mm = bytearray(m)
+            start, stride, n, _ = short
+            for k in range(n):
+                if case == "full":
+                    slot = 400 + k
+                    syncfake.put_player(mm, slot, 90_000 + k, A)
+                    struct.pack_into("<II", mm, start + stride * k, slot, 90_000 + k)
+                else:
+                    struct.pack_into("<II", mm, start + stride * k, 5 + k, 0)
+            with self.subTest(case):
+                self.assertEqual(usertables.short_place(bytes(mm), A)[0], case)
+                self.assertEqual(deals.newcomer_details(bytes(mm), s, A, B, deal(deals.SALE_BA)),
+                                 [("table_full", A, (case, L.SHORT_TABLE))])
+        # rows kept: the newcomer named, with his receiving club
+        ss = bytearray(s)
+        keep_status_row(ss, A_SLOT, A_PLAYER)
+        self.assertEqual(deals.newcomer_details(m, bytes(ss), A, B, deal(deals.SALE_AB)),
+                         [("newcomer_has_rows", B, (A_PLAYER,))])
+        # a swap with both worlds full: one line per club, table_full first, then the rows
+        mm, ss = bytearray(m), bytearray(s)
+        fill_table(mm)
+        fill_table(ss)
+        keep_status_row(mm, B_SLOT, B_PLAYER)
+        self.assertEqual(deals.newcomer_details(bytes(mm), bytes(ss), A, B, deal(deals.SWAP)),
+                         [("table_full", B, ("table", POINTS_TABLE)),
+                          ("table_full", A, ("table", POINTS_TABLE)),
+                          ("newcomer_has_rows", A, (B_PLAYER,))])
+        self.assertEqual((bytes(mm), bytes(ss)), (bytes(mm), bytes(ss)))
+        # an option moves nobody
+        self.assertEqual(deals.newcomer_details(m, s, A, B, option_of(done_loan()), done_loan()), [])
 
 
 if __name__ == "__main__":

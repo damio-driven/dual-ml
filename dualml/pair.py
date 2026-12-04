@@ -11,7 +11,8 @@ import tempfile
 from dualml import blockmap, snapshots
 from dualml.sync import layout as L
 # by name: a class-body annotation `deals.Deal` would read the field `deals` (Python 3.13)
-from dualml.sync.deals import KINDS as DEAL_KINDS, STATES as DEAL_STATES, Deal
+from dualml.sync import SyncError
+from dualml.sync.deals import KINDS as DEAL_KINDS, OPTION as DEAL_OPTION, STATES as DEAL_STATES, Deal, loan_of
 from dualml.sync.usertables import OwnRows
 
 BIRTH_STAGES = ("", "slave_done")
@@ -113,11 +114,132 @@ def with_base(p: Pair, sha: str, version: int | None, listed=None) -> Pair:
     return dataclasses.replace(p, base_sha256=sha, bases=bases)
 
 
+ROLES = ("master", "slave")                  # the world a one-slot restore («Recupera slot») restored
+_PAST_NEW = ("master_written", "done", "ended", "exercised")
+_DELIVERED = ("done", "ended", "exercised")
+_NO_HOLD_KINDS = ("sale_ab", "sale_ba", "swap")   # R64 OPEN-3: a done one never holds
+DEALS_UNKNOWN = "deals_unknown"              # the hold of ruling R53 (`Pair.blocked`)
+
+
+def _detail(data, version: int | None) -> str:
+    """`blocked_detail` in the shape of `appsync.encode_detail` (which this module cannot
+    import): JSON {"data": [...], "version": n or null}."""
+    return json.dumps({"data": list(data), "version": version})
+
+
+def _check_options(found) -> None:
+    """ValueError naming an option whose loan is absent, not unique or not a loan (an
+    orphan option, ruling R55)."""
+    for d in found:
+        if d.kind == DEAL_OPTION:
+            try:
+                loan_of(d, found)
+            except SyncError as e:
+                raise ValueError("orphan option %d: %s" % (d.number, e)) from None
+
+
+def restore_refusal(p: Pair, version: int | None, role: str | None) -> tuple[int, ...]:
+    """Step 0 of the restore rule (ruling R54; pure): the numbers of the deals that forbid
+    a restore of the master's slot alone of copy `version` - a deal past `new` whose
+    `master_version` is known and `version` <= it (the copy is from before the deal's
+    master write: the master would lose the deal, the slave keep it). Empty for another
+    `role`, or `version` None (an unknown copy: the hold of step 2 judges it)."""
+    if role != "master" or version is None:
+        return ()
+    return tuple(sorted(d.number for d in p.deals if d.state in _PAST_NEW
+                        and d.master_version is not None and version <= d.master_version))
+
+
+def _unknown_copy(p: Pair, version: int | None, partial: bool, role: str | None) -> bool:
+    """Step 2's triggers (ruling R53, R64 OPEN-4): the copy restored cannot say which
+    deals its worlds hold."""
+    if version is None or (partial and role is None):
+        return True
+    below = [sha for v, sha in p.bases if v < version]
+    if below and below[-1] is None:
+        return True
+    return any((d.state in _PAST_NEW and d.master_version is None)
+               or (d.state in _DELIVERED and d.slave_version is None) for d in p.deals)
+
+
+def _restored_deals(p: Pair, version: int | None, partial: bool, role: str | None
+                    ) -> tuple[tuple[Deal, ...], str | None, bool]:
+    """(the deals kept, the digest to put back, held) after a restore that keeps the
+    pair: steps 2-8 of the restore rule, in order."""
+    unknown = _unknown_copy(p, version, partial, role)
+    kept, rolled = [], []
+    for d in p.deals:
+        if d.state == "new":                           # dropped by every restore (2, 3, 4)
+            continue
+        if not unknown:
+            if not partial and d.master_version >= version:          # 3: written after the copy
+                continue
+            if (not partial or role == "slave") and d.state in _DELIVERED and d.slave_version >= version:
+                # 3, 4 (R54): delivered after the copy: back to written, delivered again
+                d = dataclasses.replace(d, state="master_written", slave_version=None)
+                rolled.append(d)
+        kept.append(d)
+    # 5 (R55): an option whose loan was dropped goes; an exercise holds only with its
+    # option kept and done
+    present = {d.number for d in kept}
+    kept = [d for d in kept if not (d.kind == DEAL_OPTION and d.of_deal not in present)]
+    done_options = {d.of_deal for d in kept if d.kind == DEAL_OPTION and d.state == "done"}
+    out = []
+    for d in kept:
+        if d.state == "exercised" and d.number not in done_options:
+            d = dataclasses.replace(d, state="done")
+        if d.state == "ended":                         # 6 (R56): R39 sets it again
+            d = dataclasses.replace(d, state="done")
+        out.append(d)
+    # 8 (R68): the digest of the lowest deal rolled back (one master leg wrote them)
+    left = {d.number for d in out}
+    rolled = [d for d in rolled if d.number in left]
+    digest = min(rolled, key=lambda d: d.number).master_digest if rolled else None
+    held = unknown and any(not (d.state == "done" and d.kind in _NO_HOLD_KINDS) for d in out)
+    return tuple(out), digest, held
+
+
+def restore_report(old: Pair, new: Pair, version: int | None) -> list[tuple[str, int]]:
+    """The Registro lines of a restore (ruling R57; pure), one per deal in number order:
+    ("deal_dropped_restore", n) for a deal of `old` gone from `new`; ("deal_rolled_back",
+    n) for one back in `master_written` from a later state; ("deal_loan_back", n) for a
+    loan `exercised` in `old`, `done` in `new`. `version`: the copy restored, which the
+    caller's texts name (the codes do not depend on it)."""
+    now = {d.number: d for d in new.deals}
+    out = []
+    for d in sorted(old.deals, key=lambda d: d.number):
+        n = now.get(d.number)
+        if n is None:
+            out.append(("deal_dropped_restore", d.number))
+        elif n.state == "master_written" and d.state != "master_written":
+            out.append(("deal_rolled_back", d.number))
+        elif d.state == "exercised" and n.state == "done":
+            out.append(("deal_loan_back", d.number))
+    return out
+
+
+def cancel_deal(p: Pair, number: int) -> Pair:
+    """`p` without its `new` deal `number` (ruling R43 part 2; pure): the number is
+    retired, `next_deal` unchanged. ValueError("cancel_unknown") for no such deal,
+    ValueError("cancel_not_new") for a deal in another state, ValueError("cancel_has_option")
+    when an option names it (the file would hold an orphan option). Whether a write is
+    pending is the caller's check."""
+    found = [d for d in p.deals if d.number == number]
+    if not found:
+        raise ValueError("cancel_unknown")
+    if found[0].state != "new":
+        raise ValueError("cancel_not_new")
+    if any(d.kind == DEAL_OPTION and d.of_deal == number for d in p.deals):
+        raise ValueError("cancel_has_option")
+    return dataclasses.replace(p, deals=tuple(d for d in p.deals if d.number != number))
+
+
 def after_restore(p: Pair, version: int | None = None, newest: int | None = None,
-                  partial: bool = False) -> Pair:
+                  partial: bool = False, role: str | None = None) -> Pair:
     """Backup `version` was restored (None: not known). When the files restored
     predate the birth (`version` <= `born_version`, both known): nothing about
-    the pair holds. Otherwise keep the clubs, the birth and `born_version`,
+    the pair holds, its deals and their numbers included (R64 OPEN-14). Otherwise
+    keep the clubs, the birth and `born_version`,
     drop what described the state of the worlds; a pair not born also starts
     its birth again (the restored files may not hold the slave's birth).
 
@@ -134,10 +256,36 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
     worlds may belong to two bases: no base (the current one and the entry at
     `newest` None, markers kept). When none is dropped the base stays.
 
-    The deals and `next_deal` pass through unchanged whenever the pair is kept (ruling
-    R50); R41's deal rule (drop or roll back a deal by version) is Task 14's."""
+    The deals (ruling R41 = R53-R57 with R64 and R68; R50 is replaced), in this order.
+    `role` ("master" / "slave", `ROLES`) is the world a one-slot restore restored, only
+    with `partial`; None for a full restore. Step 0 is the caller's, before any file
+    moves (`restore_refusal`); here a master-only restore across a deal raises ValueError.
+    2. An unknown copy (`version` None; the base entry below `version` a marker; a deal
+       past `new` without `master_version`, or delivered without `slave_version`;
+       `partial` without `role`): the `new` deals go, nothing goes or rolls back by
+       version; unless every deal left is a `done` sale or swap (R64 OPEN-3) the pair
+       is blocked `DEALS_UNKNOWN`, detail the deals left and `version`.
+    3. A known full restore of copy V: the `new` deals go, a deal with `master_version` >=
+       V goes, a delivered deal with `slave_version` >= V goes back to `master_written`
+       (`slave_version` None).
+    4. A known one-slot restore: the `new` deals go; the slave's (R54): a delivered deal
+       with `slave_version` >= V back to `master_written`; the master's: nothing else.
+    5. An option whose loan went goes; an `exercised` loan without its option kept and
+       `done` is `done` again (R55). An orphan option already in `p` raises ValueError.
+    6. Every `ended` loan is `done` again (R56).
+    7. `next_deal` is kept: a number is never reused (R57); `restore_report` gives the lines.
+    8. A deal rolled back to `master_written` puts its `master_digest` back as the pair's
+       `b_digest` (the lowest number's; R68); otherwise no digest, as before.
+    A blocked pair (the hold included) is cleared as before, and judged again."""
+    if role is not None and (role not in ROLES or not partial):
+        raise ValueError("role %r of a restore with partial=%r" % (role, partial))
     if version is not None and p.born_version is not None and version <= p.born_version:
         return Pair()
+    _check_options(p.deals)
+    if restore_refusal(p, version, role):
+        raise ValueError("restore_refused: a master-only restore of copy %s across deals %s"
+                         % (version, restore_refusal(p, version, role)))
+    kept, digest, held = _restored_deals(p, version, partial, role)
     base, bases = None, ()
     if version is not None:
         base = _base_below(p.bases, version)
@@ -149,7 +297,9 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
             bases = tuple(e for e in bases if e[0] < newest) + ((newest, base),)
     return Pair(a=p.a, b=p.b, born=p.born, born_on=p.born_on,
                 birth_stage=p.birth_stage if p.born else "", born_version=p.born_version,
-                base_sha256=base, bases=bases, deals=p.deals, next_deal=p.next_deal)
+                base_sha256=base, bases=bases, deals=kept, next_deal=p.next_deal, b_digest=digest,
+                blocked=DEALS_UNKNOWN if held else "",
+                blocked_detail=_detail((d.number for d in kept), version) if held else "")
 
 
 def _is_int(v) -> bool:
@@ -256,13 +406,14 @@ def _deal_from_dict(d) -> Deal:
         fields[key] = None if v is None else _iso_date(v)
     return Deal(number=number, kind=kind, date=_iso_date(d["date"]), player=player, fee=fee,
                 rows=_rows_from(d.get("rows")), other_rows=_rows_from(d.get("other_rows")),
-                state=state, **fields)
+                state=state, master_digest=_opt(d, "master_digest", _str), **fields)
 
 
 def _deals_from(d: dict) -> tuple[tuple[Deal, ...], int]:
     """(deals, next_deal) of a pair file; a file without the keys: ((), 1). A deal or a
     counter that is not well formed raises (the file becomes .rotto): numbers must be
-    distinct positive ints below `next_deal`, `next_deal` an int of at least 1."""
+    distinct positive ints below `next_deal`, `next_deal` an int of at least 1, and every
+    option must have its loan (ruling R55: an orphan option is not a pair)."""
     next_deal = d["next_deal"] if "next_deal" in d else 1
     raw = d["deals"] if "deals" in d else []
     if not (_is_int(next_deal) and next_deal >= 1):
@@ -273,6 +424,7 @@ def _deals_from(d: dict) -> tuple[tuple[Deal, ...], int]:
     numbers = [x.number for x in found]
     if len(set(numbers)) != len(numbers) or not all(0 < n < next_deal for n in numbers):
         raise TypeError("deal numbers must be distinct, positive and below next_deal")
+    _check_options(found)
     return found, next_deal
 
 

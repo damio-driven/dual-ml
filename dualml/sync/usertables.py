@@ -172,6 +172,22 @@ def short_place(block: bytes, club: int) -> tuple[str, int | None]:
     return "unknown", None
 
 
+def overwritten_market_rows(before: bytes, after: bytes, club: int
+                            ) -> list[tuple[int, tuple[int, int], tuple[int, int]]]:
+    """(index, old key, new key) of each short-table row that `short_kinds(before, club)`
+    calls "market" and whose key differs in `after`, in row order (read only; rulings
+    R61 (4), R63 (6)): the kinds are read in the block before the write, the keys in the
+    block about to be written, both before any byte reaches the game."""
+    check_size(after, "after")
+    kinds = short_kinds(before, club)
+    out = []
+    for k, off in enumerate(_offs(_TABLES[L.SHORT_TABLE])):
+        old, new = _key(before, off), _key(after, off)
+        if kinds[k] == "market" and old != new:
+            out.append((k, old, new))
+    return out
+
+
 def missing_tables(block: bytes, club: int) -> list[int]:
     """The starts of the tables where a newcomer of `club` would find no place, in table
     order (read only): a fill, status or compact table with no free row; the short table

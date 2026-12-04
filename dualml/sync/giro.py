@@ -8,10 +8,11 @@ which the caller shows as a stop.
 """
 import datetime
 from dataclasses import dataclass
+from typing import Sequence
 
 from dualml import blockmap
-from dualml.sync import (SyncError, bmatches, cups, layout as L, matches, overlay, returnb, standings,
-                         turns)
+from dualml.sync import (SyncError, bmatches, cups, deals, layout as L, matches, overlay, returnb,
+                         standings, turns)
 
 
 @dataclass(frozen=True)
@@ -22,7 +23,8 @@ class Move:
     the user may press "Avanti" or play its match. `blocked` not empty: the loop is
     stopped (then `may_advance` is False). `b_match`: date of club B's effective
     next match (read in the slave, see `_effective_b_match`), None when it has
-    none. `master_stop`: the master's predicted next stop.
+    none. `master_stop`: the master's predicted next stop. `warning`: a line told with
+    whatever the move is (Task 14: "option_due"), "" for none; `warning_data` its data.
     """
     world: str
     reason: str
@@ -31,6 +33,8 @@ class Move:
     master_stop: datetime.date | None
     blocked: str = ""
     data: tuple = ()
+    warning: str = ""
+    warning_data: tuple = ()
 
 
 def _effective_b_match(world: bytes, slave: bytes, a: int, b: int) -> matches.Detail | None:
@@ -85,11 +89,35 @@ def _before_master_b_match(master: bytes, b: int, stop: datetime.date, a: int | 
     return True
 
 
-def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None) -> Move:
+def _deal_row(master: bytes, slave: bytes, b: int, b_digest: str | None, dm: datetime.date,
+              ds: datetime.date, pending_deals: Sequence[deals.Deal]) -> tuple | None:
+    """The deal rows (Task 14; after rows 1-3, before row 4), the first that applies, as
+    (world, reason, blocked, data); None when none applies. See `next_move`."""
+    by_number = sorted(pending_deals, key=lambda d: d.number)
+    for d in by_number:                                         # D1 (plan L603)
+        if d.state == "done" and d.kind in deals.LOANS and deals.loan_state(master, slave, d) == "not_ended":
+            return "master", "", "loan_not_ended", (d.number, d.player, d.loan_end)
+    new = [d for d in by_number if d.state == "new"]
+    for d in new:                                               # D2 (R64 OPEN-7)
+        if d.date != dm:
+            return "master", "", "deal_date_passed", (d.number, d.date)
+    if new:                                                     # D3 (R45)
+        return "master", "deal_to_write", "", (new[0].number,)
+    written = [d for d in by_number if d.state == "master_written"]
+    if written and dm == ds:
+        if b_digest is None or b_digest != overlay.club_digest(slave, b):     # D4 (R66 (1), R68)
+            return "master", "", "deal_slave_changed", (written[0].number, written[0].master_version)
+        return "slave", "deal_to_slave", "", (written[0].number,)             # D5 (R45)
+    return None
+
+
+def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
+              pending_deals: Sequence[deals.Deal] = ()) -> Move:
     """The product's turn rule; the first row that applies decides.
 
     `b_digest`: club B's digest the last master step gave (`steps.Step.b_digest`).
     `eff` = `_effective_b_match`; `stop` = `turns.next_stop(master)`.
+    `pending_deals`: every deal of the pair (Task 14); none gives the rule as before.
 
     1. The master's AI played a match of B the slave did not: blocked
        `master_played_b`, data = the numbers (design sec 5.4).
@@ -105,6 +133,20 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
        blocked `cup_hole`, data = (the numbers, the earliest date, the world).
     3. Either date or `stop` on or after 30/06 of the season of the earlier date:
        blocked `season_end` (Plan decision 5).
+    The deal rows (Task 14), in deal-number order within each row:
+    D1. A `done` loan whose `deals.loan_state` is "not_ended": blocked `loan_not_ended`,
+        data = (number, player, loan end) (plan L603).
+    D2. A `new` deal not dated the master's date: blocked `deal_date_passed`, data =
+        (number, date) (R64 OPEN-7; the way out is to cancel it).
+    D3. A `new` deal: master, `deal_to_write`, no advance, data = (the lowest number,)
+        (R45: the first press writes it in the master).
+    D4. At the same date, a `master_written` deal and `b_digest` None or not
+        `overlay.club_digest(slave, b)`: blocked `deal_slave_changed`, data = (the lowest
+        number, its `master_version`) (R66 (1), R68: club B in the slave is no longer the
+        one the master saw).
+    D5. At the same date, a `master_written` deal: slave, `deal_to_slave`, no advance,
+        data = (the lowest number,) (R45: the second press delivers it).
+    A `master_written` deal at two dates has no row: the steps stop `deal_needs_same_date`.
     4. `eff` not against A, and the master's world has no record of its number with
        the same clubs: master, `b_fixture_unknown`; it may advance when `stop` is
        before `eff` and before B's next unplayed match in the master, else blocked
@@ -133,6 +175,10 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
     Rows 1-3 (2b included) give world "master" and an empty reason: no world is to be played.
     Plan decision 4's alternative row ("same date -> slave, `slave_leads`",
     between 8 and 9) is not implemented.
+
+    Whatever the row, a `done` loan with an option ending within 30 days of the master's
+    date (`deals.option_due`) gives `warning` "option_due", `warning_data` = (number,
+    player, loan end) of the first (plan L603).
     """
     passed = turns.master_passed_b_match(master, slave, a, b)     # checks the pair
     world, league, _ = bmatches.master_world(master, slave, a, b)
@@ -141,9 +187,11 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
     eff = _effective_b_match(world, slave, a, b)
     b_match = eff.date if eff is not None else None
     end = datetime.date(standings.season_year(min(dm, ds)) + 1, *L.SEASON_LAST_DAY)
+    due = deals.option_due(pending_deals, dm)
+    warn = ("option_due", due[0]) if due else ("", ())
 
     def move(where: str, reason: str, may: bool, blocked: str = "", data: tuple = ()) -> Move:
-        return Move(where, reason, may, b_match, stop, blocked, data)
+        return Move(where, reason, may, b_match, stop, blocked, data, *warn)
 
     def slave_move(reason: str, data: tuple = ()) -> Move:
         """Rows 6-8: the slave may advance, unless its next stop reaches the season
@@ -182,6 +230,11 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None)
     # 3
     if dm >= end or ds >= end or stop >= end:
         return move("master", "", False, "season_end")
+    # D1-D5: the deals (Task 14)
+    row = _deal_row(master, slave, b, b_digest, dm, ds, pending_deals)
+    if row is not None:
+        where, reason, blocked, data = row
+        return move(where, reason, False, blocked, data)
     against_a = eff is not None and a in (eff.home, eff.away)
     # 4
     if eff is not None and not against_a:

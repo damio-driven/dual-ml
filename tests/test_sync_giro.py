@@ -1,10 +1,12 @@
 """The product's turn rule: which world now, may it advance, is the loop stopped (giro)."""
+import dataclasses
 import datetime
 import struct
 import unittest
 from unittest import mock
 
-from dualml.sync import SyncError, cups, gate, giro, layout, overlay, returnb, steps, turns
+from dualml import blockmap
+from dualml.sync import SyncError, cups, deals, gate, giro, layout, overlay, returnb, steps, turns
 from tests import golden, syncfake
 from tests import test_sync_birth as diff
 from tests import test_sync_cups as cupsdata
@@ -449,6 +451,164 @@ class EdgeTest(unittest.TestCase):
         master, slave = at(D(2026, 9, 10), D(2026, 9, 10))
         with self.assertRaises(SyncError):
             move(slave, master)
+
+
+# -- Task 14-1: the turn rows of a deal (R45, R64 OPEN-7, R66 (1), R68; plan L603) --------
+
+DAY = D(2026, 9, 10)
+
+
+def dl(number, state="new", kind="sale_ab", date=DAY, **kw):
+    return deals.Deal(number, kind, date, 5000 + number, 1_000_000, state=state, **kw)
+
+
+def dmove(master, slave, digest=None, pending=()):
+    return giro.next_move(bytes(master), bytes(slave), A, B, digest, pending_deals=tuple(pending))
+
+
+def plain(m: giro.Move) -> giro.Move:
+    return dataclasses.replace(m, warning="", warning_data=())
+
+
+class DealRowsTest(unittest.TestCase):
+    def test_new_deal_keeps_the_master_without_advance(self):
+        master, slave = at(DAY, DAY)
+        base = dmove(master, slave)
+        got = dmove(master, slave, None, [dl(3), dl(2), dl(1, "done")])
+        self.assertEqual(got, giro.Move("master", "deal_to_write", False, base.b_match, base.master_stop,
+                                        "", (2,)))
+        # the slave behind (the deal was recorded at the same date; the master's date decides)
+        master, slave = at(DAY, D(2026, 9, 6))
+        self.assertEqual(dmove(master, slave, None, [dl(2)]).reason, "deal_to_write")
+
+    def test_master_written_deal_with_the_slaves_digest_sends_to_the_slave(self):
+        master, slave = at(DAY, DAY)
+        base = dmove(master, slave)
+        digest = overlay.club_digest(bytes(slave), B)
+        got = dmove(master, slave, digest, [dl(1, "done"), dl(4, "master_written", master_version=17)])
+        self.assertEqual(got, giro.Move("slave", "deal_to_slave", False, base.b_match, base.master_stop,
+                                        "", (4,)))
+
+    def test_master_written_deal_with_another_digest_stops_slave_changed(self):
+        master, slave = at(DAY, DAY)
+        digest = overlay.club_digest(bytes(slave), B)
+        changed = bytearray(slave)
+        off = layout.club_off(B) + layout.SQUAD_PARTS_REL[0][0]
+        changed[off] ^= 0x01                                       # a change to club B in the slave
+        self.assertNotEqual(overlay.club_digest(bytes(changed), B), digest)
+        written = [dl(4, "master_written", master_version=17)]
+        for label, slave_now, stored in (("B changed", changed, digest), ("no digest", slave, None),
+                                         ("another digest", slave, "00" * 32)):
+            with self.subTest(label):
+                m = dmove(master, slave_now, stored, written)
+                self.assertEqual((m.world, m.reason, m.may_advance, m.blocked, m.data),
+                                 ("master", "", False, "deal_slave_changed", (4, 17)))
+        # different dates: no deal row (the steps stop deal_needs_same_date)
+        master, slave = at(DAY, D(2026, 9, 6))
+        self.assertEqual(plain(dmove(master, slave, None, written)), plain(dmove(master, slave)))
+
+    def test_deal_slave_changed_names_the_copy_before_the_master_write(self):
+        master, slave = at(DAY, DAY)
+        for version in (17, None):
+            with self.subTest(version=version):
+                m = dmove(master, slave, None, [dl(4, "master_written", master_version=version),
+                                                dl(6, "master_written", master_version=99)])
+                self.assertEqual((m.blocked, m.data), ("deal_slave_changed", (4, version)))
+
+    def test_rows_1_to_3_still_come_first(self):
+        hole_m, hole_s = CupHoleTest("test_master_hole_blocks_the_master").hole_pair("master")
+        played_m, played_s = at(D(2026, 8, 25), D(2026, 8, 20), played_before=D(2026, 8, 1))
+        loop.play(played_m, A_LEAGUE[0], 1, 0)
+        loop.play(played_m, B_LEAGUE[0], 0, 2)
+        june = at(D(2027, 6, 1), D(2027, 6, 1))
+        for label, (master, slave), code in (("master_played_b", (played_m, played_s), "master_played_b"),
+                                             ("cup_hole", (hole_m, hole_s), "cup_hole"),
+                                             ("season_end", june, "season_end")):
+            dm = blockmap.current_date(bytes(master))
+            for pending in ([dl(1, date=dm)], [dl(1, date=D(2026, 1, 1))],
+                            [dl(1, "master_written", master_version=3)],
+                            [dl(1, "done", "loan_ab", loan_end=D(2026, 1, 1), months=6)]):
+                with self.subTest(label, state=pending[0].state):
+                    m = dmove(master, slave, None, pending)
+                    self.assertEqual(m.blocked, code)
+                    self.assertEqual(plain(m), dmove(master, slave))
+
+    def test_loan_not_ended_blocks(self):
+        master, slave = at(DAY, DAY)
+        loan = dl(3, "done", "loan_ab", loan_end=D(2026, 9, 1), months=6)
+        # player 5003 is in neither squad list after the end: not ended (real loan_state)
+        m = dmove(master, slave, None, [dl(1, "done"), loan])
+        self.assertEqual((m.world, m.reason, m.may_advance, m.blocked, m.data),
+                         ("master", "", False, "loan_not_ended", (3, 5003, D(2026, 9, 1))))
+        for state, want in (("running", ""), ("ended", ""), ("not_ended", "loan_not_ended")):
+            with self.subTest(state=state):
+                with mock.patch.object(giro.deals, "loan_state", return_value=state) as ls:
+                    self.assertEqual(dmove(master, slave, None, [loan]).blocked, want)
+                ls.assert_called_once_with(bytes(master), bytes(slave), loan)
+        # only a done loan is judged: ended, exercised, new and written loans are not
+        for state in ("ended", "exercised", "master_written"):
+            with self.subTest(other=state):
+                with mock.patch.object(giro.deals, "loan_state", return_value="not_ended") as ls:
+                    m = dmove(master, slave, digest_of(slave), [dataclasses.replace(loan, state=state,
+                                                                                 master_version=2)])
+                self.assertNotEqual(m.blocked, "loan_not_ended")
+                ls.assert_not_called()
+        # before the deal rows: a new deal waits behind it
+        with mock.patch.object(giro.deals, "loan_state", return_value="not_ended"):
+            self.assertEqual(dmove(master, slave, None, [loan, dl(5)]).blocked, "loan_not_ended")
+
+    def test_deal_date_passed_blocks(self):
+        master, slave = at(DAY, DAY)
+        for date in (D(2026, 9, 9), D(2026, 9, 11)):
+            with self.subTest(date=date):
+                m = dmove(master, slave, None, [dl(2, date=date)])
+                self.assertEqual((m.world, m.reason, m.may_advance, m.blocked, m.data),
+                                 ("master", "", False, "deal_date_passed", (2, date)))
+        # the lowest new deal dated today is written first only when none has passed
+        m = dmove(master, slave, None, [dl(2), dl(3, date=D(2026, 9, 9))])
+        self.assertEqual((m.blocked, m.data), ("deal_date_passed", (3, D(2026, 9, 9))))
+
+    def test_option_due_warning_30_days_before(self):
+        dm = D(2026, 12, 1)
+        master, slave = at(dm, dm)
+        base = dmove(master, slave)
+        for kind in ("loan_ab", "loan_ba"):
+            for days, warned in ((29, True), (30, True), (31, False)):
+                end = dm + datetime.timedelta(days=days)
+                loan = dl(3, "done", kind, date=D(2026, 8, 10), months=6, loan_end=end,
+                          option_fee=400_000_000, option_wage=1)
+                with self.subTest(kind=kind, days=days):
+                    m = dmove(master, slave, None, [loan])
+                    self.assertEqual(plain(m), base)
+                    self.assertEqual((m.warning, m.warning_data),
+                                     ("option_due", (3, 5003, end)) if warned else ("", ()))
+        # without an option, or exercised: no warning
+        for loan in (dl(3, "done", "loan_ab", months=6, loan_end=dm),
+                     dl(3, "exercised", "loan_ab", months=6, loan_end=dm, option_fee=1, option_wage=1)):
+            with self.subTest(state=loan.state, fee=loan.option_fee):
+                self.assertEqual(dmove(master, slave, None, [loan]).warning, "")
+        # on a blocked Move too (here a new deal whose date passed)
+        loan = dl(3, "done", "loan_ab", months=6, loan_end=dm, option_fee=1, option_wage=1)
+        m = dmove(master, slave, None, [loan, dl(4, date=D(2026, 11, 30))])
+        self.assertEqual((m.blocked, m.warning, m.warning_data),
+                         ("deal_date_passed", "option_due", (3, 5003, dm)))
+
+    def test_no_deals_no_change(self):
+        pairs = [p[1:] for p in SameAsWhoseTurnTest().pairs()]
+        pairs += [CupHoleTest("test_master_hole_blocks_the_master").hole_pair("master"),
+                  at(D(2027, 6, 1), D(2027, 6, 1)), at(DAY, D(2026, 9, 6))]
+        done = [dl(1, "done", mv) for mv in ("sale_ab",)] + [dl(2, "done", "swap")]
+        for i, (master, slave) in enumerate(pairs):
+            for digest in (None, overlay.club_digest(bytes(slave), B)):
+                with self.subTest(pair=i, digest=digest is not None):
+                    base = giro.next_move(bytes(master), bytes(slave), A, B, digest)
+                    self.assertEqual((base.warning, base.warning_data), ("", ()))
+                    self.assertEqual(dmove(master, slave, digest, ()), base)
+                    self.assertEqual(dmove(master, slave, digest, done), base)
+
+
+def digest_of(slave) -> str:
+    return overlay.club_digest(bytes(slave), B)
 
 
 if __name__ == "__main__":

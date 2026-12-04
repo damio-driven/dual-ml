@@ -51,7 +51,9 @@ class Deal:
     `player` in the world he leaves; `other_rows`: those of `other_player` (a `swap`: B's
     player, read in the slave). `state` in `STATES`. `master_version` / `slave_version`:
     the backup versions made before the deal's two writes (ruling R41; set at
-    verification by Task 14, None until then)."""
+    verification by Task 14, None until then). `master_digest`: club B's digest of the
+    deal's master step (ruling R68), put back as the pair's digest when a restore rolls the
+    deal back to `master_written`; None for none."""
     number: int
     kind: str
     date: datetime.date
@@ -78,6 +80,7 @@ class Deal:
     state: str = "new"
     master_version: int | None = None
     slave_version: int | None = None
+    master_digest: str | None = None
 
 
 def _is_int(v) -> bool:
@@ -354,6 +357,18 @@ def newcomer_refusals(master: bytes, slave: bytes, a: int, b: int, deal: Deal,
     first, so the newcomer takes the freed rows. A player's slot is read from his club's
     squad list: A's player in the master, B's player in the slave; SyncError when he is
     not there. The blocks are never changed."""
+    full = kept = False
+    for block, club, newcomer in _arrivals(master, slave, a, b, deal):
+        full = full or bool(usertables.missing_tables(block, club))
+        kept = kept or bool(usertables.rows_of(block, *newcomer))
+    return ["table_full"] * full + ["newcomer_has_rows"] * kept
+
+
+def _arrivals(master: bytes, slave: bytes, a: int, b: int, deal: Deal) -> list[tuple[bytes, int, tuple[int, int]]]:
+    """(receiving block, club, newcomer (slot, id)) of each arrival of `deal`, as
+    `newcomer_refusals` judges them: A's player into the slave, then B's player into the
+    master; a swap's block a copy after `usertables.remove` of the player who leaves it.
+    None for an `option`."""
     if deal.kind == OPTION:
         return []
     a_player = deal.player if deal.kind in (SALE_AB, LOAN_AB, SWAP) else None
@@ -366,14 +381,35 @@ def newcomer_refusals(master: bytes, slave: bytes, a: int, b: int, deal: Deal,
         arrivals.append((slave, b, (a_slot, a_player), None if b_player is None else (b_slot, b_player)))
     if b_player is not None:
         arrivals.append((master, a, (b_slot, b_player), None if a_player is None else (a_slot, a_player)))
-    full = kept = False
+    out = []
     for block, club, newcomer, leaver in arrivals:
         if leaver is not None:
             block = bytearray(block)
             usertables.remove(block, *leaver)
-        full = full or bool(usertables.missing_tables(block, club))
-        kept = kept or bool(usertables.rows_of(block, *newcomer))
-    return ["table_full"] * full + ["newcomer_has_rows"] * kept
+        out.append((block, club, newcomer))
+    return out
+
+
+def newcomer_details(master: bytes, slave: bytes, a: int, b: int, deal: Deal,
+                     loan: Deal | None = None) -> list[tuple[str, int, tuple]]:
+    """`newcomer_refusals` with the data its texts need, one entry per receiving club
+    (read only; the same worlds, leavers-first copies and order): first every
+    ("table_full", club, (case, table start)), then every ("newcomer_has_rows", club,
+    (player,)). The case: "full" or "unknown" (`usertables.short_place`) when the short
+    table is among `usertables.missing_tables`, with the short table's start; else
+    "table" with the first table of `missing_tables`. Its codes, each kept once in
+    order, are `newcomer_refusals`'. `loan` is not read (the call shape of
+    `newcomer_refusals`); an `option` gives []."""
+    full, kept = [], []
+    for block, club, newcomer in _arrivals(master, slave, a, b, deal):
+        missing = usertables.missing_tables(block, club)
+        if L.SHORT_TABLE in missing:
+            full.append(("table_full", club, (usertables.short_place(block, club)[0], L.SHORT_TABLE)))
+        elif missing:
+            full.append(("table_full", club, ("table", missing[0])))
+        if usertables.rows_of(block, *newcomer):
+            kept.append(("newcomer_has_rows", club, (newcomer[1],)))
+    return full + kept
 
 
 def refusals(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None, pair_busy: bool,
@@ -865,3 +901,142 @@ def slave_side(out: bytearray, slave_before: bytes, a: int, b: int, pending: Seq
     out[:] = work
     return [gate.Finding("deal_received", gate.NOTE, (w.deal.number, w.deal.kind, w.deal.player))
             for w in writes]
+
+
+# -- the deal states (Task 14) -----------------------------------------------------------
+# Pure, read only: no helper mutates its inputs; a new `Deal` comes from
+# `dataclasses.replace`, the tuple keeps the deals' order.
+
+BUSY_STATES = ("new", "master_written")       # ruling R51: the states that make the pair busy
+
+
+def busy(all_deals: Sequence[Deal]) -> bool:
+    """A deal in `new` or `master_written` (ruling R51; `done`, `ended`, `exercised`
+    never count). The deal part of `pair_busy`; the pending write and the blocked pair
+    are the caller's."""
+    return any(d.state in BUSY_STATES for d in all_deals)
+
+
+def _by_number(all_deals: Sequence[Deal], state: str) -> list[Deal]:
+    return sorted((d for d in all_deals if d.state == state), key=lambda d: d.number)
+
+
+def with_master_written(all_deals: Sequence[Deal], master_version: int | None,
+                        master_digest: str | None = None) -> tuple[Deal, ...]:
+    """The deals with the lowest-numbered `new` one in `master_written`, its
+    `master_version` and (ruling R68) `master_digest` set: the deal the master's step
+    writes (`steps.master_step`). Ruling R39 at a verified write (the pending's version and
+    digest); the hand-over to a chained slave step passes None. SyncError when no deal is
+    `new`."""
+    new = _by_number(all_deals, "new")
+    if not new:
+        raise SyncError("no new deal to mark written in the master")
+    first = new[0]
+    return tuple(dataclasses.replace(d, state="master_written", master_version=master_version,
+                                     master_digest=master_digest) if d is first else d
+                 for d in all_deals)
+
+
+def with_delivered(all_deals: Sequence[Deal], slave_version: int | None) -> tuple[Deal, ...]:
+    """The deals with every `master_written` one `done` with `slave_version` (ruling R39:
+    the slave's step delivers them all), and the loan of each `option` among them
+    `exercised`. SyncError, never a guess, when such an option's loan is absent, not
+    unique, not a loan (`loan_of`) or not `done`."""
+    written = {d.number for d in all_deals if d.state == "master_written"}
+    exercised = set()
+    for d in all_deals:
+        if d.number in written and d.kind == OPTION:
+            loan = loan_of(d, all_deals)
+            if loan.state != "done":
+                raise SyncError("the loan %r of option %r is %s, not done" % (loan.number, d.number, loan.state))
+            exercised.add(loan.number)
+    out = []
+    for d in all_deals:
+        if d.number in written:
+            d = dataclasses.replace(d, state="done", slave_version=slave_version)
+        elif d.number in exercised:
+            d = dataclasses.replace(d, state="exercised")
+        out.append(d)
+    return tuple(out)
+
+
+def with_ended(all_deals: Sequence[Deal], master: bytes, slave: bytes) -> tuple[Deal, ...]:
+    """The deals with every `done` loan whose `loan_state` is "ended" in `ended` (ruling
+    R39, at a verified check); a loan whose `loan_state` raises stays as it is."""
+    out = []
+    for d in all_deals:
+        if d.state == "done" and d.kind in LOANS:
+            try:
+                if loan_state(master, slave, d) == "ended":
+                    d = dataclasses.replace(d, state="ended")
+            except SyncError:
+                pass
+        out.append(d)
+    return tuple(out)
+
+
+OPTION_DUE_DAYS = 30            # plan L603: the warning shows 30 days before the loan's end
+
+
+def option_due(all_deals: Sequence[Deal], today: datetime.date) -> list[tuple[int, int, datetime.date]]:
+    """(number, player, loan end) of every `done` loan with `option_fee` set whose end is
+    0 to `OPTION_DUE_DAYS` days after `today`, in number order."""
+    out = []
+    for d in sorted(all_deals, key=lambda d: d.number):
+        if (d.state == "done" and d.kind in LOANS and d.option_fee is not None
+                and d.loan_end is not None and 0 <= (d.loan_end - today).days <= OPTION_DUE_DAYS):
+            out.append((d.number, d.player, d.loan_end))
+    return out
+
+
+def on_loan(block: bytes, club: int, player: int) -> bool:
+    """`player`'s record shows a running loan (`_on_loan`, the rule `master_side` refuses
+    by: +0x13C not `LOAN_END_NONE` or +0x11A 1), his slot from `club`'s squad list. Read
+    only; SyncError, never a guess, when he is not in that list or the slot's record is
+    not his at `club` (`_slot_at`)."""
+    check_size(block)
+    return _on_loan(block, _slot_at(block, club, player))
+
+
+def _back_home(block: bytes, owner: int, borrower: int, player: int) -> bool:
+    """The record of `player` (his slot from `owner`'s squad list, else `borrower`'s)
+    is at `owner` with +0x13C `LOAN_END_NONE` and +0x11A 0. False when he is in neither
+    list or the slot holds another player."""
+    for club in (owner, borrower):
+        slot = next((s for s, pid in clubs.squad(block, club) if pid == player), None)
+        if slot is None:
+            continue
+        if slot >= L.PLAYER_COUNT or clubs.player_id(block, slot) != player:
+            return False
+        p = L.player_off(slot)
+        return (clubs.player_club(block, slot) == owner
+                and bytes(block[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + L.DATE4_SIZE]) == L.LOAN_END_NONE
+                and block[p + L.PLAYER_LOAN_FLAG] == 0)
+    return False
+
+
+def loan_state(master: bytes, slave: bytes, deal: Deal) -> str:
+    """The state of the loan `deal` (`loan_ab` / `loan_ba`) in the two worlds (plan L602;
+    read only): "running" while either world's date is on or before `loan_end`; with both
+    dates later, "ended" when the player's record in both blocks is at the owner (A for
+    `loan_ab`, B for `loan_ba`), +0x13C `LOAN_END_NONE` and +0x11A 0, else "not_ended". His
+    slot from the owner's squad list, else the borrower's, in each block; in neither, or
+    a slot holding another player: "not_ended". A is the master's user club, B the
+    slave's. SyncError when `deal` is not a loan, has no `loan_end`, or a block has no
+    valid date."""
+    if deal.kind not in LOANS:
+        raise SyncError("deal %r is a %s, not a loan" % (deal.number, deal.kind))
+    if not isinstance(deal.loan_end, datetime.date):
+        raise SyncError("loan %r has no end" % (deal.number,))
+    check_size(master, "master block")
+    check_size(slave, "slave block")
+    dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
+    if dm is None or ds is None:
+        raise SyncError("the %s block has no valid date" % ("master" if dm is None else "slave"))
+    if dm <= deal.loan_end or ds <= deal.loan_end:
+        return "running"
+    a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
+    owner, borrower = (a, b) if deal.kind == LOAN_AB else (b, a)
+    if all(_back_home(block, owner, borrower, deal.player) for block in (master, slave)):
+        return "ended"
+    return "not_ended"

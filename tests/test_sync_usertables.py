@@ -552,6 +552,49 @@ class ShortTableTest(unittest.TestCase):
         self.assertEqual(U.missing_tables(bytes(blk), CLUB), [SHORT, SPELLS])
 
 
+class OverwrittenMarketRowsTest(unittest.TestCase):
+    """Task 14-1 (rulings R61 (4), R63 (6)): the market rows of the short table a write
+    overwrites, the kinds read before the write."""
+
+    def test_add_over_a_full_market_table_gives_one_entry(self):
+        kinds = ["own"] * 40
+        kinds[2] = kinds[7] = "market"
+        kinds[4] = "alien"
+        blk, keys = short_world(kinds)
+        before = bytes(blk)
+        after = bytearray(blk)
+        U.add(after, *NEW, ROWS, L.STATUS_BOUGHT, DATE, CLUB, TPL)
+        after = bytes(after)
+        self.assertEqual(U.overwritten_market_rows(before, after, CLUB), [(2, keys[2], NEW)])
+        # a market row and an unknown row changed by hand: only the market one is told
+        other = bytearray(after)
+        put_row(other, SHORT, 7, (1234, 4321), b"\x14")
+        put_row(other, SHORT, 4, (1235, 4322), b"\x14")
+        self.assertEqual(U.overwritten_market_rows(before, bytes(other), CLUB),
+                         [(2, keys[2], NEW), (7, keys[7], (1234, 4321))])
+        # the kinds are read in `before`, never in `after` (there row 2 is the newcomer's)
+        self.assertEqual(U.short_kinds(after, CLUB)[2], "unknown")
+
+    def test_add_into_a_free_row_gives_none(self):
+        kinds = ["own"] * 30 + ["market"] * 5 + ["free"] * 5
+        blk, _keys = short_world(kinds)
+        before = bytes(blk)
+        after = bytearray(blk)
+        U.add(after, *NEW, ROWS, L.STATUS_BOUGHT, DATE, CLUB, TPL)
+        self.assertEqual(U.overwritten_market_rows(before, bytes(after), CLUB), [])
+        self.assertEqual(U.overwritten_market_rows(before, before, CLUB), [])
+
+    def test_inputs_unchanged(self):
+        kinds = ["own"] * 40
+        kinds[2] = "market"
+        blk, _keys = short_world(kinds)
+        after = bytearray(blk)
+        U.add(after, *NEW, ROWS, L.STATUS_BOUGHT, DATE, CLUB, TPL)
+        b0, a0 = bytes(blk), bytes(after)
+        U.overwritten_market_rows(blk, after, CLUB)                 # bytearrays, read only
+        self.assertEqual((bytes(blk), bytes(after)), (b0, a0))
+
+
 class TemplateTest(unittest.TestCase):
     def test_template_of_is_the_first_squad_player_with_every_fill_row(self):
         blk = world()
