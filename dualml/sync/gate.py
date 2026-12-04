@@ -50,6 +50,11 @@ def sync_error(e: SyncError) -> Finding:
     return Finding("sync_error", STOP, (str(e),))
 
 
+# `check_loop`'s stop for a loop out of a transfer deadline day (`LoopResult.needs_timestate`)
+TIMESTATE_ERROR = sync_error(SyncError("the jump leaves a transfer deadline day: it needs "
+                                       "TIMESTATE, which is never written"))
+
+
 def moved_players(master: bytes, slave: bytes, b: int) -> list[Finding]:
     """Pre-check before a return or a loop (F2): club B's slots whose club field differs.
 
@@ -298,8 +303,7 @@ def check_loop(master: bytes, slave: bytes, a: int, b: int, r: LoopResult, keep_
     if r.ai_played_b_matches:
         found.append(Finding("master_played_b", STOP, r.ai_played_b_matches))
     if r.needs_timestate:
-        found.append(sync_error(SyncError("the jump leaves a transfer deadline day: it needs "
-                                          "TIMESTATE, which is never written")))
+        found.append(TIMESTATE_ERROR)
     if r.days_jumped > 0:
         found += _check_jump(master, slave, r.days_jumped)
     if r.kept_b_matches:

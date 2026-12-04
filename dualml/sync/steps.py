@@ -104,6 +104,20 @@ def _lives_day_alone(master: bytes, slave: bytes, a: int, b: int,
     return None
 
 
+# R70: the stop codes that belong to the jump itself and never take the note
+# `slave_lives_day` away: `jump_across` (the lived day crossed, any data) and `sync_error`
+# only as `gate.TIMESTATE_ERROR` (the transplant's jump out of a deadline day)
+JUMP_OWN_STOPS = frozenset({"jump_across", "sync_error"})
+
+
+def _jump_only(findings: Sequence[gate.Finding]) -> bool:
+    """R70: every stop of the loop's check (`gate.check_loop` on the dry probe) is the
+    jump's own: `jump_across`, or the `sync_error` that is `gate.TIMESTATE_ERROR`. Any other
+    stop (another `sync_error` included) judges the two input worlds and stays."""
+    return all(f.code == "jump_across" or f == gate.TIMESTATE_ERROR
+               for f in findings if f.kind == gate.STOP)
+
+
 def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None = None,
                 pending_deals: Sequence[deals.Deal] = ()) -> Step:
     """The step of the master (`master` = the live block, `slave` = the other world).
@@ -247,7 +261,11 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
     alone (`_lives_day_alone`) gives recipe "none", no block, and a note
     `slave_lives_day` (F) in place of the transplant's refusal (the slave on 31/08 or
     31/01) or the gate's `jump_across`; where the turn rule says otherwise those stops
-    stay (no `TIMESTATE` here).
+    stay (no `TIMESTATE` here). Ruling R70: the note only after the loop's dry probe
+    (`allow_deadline_jump`, block discarded) and `gate.check_loop` stop for the jump's
+    own reasons alone (`JUMP_OWN_STOPS`, `_jump_only`); any other stop of that check
+    (it judges the two input worlds: `result_not_returned`, `master_played_b`, ...) is
+    returned with the step's other findings, no note, no block.
     At the same date the master must hold club B as the slave has it (the digest), else stop. On a jump
     club B's records come from the slave (`keep_b`) when the master never got them,
     or when the master's AI changed more than the time bytes (design sec 5.1).
@@ -281,9 +299,6 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
                          else gate.Finding("ai_moves_to_undo", gate.STOP, (len(moves),))]
             return _stop(recipe, list(stops) + moved)
         lived = _lives_day_alone(master, slave, a, b, b_digest) if dm > ds else None
-        if lived is not None:
-            # F-2, R69 (1): the slave lives that day on its own; the jump comes after it
-            return Step(NONE, None, gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (lived,))]))
         returned = b_digest is not None and b_digest == overlay.club_digest(slave, b)
         notes = []
         if dm == ds:
@@ -300,11 +315,19 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
                 if differ or overlay.squad_parts_differ(world, slave, b):
                     keep_b = True
                     notes.append(gate.Finding("ai_touched_b", gate.NOTE, (len(differ),)))
-        r = transplant.loop_slave(master, slave, a, b, keep_b_players=keep_b)
+        # with a day to live (F-2, R69 (1)) the loop is only a dry probe (R70): its block is
+        # never written, so a jump out of a deadline day may be built for its check; any
+        # other loop runs as before, with no core flag
+        probe = {"allow_deadline_jump": True} if lived is not None else {}
+        r = transplant.loop_slave(master, slave, a, b, keep_b_players=keep_b, **probe)
         if written:                     # only at the same date: a later master stopped above
             notes += deals.slave_side(r.block, slave, a, b, written, pending_deals)
-        findings = notes + gate.check_loop(master, slave, a, b, r, keep_b,
-                                           explained=deals.explained(written))
+        checked = gate.check_loop(master, slave, a, b, r, keep_b, explained=deals.explained(written))
+        if lived is not None and _jump_only(checked):
+            # F-2, R69 (1), R70: the loop's check stops only for the jump itself: the slave
+            # lives that day on its own, the jump comes after it
+            return Step(NONE, None, gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (lived,))]))
+        findings = notes + checked
         if written:
             # R63 (1), corrected by R66: the post-check catches `slave_side` writing into B's
             # records or squad parts; it does not close the opening made by `explained` (the

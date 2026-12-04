@@ -382,8 +382,11 @@ class SlaveLivesDayTest(unittest.TestCase):
                     m0, s0 = bytes(master), bytes(slave)
                     move = giro.next_move(m0, s0, A, B, None)
                     self.assertEqual((move.world, move.reason, move.data), ("slave", "boundary", (slave_date,)))
-                    with mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("loop")):
+                    # R70: the loop runs once, as a dry probe that may leave the deadline day
+                    with mock.patch.object(transplant, "loop_slave", wraps=transplant.loop_slave) as probe:
                         step = self.step(m0, s0, digest)
+                    self.assertEqual(probe.call_count, 1)
+                    self.assertTrue(probe.call_args.kwargs["allow_deadline_jump"])
                     self.assertEqual(step, steps.Step("none", None, gate.verdict(
                         [gate.Finding("slave_lives_day", gate.NOTE, (slave_date,))])))
                     self.assertEqual((bytes(master), bytes(slave)), (m0, s0))
@@ -438,8 +441,9 @@ class SlaveLivesDayTest(unittest.TestCase):
                 with_b_players(master, slave)
                 move = giro.next_move(bytes(master), bytes(slave), A, B, None)
                 self.assertEqual((move.world, move.reason, move.data), ("slave", "boundary", (lived,)))
-                with mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("loop")):
+                with mock.patch.object(transplant, "loop_slave", wraps=transplant.loop_slave) as probe:
                     step = self.step(master, slave)
+                self.assertEqual(probe.call_count, 1)                 # R70: the dry probe
                 self.assertEqual(step, steps.Step("none", None, gate.verdict(
                     [gate.Finding("slave_lives_day", gate.NOTE, (lived,))])))
 
@@ -489,6 +493,47 @@ class SlaveLivesDayTest(unittest.TestCase):
                 step = self.step(master, slave)
                 self.assertEqual((step.block, step.verdict.kind, [f.code for f in step.verdict.findings]),
                                  (None, gate.STOP, [code]))
+
+    def test_the_loops_check_on_the_input_worlds_still_stops(self):
+        # R70: B's match played in the slave only (a skipped return), or in both worlds with
+        # other results: the loop's check judges the two input worlds, so its stops come
+        # back in place of the note (the jump's own stops with them), no block
+        cases = ((D(2027, 1, 3), D(2026, 12, 31)), (D(2027, 1, 3), D(2026, 12, 29)),
+                 (D(2027, 2, 4), D(2027, 1, 31)), (D(2026, 9, 3), D(2026, 8, 31)))
+        for master_date, slave_date in cases:
+            for how in ("slave only", "both"):
+                with self.subTest(slave=slave_date, how=how):
+                    master, slave = dated(master_date, slave_date)
+                    with_b_players(master, slave)
+                    loop.play(slave, B_MATCH, 2, 1, entry=0x33)
+                    if how == "both":
+                        loop.play(master, B_MATCH, 0, 0, entry=0x44)
+                    step = self.step(master, slave)
+                    stops = [f.code for f in step.verdict.findings if f.kind == gate.STOP]
+                    self.assertEqual((step.recipe, step.block, step.verdict.kind), ("loop_slave", None, gate.STOP))
+                    self.assertNotIn("slave_lives_day", [f.code for f in step.verdict.findings])
+                    want = "result_not_returned" if how == "slave only" else "master_played_b"
+                    self.assertIn(want, stops)
+                    self.assertIn("jump_across", stops)
+                    self.assertTrue(set(stops) - steps.JUMP_OWN_STOPS)
+                    if master_date.month in (2, 9):         # the transplant's time-state stop too
+                        self.assertIn(gate.TIMESTATE_ERROR, step.verdict.findings)
+
+    def test_the_jumps_own_stops(self):
+        # R70: the stops that never take the note away: the lived day crossed, and the
+        # transplant's time-state stop of a jump out of a deadline day
+        self.assertEqual(steps.JUMP_OWN_STOPS, frozenset({"jump_across", "sync_error"}))
+        self.assertEqual(gate.TIMESTATE_ERROR.code, "sync_error")
+        self.assertIn("TIMESTATE", gate.TIMESTATE_ERROR.data[0])
+        own = gate.Finding("jump_across", gate.STOP, (D(2027, 1, 31),))
+        other_error = gate.sync_error(SyncError("the loop recomputed competitions 0x52 without "
+                                                "keeping a result of club B"))
+        for found, lives in (([own], True), ([own, gate.TIMESTATE_ERROR], True), ([], True),
+                             ([own, other_error], False),
+                             ([own, gate.Finding("result_not_returned", gate.STOP, (B_MATCH,))], False),
+                             ([own, gate.Finding("fixture_lost", gate.STOP, (5,))], False)):
+            with self.subTest(found=[f.code for f in found]):
+                self.assertEqual(steps._jump_only(found), lives)
 
     def test_the_same_date_is_as_before(self):
         # on the deadline day at the master's date: the loop as before
