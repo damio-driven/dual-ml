@@ -57,6 +57,7 @@ GATE = {
     "loan_differs": (gate.STOP, (88, B_TOK)),
     "slave_lives_day": (gate.NOTE, (D(2027, 1, 31),)),
     "deal_not_in_master": (gate.STOP, (3, 12)),
+    "slave_day_first": (gate.NOTE, (D(2026, 12, 31),)),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -371,6 +372,12 @@ class TextTest(unittest.TestCase):
         # the squads' variant unchanged
         self.assertTrue(T.finding(gate.Finding("ai_move_no_base", gate.STOP, (2,)), N).startswith(
             "La rosa di Benevento nella master e nella slave non coincide"))
+
+    def test_slave_day_first_text(self):
+        # R77: the master's step when the slave must first live a day alone
+        self.assertEqual(T.finding(gate.Finding("slave_day_first", gate.NOTE, (D(2026, 12, 31),)), N),
+                         "La slave deve prima passare da sola il 31/12/2026: per ora non porto "
+                         "nulla nella master.")
 
     def test_slave_lives_day_text(self):
         # F-2 (stage 19, D4): the slave's step on a deadline day it lives alone

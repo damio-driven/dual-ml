@@ -929,6 +929,9 @@ def finding(f: gate.Finding, n: Names) -> str:
                 "non ancora portato nella slave o un riscatto fatto nei menu del gioco. "
                 "Nessuna scrittura: ripristina una copia di sicurezza di prima dell'affare o "
                 "del riscatto." % (n.player(_at(d, 0)), n.club(_at(d, 1, None))))
+    if c == "slave_day_first":               # (the lived day,); R77: the master's step
+        return ("La slave deve prima passare da sola il %s: per ora non porto nulla nella "
+                "master." % _date(_at(d, 0, None)))
     if c == "slave_lives_day":               # (the slave's date,); F-2, stage 19 D4
         return ("Il %s la slave deve passarlo da sola: per ora non porto nulla dalla master."
                 % _date(_at(d, 0, None)))

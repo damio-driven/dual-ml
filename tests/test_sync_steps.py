@@ -572,9 +572,11 @@ class SlaveLivesDayTest(unittest.TestCase):
                                      (gate.Finding("loan_end_jump", gate.STOP, (90, lived)),))
                     for base in (None, bytes(slave)):
                         self.assertEqual(self.step(master, slave, base=base), note)
-                    # the master's own step keeps R40's stop (nothing written there)
-                    self.assertEqual(codes(steps.master_step(bytes(master), bytes(slave), A, B)),
-                                     [("loan_end_jump", gate.STOP, (90, lived))])
+                        # R77: the master's step mirrors it, nothing written (before:
+                        # `loan_end_jump`)
+                        self.assertEqual(steps.master_step(bytes(master), bytes(slave), A, B, base),
+                                         steps.Step("none", None, gate.verdict(
+                                             [gate.Finding("slave_day_first", gate.NOTE, (lived,))])))
         # the dry probe that does not confirm: the loan's stop comes back, no note
         master, slave = ai.loan_world(D(2027, 1, 3), lived, lived)
         other = gate.Finding("result_not_returned", gate.STOP, (B_MATCH,))
@@ -585,6 +587,12 @@ class SlaveLivesDayTest(unittest.TestCase):
         self.assertIn(("loan_end_jump", gate.STOP, (90, lived)), codes(step))
         self.assertIn(other, step.verdict.findings)
         self.assertNotIn("slave_lives_day", [f.code for f in step.verdict.findings])
+        # R77: the master's step runs the slave's step, so it keeps R40's stop too
+        with mock.patch.object(gate, "check_loop",
+                               return_value=[gate.Finding("jump_across", gate.STOP, (lived,)), other]):
+            step = steps.master_step(bytes(master), bytes(slave), A, B)
+        self.assertEqual(step, steps.Step("none", None, gate.verdict(
+            [gate.Finding("loan_end_jump", gate.STOP, (90, lived))])))
         # a turn rule that names another day: the stop as before, the loop never run
         with mock.patch.object(steps, "_lives_day_alone", return_value=None), \
                 mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("loop")):
@@ -601,8 +609,12 @@ class SlaveLivesDayTest(unittest.TestCase):
                 master, slave = ai.loan_world(master_date, slave_date, end)
                 with mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("loop")):
                     step = self.step(master, slave)
+                    here = steps.master_step(bytes(master), bytes(slave), A, B)
                 self.assertEqual((step.recipe, step.block, codes(step)),
                                  ("loop_slave", None, [("loan_end_jump", gate.STOP, (90, end))]))
+                # R77: the master's step as before too
+                self.assertEqual(here, steps.Step("none", None, gate.verdict(
+                    [gate.Finding("loan_end_jump", gate.STOP, (90, end))])))
 
     def test_the_same_date_is_as_before(self):
         # on the deadline day at the master's date: the loop as before

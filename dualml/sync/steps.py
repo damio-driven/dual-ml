@@ -120,6 +120,24 @@ def _not_in_master(e: deals.NotInMaster, pending_deals: Sequence[deals.Deal]) ->
     return gate.Finding("deal_not_in_master", gate.STOP, (e.number, version))
 
 
+def _slave_day_first(master: bytes, slave: bytes, a: int, b: int, base: bytes | None,
+                     pending_deals: Sequence[deals.Deal]) -> datetime.date | None:
+    """Ruling R77: the lived day F when every R40 stop of the master's step (`loan_end_jump`,
+    master later) ends on F and the slave's own step on this pair is exactly the note
+    `slave_lives_day` (F) of R76 (A-I-3): the turn rule names F for the slave and the slave's
+    dry probe confirms it. The slave's step runs with the same base and deals and no digest:
+    on that path the digest only chooses `keep_b`, which the held probe sets False, and the
+    turn rule reads it only at one date (row 5, D4), so the answer is the one the slave's
+    step gives with any digest. Else None. (The slave's step gives that note only when every
+    loan end that gives `loan_end_jump` is F: R76 (A-I-3).)"""
+    lived = _lives_day_alone(master, slave, a, b, None)
+    if lived is None:
+        return None
+    there = slave_step(master, slave, a, b, None, base, pending_deals)
+    note = gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (lived,))])
+    return lived if (there.recipe, there.block, there.verdict) == (NONE, None, note) else None
+
+
 def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None = None,
                 pending_deals: Sequence[deals.Deal] = ()) -> Step:
     """The step of the master (`master` = the live block, `slave` = the other world).
@@ -139,8 +157,10 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
     Ruling R40 (`aimoves.loan_ends`): before the classification, a loan ending between
     the two dates (and shown ended in the later world, R66 (5)) leaves its player out
     with a note when the slave is later, and stops
-    `loan_end_jump` when the master is later. Ruling R67 (1): at the same date, before
-    `return_b`, `gate.loans_differ` (B's loans out and B's players on loan from A, both
+    `loan_end_jump` when the master is later - unless every such loan ends on the lived day
+    F and the slave's own step gives the note `slave_lives_day` (F) (ruling R77,
+    `_slave_day_first`): then recipe "none", no block, a note `slave_day_first` (F).
+    Ruling R67 (1): at the same date, before `return_b`, `gate.loans_differ` (B's loans out and B's players on loan from A, both
     worlds' loan fields equal) - a difference stops with nothing written and no digest.
     R40 acts only across two dates and this check only at one date: they never meet.
 
@@ -169,6 +189,12 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
             return _needs_same_date(written[0].number)
         left, loan_notes, loan_stops = aimoves.loan_ends(master, slave, a, b)
         if loan_stops:
+            # R77: the mirror of R76 (A-I-3): the slave's own step gives `slave_lives_day` for
+            # this pair (the loan ends on the lived day F the turn rule names, its dry probe
+            # confirms) - nothing written here, a note that the slave lives F first
+            first = _slave_day_first(master, slave, a, b, base, pending_deals)
+            if first is not None:
+                return Step(NONE, None, gate.verdict([gate.Finding("slave_day_first", gate.NOTE, (first,))]))
             return _stop(NONE, list(loan_stops))
         moves, stops = aimoves.classify(master, slave, base, a, b,
                                         explained=deals.explained(pending_deals) | left)

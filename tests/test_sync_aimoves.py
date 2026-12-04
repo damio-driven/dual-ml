@@ -355,10 +355,11 @@ class LoanEndsTest(unittest.TestCase):
                 m0, s0 = bytes(master), bytes(slave)
                 self.assertEqual(aimoves.loan_ends(m0, s0, A, B),
                                  (frozenset(), (), (gate.Finding("loan_end_jump", gate.STOP, (90, END_DAY)),)))
-                want = [("loan_end_jump", gate.STOP, (90, END_DAY))]
+                # R77: the master's step mirrors it: nothing written, the note that the slave
+                # lives 31/12 first (before: `loan_end_jump`)
                 step = steps.master_step(m0, s0, A, B)
-                self.assertEqual((step.block, step.verdict.kind, codes(step.verdict.findings)),
-                                 (None, gate.STOP, want))
+                self.assertEqual((step.recipe, step.block, step.verdict.kind, codes(step.verdict.findings)),
+                                 ("none", None, gate.GO, [("slave_day_first", gate.NOTE, (END_DAY,))]))
                 # R76 (A-I-3): the loan ends on 31/12, the lived day F the slave lives alone
                 # (turn rule, dry probe): the slave's step gives the note, no longer the stop
                 step = steps.slave_step(m0, s0, A, B, overlay.club_digest(s0, B))
@@ -465,10 +466,27 @@ class RealLoanEndsTest(unittest.TestCase):
         self.assertEqual(aimoves.loan_ends(master, slave, a, b),
                          (frozenset(), (), (gate.Finding("loan_end_jump", gate.STOP, (self.MANNINI, END_DAY)),)))
         self.assert_ended(slave, master)
+        # without a base the slave's step does not confirm the lived day (R76 (A-I-2)): the
+        # master's step keeps R40's stop (R77)
         want = [("loan_end_jump", gate.STOP, (self.MANNINI, END_DAY))]
-        for base in (None, slave):
-            step = steps.master_step(master, slave, a, b, base)
-            self.assertEqual((step.block, codes(step.verdict.findings)), (None, want))
+        step = steps.master_step(master, slave, a, b, None)
+        self.assertEqual((step.block, codes(step.verdict.findings)), (None, want))
+
+    def test_master_later_the_masters_step_waits_for_the_slaves_day(self):
+        # R77, the real stage-18 pair: master 01/01, slave 31/12, Mannini's loan ending on
+        # 31/12, the lived day F the turn rule names and the slave's step confirms: the
+        # master's step writes nothing and says the slave lives F first (before:
+        # `loan_end_jump`, whose «ripristina l'ultima copia» contradicted the turn's advice)
+        master, slave = self.dumps("0208_20270101_s", "0166_20261231_s")
+        a, b = self.A_TOKEN, self.B_TOKEN
+        note = steps.Step("none", None, gate.verdict([gate.Finding("slave_day_first", gate.NOTE, (END_DAY,))]))
+        self.assertEqual(steps.master_step(master, slave, a, b, slave), note)
+        # the worlds one more day apart (slave 30/12): the turn rule names no lived day for
+        # the slave (the master passed B's match), so the stop as before
+        earlier = self.dumps("0164_20261230_s")[0]
+        step = steps.master_step(master, earlier, a, b, earlier)
+        self.assertEqual((step.recipe, step.block, codes(step.verdict.findings)),
+                         ("none", None, [("loan_end_jump", gate.STOP, (self.MANNINI, END_DAY))]))
 
     def test_master_later_the_slave_lives_the_loan_end(self):
         # R76 (A-I-3), the reviewer's real pair (stage 18): the loan ends on 31/12, the lived
