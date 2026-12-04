@@ -519,7 +519,7 @@ def form_errors(form: DealForm, master: bytes, a: int, b: int) -> list[tuple[str
             out.append(("form_option_half", ()))
         else:
             if not _whole(fee) or fee < 0:
-                out.append(("form_fee_negative", ()))
+                out.append(("form_option_fee_negative", ()))
             if not _whole(wage) or wage < 0:
                 out.append(("form_wage_missing", (form.player,)))
             if not (_whole(years) and deals.OPTION_YEARS[0] <= years <= deals.OPTION_YEARS[1]):
@@ -712,12 +712,84 @@ def option_refusals(number, master: bytes, slave: bytes, p: pair.Pair, a: int, b
         return None, [("sync_error", (str(e),))]
 
 
-def refusal_text(item: tuple[str, tuple], names: synctext.Names) -> str:
-    """The line of one (code, data) of `deal_refusals` / `option_refusals`."""
+_CLUB_CODES = ("club_entries_unknown", "table_full", "newcomer_has_rows")   # data[0]: a club token
+
+
+def refusal_text(item: tuple[str, tuple], names: synctext.Names, a: int | None = None,
+                 b: int | None = None) -> str:
+    """The line of one (code, data) of `deal_refusals` / `option_refusals`; club A and club
+    B (`a`, `b`) named by their registered names (R74 (6)), any other club by the block's."""
     code, data = item
     if code == "sync_error":
         return synctext.finding(gate.Finding("sync_error", gate.STOP, data), names)
+    if code in _CLUB_CODES and data:
+        club = {a: names.a, b: names.b}.get(data[0], data[0]) if data[0] is not None else None
+        data = (club,) + tuple(data[1:])
     return synctext.deal_refusal(code, names, data)
+
+
+def _arrivals_in_b(master: bytes, slave: bytes, b: int, written) -> list[tuple[str, deals.Deal, tuple]]:
+    """R74 (1), the slave's delivery: for each `master_written` deal whose player arrives at
+    club B (`sale_ab`, `loan_ab`, a swap's A player; his slot from B's list in the master,
+    which holds the write), the reasons B's tables in the slave have no place for him
+    (`usertables.missing_tables`, `rows_of`), judged as `deals.newcomer_details` judges a
+    recording (a swap's B player removed first, on a copy). Read only."""
+    out = []
+    for d in sorted(written, key=lambda d: d.number):
+        if d.kind not in (deals.SALE_AB, deals.LOAN_AB, deals.SWAP):
+            continue
+        slot = next((s for s, pid in clubs.squad(master, b) if pid == d.player), None)
+        if slot is None:
+            continue                       # the step's own stops tell it
+        block = slave
+        if d.kind == deals.SWAP and d.other_player is not None:
+            leaver = next((s for s, pid in clubs.squad(slave, b) if pid == d.other_player), None)
+            if leaver is not None:
+                block = bytearray(slave)
+                usertables.remove(block, leaver, d.other_player)
+        missing = usertables.missing_tables(block, b)
+        if L.SHORT_TABLE in missing:
+            out.append(("table_full", d, (usertables.short_place(block, b)[0],)))
+        elif missing:
+            out.append(("table_full", d, ("table",)))
+        if usertables.rows_of(block, slot, d.player):
+            out.append(("newcomer_has_rows", d, (d.player,)))
+    return out
+
+
+def deal_table_stop(step: steps.Step | None, role: str, master: bytes, slave: bytes, all_deals,
+                    a: int, b: int, names: synctext.Names) -> str:
+    """R74 (1): right before a deal's write, the receiving club's tables in the world about
+    to be written read again - club A's for the master's `steps.DEAL` step (the lowest
+    `new` deal, `deals.newcomer_details` kept to club A), club B's for the slave's delivery
+    (`_arrivals_in_b`). The first reason found is a plain stop (`deal_write_refusal`, the
+    registered name, the way out); "" when none, or when the worlds cannot be read for it
+    (the step's own `sync_error` is then the backstop)."""
+    try:
+        if step is not None and role == "master" and step.recipe == steps.DEAL:
+            new = sorted((d for d in all_deals if d.state == "new"), key=lambda d: d.number)
+            if not new:
+                return ""
+            deal = new[0]
+            loan = deals.loan_of(deal, all_deals) if deal.kind == deals.OPTION else None
+            found = [(c, deal, data) for c, club, data in deals.newcomer_details(master, slave, a, b, deal, loan)
+                     if club == a]
+            club = names.a
+        elif step is not None and role == "slave" and step.recipe == steps.LOOP_SLAVE:
+            written = [d for d in all_deals if d.state == "master_written"]
+            if not written:
+                return ""
+            found = _arrivals_in_b(master, slave, b, written)
+            club = names.b
+        else:
+            return ""
+    except SyncError:
+        return ""
+    if not found:
+        return ""
+    code, deal, data = found[0]
+    return synctext.deal_write_refusal(code, names, deal.number, club, (data[0],), role,
+                                       deal.master_version)
 
 
 def with_deal(p: pair.Pair, deal: deals.Deal) -> pair.Pair:
@@ -996,6 +1068,8 @@ class SyncController:
             lines = [synctext.restore_line(code, number, version, names)
                      for code, number in pair.restore_report(old, new, version)]
         except Exception:
+            if not old.deals:              # R74 (4): no deal to hold for (a caller's bug)
+                raise
             numbers = tuple(d.number for d in old.deals)
             new = pair.Pair(a=old.a, b=old.b, born=old.born, born_on=old.born_on,
                             birth_stage=old.birth_stage if old.born else "",
@@ -1074,7 +1148,7 @@ class SyncController:
             return [found]
         master, slave, names = found
         p = self.pair
-        return [refusal_text(item, names) for item in deal_refusals(
+        return [refusal_text(item, names, p.a, p.b) for item in deal_refusals(
             form, master, slave, p, p.a, p.b, proven.DEAL_KINDS, proven.DEAL_TERMS)]
 
     def record_deal(self, form: DealForm, status, current: dict[str, str | None]) -> tuple[str, list[str]]:
@@ -1089,7 +1163,7 @@ class SyncController:
         p = self.pair
         refused = deal_refusals(form, master, slave, p, p.a, p.b, proven.DEAL_KINDS, proven.DEAL_TERMS)
         if refused:
-            return FAILED, [refusal_text(item, names) for item in refused]
+            return FAILED, [refusal_text(item, names, p.a, p.b) for item in refused]
         try:
             deal = deal_of(form, master, slave, p.a, p.b, p.next_deal)
         except SyncError as e:
@@ -1111,7 +1185,7 @@ class SyncController:
         deal, refused = option_refusals(number, master, slave, p, p.a, p.b, proven.DEAL_KINDS,
                                         proven.DEAL_TERMS)
         if refused or deal is None:
-            return FAILED, [refusal_text(item, names) for item in refused]
+            return FAILED, [refusal_text(item, names, p.a, p.b) for item in refused]
         try:
             self._set_pair(with_deal(p, deal))
         except Exception as e:
@@ -1301,8 +1375,9 @@ class SyncController:
             step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base, pending_deals=p.deals)
             if _stale_digest_only(step):
                 step = None
-        # ruling R42: a deal the window may not write is a stop before any other
-        stop = self._deal_switch(step, names) or _step_stop(step, names)
+        # ruling R42: a deal the window may not write is a stop before any other; R74 (1)
+        stop = (self._deal_stop(step, loaded, master, slave, names) if loaded is not None else "") \
+            or _step_stop(step, names)
         if stop:
             return advisor.SyncView(world=move.world, blocked=stop)
         # F-4 (D6): a jump the loaded slave's step writes comes before B's match
@@ -1320,6 +1395,15 @@ class SyncController:
         """Ruling R42 for the window: `deal_switch_stop` with `proven.DEAL_KINDS` and
         `proven.DEAL_TERMS` (read now)."""
         return deal_switch_stop(step, self.pair.deals, names, proven.DEAL_KINDS, proven.DEAL_TERMS)
+
+    def _deal_stop(self, step: steps.Step | None, role: str, master: bytes, slave: bytes,
+                   names: synctext.Names, all_deals=None) -> str:
+        """The deal stops before a step's own (R42, then R74 (1)'s tables), "" for none.
+        `all_deals`: the deals the step was given (the hand-over's), else the pair's."""
+        all_deals = self.pair.deals if all_deals is None else all_deals
+        p = self.pair
+        return (self._deal_switch(step, names)
+                or deal_table_stop(step, role, master, slave, all_deals, p.a, p.b, names))
 
     def _no_snapshot(self, role: str) -> str:
         w = self._world(role)
@@ -1383,7 +1467,8 @@ class SyncController:
                                         pending_deals=p.deals)
                 if _stale_digest_only(here):          # staying: no transplant now
                     here = None
-            stop = self._deal_switch(here, names) or _step_stop(here, names)    # R42 first
+            # R42 first, then R74 (1)'s tables
+            stop = self._deal_stop(here, loaded, master, slave, names) or _step_stop(here, names)
             if stop:
                 return Preflight((), stop=stop)
             there = None
@@ -1398,9 +1483,11 @@ class SyncController:
                     handed = (deals.with_master_written(p.deals, None)
                               if here is not None and here.recipe == steps.DEAL else p.deals)
                     there = steps.slave_step(after, slave, p.a, p.b, digest, base, pending_deals=handed)
+                    stop = self._deal_stop(there, "slave", after, slave, names, handed)
                 else:                       # leaving the slave: it is saved as it is
                     there = steps.master_step(master, after, p.a, p.b, base, pending_deals=p.deals)
-                stop = self._deal_switch(there, names) or _step_stop(there, names)
+                    stop = self._deal_stop(there, "master", master, after, names)
+                stop = stop or _step_stop(there, names)
                 if stop:
                     return Preflight((), stop=stop)
             # a step with a block to write, or one that only gives a new digest
@@ -1498,8 +1585,8 @@ class SyncController:
                 step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base, pending_deals=p.deals)
         except Exception as e:
             return FAILED, [self._failed(e)]
-        # ruling R42 first; then a stop's recipe is not reliable: the verdict decides
-        stop = self._deal_switch(step, names) or _step_stop(step, names)
+        # ruling R42 and R74 (1) first; then a stop's recipe is not reliable: the verdict decides
+        stop = self._deal_stop(step, role, master, slave, names) or _step_stop(step, names)
         if stop:
             return FAILED, [stop]
         new = [f for f in step.verdict.findings if f.kind == gate.ASK and f.code not in accepted]
@@ -1934,7 +2021,10 @@ class SyncController:
                 pm = ps = None              # both worlds, only when a loan's end may be read
                 if p.deals:
                     other = _other(role)
-                    photo = self._photograph(other, current.get(other))
+                    try:
+                        photo = self._photograph(other, current.get(other))
+                    except _ReadFailed:     # R74 (2): held by another program: no change (R39)
+                        photo = None
                     if photo is not None:
                         pm, ps = (live, photo) if role == "master" else (photo, live)
                 kept, events = verified_deals(p, pend, pm, ps)

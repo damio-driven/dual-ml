@@ -5,6 +5,8 @@ import datetime
 import hashlib
 import json
 import os
+import pathlib
+import struct
 import tempfile
 import types
 import unittest
@@ -3139,7 +3141,7 @@ class RecordingBase(DealCase):
 
     def lines(self, c, *items):
         n = c._names(self.master)
-        return [appsync.refusal_text(item, n) for item in items]
+        return [appsync.refusal_text(item, n, A, B) for item in items]
 
 
 class DealRecordingTest(RecordingBase):
@@ -3204,8 +3206,10 @@ class DealRecordingTest(RecordingBase):
             with self.subTest("club_entries_unknown"):
                 c = self.rec()
                 with mock.patch.object(deals_mod, "club_entries", side_effect=SyncError("club_entries")):
-                    self.assertEqual(c.deal_check(sale(), self.st(), CURRENT),
-                                     self.lines(c, ("club_entries_unknown", (B,))))
+                    got = c.deal_check(sale(), self.st(), CURRENT)
+                self.assertEqual(got, self.lines(c, ("club_entries_unknown", (B,))))
+                # R74 (6): the registered name, not the block's
+                self.assertIn("competizioni di Frosinone:", got[0])
             with self.subTest("table_full and newcomer_has_rows, from the details"):
                 c = self.rec()
                 details = [("table_full", B, ("full", layout.SHORT_TABLE)), ("table_full", A, ("table", 7)),
@@ -3320,13 +3324,13 @@ class DealRecordingTest(RecordingBase):
 
     def test_record_deal_refused_while_function_off(self):
         c = self.rec()
-        before = open(self.pair_path, "rb").read()
+        before = pathlib.Path(self.pair_path).read_bytes()
         for form, function in ((sale(), "sale_ab"), (sale(BP), "sale_ba"), (swap_form(), "swap"),
                                (loan_form(), "loan_ab_1231"), (loan_form(BP, months=12), "loan_ba_0630")):
             with self.subTest(function):
                 self.assertEqual(c.record_deal(form, self.st(), CURRENT),
                                  ("failed", self.lines(c, ("kind_not_proven", (function,)))))
-        self.assertEqual(open(self.pair_path, "rb").read(), before)
+        self.assertEqual(pathlib.Path(self.pair_path).read_bytes(), before)
 
     def test_term_refused_while_off(self):
         with mock.patch.object(proven, "DEAL_KINDS", ON):
@@ -3447,7 +3451,7 @@ class DealRestoreTest(DealControllerTest):
     def test_restore_check_refuses_a_master_only_restore_across_a_deal(self):
         self.born(deals=(self.written_deal(),), next_deal=2)
         c = self.make()
-        before = open(self.pair_path, "rb").read()
+        before = pathlib.Path(self.pair_path).read_bytes()
         self.assertEqual(c.restore_check(12, "master"), synctext.recover_deal_refused(12, (1,)))
         self.assertEqual(c.restore_check(13, "master"), "")
         self.assertEqual(c.restore_check(12, None), "")
@@ -3455,7 +3459,7 @@ class DealRestoreTest(DealControllerTest):
         # the dry run of the rule raises: refused too, nothing changed
         with mock.patch.object(pair, "after_restore", side_effect=ValueError("orphan option 4")):
             self.assertEqual(c.restore_check(13, None), c._error("orphan option 4"))
-        self.assertEqual(open(self.pair_path, "rb").read(), before)
+        self.assertEqual(pathlib.Path(self.pair_path).read_bytes(), before)
         # a pair file not written first (F-5)
         c.unsaved = "non scritto"
         with mock.patch.object(pair, "save", side_effect=fileio.Busy("coppia.json")):
@@ -3736,6 +3740,133 @@ class EverythingOffWindowTest(RecordingBase):
         c = self.rec(deals_=(d,))
         self.assertEqual(c.cancel_deal(1)[0], "ok")
         self.assertEqual(self.pair_now().deals, ())
+
+
+
+def fill_a(master, case):
+    """`master` with club A's tables leaving no place for a newcomer (R74 (1)): "table" (a
+    fill table), "full" (40 own rows in the short table), "unknown" (rows of no player)."""
+    out = bytearray(master)
+    if case == "table":
+        dl.fill_table(out)
+        return bytes(out)
+    start, stride, n, _ = next(t for t in layout.USER_TABLES if t[3] == "short")
+    for k in range(n):
+        if case == "full":
+            syncfake.put_player(out, 400 + k, 90_000 + k, A)
+            struct.pack_into("<II", out, start + stride * k, 400 + k, 90_000 + k)
+        else:
+            struct.pack_into("<II", out, start + stride * k, 5 + k, 0)
+    return bytes(out)
+
+
+class DealTableStopTest(DealControllerTest):
+    """R74 (1): a recorded deal's newcomer finds no place in the world about to be written
+    (club A filled in the master's menus after the recording): a plain stop, no write."""
+
+    def stops(self, master, slave, every, want):
+        self.born_with(slave, every)
+        with mock.patch.object(proven, "DEAL_KINDS", ON):
+            c = self.ctl(master, "master", slave)
+            self.assertEqual(c.view(self.status(), CURRENT).blocked, want)
+            self.assertEqual(c.preflight(self.status(), CURRENT), appsync.Preflight((), stop=want))
+            self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("failed", [want]))
+        self.assert_no_write()
+        self.assertEqual((self.pair_now().pending, self.pair_now().deals), (None, tuple(every)))
+
+    def test_club_a_filled_after_the_recording_stops_plainly_at_the_write(self):
+        for kind in (deals_mod.SALE_BA, deals_mod.LOAN_BA, deals_mod.SWAP):
+            for case in ("table", "full", "unknown"):
+                with self.subTest(kind, case=case):
+                    master, slave = self.worlds()
+                    filled = fill_a(master, case)
+                    want = synctext.deal_write_refusal("table_full", full_names(filled), 1, "AS Roma", (case,))
+                    self.assertTrue(want.startswith("L'affare n. 1 non si può scrivere"))
+                    self.assertIn("rosa di AS Roma", want)
+                    self.stops(filled, slave, (deal_new(kind),), want)
+        with self.subTest("the newcomer's rows kept in A"):
+            master, slave = self.worlds()
+            kept = bytearray(master)
+            dl.keep_status_row(kept, dl.B_SLOT, BP)
+            kept = bytes(kept)
+            want = synctext.deal_write_refusal("newcomer_has_rows", full_names(kept), 1, "AS Roma", (BP,))
+            self.stops(kept, slave, (deal_new(deals_mod.SALE_BA),), want)
+
+    def test_an_option_of_owner_b_adds_no_row_and_is_written(self):
+        master, slave = self.worlds("b")
+        loan, d = stp.option_deals("b")
+        self.born_with(slave, (loan, d))
+        with mock.patch.object(proven, "DEAL_KINDS", ON):
+            c = self.ctl(fill_a(master, "table"), "master", slave)
+            self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT)[0], "ok")
+        self.assertEqual(self.pair_now().pending.recipe, "deal")
+
+    def test_club_b_without_a_place_at_the_delivery_stops_plainly(self):
+        after, slave, d, every = stp.written_pair(deals_mod.SALE_AB)
+        d = dataclasses.replace(d, master_version=12)
+        filled = bytearray(slave)
+        dl.fill_table(filled)
+        filled = bytes(filled)
+        self.assertEqual(overlay.club_digest(filled, B), overlay.club_digest(slave, B))  # B's records unchanged
+        self.born_with(filled, (d,))
+        want = synctext.deal_write_refusal("table_full", full_names(after), 1, "Frosinone", ("table",),
+                                           "slave", 12)
+        self.assertIn("ripristina la copia n. 12", want)
+        c = self.ctl(filled, "slave", after)
+        self.assertEqual(c.view(self.status(), CURRENT).blocked, want)
+        self.assertEqual(c.preflight(self.status(), CURRENT), appsync.Preflight((), stop=want))
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("failed", [want]))
+        self.assert_no_write()
+        # predicted from the master's press too
+        c = self.ctl(after, "master", filled)
+        self.assertEqual(c.preflight(self.status(), CURRENT), appsync.Preflight((), stop=want))
+
+    def test_the_write_check_is_quiet_when_there_is_a_place(self):
+        master, slave = self.worlds()
+        d = deal_new(deals_mod.SALE_BA)
+        step = steps.master_step(master, slave, A, B, None, pending_deals=(d,))
+        self.assertEqual(appsync.deal_table_stop(step, "master", master, slave, (d,), A, B, names()), "")
+        self.assertEqual(appsync.deal_table_stop(step, "slave", master, slave, (d,), A, B, names()), "")
+
+
+class FixRoundMinorTest(DealControllerTest):
+    """R74 (2), (4), (5)."""
+
+    def test_a_held_photograph_at_the_check_is_no_change(self):
+        master, slave = self.worlds()
+        loan = dataclasses.replace(dl.loan_with_option(deals_mod.LOAN_BA), option_fee=None)
+        written = edited(master)
+        c = self.ctl(stp.noisy(written, RELOAD_NOISE), "master", slave)
+        number = self.predumps.save("master", A, "x", master, blockmap.current_date(master)).number
+        pend = pair.Pending("master", "return_b", self.written.save(written), number, 12, None)
+        self.born(b_digest="old", pending=pend, deals=(loan,), next_deal=2)
+        c = self.controller()
+        real = self.snaps.load
+
+        def load(role):
+            if role == "slave":
+                raise fileio.Unreadable(os.path.join(self.dir, "slave.bin.z"))
+            return real(role)
+        with mock.patch.object(self.snaps, "load", side_effect=load), \
+                mock.patch.object(deals_mod, "loan_state", side_effect=AssertionError("read")):
+            self.assertEqual(c.do_verify(self.status(), saved("master")), ("ok", [synctext.VERIFIED]))
+        self.assertEqual((self.pair_now().deals, self.pair_now().pending), ((loan,), None))
+
+    def test_the_hold_after_a_raise_only_with_deals(self):
+        self.born(b_digest="D", base_sha256="77" * 32)
+        c = self.make()
+        before = pathlib.Path(self.pair_path).read_bytes()
+        with mock.patch.object(pair, "after_restore", side_effect=ValueError("role 'x'")):
+            with self.assertRaises(ValueError):
+                c.restored(12, partial=True, role="master")
+        self.assertEqual(pathlib.Path(self.pair_path).read_bytes(), before)
+
+    def test_a_negative_option_fee_has_its_own_line(self):
+        self.assertEqual(appsync.form_errors(loan_form(option_fee=-1, option_wage=5, option_contract_years=1),
+                                             bytes(stp.deal_pair()[0]), A, B),
+                         [("form_option_fee_negative", ())])
+        self.assertEqual(synctext.deal_refusal("form_option_fee_negative", names()),
+                         "Costo del riscatto: il valore non può essere negativo.")
 
 
 if __name__ == "__main__":

@@ -610,6 +610,8 @@ def deal_refusal(code: str, n: Names, data: tuple = ()) -> str:
                 "riscattato.")
     if code == "form_term_negative":         # N13
         return "%s: il valore non può essere negativo." % term_name(_at(data, 0, UNKNOWN))
+    if code == "form_option_fee_negative":   # R74 (5): the option's own field
+        return "Costo del riscatto: il valore non può essere negativo."
     if code == "player_on_loan":             # N14 (R64 OPEN-9)
         return ("%s è in prestito: finché il prestito non finisce, o non viene riscattato, non si "
                 "può fare un altro affare con lui." % n.player(_at(data, 0)))
@@ -658,6 +660,43 @@ def cancel_refusal(code: str, number) -> str:
     if code == "cancel_unknown":
         return "Non c'è nessun affare n. %s." % number
     return _error(code)
+
+
+def deal_write_refusal(code: str, n: Names, number, club, data: tuple = (), world: str = "master",
+                       version=None) -> str:
+    """R74 (1): a deal that cannot be written now because the receiving club's tables have
+    no place for its newcomer (read again right before the write): `table_full` (data
+    (case,): "full" / "unknown" / "table") or `newcomer_has_rows` (data (player,)), `club`
+    the registered name. The master's write: cancel the deal, or (a full squad) free a
+    place and press again; the slave's delivery: restore the copy from before the master's
+    write (`version`, None: not known), as `deal_slave_changed`."""
+    if code == "table_full":
+        case = _at(data, 0, "")
+        if case == "full":
+            head = ("L'affare n. %s non si può scrivere: la rosa di %s occupa già tutti i 40 posti "
+                    "(giocatori in squadra e in prestito altrove; mandare un giocatore in prestito non "
+                    "libera il posto)." % (number, club))
+        elif case == "table":
+            head = ("L'affare n. %s non si può scrivere: nella rosa di %s una delle tabelle che DualML "
+                    "scrive per chi arriva non ha più posti liberi." % (number, club))
+        else:
+            head = ("L'affare n. %s non si può scrivere: DualML non riesce a riconoscere con certezza "
+                    "un posto da liberare nella rosa di %s." % (number, club))
+    elif code == "newcomer_has_rows":
+        head = ("L'affare n. %s non si può scrivere: %s ha ancora delle righe nella rosa di %s (c'è "
+                "già stato, oppure il gioco lo tiene lì tra i giocatori del mercato) e come il gioco "
+                "lo riprende in quel club non è ancora noto." % (number, n.player(_at(data, 0)), club))
+    else:
+        return _error(code)
+    if world == "slave":
+        copy = ("la copia n. %s (di prima che l'affare fosse scritto nella master)" % version
+                if version is not None else
+                "una copia di sicurezza di prima che l'affare fosse scritto nella master")
+        return head + " Nessuna scrittura: chiudi il gioco, ripristina %s e registra di nuovo l'affare." % copy
+    if code == "table_full" and _at(data, 0, "") in ("full", "table"):
+        return head + (" Nessuna scrittura: cedi o svincola un giocatore di %s e premi di nuovo "
+                       "«Esegui passaggio», oppure annulla l'affare dall'elenco degli affari." % club)
+    return head + " Nessuna scrittura: annulla l'affare dall'elenco degli affari."
 
 
 def market_row_overwritten(club, market, player, n: Names) -> str:

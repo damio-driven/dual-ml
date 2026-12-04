@@ -976,5 +976,42 @@ class DealRecordingTextTest(unittest.TestCase):
                          "Giulio Vinciati.")
 
 
+
+class DealWriteRefusalTextTest(unittest.TestCase):
+    """R74 (1), (5): the texts of a deal that cannot be written, and of a negative option fee."""
+
+    def test_deal_write_refusal(self):
+        free = (" Nessuna scrittura: cedi o svincola un giocatore di Milan e premi di nuovo «Esegui "
+                "passaggio», oppure annulla l'affare dall'elenco degli affari.")
+        cancel = " Nessuna scrittura: annulla l'affare dall'elenco degli affari."
+        want = {
+            ("table_full", ("full",)): "L'affare n. 3 non si può scrivere: la rosa di Milan occupa già tutti i "
+                                       "40 posti (giocatori in squadra e in prestito altrove; mandare un "
+                                       "giocatore in prestito non libera il posto)." + free,
+            ("table_full", ("table",)): "L'affare n. 3 non si può scrivere: nella rosa di Milan una delle "
+                                        "tabelle che DualML scrive per chi arriva non ha più posti liberi." + free,
+            ("table_full", ("unknown",)): "L'affare n. 3 non si può scrivere: DualML non riesce a riconoscere "
+                                          "con certezza un posto da liberare nella rosa di Milan." + cancel,
+            ("newcomer_has_rows", (88,)): "L'affare n. 3 non si può scrivere: Giulio Vinciati ha ancora delle "
+                                          "righe nella rosa di Milan (c'è già stato, oppure il gioco lo tiene lì "
+                                          "tra i giocatori del mercato) e come il gioco lo riprende in quel club "
+                                          "non è ancora noto." + cancel,
+        }
+        for (code, data), text in want.items():
+            with self.subTest(code, data=data):
+                self.assertEqual(T.deal_write_refusal(code, N, 3, "Milan", data), text)
+        self.assertEqual(T.deal_write_refusal("table_full", N, 3, "Benevento", ("table",), "slave", 12),
+                         "L'affare n. 3 non si può scrivere: nella rosa di Benevento una delle tabelle che "
+                         "DualML scrive per chi arriva non ha più posti liberi. Nessuna scrittura: chiudi il "
+                         "gioco, ripristina la copia n. 12 (di prima che l'affare fosse scritto nella master) "
+                         "e registra di nuovo l'affare.")
+        self.assertIn("ripristina una copia di sicurezza di prima che l'affare fosse scritto nella master",
+                      T.deal_write_refusal("table_full", N, 3, "Benevento", ("table",), "slave", None))
+
+    def test_negative_option_fee(self):
+        self.assertEqual(T.deal_refusal("form_option_fee_negative", N),
+                         "Costo del riscatto: il valore non può essere negativo.")
+
+
 if __name__ == "__main__":
     unittest.main()

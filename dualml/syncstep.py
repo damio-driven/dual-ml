@@ -83,14 +83,16 @@ CFG_PATH = os.path.join(APP_DIR, "dualml.json")
 PAIR_PATH = os.path.join(APP_DIR, "coppia.json")
 
 # Italian lines of this command line only (the sync's own texts live in synctext).
-USAGE = ("Uso: python -m dualml.syncstep stato | esegui [--si] [--prova-passi-6-7] [--prova-affari] "
+USAGE = ("Uso: python -m dualml.syncstep stato | esegui [--si] [--prova-passi-6-7] "
+         "[--prova-affari [--conferma-slot N]] "
          "| verifica | fotografa | nascita [--si] | tabelle [--si] [--prova-tabelle] | misura [--volte N] "
-         "| affare cessione GIOCATORE --costo N --ingaggio N --anni N [--si] [--prova-affari] "
+         "| affare cessione GIOCATORE --costo N --ingaggio N --anni N [--si] [--prova-affari "
+         "[--conferma-slot N]] "
          "| affare scambio GIOCATORE_A GIOCATORE_B --costo N --ingaggio N --anni N --ingaggio-altro N "
-         "--anni-altro N [--si] [--prova-affari] "
+         "--anni-altro N [--si] [--prova-affari [--conferma-slot N]] "
          "| affare prestito GIOCATORE --costo N --mesi 6|12 [--riscatto N --ingaggio-riscatto N "
-         "--anni-riscatto N] [--si] [--prova-affari] "
-         "| affare annulla NUMERO [--si] | riscatto NUMERO [--si] [--prova-affari]\n"
+         "--anni-riscatto N] [--si] [--prova-affari [--conferma-slot N]] "
+         "| affare annulla NUMERO [--si] | riscatto NUMERO [--si] [--prova-affari [--conferma-slot N]]\n"
          "Clausole (ancora spente): --rescissione N --bonus-presenze N --bonus-vittoria N --zero-gol N "
          "--solidarieta N")
 # `stato`'s list of the deals (N40)
@@ -98,8 +100,19 @@ DEALS_HEADER = "Affari:"
 DEAL_ITEM = "  n. %s %s, %s: %s"
 # after a market row's Registro line (N33), what acceptance check D-7 (a) needs (N40)
 MARKET_DETAIL = "Dettaglio tecnico: riga %d, slot %d, id %d."
-PROVA_AFFARI = ("PROVA DI ACCETTAZIONE (--prova-affari): l'affare si scrive anche se la sua funzione "
-                "è ancora spenta nella finestra. Solo su copie di prova, mai sulla carriera vera.")
+# R74 (7): `--prova-affari` asks for the master's slot number, also with `--si` (typed at the
+# question, or `--conferma-slot N` for a scripted acceptance run); % (master slot, A, slave
+# slot, B)
+PROVA_AFFARI_RECORD = ("PROVA DI ACCETTAZIONE (--prova-affari): l'affare si registra anche se la sua "
+                       "funzione è ancora spenta nella finestra, e «esegui --prova-affari» lo scriverà. "
+                       "Solo su copie di prova, mai sulla carriera vera: qui la master è lo slot %d (%s), "
+                       "la slave lo slot %d (%s).")
+PROVA_AFFARI_WRITE = ("PROVA DI ACCETTAZIONE (--prova-affari): l'affare si scrive nella master anche se "
+                      "la sua funzione è ancora spenta nella finestra. Solo su copie di prova, mai sulla "
+                      "carriera vera: qui la master è lo slot %d (%s), la slave lo slot %d (%s).")
+PROVA_SLOT_PROMPT = "Per continuare scrivi il numero dello slot della master: "
+PROVA_SLOT_WRONG = ("Il numero non è lo slot della master registrata (slot %d): nessuna registrazione e "
+                    "nessuna scrittura.")
 NASCITA_SLAVE_FIRST = ("La coppia nasce prima nella slave: carica lo slot %d, poi: "
                        "python -m dualml.syncstep nascita")
 NASCITA_MASTER = ("La slave è nata: ora carica la master (slot %d), poi: "
@@ -159,6 +172,7 @@ YES_FLAG = "--si"
 PROVA_FLAG = "--prova-passi-6-7"
 PROVA_TABELLE_FLAG = "--prova-tabelle"
 PROVA_AFFARI_FLAG = "--prova-affari"
+SLOT_OPTION = "--conferma-slot"           # R74 (7): the master's slot, only with --prova-affari
 _COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG, PROVA_AFFARI_FLAG), "verifica": (),
              "fotografa": (), "nascita": (YES_FLAG,), "tabelle": (YES_FLAG, PROVA_TABELLE_FLAG),
              "misura": ()}
@@ -174,14 +188,14 @@ _TERM_OPTIONS = {"--rescissione": "release_fee", "--bonus-presenze": "bonus_appe
                  "--solidarieta": "solidarity"}
 _DEAL_FLAGS = (YES_FLAG, PROVA_AFFARI_FLAG)
 _AFFARE = {
-    "cessione": (1, ("--costo", "--ingaggio", "--anni") + tuple(_TERM_OPTIONS), _DEAL_FLAGS),
-    "scambio": (2, ("--costo", "--ingaggio", "--anni", "--ingaggio-altro", "--anni-altro")
+    "cessione": (1, ("--costo", "--ingaggio", "--anni", SLOT_OPTION) + tuple(_TERM_OPTIONS), _DEAL_FLAGS),
+    "scambio": (2, ("--costo", "--ingaggio", "--anni", "--ingaggio-altro", "--anni-altro", SLOT_OPTION)
                 + tuple(_TERM_OPTIONS), _DEAL_FLAGS),
-    "prestito": (1, ("--costo", "--mesi", "--riscatto", "--ingaggio-riscatto", "--anni-riscatto")
+    "prestito": (1, ("--costo", "--mesi", "--riscatto", "--ingaggio-riscatto", "--anni-riscatto", SLOT_OPTION)
                  + tuple(_TERM_OPTIONS), _DEAL_FLAGS),
     "annulla": (1, (), (YES_FLAG,)),
 }
-_RISCATTO = (1, (), _DEAL_FLAGS)
+_RISCATTO = (1, (SLOT_OPTION,), _DEAL_FLAGS)
 _SIGNED = ("scambio", "--costo")          # the one option whose value may be negative
 
 # Italian names of the block's regions for the `verifica` listing; the first match wins
@@ -268,7 +282,7 @@ def _parse_deal(command: str, args: list[str]) -> tuple[str, frozenset[str]] | N
         else:
             return None
         i += 1
-    if given != positional:
+    if given != positional or (SLOT_OPTION in seen and PROVA_AFFARI_FLAG not in seen):
         return None
     return command, frozenset(out)
 
@@ -298,6 +312,16 @@ def _parse(argv) -> tuple[str, frozenset[str]] | None:
                 and int(flags[1]) >= 1:
             return "misura", frozenset({"%s=%d" % (VOLTE_FLAG, int(flags[1]))})
         return None
+    if args[0] == "esegui" and SLOT_OPTION in flags:    # R74 (7): `--conferma-slot N`
+        i = flags.index(SLOT_OPTION)
+        if (i + 1 >= len(flags) or not _digits(flags[i + 1]) or PROVA_AFFARI_FLAG not in flags
+                or flags.count(SLOT_OPTION) != 1):
+            return None
+        value = "%s=%d" % (SLOT_OPTION, int(flags[i + 1]))
+        flags = flags[:i] + flags[i + 2:]
+        if len(set(flags)) != len(flags) or any(f not in _COMMANDS["esegui"] for f in flags):
+            return None
+        return "esegui", frozenset(flags) | {value}
     if len(set(flags)) != len(flags) or any(f not in _COMMANDS[args[0]] for f in flags):
         return None
     return args[0], frozenset(flags)
@@ -825,6 +849,11 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
     if role == "master" and step.recipe == steps.DEAL:
         if not _deal_step_allowed(p, step, names, PROVA_AFFARI_FLAG in flags, say):
             return 1
+    master, slave = (live, photo) if role == "master" else (photo, live)
+    refused = appsync.deal_table_stop(step, role, master, slave, p.deals, p.a, p.b, names)
+    if refused:                                        # R74 (1): read again before the write
+        say(refused)
+        return 1
     # a stop's recipe is not reliable: only the verdict decides
     if step.verdict.kind == gate.STOP:
         return 1
@@ -839,6 +868,8 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
     told = []
     for line, (index, old, _new) in zip(appsync.market_lines(rows, role, names), rows):
         told += [line, MARKET_DETAIL % (index, old[0], old[1])]
+    if PROVA_AFFARI_FLAG in flags and not _prova_confirmed(env, flags, names, PROVA_AFFARI_WRITE, say, ask):
+        return 1
     return _write(env, p, role, live, step, names, flags, say, ask, clock,
                   lambda: _nothing(env, p, step, say), told)
 
@@ -860,9 +891,25 @@ def _deal_step_allowed(p: pair.Pair, step: steps.Step, names: synctext.Names, pr
     if refused:
         say(refused)
         return False
-    if prova and new and appsync.deal_function(new[0], p.deals) not in proven.DEAL_KINDS:
-        say(PROVA_AFFARI)
     return True
+
+
+def _prova_confirmed(env: Env, flags, names: synctext.Names, warning: str, say, ask) -> bool:
+    """R74 (7): with `--prova-affari` the run goes on only when the master's registered slot
+    number is given - `--conferma-slot N`, else typed at the question (`--si` never skips
+    it); the warning (`PROVA_AFFARI_RECORD` / `_WRITE`) names both slots and clubs first.
+    False (said) otherwise."""
+    slot = env.cfg.master.slot
+    say(warning % (slot, names.a, env.cfg.slave.slot, names.b))
+    given = _value(flags, SLOT_OPTION)
+    if given is None:
+        answer = _answer(ask, PROVA_SLOT_PROMPT)
+        ok = answer is not None and answer.isascii() and answer.isdigit() and int(answer) == slot
+    else:
+        ok = given == slot
+    if not ok:
+        say(PROVA_SLOT_WRONG % slot)
+    return ok
 
 
 def _write(env: Env, p: pair.Pair, role: str, live: bytes, step: steps.Step,
@@ -1374,7 +1421,7 @@ def _deal_worlds(env: Env, say) -> tuple[bytes, bytes, synctext.Names] | None:
     return live, photo, _names(env.cfg, live, photo)
 
 
-def _deal_lines(items, names: synctext.Names, prova: bool) -> list[str]:
+def _deal_lines(items, names: synctext.Names, prova: bool, a: int, b: int) -> list[str]:
     """The refusal lines of a deal command: `kind_not_proven` is `NOT_PROVEN_DEAL` without
     `--prova-affari` (R44) and `NOT_PROBED` with it (R64 OPEN-12); the others as the
     window says them."""
@@ -1383,7 +1430,7 @@ def _deal_lines(items, names: synctext.Names, prova: bool) -> list[str]:
         if item[0] == "kind_not_proven":
             line = synctext.NOT_PROBED if prova else synctext.NOT_PROVEN_DEAL
         else:
-            line = appsync.refusal_text(item, names)
+            line = appsync.refusal_text(item, names, a, b)
         if line not in out:
             out.append(line)
     return out
@@ -1414,13 +1461,17 @@ def _form(flags) -> appsync.DealForm:
                             option_contract_years=_value(flags, "--anni-riscatto"), **terms)
 
 
-def _record(env: Env, p: pair.Pair, deal, names: synctext.Names, flags, say, ask) -> int:
+def _record(env: Env, p: pair.Pair, deal, names: synctext.Names, flags, say, ask,
+            prova: bool = False) -> int:
     """The deal said, the question (unless `--si`), then the pair with the deal `new`."""
     line = appsync.deal_line(deal, p.deals + (deal,), names)
     say(line)
     if deal.option_end is not None:                    # a loan with option (plan L617)
         say(synctext.option_end_shown(deal.option_end))
-    if YES_FLAG not in flags and _answer(ask, ASK_PROMPT) != YES_ANSWER:
+    if prova:
+        if not _prova_confirmed(env, flags, names, PROVA_AFFARI_RECORD, say, ask):
+            return 1
+    elif YES_FLAG not in flags and _answer(ask, ASK_PROMPT) != YES_ANSWER:
         say(restoredump.CANCELLED)
         return 1
     if not _save_pair(appsync.with_deal(p, deal), env, say):
@@ -1448,7 +1499,7 @@ def _affare(env: Env, flags, say, ask, clock) -> int:
     enabled, terms = _switches(prova)
     refused = appsync.deal_refusals(form, master, slave, p, p.a, p.b, enabled, terms)
     if refused:
-        for line in _deal_lines(refused, names, prova):
+        for line in _deal_lines(refused, names, prova, p.a, p.b):
             say(line)
         return 1
     try:
@@ -1456,9 +1507,7 @@ def _affare(env: Env, flags, say, ask, clock) -> int:
     except SyncError as e:
         say(appsync.refusal_text(("sync_error", (str(e),)), names))
         return 1
-    if prova:
-        say(PROVA_AFFARI)
-    return _record(env, p, deal, names, flags, say, ask)
+    return _record(env, p, deal, names, flags, say, ask, prova)
 
 
 def _riscatto(env: Env, flags, say, ask, clock) -> int:
@@ -1476,12 +1525,10 @@ def _riscatto(env: Env, flags, say, ask, clock) -> int:
     deal, refused = appsync.option_refusals(_value(flags, "@0"), master, slave, p, p.a, p.b,
                                             enabled, terms)
     if refused or deal is None:
-        for line in _deal_lines(refused, names, prova):
+        for line in _deal_lines(refused, names, prova, p.a, p.b):
             say(line)
         return 1
-    if prova:
-        say(PROVA_AFFARI)
-    return _record(env, p, deal, names, flags, say, ask)
+    return _record(env, p, deal, names, flags, say, ask, prova)
 
 
 def _annulla(env: Env, flags, say, ask) -> int:
