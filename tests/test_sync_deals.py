@@ -1300,6 +1300,44 @@ class MasterSideTest(unittest.TestCase):
                 d = full_deal(deals.SWAP, player=player, other_player=player)
                 self.refuses(deal_world(), A, B, d, None, "swap of player %d with himself" % player)
 
+    def test_option_checks_mirror_the_slave_side(self):
+        # R76 (M-1): the master's option branch checks what `slave_side` checks on its mirror:
+        # owner A - A holds the loan's kept rows (`remove` would skip a missing one); both
+        # owners - the player's status row in A's tables is C2 (`set_status` would overwrite)
+        master, d, loan = side_case("option_a")
+        for start, stride, _, rule in L.USER_TABLES:
+            if rule not in ("fill", "short", "status"):
+                continue
+            with self.subTest("owner a without a kept row", table=hex(start)):
+                m = bytearray(master)
+                [k] = rows_keyed(m, start, A_SLOT, A_PLAYER)
+                struct.pack_into("<II", m, start + stride * k, *L.ROW_FREE_KEYS[0])
+                self.refuses(bytes(m), A, B, d, loan,
+                             "has no kept row in table 0x%X of the master" % start)
+        for owner, slot, pid in (("a", A_SLOT, A_PLAYER), ("b", B_SLOT, B_PLAYER)):
+            master, d, loan = side_case("option_" + owner)
+            with self.subTest("status C1", owner=owner):
+                c1 = bytearray(master)
+                [k] = rows_keyed(c1, STATUS_TABLE, slot, pid)
+                c1[STATUS_TABLE + 0x10 * k + L.STATUS_REL] = L.STATUS_BOUGHT
+                self.refuses(bytes(c1), A, B, d, loan, "status 0xC1 in the master")
+
+    def test_amounts_not_in_units_are_refused(self):
+        # R76 (M-8, 14-3 deferred (b)): the writers' backstop; the recording paths refuse such
+        # an amount first (R75), and before this the writers rounded down
+        world0 = deal_world()
+        for kind, field in ((deals.SALE_AB, "wage"), (deals.SALE_BA, "wage"), (deals.SWAP, "wage"),
+                            (deals.SWAP, "other_wage"), (deals.SALE_AB, "fee"), (deals.LOAN_BA, "fee"),
+                            (deals.SWAP, "fee")):
+            with self.subTest(kind, field=field):
+                self.refuses(world0, A, B, full_deal(kind, **{field: 30_010_000}), None, "not a multiple of")
+        for owner in ("a", "b"):
+            master, d, loan = side_case("option_" + owner)
+            for field in ("wage", "fee"):
+                with self.subTest("option " + owner, field=field):
+                    self.refuses(master, A, B, dataclasses.replace(d, **{field: 400_005_000}), loan,
+                                 "not a multiple of")
+
     def test_wrong_field_types(self):
         # R62: a field of the wrong type is refused as None is (`_need`), bool never an int
         world0 = deal_world()
@@ -1911,6 +1949,24 @@ class SlaveSideTest(unittest.TestCase):
             with self.subTest(name):
                 self.refuses(slave, bytearray(out), pending, all_deals, pattern)
 
+    def test_a_master_without_the_write_is_named(self):
+        # R76 (A-I-1): `out` is the master's world before the deal's write - every kind
+        # refuses with `deals.NotInMaster` (a SyncError carrying the deal's number), out
+        # unchanged; an option's exercise is read in `out` as `master_side` writes it
+        for name in SIDES:
+            slave, out, pending, all_deals = slave_case(name)
+            o = delivered(bytes(side_case(name)[0]), slave)
+            with self.subTest(name):
+                before = bytes(o)
+                with self.assertRaises(deals.NotInMaster) as e:
+                    deals.slave_side(o, slave, A, B, pending, all_deals)
+                self.assertIsInstance(e.exception, SyncError)
+                self.assertEqual(e.exception.number, pending[0].number)
+                self.assertEqual(bytes(o), before)
+                # the same deals with the master's write: delivered
+                self.assertEqual([f.code for f in deals.slave_side(out, slave, A, B, pending, all_deals)],
+                                 ["deal_received"])
+
     def test_slave_side_refuses_another_date(self):
         # R63 (5), the backstop: the step stops before this is reached
         for name in SIDES:
@@ -2323,11 +2379,33 @@ def slave_golden_deals(c: dict, x: bytes) -> tuple[list[Deal], list[Deal]]:
     return pending, list(pending)
 
 
+# R76 (A-I-1): the slave's delivery of an option needs the master's world to show the
+# exercise as `master_side` writes it, +0x11A 0 included. On the game the tools' exercise
+# left Morucci's +0x11A at 1 (`deal_s8_option_m`'s one-byte exception, "1 written, 0 now"),
+# and the tools' `written` slave copied it; the product's master holds 0. The case is given
+# the master's world as the product writes it: that one byte, the master golden's exception
+TOOLS_LOAN_FLAG = {"deal_s8_option_s": 1201}       # case: the slot whose +0x11A the tools left 1
+
+
+def as_product_master(cid: str, block: bytes) -> bytearray:
+    """`block` (a `deal_slave` case's master world) with +0x11A 0 at the slot of
+    `TOOLS_LOAN_FLAG` (where the tools left 1); unchanged for the other cases."""
+    out = bytearray(block)
+    slot = TOOLS_LOAN_FLAG.get(cid)
+    if slot is not None:
+        p = L.player_off(slot)
+        if out[p + L.PLAYER_LOAN_FLAG] != 1:
+            raise AssertionError("%s: +0x11A of slot %d is not the tools' 1" % (cid, slot))
+        out[p + L.PLAYER_LOAN_FLAG] = 0
+    return out
+
+
 def slave_golden_out(c: dict) -> bytearray:
     """`written` with its `TAIL` and `FORMATION` replaced by `live_before`'s: the
-    transplant without the user side (plan L582)."""
+    transplant without the user side (plan L582); the master's world as the product writes
+    it (`as_product_master`)."""
     x, w = golden.load(c["live_before"]), golden.load(c["written"])
-    out = bytearray(w)
+    out = as_product_master(c["id"], w)
     for lo, hi in (L.TAIL, L.FORMATION):
         out[lo:hi] = x[lo:hi]
     return out
@@ -2414,6 +2492,10 @@ class GoldenSlaveSideTest(unittest.TestCase):
         if cid == "deal_s8_slave_loans":            # (d) the tools' Morucci row, not reproduced
             self.assertNotEqual(w[TOOLS_SPOT[0]:TOOLS_SPOT[1]], x[TOOLS_SPOT[0]:TOOLS_SPOT[1]])
             e[TOOLS_SPOT[0]:TOOLS_SPOT[1]] = x[TOOLS_SPOT[0]:TOOLS_SPOT[1]]
+        if cid in TOOLS_LOAN_FLAG:                  # (e) the master's +0x11A as the product writes it
+            p = L.player_off(TOOLS_LOAN_FLAG[cid])
+            self.assertEqual((w[p + L.PLAYER_LOAN_FLAG], out[p + L.PLAYER_LOAN_FLAG]), (1, 0))
+            e[p + L.PLAYER_LOAN_FLAG] = 0
         diffs = syncfake.diff_ranges(bytes(e), bytes(out))
         self.assertEqual(diffs, [], "%s: %s" % (cid, [(where(lo), hi - lo) for lo, hi in diffs[:12]]))
 
@@ -2464,7 +2546,7 @@ class GoldenSlaveSideTest(unittest.TestCase):
                 if not golden.available(cid):
                     self.skipTest("golden case %s not available" % cid)
                 c, x, _, pending, _, out = self.run_case(cid)
-                m = golden.load(c["master"])
+                m = bytes(as_product_master(cid, golden.load(c["master"])))
                 self.assertEqual(b_plain_check(m, bytes(out), c["b"]), ([], False))
                 if cid in ("deal_s8_slave", "deal_s8_slave_loans"):
                     r = transplant.loop_slave(m, x, c["a"], c["b"])

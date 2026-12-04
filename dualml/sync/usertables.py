@@ -389,12 +389,14 @@ def set_status(out: bytearray, slot: int, player: int, status: int) -> None:
 
 
 def budget_add(out: bytearray, yen: int) -> None:
-    """Add `yen` to the user club's budget (`BUDGET_OFF`, i32 in `MONEY_UNIT`). The
-    magnitude rounds down (ruling R46, as `dealwrite.do_buy`: budget - fee // unit):
-    `yen // MONEY_UNIT` for yen >= 0, `-(abs(yen) // MONEY_UNIT)` below. SyncError, `out`
-    unchanged, when the result does not fit an i32."""
+    """Add `yen` to the user club's budget (`BUDGET_OFF`, i32 in `MONEY_UNIT`):
+    `yen / MONEY_UNIT` units. SyncError, `out` unchanged, when `yen` is not a whole number
+    of units (ruling R76, M-8: the recording paths refuse such an amount first, R75; this is
+    the backstop, no longer R46's floor) or the result does not fit an i32."""
     check_size(out, "out")
-    units = yen // L.MONEY_UNIT if yen >= 0 else -(abs(yen) // L.MONEY_UNIT)
+    if yen % L.MONEY_UNIT:
+        raise SyncError("%d yen is not a multiple of %d yen" % (yen, L.MONEY_UNIT))
+    units = yen // L.MONEY_UNIT
     value = struct.unpack_from("<i", out, L.BUDGET_OFF)[0] + units
     if not _I32[0] <= value <= _I32[1]:
         raise SyncError("budget %d units does not fit an i32" % value)

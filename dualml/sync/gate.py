@@ -212,17 +212,18 @@ def _b_squad_by_ids(master: bytes, slave: bytes, b: int, explained: frozenset[in
     return all(master[base + lo:base + hi] == slave[base + lo:base + hi] for lo, hi in _SQUAD_REST_REL)
 
 
-def _loan_owner(block: bytes, slot: int, a: int, b: int) -> int | None:
+def _loan_owner(block: bytes, slot: int, a: int, b: int, between: bool = False) -> int | None:
     """The owner club of the loan the record of `slot` holds, when it is one of the two
     loans the gate compares: a player club B has loaned out (owner +0x130 B, at another
     club; ruling R66 (2)) or a player of club B on loan from club A (owner A, at B;
-    ruling R67 (1)); a loan = +0x11A 1 or a loan end other than none. Else None."""
+    ruling R67 (1)); a loan = +0x11A 1 or a loan end other than none. Else None.
+    `between`: only the loans between the two clubs (owner B at A, owner A at B)."""
     p = L.player_off(slot)
     owner = struct.unpack_from("<I", block, p + L.PLAYER_PREV_CLUB)[0]
     if owner not in (a, b):
         return None
     club = clubs.player_club(block, slot)
-    if (club == b) != (owner == a):
+    if (club == b) != (owner == a) or (between and club not in (a, b)):
         return None
     on_loan = (block[p + L.PLAYER_LOAN_FLAG] == 1
                or block[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + 4] != L.LOAN_END_NONE)
@@ -254,6 +255,37 @@ def loans_differ(master: bytes, slave: bytes, a: int, b: int,
         if pid_m != pid_s or any(master[p + off:p + off + n] != slave[p + off:p + off + n]
                                  for off, n in _LOAN_FIELDS):
             found.append(Finding("loan_differs", STOP, (pid_s, owner_s if owner_s is not None else owner_m)))
+    return found
+
+
+def loans_moved(master: bytes, base: bytes | None, slave: bytes, a: int, b: int,
+                explained: frozenset[int] = frozenset()) -> list[Finding]:
+    """Ruling R76 (A-I-2), on a date jump only (the caller's duty; at one date
+    `loans_differ` compares the master with the slave): every loan between the two clubs
+    (`_loan_owner(..., between=True)`: owner B at A, owner A at B) in the master or in the
+    base (the world the slave last received), its player not in `explained`, must have the
+    same id, owner (+0x130), loan end (+0x13C) and loan byte (+0x11A) in the master as in the
+    base; else one stop `loan_differs` (player as the base has him, the owner club of the
+    base's loan, else of the master's) - an option exercised in the master's menus, or any
+    deal between the clubs made there, which no squad shows. Without a base (None) no such
+    loan can be judged: when the master or the slave holds one (`explained` left out), one
+    stop `ai_move_no_base` (their number, "loans"), fail closed; none, nothing."""
+    if base is None:
+        found = {clubs.player_id(block, slot) for block in (master, slave) for slot in range(L.PLAYER_COUNT)
+                 if _loan_owner(block, slot, a, b, between=True) is not None} - set(explained)
+        return [Finding("ai_move_no_base", STOP, (len(found), "loans"))] if found else []
+    found = []
+    for slot in range(L.PLAYER_COUNT):
+        owner_m, owner_b = _loan_owner(master, slot, a, b, True), _loan_owner(base, slot, a, b, True)
+        if owner_m is None and owner_b is None:
+            continue
+        pid_m, pid_b = clubs.player_id(master, slot), clubs.player_id(base, slot)
+        if pid_m in explained or pid_b in explained:
+            continue
+        p = L.player_off(slot)
+        if pid_m != pid_b or any(master[p + off:p + off + n] != base[p + off:p + off + n]
+                                 for off, n in _LOAN_FIELDS):
+            found.append(Finding("loan_differs", STOP, (pid_b, owner_b if owner_b is not None else owner_m)))
     return found
 
 

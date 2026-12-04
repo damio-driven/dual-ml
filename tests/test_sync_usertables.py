@@ -721,20 +721,24 @@ class BudgetTest(unittest.TestCase):
     def read(self, blk) -> int:
         return struct.unpack_from("<i", blk, L.BUDGET_OFF)[0]
 
-    def test_budget_add_rounds_down_to_the_unit(self):
-        for yen, units in ((600_000_000, 48_000), (20_010_000, 1_600), (12_499, 0), (0, 0), (12_500, 1)):
+    def test_budget_add_in_units(self):
+        for yen, units in ((600_000_000, 48_000), (20_000_000, 1_600), (0, 0), (12_500, 1),
+                           (-20_000_000, -1_600), (-270_000_000, -21_600), (-12_500, -1)):
             with self.subTest(yen=yen):
                 blk = self.budget(1_000)
                 U.budget_add(blk, yen)
                 self.assertEqual(self.read(blk), 1_000 + units)
 
-    def test_budget_add_negative(self):
-        # R46: the magnitude rounds down, as dealwrite.do_buy (budget - fee // unit)
-        for yen, units in ((-20_010_000, -1_600), (-270_000_000, -21_600), (-12_499, 0), (-12_500, -1)):
+    def test_budget_add_refuses_an_amount_not_in_units(self):
+        # R76 (M-8, 14-3 deferred (b)): the recording paths refuse such an amount since R75;
+        # the writer is the backstop, never a floor (before: rounded down, R46)
+        for yen in (20_010_000, 12_499, 1, -20_010_000, -12_499, -1):
             with self.subTest(yen=yen):
                 blk = self.budget(1_000)
-                U.budget_add(blk, yen)
-                self.assertEqual(self.read(blk), 1_000 + units)
+                before = bytes(blk)
+                with self.assertRaisesRegex(SyncError, "not a multiple of"):
+                    U.budget_add(blk, yen)
+                self.assertEqual(bytes(blk), before)
 
     def test_budget_add_outside_an_i32_raises(self):
         for start, yen in ((2**31 - 2, 25_000), (-2**31 + 1, -25_000)):

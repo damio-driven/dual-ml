@@ -56,6 +56,7 @@ GATE = {
     "deal_waits_ai_moves": (gate.STOP, (3, 2)),
     "loan_differs": (gate.STOP, (88, B_TOK)),
     "slave_lives_day": (gate.NOTE, (D(2027, 1, 31),)),
+    "deal_not_in_master": (gate.STOP, (3, 12)),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -296,9 +297,13 @@ class TextTest(unittest.TestCase):
             kind, data = GATE[code]
             return T.finding(gate.Finding(code, kind, data), N)
         self.assertEqual(f("deal_received"), "Affare n. 3 portato nella slave: Giulio Vinciati.")
+        # R76 (A-I-4): the way out named (the copy before the master's write, record again)
         self.assertEqual(f("deal_needs_same_date"),
-                         "L'affare n. 3 si porta nella slave solo alla stessa data della master: "
-                         "nessuna scrittura.")
+                         "L'affare n. 3 è scritto nella master, ma la master e la slave non sono più "
+                         "insieme alla data dell'affare: si porta nella slave solo con i due mondi a "
+                         "quella data. Nessuna scrittura: chiudi il gioco, ripristina una copia di "
+                         "sicurezza di prima che l'affare fosse scritto nella master e registra di "
+                         "nuovo l'affare.")
         self.assertEqual(f("loan_end_waits"),
                          "Il prestito di Giulio Vinciati è finito il 31/12/2026 nella slave: nella "
                          "master finirà da solo quando la master arriverà a quella data.")
@@ -326,6 +331,46 @@ class TextTest(unittest.TestCase):
         self.assertEqual(T.finding(gate.Finding("b_loan_differs", gate.STOP, (88,)), N),
                          "Sincronizzazione non possibile: nessuna scrittura. Dettaglio tecnico: "
                          "b_loan_differs")              # the old code is gone
+
+    def test_wave_a_texts(self):
+        # R76 (A-I-4): the turn row of a written deal at two dates names the copy by number
+        # when known; the step's stop (no version in its data) names it generically
+        row = ("L'affare n. 4 è scritto nella master, ma la master e la slave non sono più "
+               "insieme alla data dell'affare: si porta nella slave solo con i due mondi a quella "
+               "data. Nessuna scrittura: chiudi il gioco, ripristina la copia n. 17 (di prima che "
+               "l'affare fosse scritto nella master) e registra di nuovo l'affare.")
+        self.assertEqual(T.blocked("deal_needs_same_date", N, (4, 17)), row)
+        self.assertEqual(T.reason(move("", may=False, blocked="deal_needs_same_date", data=(4, 17)), N), row)
+        self.assertEqual(T.finding(gate.Finding("deal_needs_same_date", gate.STOP, (4, 17)), N), row)
+        self.assertEqual(T.blocked("deal_needs_same_date", N, (4, None)),
+                         T.finding(gate.Finding("deal_needs_same_date", gate.STOP, (4,)), N))
+        # R76 (A-I-1): one named stop for a delivery the master's world does not hold
+        self.assertEqual(T.finding(gate.Finding("deal_not_in_master", gate.STOP, (3, 12)), N),
+                         "L'affare n. 3 risulta scritto nella master, ma il mondo della master non "
+                         "contiene la sua scrittura (per esempio dopo un ripristino della master): "
+                         "non si può portare nella slave. Nessuna scrittura: chiudi il gioco, "
+                         "ripristina la copia n. 12 (di prima che l'affare fosse scritto nella "
+                         "master) e registra di nuovo l'affare.")
+        self.assertEqual(T.finding(gate.Finding("deal_not_in_master", gate.STOP, (3, None)), N),
+                         "L'affare n. 3 risulta scritto nella master, ma il mondo della master non "
+                         "contiene la sua scrittura (per esempio dopo un ripristino della master): "
+                         "non si può portare nella slave. Nessuna scrittura: chiudi il gioco, "
+                         "ripristina una copia di sicurezza di prima che l'affare fosse scritto "
+                         "nella master e registra di nuovo l'affare.")
+        # R76 (A-I-2): a loan between the clubs on a jump with no base to compare with
+        self.assertEqual(T.finding(gate.Finding("ai_move_no_base", gate.STOP, (1, "loans")), N),
+                         "Manca il mondo che la slave ha ricevuto l'ultima volta: con la master più "
+                         "avanti della slave non posso controllare il prestito tra Milan e "
+                         "Benevento. Nessuna scrittura: ripristina una copia di sicurezza della "
+                         "master di prima che la master superasse la data della slave.")
+        self.assertEqual(T.finding(gate.Finding("ai_move_no_base", gate.STOP, (2, "loans")), N),
+                         "Manca il mondo che la slave ha ricevuto l'ultima volta: con la master più "
+                         "avanti della slave non posso controllare i 2 prestiti tra Milan e "
+                         "Benevento. Nessuna scrittura: ripristina una copia di sicurezza della "
+                         "master di prima che la master superasse la data della slave.")
+        # the squads' variant unchanged
+        self.assertTrue(T.finding(gate.Finding("ai_move_no_base", gate.STOP, (2,)), N).startswith(
+            "La rosa di Benevento nella master e nella slave non coincide"))
 
     def test_slave_lives_day_text(self):
         # F-2 (stage 19, D4): the slave's step on a deadline day it lives alone

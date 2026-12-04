@@ -21,7 +21,7 @@ DEAL = "deal"            # the master's write of a deal between the two user clu
 class Step:
     """What a loaded world needs now.
 
-    `recipe` is one of "none", "return_b", "place_cup", "loop_slave". `block` is
+    `recipe` is one of "none", "return_b", "place_cup", "loop_slave", "deal". `block` is
     the block to write: None when the recipe is "none", the verdict is a stop, or
     the block equals the live one. `b_digest` (master step only): club B as the
     master now holds it, given at the same date when the verdict is not a stop (never
@@ -104,18 +104,20 @@ def _lives_day_alone(master: bytes, slave: bytes, a: int, b: int,
     return None
 
 
-# R70: the stop codes that belong to the jump itself and never take the note
-# `slave_lives_day` away: `jump_across` (the lived day crossed, any data) and `sync_error`
-# only as `gate.TIMESTATE_ERROR` (the transplant's jump out of a deadline day)
-JUMP_OWN_STOPS = frozenset({"jump_across", "sync_error"})
-
-
-def _jump_only(findings: Sequence[gate.Finding]) -> bool:
+def _jump_only(findings: Sequence[gate.Finding], lived: datetime.date) -> bool:
     """R70: every stop of the loop's check (`gate.check_loop` on the dry probe) is the
-    jump's own: `jump_across`, or the `sync_error` that is `gate.TIMESTATE_ERROR`. Any other
-    stop (another `sync_error` included) judges the two input worlds and stays."""
-    return all(f.code == "jump_across" or f == gate.TIMESTATE_ERROR
-               for f in findings if f.kind == gate.STOP)
+    jump's own: `jump_across` of the lived day `lived` itself (ruling R76, M-4), or the
+    `sync_error` that is `gate.TIMESTATE_ERROR`. Any other stop (another `sync_error`, a
+    `jump_across` of another day included) judges the two input worlds and stays."""
+    own = gate.Finding("jump_across", gate.STOP, (lived,))
+    return all(f == own or f == gate.TIMESTATE_ERROR for f in findings if f.kind == gate.STOP)
+
+
+def _not_in_master(e: deals.NotInMaster, pending_deals: Sequence[deals.Deal]) -> gate.Finding:
+    """Ruling R76 (A-I-1): the named stop `deal_not_in_master` (number, its `master_version`,
+    None when not known) of a delivery whose master's world does not hold the deal's write."""
+    version = next((d.master_version for d in pending_deals if d.number == e.number), None)
+    return gate.Finding("deal_not_in_master", gate.STOP, (e.number, version))
 
 
 def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None = None,
@@ -241,13 +243,24 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
     The deals in `master_written` are delivered with the loop, recipe still
     "loop_slave": only at the same date and only when each is dated the slave's date,
     else a stop `deal_needs_same_date` (the lowest such number; rulings R45, R63 (5))
-    before the loop. On the loop's block `deals.slave_side` writes B's user side of
+    before the loop - checked first, the slave ahead of the master included (ruling R76,
+    A-I-4; recipe "none" then). On the loop's block `deals.slave_side` writes B's user side of
     them (its notes `deal_received` join the findings), then `gate.check_loop` runs with
     exactly their players explained (ruling R63 (1); at the same date it also compares
     the loan fields of B's loaned-out players and of B's players on loan from A, R66 (2),
-    R67 (1)). A `master_written` deal whose
+    R67 (1)). The master's world not holding a delivered deal's write (`deals.NotInMaster`:
+    a player not at his new club, an option's record without the exercise) is the stop
+    `deal_not_in_master` (number, its `master_version`; R76, A-I-1). A `master_written` deal whose
     `slave_version` is set is delivered the same way (ruling R54). Ruling R40: a loan
-    ending between the two dates with the master later stops `loan_end_jump`.
+    ending between the two dates with the master later stops `loan_end_jump` - unless
+    every such loan ends on the lived day F that `_lives_day_alone` names (R76, A-I-3):
+    then the stop is held, its players left out of the classification and of the jump's
+    loan check, and it is returned with any stop that follows, while the note
+    `slave_lives_day` replaces it when the dry probe confirms F (below).
+    Ruling R76 (A-I-2), on a jump after the classification: `gate.loans_moved` compares
+    the loans between the two clubs of the master with the base's (the explained and the
+    held players left out): a difference stops `loan_differs`, a loan with no base
+    `ai_move_no_base` (count, "loans").
 
     `b_digest`: club B's digest the last master step gave; `base`: as `master_step`.
     The slave ahead of the master receives nothing. Before the loop: B's matches the
@@ -263,7 +276,8 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
     31/01) or the gate's `jump_across`; where the turn rule says otherwise those stops
     stay (no `TIMESTATE` here). Ruling R70: the note only after the loop's dry probe
     (`allow_deadline_jump`, block discarded) and `gate.check_loop` stop for the jump's
-    own reasons alone (`JUMP_OWN_STOPS`, `_jump_only`); any other stop of that check
+    own reasons alone (`_jump_only`: `jump_across` of F itself, R76 M-4, or the
+    time-state stop); any other stop of that check
     (it judges the two input worlds: `result_not_returned`, `master_played_b`, ...) is
     returned with the step's other findings, no note, no block.
     At the same date the master must hold club B as the slave has it (the digest), else stop. On a jump
@@ -274,33 +288,51 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
     (`_cup_hole`) is a stop.
     """
     recipe = NONE
+    held: list[gate.Finding] = []      # R76 (A-I-3): R40's stops held for the lived day
     try:
         overlay.check_pair(master, slave, a, b)
         dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
+        written = _master_written(pending_deals)
+        # R76 (A-I-4): a written deal is checked before `dm < ds` (the slave ahead too)
+        late = written if dm != ds else [d for d in written if d.date != ds]
+        if late:
+            return _stop(NONE if dm < ds else LOOP_SLAVE,
+                         [gate.Finding("deal_needs_same_date", gate.STOP, (late[0].number,))])
         if dm < ds:
             return Step(NONE, None, gate.verdict([]))
         recipe = LOOP_SLAVE
-        written = _master_written(pending_deals)
-        late = written if dm > ds else [d for d in written if d.date != ds]
-        if late:
-            return _stop(recipe, [gate.Finding("deal_needs_same_date", gate.STOP, (late[0].number,))])
         passed = turns.master_passed_b_match(master, slave, a, b)
         if passed:
             return _stop(recipe, [gate.Finding("master_played_b", gate.STOP, passed)])
         loan_stops = aimoves.loan_ends(master, slave, a, b)[2]
+        lived = None
         if loan_stops:
-            return _stop(recipe, list(loan_stops))
+            # R76 (A-I-3): a loan ending on the lived day F the turn rule names is no stop yet:
+            # the slave lives F alone and its game ends the loan there too; the stop is held
+            # and comes back with any other stop, the note only if the dry probe confirms
+            lived = _lives_day_alone(master, slave, a, b, b_digest)
+            if lived is None or any(f.data[1:] != (lived,) for f in loan_stops):
+                return _stop(recipe, list(loan_stops))
+        held = list(loan_stops)
+        ended = frozenset(f.data[0] for f in held)       # their players
         moves, stops = aimoves.classify(master, slave, base, a, b,
-                                        explained=deals.explained(pending_deals))
+                                        explained=deals.explained(pending_deals) | ended)
         if moves or stops:
             moved = []
             if moves:
                 moved = [gate.Finding("ai_move_jump", gate.STOP, (len(moves),)) if dm > ds
                          else gate.Finding("ai_moves_to_undo", gate.STOP, (len(moves),))]
-            return _stop(recipe, list(stops) + moved)
-        lived = _lives_day_alone(master, slave, a, b, b_digest) if dm > ds else None
+            return _stop(recipe, held + list(stops) + moved)
+        if dm > ds:
+            # R76 (A-I-2): on a jump the loans between the two clubs as the base has them (an
+            # option exercised in the master's menus); after R40, whose loans it leaves out
+            differ = gate.loans_moved(master, base, slave, a, b, deals.explained(pending_deals) | ended)
+            if differ:
+                return _stop(recipe, held + differ)
+            if lived is None:
+                lived = _lives_day_alone(master, slave, a, b, b_digest)
         returned = b_digest is not None and b_digest == overlay.club_digest(slave, b)
-        notes = []
+        notes = list(held)
         if dm == ds:
             keep_b = False
             if not returned:
@@ -319,13 +351,20 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
         # never written, so a jump out of a deadline day may be built for its check; any
         # other loop runs as before, with no core flag
         probe = {"allow_deadline_jump": True} if lived is not None else {}
+        if held:
+            # R76 (A-I-3): with a held loan end the loop is only the dry probe; B's records are
+            # not kept from the slave there (`keep_club_players` refuses the held players' club
+            # change, which the slave's game makes on F), and `keep_b` copies nothing else the
+            # probe's check judges
+            keep_b = False
         r = transplant.loop_slave(master, slave, a, b, keep_b_players=keep_b, **probe)
         if written:                     # only at the same date: a later master stopped above
             notes += deals.slave_side(r.block, slave, a, b, written, pending_deals)
         checked = gate.check_loop(master, slave, a, b, r, keep_b, explained=deals.explained(written))
-        if lived is not None and _jump_only(checked):
+        if lived is not None and _jump_only(checked, lived):
             # F-2, R69 (1), R70: the loop's check stops only for the jump itself: the slave
-            # lives that day on its own, the jump comes after it
+            # lives that day on its own, the jump comes after it (R76 (A-I-3): a loan ending
+            # that day included, its held stop dropped)
             return Step(NONE, None, gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (lived,))]))
         findings = notes + checked
         if written:
@@ -342,8 +381,10 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
             findings.append(gate.Finding("outside_overlay", gate.STOP, (len(outside),)))
         findings += _cup_hole(r.block, "slave")
         return _step(recipe, r.block, slave, findings, keep_b=keep_b)
+    except deals.NotInMaster as e:
+        return _stop(recipe, held + [_not_in_master(e, pending_deals)])
     except SyncError as e:
-        return _stop(recipe, [gate.sync_error(e)])
+        return _stop(recipe, held + [gate.sync_error(e)])
 
 
 def pending_state(written: bytes, before: bytes, live: bytes, saved: bool | None = None) -> str:

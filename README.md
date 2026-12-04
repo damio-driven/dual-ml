@@ -607,10 +607,14 @@ nella finestra degli affari o nel consiglio, e nel Registro.
   l'affare»; se è già scritto nella master, chiudi il gioco, ripristina la copia
   che il messaggio indica (di prima che l'affare fosse scritto nella master) e
   registralo di nuovo.
-- «L'affare n. … si porta nella slave solo alla stessa data della master»: non
-  avanzare in nessuno dei due mondi; se i due mondi non tornano alla stessa
-  data, chiudi il gioco, ripristina la copia di sicurezza di prima che l'affare
-  fosse scritto nella master e registralo di nuovo.
+- «L'affare n. … è scritto nella master, ma la master e la slave non sono più
+  insieme alla data dell'affare …»: non avanzare in nessuno dei due mondi;
+  chiudi il gioco, ripristina la copia che il messaggio indica (di prima che
+  l'affare fosse scritto nella master) e registralo di nuovo.
+- «L'affare n. … risulta scritto nella master, ma il mondo della master non
+  contiene la sua scrittura …»: nella slave non si scrive nulla; chiudi il
+  gioco, ripristina la copia che il messaggio indica (di prima che l'affare
+  fosse scritto nella master) e registralo di nuovo.
 - «L'affare n. … è scritto nella master e aspetta la slave, ma intanto la IA
   della master ha spostato giocatori di …»: chiudi il gioco e ripristina la
   copia di sicurezza di prima che l'affare fosse scritto nella master.

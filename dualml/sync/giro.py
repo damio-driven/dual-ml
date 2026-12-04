@@ -92,13 +92,16 @@ def _before_master_b_match(master: bytes, b: int, stop: datetime.date, a: int | 
 def _deal_row(master: bytes, slave: bytes, b: int, b_digest: str | None, dm: datetime.date,
               ds: datetime.date, pending_deals: Sequence[deals.Deal]) -> tuple | None:
     """The deal rows (Task 14; after rows 1-3, before row 4), the first that applies, as
-    (world, reason, blocked, data); None when none applies. See `next_move`."""
+    (world, reason, blocked, data); None when none applies. See `next_move`. Order: D1, D6,
+    D4, D5, D2, D3."""
     by_number = sorted(pending_deals, key=lambda d: d.number)
     for d in by_number:                                         # D1 (plan L603)
         if d.state == "done" and d.kind in deals.LOANS and deals.loan_state(master, slave, d) == "not_ended":
             return "master", "", "loan_not_ended", (d.number, d.player, d.loan_end)
     written = [d for d in by_number if d.state == "master_written"]
-    if written and dm == ds:                                    # R71 (3): delivered first
+    if written and dm != ds:                                    # D6 (R76, A-I-4)
+        return "master", "", "deal_needs_same_date", (written[0].number, written[0].master_version)
+    if written:                                                 # R71 (3): delivered first
         if b_digest is None or b_digest != overlay.club_digest(slave, b):     # D4 (R66 (1), R68)
             return "master", "", "deal_slave_changed", (written[0].number, written[0].master_version)
         return "slave", "deal_to_slave", "", (written[0].number,)             # D5 (R45)
@@ -138,6 +141,10 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
     The deal rows (Task 14), in deal-number order within each row:
     D1. A `done` loan whose `deals.loan_state` is "not_ended": blocked `loan_not_ended`,
         data = (number, player, loan end) (plan L603).
+    D6. At two dates, a `master_written` deal: blocked `deal_needs_same_date`, data = (the
+        lowest number, its `master_version`) (R76, A-I-4: the deal is delivered only at one
+        date, so no world may advance; the way out is the copy from before the master's
+        write and the deal recorded again; the steps stop `deal_needs_same_date` too).
     D4. At the same date, a `master_written` deal and `b_digest` None or not
         `overlay.club_digest(slave, b)`: blocked `deal_slave_changed`, data = (the lowest
         number, its `master_version`) (R66 (1), R68: club B in the slave is no longer the
@@ -151,7 +158,6 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
         moved, the master's told first) (R64 OPEN-7, R71 (2); the way out is to cancel it).
     D3. A `new` deal: master, `deal_to_write`, no advance, data = (the lowest number,)
         (R45: the first press writes it in the master).
-    A `master_written` deal at two dates has no row: the steps stop `deal_needs_same_date`.
     4. `eff` not against A, and the master's world has no record of its number with
        the same clubs: master, `b_fixture_unknown`; it may advance when `stop` is
        before `eff` and before B's next unplayed match in the master, else blocked

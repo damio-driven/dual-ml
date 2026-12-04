@@ -356,10 +356,14 @@ class LoanEndsTest(unittest.TestCase):
                 self.assertEqual(aimoves.loan_ends(m0, s0, A, B),
                                  (frozenset(), (), (gate.Finding("loan_end_jump", gate.STOP, (90, END_DAY)),)))
                 want = [("loan_end_jump", gate.STOP, (90, END_DAY))]
-                for step in (steps.master_step(m0, s0, A, B),
-                             steps.slave_step(m0, s0, A, B, overlay.club_digest(s0, B))):
-                    self.assertEqual((step.block, step.verdict.kind, codes(step.verdict.findings)),
-                                     (None, gate.STOP, want))
+                step = steps.master_step(m0, s0, A, B)
+                self.assertEqual((step.block, step.verdict.kind, codes(step.verdict.findings)),
+                                 (None, gate.STOP, want))
+                # R76 (A-I-3): the loan ends on 31/12, the lived day F the slave lives alone
+                # (turn rule, dry probe): the slave's step gives the note, no longer the stop
+                step = steps.slave_step(m0, s0, A, B, overlay.club_digest(s0, B))
+                self.assertEqual((step.block, step.verdict.kind, codes(step.verdict.findings)),
+                                 (None, gate.GO, [("slave_lives_day", gate.NOTE, (END_DAY,))]))
 
     def test_no_effect_outside_the_two_dates(self):
         # a loan ending on the later date itself, or before the earlier date; the same date
@@ -462,9 +466,33 @@ class RealLoanEndsTest(unittest.TestCase):
                          (frozenset(), (), (gate.Finding("loan_end_jump", gate.STOP, (self.MANNINI, END_DAY)),)))
         self.assert_ended(slave, master)
         want = [("loan_end_jump", gate.STOP, (self.MANNINI, END_DAY))]
-        for step in (steps.master_step(master, slave, a, b),
-                     steps.slave_step(master, slave, a, b, overlay.club_digest(slave, b))):
+        for base in (None, slave):
+            step = steps.master_step(master, slave, a, b, base)
             self.assertEqual((step.block, codes(step.verdict.findings)), (None, want))
+
+    def test_master_later_the_slave_lives_the_loan_end(self):
+        # R76 (A-I-3), the reviewer's real pair (stage 18): the loan ends on 31/12, the lived
+        # day F the turn rule names for the slave (boundary, may advance) and its dry probe
+        # confirms: the slave's step gives the note `slave_lives_day` (before: `loan_end_jump`,
+        # whose way out discarded the master's day); the master's step keeps R40's stop
+        from dualml.sync import giro
+        master, slave = self.dumps("0208_20270101_s", "0166_20261231_s")
+        a, b = self.A_TOKEN, self.B_TOKEN
+        digest = overlay.club_digest(slave, b)
+        move = giro.next_move(master, slave, a, b, digest)
+        self.assertEqual((move.world, move.reason, move.may_advance, move.data),
+                         ("slave", "boundary", True, (END_DAY,)))
+        note = steps.Step("none", None, gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (END_DAY,))]))
+        for d in (digest, None):
+            with self.subTest(digest=d is not None):
+                self.assertEqual(steps.slave_step(master, slave, a, b, d, slave), note)
+        # without a base the pair's two other loans between the clubs (160615 at B, 112461 at
+        # A, both to 30/06/2027) cannot be judged on the jump (R76 (A-I-2), fail closed): the
+        # held loan stop comes back with that stop
+        step = steps.slave_step(master, slave, a, b, digest, None)
+        self.assertEqual((step.recipe, step.block, codes(step.verdict.findings)),
+                         ("loop_slave", None, [("loan_end_jump", gate.STOP, (self.MANNINI, END_DAY)),
+                                               ("ai_move_no_base", gate.STOP, (2, "loans"))]))
 
 
 def ndiff(x: bytes, y: bytes) -> list[int]:

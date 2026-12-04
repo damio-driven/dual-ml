@@ -515,25 +515,94 @@ class SlaveLivesDayTest(unittest.TestCase):
                     want = "result_not_returned" if how == "slave only" else "master_played_b"
                     self.assertIn(want, stops)
                     self.assertIn("jump_across", stops)
-                    self.assertTrue(set(stops) - steps.JUMP_OWN_STOPS)
+                    self.assertTrue(set(stops) - {"jump_across", "sync_error"})
                     if master_date.month in (2, 9):         # the transplant's time-state stop too
                         self.assertIn(gate.TIMESTATE_ERROR, step.verdict.findings)
 
     def test_the_jumps_own_stops(self):
         # R70: the stops that never take the note away: the lived day crossed, and the
-        # transplant's time-state stop of a jump out of a deadline day
-        self.assertEqual(steps.JUMP_OWN_STOPS, frozenset({"jump_across", "sync_error"}))
+        # transplant's time-state stop of a jump out of a deadline day; R76 (M-4): the lived
+        # day crossed is F itself, and the constant nobody read is gone
+        self.assertFalse(hasattr(steps, "JUMP_OWN_STOPS"))
         self.assertEqual(gate.TIMESTATE_ERROR.code, "sync_error")
         self.assertIn("TIMESTATE", gate.TIMESTATE_ERROR.data[0])
-        own = gate.Finding("jump_across", gate.STOP, (D(2027, 1, 31),))
+        lived = D(2027, 1, 31)
+        own = gate.Finding("jump_across", gate.STOP, (lived,))
         other_error = gate.sync_error(SyncError("the loop recomputed competitions 0x52 without "
                                                 "keeping a result of club B"))
         for found, lives in (([own], True), ([own, gate.TIMESTATE_ERROR], True), ([], True),
                              ([own, other_error], False),
                              ([own, gate.Finding("result_not_returned", gate.STOP, (B_MATCH,))], False),
-                             ([own, gate.Finding("fixture_lost", gate.STOP, (5,))], False)):
-            with self.subTest(found=[f.code for f in found]):
-                self.assertEqual(steps._jump_only(found), lives)
+                             ([own, gate.Finding("fixture_lost", gate.STOP, (5,))], False),
+                             ([gate.Finding("jump_across", gate.STOP, (D(2027, 2, 1),))], False),
+                             ([gate.Finding("jump_across", gate.STOP, ())], False)):
+            with self.subTest(found=[(f.code, f.data) for f in found]):
+                self.assertEqual(steps._jump_only(found, lived), lives)
+
+    def test_a_jump_across_another_day_keeps_its_stop(self):
+        # R76 (M-4, parked (a) of F-2): the loop's check stopping `jump_across` on a day that
+        # is not the F the turn rule names gives no note
+        lived = D(2027, 1, 31)
+        master, slave = dated(D(2027, 2, 4), D(2027, 1, 30))
+        with_b_players(master, slave)
+        for day, lives in ((D(2027, 2, 1), False), (lived, True)):
+            with self.subTest(day=day):
+                across = gate.Finding("jump_across", gate.STOP, (day,))
+                with mock.patch.object(gate, "check_loop", return_value=[across]):
+                    step = self.step(master, slave)
+                if lives:
+                    self.assertEqual(step, steps.Step("none", None, gate.verdict(
+                        [gate.Finding("slave_lives_day", gate.NOTE, (lived,))])))
+                else:
+                    self.assertEqual((step.recipe, step.block, codes(step)),
+                                     ("loop_slave", None, [("jump_across", gate.STOP, (day,))]))
+
+    def test_a_loan_end_on_the_lived_day_gives_the_note(self):
+        # R76 (A-I-3): the loan end that gave `loan_end_jump` is the lived day F the turn rule
+        # names and the dry probe confirms: the slave lives F alone and its game ends the loan
+        # there too (stage 18 sec 3.2), so the note, not the stop (before: `loan_end_jump`)
+        from tests import test_sync_aimoves as ai
+        lived = D(2026, 12, 31)
+        note = steps.Step("none", None, gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (lived,))]))
+        for kind in ("deal", "ai"):
+            for master_date in (D(2027, 1, 1), D(2027, 1, 3)):
+                with self.subTest(kind=kind, master=master_date):
+                    master, slave = ai.loan_world(master_date, lived, lived, kind)
+                    self.assertEqual(aimoves.loan_ends(bytes(master), bytes(slave), A, B)[2],
+                                     (gate.Finding("loan_end_jump", gate.STOP, (90, lived)),))
+                    for base in (None, bytes(slave)):
+                        self.assertEqual(self.step(master, slave, base=base), note)
+                    # the master's own step keeps R40's stop (nothing written there)
+                    self.assertEqual(codes(steps.master_step(bytes(master), bytes(slave), A, B)),
+                                     [("loan_end_jump", gate.STOP, (90, lived))])
+        # the dry probe that does not confirm: the loan's stop comes back, no note
+        master, slave = ai.loan_world(D(2027, 1, 3), lived, lived)
+        other = gate.Finding("result_not_returned", gate.STOP, (B_MATCH,))
+        with mock.patch.object(gate, "check_loop",
+                               return_value=[gate.Finding("jump_across", gate.STOP, (lived,)), other]):
+            step = self.step(master, slave)
+        self.assertEqual((step.recipe, step.block, step.verdict.kind), ("loop_slave", None, gate.STOP))
+        self.assertIn(("loan_end_jump", gate.STOP, (90, lived)), codes(step))
+        self.assertIn(other, step.verdict.findings)
+        self.assertNotIn("slave_lives_day", [f.code for f in step.verdict.findings])
+        # a turn rule that names another day: the stop as before, the loop never run
+        with mock.patch.object(steps, "_lives_day_alone", return_value=None), \
+                mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("loop")):
+            self.assertEqual(codes(self.step(master, slave)), [("loan_end_jump", gate.STOP, (90, lived))])
+
+    def test_a_loan_end_that_is_not_the_lived_day_still_stops(self):
+        # R76 (A-I-3): only the loan end on F itself; the jump's F 31/12 with the loan ending
+        # 30/12 or 01/01, and the jump's F 31/01 with the loan ending 01/02 (R40 as before)
+        from tests import test_sync_aimoves as ai
+        for master_date, slave_date, end in ((D(2027, 1, 3), D(2026, 12, 29), D(2026, 12, 30)),
+                                             (D(2027, 1, 3), D(2026, 12, 31), D(2027, 1, 1)),
+                                             (D(2027, 2, 4), D(2027, 1, 31), D(2027, 2, 1))):
+            with self.subTest(slave=slave_date, end=end):
+                master, slave = ai.loan_world(master_date, slave_date, end)
+                with mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("loop")):
+                    step = self.step(master, slave)
+                self.assertEqual((step.recipe, step.block, codes(step)),
+                                 ("loop_slave", None, [("loan_end_jump", gate.STOP, (90, end))]))
 
     def test_the_same_date_is_as_before(self):
         # on the deadline day at the master's date: the loop as before
@@ -571,13 +640,16 @@ class RealSlaveLivesDayTest(unittest.TestCase):
     def test_a_lived_day_inside_the_jump_and_31_12(self):
         # R69 (1) on saved pairs (before: `jump_across`): stage 19 master 04/02 with the
         # slave at 28/01 (31/01 inside the jump), stage 13 master 01/01 with the slave on
-        # 31/12; no base (as the scan of every saved pair, f2b_pairs.py)
+        # 31/12; no base (as the scan of every saved pair, f2b_pairs.py), except where a loan
+        # between the two clubs needs one (R76 (A-I-2): stage 19's 160615, Roma's at
+        # Cagliari; the slave stands in for the base: it did not change the loan)
         from tests.test_sync_turns import real_spike_dir
         from dualml import blockmap
         from dualml.sync import giro
         spike = real_spike_dir()
-        for folder, m, s, lived in (("dumps19", "m6_2027-02-04", "s3_2027-01-28", D(2027, 1, 31)),
-                                    ("dumps13", "m17_0103w_20270101_10", "0075_20261231_s", D(2026, 12, 31))):
+        for folder, m, s, lived, loans in (
+                ("dumps19", "m6_2027-02-04", "s3_2027-01-28", D(2027, 1, 31), 1),
+                ("dumps13", "m17_0103w_20270101_10", "0075_20261231_s", D(2026, 12, 31), 0)):
             with self.subTest(master=m, slave=s):
                 paths = [spike / folder / (n + ".bin.z") for n in (m, s)]
                 if not all(p.is_file() for p in paths):
@@ -586,8 +658,14 @@ class RealSlaveLivesDayTest(unittest.TestCase):
                 a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
                 move = giro.next_move(master, slave, a, b, None)
                 self.assertEqual((move.world, move.reason, move.data), ("slave", "boundary", (lived,)))
-                self.assertEqual(steps.slave_step(master, slave, a, b, None, None), steps.Step(
-                    "none", None, gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (lived,))])))
+                note = steps.Step("none", None, gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (lived,))]))
+                self.assertEqual(steps.slave_step(master, slave, a, b, None, slave), note)
+                if loans:
+                    self.assertEqual(steps.slave_step(master, slave, a, b, None, None), steps.Step(
+                        "loop_slave", None, gate.verdict([gate.Finding("ai_move_no_base", gate.STOP,
+                                                                       (loans, "loans"))])))
+                else:
+                    self.assertEqual(steps.slave_step(master, slave, a, b, None, None), note)
 
     def test_deadline_day_gives_nothing_to_write(self):
         from dualml.sync import giro
@@ -596,11 +674,14 @@ class RealSlaveLivesDayTest(unittest.TestCase):
         move = giro.next_move(master, slave, self.A, self.B, None)
         self.assertEqual((move.world, move.reason, move.may_advance, move.data),
                          ("slave", "boundary", True, (D(2027, 1, 31),)))
-        for b in (base, None):
-            with self.subTest(base=b is not None):
-                step = steps.slave_step(master, slave, self.A, self.B, None, b)
-                self.assertEqual(step, steps.Step("none", None, gate.verdict(
-                    [gate.Finding("slave_lives_day", gate.NOTE, (D(2027, 1, 31),))])))
+        step = steps.slave_step(master, slave, self.A, self.B, None, base)
+        self.assertEqual(step, steps.Step("none", None, gate.verdict(
+            [gate.Finding("slave_lives_day", gate.NOTE, (D(2027, 1, 31),))])))
+        # R76 (A-I-2): without a base, the loan between the clubs (160615, Roma's at Cagliari)
+        # cannot be judged on the jump: fail closed (before: the note)
+        step = steps.slave_step(master, slave, self.A, self.B, None, None)
+        self.assertEqual(step, steps.Step("loop_slave", None, gate.verdict(
+            [gate.Finding("ai_move_no_base", gate.STOP, (1, "loans"))])))
         # the master's own step there: the cup winners only, nothing to write (as that night)
         step = steps.master_step(master, slave, self.A, self.B, base)
         self.assertEqual((step.recipe, step.block, step.verdict.kind), ("place_cup", None, gate.GO))
@@ -1105,6 +1186,25 @@ class DealSlaveStepTest(unittest.TestCase):
                     self.assertEqual((step.block, codes(step)),
                                      (None, [("deal_needs_same_date", gate.STOP, (1,))]))
 
+    def test_slave_ahead_with_a_written_deal_stops(self):
+        # R76 (A-I-4): the written deal is checked before `dm < ds` (before: recipe none, GO)
+        after, slave, d, every = written_pair(deals.SALE_AB)
+        s = bytearray(slave)
+        syncfake.set_date(s, DEAL_DAY + datetime.timedelta(2))
+        for pending in (every, [dataclasses.replace(d, slave_version=7)]):
+            with mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("loop")):
+                step = self.step(after, bytes(s), pending)
+            self.assertEqual(step, steps.Step("none", None, gate.verdict(
+                [gate.Finding("deal_needs_same_date", gate.STOP, (1,))])))
+        # the slave at the deal's own date, the master behind it (a master copy restored)
+        m = bytearray(after)
+        syncfake.set_date(m, DEAL_DAY - datetime.timedelta(1))
+        self.assertEqual(self.step(bytes(m), slave, every), steps.Step("none", None, gate.verdict(
+            [gate.Finding("deal_needs_same_date", gate.STOP, (1,))])))
+        # without a written deal the slave ahead still receives nothing
+        self.assertEqual(self.step(after, bytes(s), [dataclasses.replace(d, state="done")]),
+                         steps.Step("none", None, gate.verdict([])))
+
     def test_slave_step_accepts_a_set_slave_version(self):
         # R54: back in `master_written` after a one-slot restore, delivered again
         after, slave, d, every = written_pair(deals.SWAP)
@@ -1151,6 +1251,11 @@ class GoldenDealStepTest(unittest.TestCase):
         c, m, x, pending, step, out = self.run_case("deal_s8_slave")
         self.assertEqual((step.recipe, step.keep_b, step.verdict), ("loop_slave", False, gate.verdict(self.received(pending))))
         self.assertEqual(dl.user_side(step.block), dl.user_side(out))
+        # R76 (M-2): the whole step writes nothing besides the loop but `slave_side`'s regions
+        plain = bytes(transplant.loop_slave(m, x, c["a"], c["b"]).block)
+        regions = deals._user_side_ranges(x)
+        for lo, hi in syncfake.diff_ranges(plain, step.block):
+            self.assertTrue(any(r_lo <= lo and hi <= r_hi for r_lo, r_hi in regions), hex(lo))
 
     def test_deal_s8_slave_loans(self):
         # measured 03/12: a cup hole of the loop's block (#5483, 17/10/2026, the slave), not
@@ -1165,6 +1270,173 @@ class GoldenDealStepTest(unittest.TestCase):
             step = steps.slave_step(m, x, c["a"], c["b"], overlay.club_digest(x, c["b"]), None, pending)
         self.assertEqual(step.verdict, gate.verdict(self.received(pending)))
         self.assertEqual(dl.user_side(step.block), dl.user_side(out))
+
+
+# -- R76, W-A: the master's world without the deal; a loan changed across a jump ---------
+
+LATER = D(2026, 8, 5)                   # DEAL_DAY + 4: no lived day, no deadline day
+
+
+def not_in_master(number, version):
+    return steps.Step("loop_slave", None, gate.verdict(
+        [gate.Finding("deal_not_in_master", gate.STOP, (number, version))]))
+
+
+class DealNotInMasterTest(unittest.TestCase):
+    """R76 (A-I-1): a delivery whose master's world does not hold the deal's write is one
+    named stop, `deal_not_in_master` (number, master_version), nothing written."""
+
+    def step(self, master, slave, pending):
+        return steps.slave_step(bytes(master), bytes(slave), A, B, overlay.club_digest(bytes(slave), B),
+                                None, pending)
+
+    def test_an_option_the_master_does_not_hold(self):
+        # the reviewer's case (probe_option_unwritten.py): before, GO `deal_received` with B's
+        # status (owner A) or kept rows (owner B) and B's budget written
+        for owner in ("a", "b"):
+            for version in (12, None):
+                with self.subTest(owner, version=version):
+                    master, slave = deal_pair(owner)
+                    loan, d = option_deals(owner, "master_written")
+                    d = dataclasses.replace(d, master_version=version)
+                    self.assertEqual(self.step(master, slave, [loan, d]), not_in_master(d.number, version))
+
+    def test_each_field_of_the_exercise(self):
+        # the master's record must show the exercise as `master_side` writes it
+        fields = (("+0x11A", layout.PLAYER_LOAN_FLAG, b"\x01"),
+                  ("+0x13C", layout.PLAYER_LOAN_END, b"\xea\x07\x0c\x1f"),
+                  ("+0x108", layout.PLAYER_CONTRACT_END, b"\xed\x07\x06\x1e"),
+                  ("+0x12C", layout.PLAYER_WAGE, struct.pack("<I", 3199)),
+                  ("+0x138", layout.PLAYER_JOINED, b"\xea\x07\x07\x1f"))
+        for owner in ("a", "b"):
+            after, slave, d, every = written_pair(owner)
+            d = dataclasses.replace(d, master_version=12)
+            every = [every[0], d]
+            p = layout.player_off(dl.A_SLOT if owner == "a" else dl.B_SLOT)
+            self.assertEqual(self.step(after, slave, every).verdict.kind, gate.GO)
+            for name, off, value in fields:
+                with self.subTest(owner, field=name):
+                    m = bytearray(after)
+                    self.assertNotEqual(bytes(m[p + off:p + off + len(value)]), value)
+                    m[p + off:p + off + len(value)] = value
+                    self.assertEqual(self.step(m, slave, every), not_in_master(2, 12))
+
+    def test_the_five_other_kinds_without_the_write(self):
+        # before: a technical `sync_error` ("slot ... of the delivered block holds ...")
+        for kind in (deals.SALE_AB, deals.SALE_BA, deals.SWAP, deals.LOAN_AB, deals.LOAN_BA):
+            for version in (12, None):
+                with self.subTest(kind, version=version):
+                    master, slave = deal_pair()
+                    d = a_deal(kind, "master_written", master_version=version)
+                    self.assertEqual(self.step(master, slave, [d]), not_in_master(1, version))
+
+    def test_the_lowest_failing_deal_is_named(self):
+        # two deals delivered at once, the master holding only the first
+        master, slave = deal_pair()
+        first = a_deal(deals.SALE_AB, "master_written", master_version=12)
+        second = a_deal(deals.SALE_BA, "master_written", number=2, master_version=13)
+        after = deals.master_side(bytes(master), bytes(slave), A, B, first)
+        self.assertEqual(self.step(after, slave, [first, second]), not_in_master(2, 13))
+
+
+class JumpLoanTest(unittest.TestCase):
+    """R76 (A-I-2): on a date jump the loan fields (+0x130, +0x13C, +0x11A) of every player on
+    loan between the two clubs, both directions, in the master and in the base (the world the
+    slave last received) are compared: a difference stops `loan_differs`, nothing written;
+    without a base such a loan stops `ai_move_no_base` (count, "loans")."""
+
+    def step(self, master, slave, base, pending):
+        slave = bytes(slave)
+        return steps.slave_step(bytes(master), slave, A, B, overlay.club_digest(slave, B), base, pending)
+
+    def jumped(self, owner, edit=None):
+        """(master at LATER, slave, the loan `done`): `deal_pair(owner)`, the master's record
+        of the loaned player changed by `edit` (a function of the master and his offset)."""
+        master, slave = deal_pair(owner)
+        loan = option_deals(owner)[0]
+        if edit is not None:
+            edit(master, layout.player_off(dl.A_SLOT if owner == "a" else dl.B_SLOT))
+        syncfake.set_date(master, LATER)
+        return master, bytes(slave), [loan]
+
+    def test_option_exercised_in_the_masters_menus_then_a_jump(self):
+        # the reviewer's case (probe_option_menus_jump.py, owner b: A's user exercises the
+        # option in the master's menus, then plays on to 05/08): before, the plain `jump` ASK
+        master0, slave = deal_pair("b")
+        loan, opt = option_deals("b")
+        m = bytearray(deals.master_side(bytes(master0), bytes(slave), A, B, opt, loan))
+        syncfake.set_date(m, LATER)
+        stop = steps.Step("loop_slave", None, gate.verdict(
+            [gate.Finding("loan_differs", gate.STOP, (dl.B_PLAYER, B))]))
+        with mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("loop")):
+            self.assertEqual(self.step(m, slave, bytes(slave), [loan]), stop)
+
+    def test_each_loan_field_in_both_directions(self):
+        def flag(m, p):
+            m[p + layout.PLAYER_LOAN_FLAG] = 0
+            m[p + layout.PLAYER_LOAN_END:p + layout.PLAYER_LOAN_END + 4] = layout.LOAN_END_NONE
+
+        def end(m, p):
+            struct.pack_into("<HBB", m, p + layout.PLAYER_LOAN_END, 2027, 6, 30)
+
+        def owner_field(m, p):
+            struct.pack_into("<I", m, p + layout.PLAYER_PREV_CLUB, C)
+        for owner, player, club in (("a", dl.A_PLAYER, A), ("b", dl.B_PLAYER, B)):
+            for name, edit in (("exercised", flag), ("loan end", end), ("owner", owner_field)):
+                with self.subTest(owner, edit=name):
+                    master, slave, pending = self.jumped(owner, edit)
+                    step = self.step(master, slave, slave, pending)
+                    self.assertEqual(step, steps.Step("loop_slave", None, gate.verdict(
+                        [gate.Finding("loan_differs", gate.STOP, (player, club))])))
+
+    def test_an_untouched_loan_jumps_as_before(self):
+        for owner in ("a", "b"):
+            with self.subTest(owner):
+                master, slave, pending = self.jumped(owner)
+                step = self.step(master, slave, slave, pending)
+                self.assertEqual((step.recipe, step.verdict.kind), ("loop_slave", gate.ASK))
+                self.assertIsNotNone(step.block)
+                self.assertIn(("jump", gate.ASK, (4, DEAL_DAY, LATER)), codes(step))
+                self.assertNotIn("loan_differs", [f.code for f in step.verdict.findings])
+
+    def test_without_a_base_a_loan_between_the_clubs_stops(self):
+        # fail closed: no base to compare with (before: the plain `jump` ASK)
+        for owner in ("a", "b"):
+            with self.subTest(owner):
+                master, slave, pending = self.jumped(owner)
+                with mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("loop")):
+                    step = self.step(master, slave, None, pending)
+                self.assertEqual(step, steps.Step("loop_slave", None, gate.verdict(
+                    [gate.Finding("ai_move_no_base", gate.STOP, (1, "loans"))])))
+        # no loan between the clubs: no base needed, the jump as before
+        master, slave = deal_pair()
+        syncfake.set_date(master, LATER)
+        step = self.step(master, slave, None, ())
+        self.assertEqual((step.recipe, step.verdict.kind), ("loop_slave", gate.ASK))
+
+    def test_a_loan_with_another_club_is_not_compared(self):
+        # B's player on loan at C (not between the two clubs) changed in the master: not this
+        # check's (the classification and R40 judge B's squad)
+        master, slave = deal_pair()
+        slot, player = 300, 7000
+        for block in (master, slave):
+            p = layout.player_off(slot)
+            syncfake.put_player(block, slot, player, C)
+            struct.pack_into("<I", block, p + layout.PLAYER_PREV_CLUB, B)
+            block[p + layout.PLAYER_LOAN_FLAG] = 1
+            struct.pack_into("<HBB", block, p + layout.PLAYER_LOAN_END, 2027, 6, 30)
+        struct.pack_into("<HBB", master, layout.player_off(slot) + layout.PLAYER_LOAN_END, 2027, 1, 31)
+        syncfake.set_date(master, LATER)
+        step = self.step(master, slave, bytes(slave), ())
+        self.assertEqual((step.recipe, step.verdict.kind), ("loop_slave", gate.ASK))
+
+    def test_the_same_date_is_not_this_check(self):
+        # at one date `gate.loans_differ` compares the master with the slave (R66 (2), R67)
+        master, slave = deal_pair("b")
+        loan = option_deals("b")[0]
+        with mock.patch.object(gate, "loans_moved", side_effect=AssertionError("checked")):
+            step = self.step(master, slave, None, [loan])
+        self.assertEqual(step.verdict.kind, gate.GO)
 
 
 # ---------------------------------------------------------------- golden

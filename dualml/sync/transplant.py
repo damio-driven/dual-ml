@@ -146,7 +146,9 @@ def _deadline_day(day: datetime.date) -> bool:
 def deadline_jump(master: bytes, slave: bytes) -> bool:
     """A jump out of a transfer deadline day: the slave on 31/08 or 31/01 and the master
     later. `loop_slave` refuses it unless `allow_deadline_jump` (it needs `TIMESTATE`);
-    `steps.slave_step` asks first (F-2). A backward jump raises SyncError."""
+    `steps.slave_step` passes that flag only to its dry probe, when the turn rule sends the
+    slave to live that day alone (`gate.lived_day_crossed`, F-2, R69, R70). A backward jump
+    raises SyncError."""
     return _days_jumped(master, slave) > 0 and _deadline_day(blockmap.current_date(slave))
 
 

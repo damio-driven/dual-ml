@@ -508,9 +508,40 @@ class DealRowsTest(unittest.TestCase):
                 m = dmove(master, slave_now, stored, written)
                 self.assertEqual((m.world, m.reason, m.may_advance, m.blocked, m.data),
                                  ("master", "", False, "deal_slave_changed", (4, 17)))
-        # different dates: no deal row (the steps stop deal_needs_same_date)
+        # different dates: R76 (A-I-4) the blocked row `deal_needs_same_date`, whatever the
+        # digest (before: no deal row, the advice fell to rows 4-9)
         master, slave = at(DAY, D(2026, 9, 6))
-        self.assertEqual(plain(dmove(master, slave, None, written)), plain(dmove(master, slave)))
+        for stored in (digest, None):
+            m = dmove(master, slave, stored, written)
+            self.assertEqual((m.world, m.reason, m.may_advance, m.blocked, m.data),
+                             ("master", "", False, "deal_needs_same_date", (4, 17)))
+
+    def test_master_written_deal_at_two_dates_blocks(self):
+        # R76 (A-I-4): a written deal is delivered only at one date; at two dates, either world
+        # ahead, a blocked row with the deal's number and the copy before the master's write
+        for ds in (D(2026, 9, 6), D(2026, 9, 12)):
+            master, slave = at(DAY, ds)
+            for version in (17, None):
+                with self.subTest(ds=ds, version=version):
+                    written = dl(4, "master_written", master_version=version)
+                    base = dmove(master, slave)
+                    got = dmove(master, slave, digest_of(slave), [dl(1, "done"), written])
+                    self.assertEqual(got, giro.Move("master", "", False, base.b_match, base.master_stop,
+                                                    "deal_needs_same_date", (4, version)))
+            # the lowest written number; a new deal waits behind it (D2 / D3 after)
+            m = dmove(master, slave, None, [dl(6, "master_written", master_version=99),
+                                            dl(4, "master_written", master_version=17), dl(7)])
+            self.assertEqual((m.blocked, m.data), ("deal_needs_same_date", (4, 17)))
+            # a done loan not ended comes first (D1)
+            loan = dl(3, "done", "loan_ab", loan_end=D(2026, 9, 1), months=6)
+            with mock.patch.object(giro.deals, "loan_state", return_value="not_ended"):
+                m = dmove(master, slave, None, [loan, dl(4, "master_written", master_version=17)])
+            self.assertEqual(m.blocked, "loan_not_ended")
+        # the same date: the delivery rows as before
+        master, slave = at(DAY, DAY)
+        written = [dl(4, "master_written", master_version=17)]
+        self.assertEqual(dmove(master, slave, digest_of(slave), written).reason, "deal_to_slave")
+        self.assertEqual(dmove(master, slave, None, written).blocked, "deal_slave_changed")
 
     def test_deal_slave_changed_names_the_copy_before_the_master_write(self):
         master, slave = at(DAY, DAY)

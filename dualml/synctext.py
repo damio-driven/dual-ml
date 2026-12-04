@@ -219,6 +219,14 @@ def _error(detail) -> str:
     return "Sincronizzazione non possibile: nessuna scrittura. Dettaglio tecnico: %s" % (detail,)
 
 
+def _copy_before_master_write(version) -> str:
+    """The copy a deal's way out restores: «la copia n. V (di prima che l'affare fosse
+    scritto nella master)», or without a known `version` the generic one."""
+    if version is not None:
+        return "la copia n. %s (di prima che l'affare fosse scritto nella master)" % version
+    return "una copia di sicurezza di prima che l'affare fosse scritto nella master"
+
+
 def reload_notes(notes: Sequence[str]) -> list[str]:
     """The lines of the reload check's notes (`appsync.PendingCheck.notes`)."""
     return [TIME_STATE_RESET_NOTE if code == verify.TIME_STATE_RESET else _error(code)
@@ -257,6 +265,7 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
     `reload_reverted` () with `version` the copy to restore;
     `write_failed` (slot,); `unreadable` (detail,); `not_settled`
     (club token or name,); `cup_hole` (numbers, date, world "master" / "slave");
+    `deal_needs_same_date` (number, master_version; the step's stop gives (number,));
     the others carry nothing the text needs.
     """
     if code == "master_played_b":
@@ -337,15 +346,17 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
                 "si può più scrivere. Nessuna scrittura: annullalo dall'elenco degli affari e, se "
                 "vuoi, registralo di nuovo." % (_at(data, 0), _date(_at(data, 1, None)), world))
     if code == "deal_slave_changed":        # (number, master_version); R66 (1), R68
-        mv = _at(data, 1, None)
-        copy = ("la copia n. %s (di prima che l'affare fosse scritto nella master)" % mv
-                if mv is not None else
-                "una copia di sicurezza di prima che l'affare fosse scritto nella master")
         return ("L'affare n. %s è scritto nella master, ma la rosa di %s nella slave non è più "
                 "quella che la master ha visto quando l'ha scritto (cambiata nella slave, o "
                 "riportata indietro da un ripristino): non si può portare nella slave. Nessuna "
                 "scrittura: chiudi il gioco, ripristina %s e registra di nuovo l'affare."
-                % (_at(data, 0), n.b, copy))
+                % (_at(data, 0), n.b, _copy_before_master_write(_at(data, 1, None))))
+    if code == "deal_needs_same_date":      # (number[, master_version]); R76 (A-I-4): row D6, the steps
+        return ("L'affare n. %s è scritto nella master, ma la master e la slave non sono più "
+                "insieme alla data dell'affare: si porta nella slave solo con i due mondi a quella "
+                "data. Nessuna scrittura: chiudi il gioco, ripristina %s e registra di nuovo "
+                "l'affare."
+                % (_at(data, 0), _copy_before_master_write(_at(data, 1, None))))
     if code == "deals_unknown":             # (numbers...) with `version`; R53 (Part 14-4: N19b)
         if len(data) == 1:
             return ("ATTENZIONE: la copia ripristinata non dice se contiene l'affare n. %s: DualML "
@@ -882,14 +893,24 @@ def finding(f: gate.Finding, n: Names) -> str:
         return ("La IA della master ha spostato giocatori di %s: prima vanno rimessi a posto "
                 "nella master. Carica la master ed esegui il passaggio." % n.b)
     if c == "ai_move_no_base":
+        if _at(d, 1, None) == "loans":       # (count, "loans"); R76 (A-I-2): a jump with no base
+            loans = "il prestito" if _one(_at(d, 0)) else "i %s prestiti" % _at(d, 0)
+            return ("Manca il mondo che la slave ha ricevuto l'ultima volta: con la master più "
+                    "avanti della slave non posso controllare %s tra %s e %s. Nessuna scrittura: "
+                    "ripristina una copia di sicurezza della master di prima che la master "
+                    "superasse la data della slave." % (loans, n.a, n.b))
         return ("La rosa di %s nella master e nella slave non coincide e manca il mondo di "
                 "partenza per capire chi ha spostato i giocatori: nessuna scrittura. Ripristina "
                 "una copia di sicurezza di prima dello spostamento." % n.b)
     if c == "deal_received":                 # (number, kind, player)
         return "Affare n. %s portato nella slave: %s." % (_at(d, 0), n.player(_at(d, 2)))
-    if c == "deal_needs_same_date":          # (number,)
-        return ("L'affare n. %s si porta nella slave solo alla stessa data della master: "
-                "nessuna scrittura." % _at(d, 0))
+    if c == "deal_needs_same_date":          # (number,); R76 (A-I-4): the turn row's text
+        return blocked(c, n, d)
+    if c == "deal_not_in_master":            # (number, master_version); R76 (A-I-1)
+        return ("L'affare n. %s risulta scritto nella master, ma il mondo della master non "
+                "contiene la sua scrittura (per esempio dopo un ripristino della master): non si "
+                "può portare nella slave. Nessuna scrittura: chiudi il gioco, ripristina %s e "
+                "registra di nuovo l'affare." % (_at(d, 0), _copy_before_master_write(_at(d, 1, None))))
     if c == "loan_end_waits":                # (player, loan end); ruling R40
         return ("Il prestito di %s è finito il %s nella slave: nella master finirà da solo "
                 "quando la master arriverà a quella data."
