@@ -459,18 +459,19 @@ class RealLoanEndsTest(unittest.TestCase):
         self.assertEqual((owner, clubs.player_club(later, slot), later[p + layout.PLAYER_LOAN_FLAG]),
                          (self.B_TOKEN, self.B_TOKEN, 0))
 
-    def test_master_later_stops_on_mannini(self):
+    def test_master_later_on_mannini(self):
         master, slave = self.dumps("0208_20270101_s", "0166_20261231_s")
         a, b = self.A_TOKEN, self.B_TOKEN
         self.assertEqual((blockmap.current_date(master), blockmap.current_date(slave)), (NEW_YEAR, END_DAY))
         self.assertEqual(aimoves.loan_ends(master, slave, a, b),
                          (frozenset(), (), (gate.Finding("loan_end_jump", gate.STOP, (self.MANNINI, END_DAY)),)))
         self.assert_ended(slave, master)
-        # without a base the slave's step does not confirm the lived day (R76 (A-I-2)): the
-        # master's step keeps R40's stop (R77)
-        want = [("loan_end_jump", gate.STOP, (self.MANNINI, END_DAY))]
-        step = steps.master_step(master, slave, a, b, None)
-        self.assertEqual((step.block, codes(step.verdict.findings)), (None, want))
+        # R77, R78: with or without a base the slave's step confirms the lived day, so the
+        # master's step gives the note, not R40's stop
+        for base in (None, slave):
+            step = steps.master_step(master, slave, a, b, base)
+            self.assertEqual((step.block, codes(step.verdict.findings)),
+                             (None, [("slave_day_first", gate.NOTE, (END_DAY,))]))
 
     def test_master_later_the_masters_step_waits_for_the_slaves_day(self):
         # R77, the real stage-18 pair: master 01/01, slave 31/12, Mannini's loan ending on
@@ -501,16 +502,13 @@ class RealLoanEndsTest(unittest.TestCase):
         self.assertEqual((move.world, move.reason, move.may_advance, move.data),
                          ("slave", "boundary", True, (END_DAY,)))
         note = steps.Step("none", None, gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (END_DAY,))]))
+        # with a base, and (R78) without one: the pair's two other loans between the clubs
+        # (160615 at B, 112461 at A, both to 30/06/2027) are untouched in the master and the
+        # slave, so they pass
         for d in (digest, None):
-            with self.subTest(digest=d is not None):
-                self.assertEqual(steps.slave_step(master, slave, a, b, d, slave), note)
-        # without a base the pair's two other loans between the clubs (160615 at B, 112461 at
-        # A, both to 30/06/2027) cannot be judged on the jump (R76 (A-I-2), fail closed): the
-        # held loan stop comes back with that stop
-        step = steps.slave_step(master, slave, a, b, digest, None)
-        self.assertEqual((step.recipe, step.block, codes(step.verdict.findings)),
-                         ("loop_slave", None, [("loan_end_jump", gate.STOP, (self.MANNINI, END_DAY)),
-                                               ("ai_move_no_base", gate.STOP, (2, "loans"))]))
+            for base in (slave, None):
+                with self.subTest(digest=d is not None, base=base is not None):
+                    self.assertEqual(steps.slave_step(master, slave, a, b, d, base), note)
 
 
 def ndiff(x: bytes, y: bytes) -> list[int]:

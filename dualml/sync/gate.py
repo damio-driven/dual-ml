@@ -267,13 +267,12 @@ def loans_moved(master: bytes, base: bytes | None, slave: bytes, a: int, b: int,
     same id, owner (+0x130), loan end (+0x13C) and loan byte (+0x11A) in the master as in the
     base; else one stop `loan_differs` (player as the base has him, the owner club of the
     base's loan, else of the master's) - an option exercised in the master's menus, or any
-    deal between the clubs made there, which no squad shows. Without a base (None) no such
-    loan can be judged: when the master or the slave holds one (`explained` left out), one
-    stop `ai_move_no_base` (their number, "loans"), fail closed; none, nothing."""
+    deal between the clubs made there, which no squad shows. Without a base (None) the slave
+    takes its place (ruling R78, correcting R76's stop, a dead end): an option exercised in
+    the master's menus (the slave still on loan) or in the slave's (the master still on
+    loan) differs, an untouched loan passes."""
     if base is None:
-        found = {clubs.player_id(block, slot) for block in (master, slave) for slot in range(L.PLAYER_COUNT)
-                 if _loan_owner(block, slot, a, b, between=True) is not None} - set(explained)
-        return [Finding("ai_move_no_base", STOP, (len(found), "loans"))] if found else []
+        base = slave
     found = []
     for slot in range(L.PLAYER_COUNT):
         owner_m, owner_b = _loan_owner(master, slot, a, b, True), _loan_owner(base, slot, a, b, True)

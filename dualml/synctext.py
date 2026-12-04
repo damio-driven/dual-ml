@@ -893,12 +893,6 @@ def finding(f: gate.Finding, n: Names) -> str:
         return ("La IA della master ha spostato giocatori di %s: prima vanno rimessi a posto "
                 "nella master. Carica la master ed esegui il passaggio." % n.b)
     if c == "ai_move_no_base":
-        if _at(d, 1, None) == "loans":       # (count, "loans"); R76 (A-I-2): a jump with no base
-            loans = "il prestito" if _one(_at(d, 0)) else "i %s prestiti" % _at(d, 0)
-            return ("Manca il mondo che la slave ha ricevuto l'ultima volta: con la master più "
-                    "avanti della slave non posso controllare %s tra %s e %s. Nessuna scrittura: "
-                    "ripristina una copia di sicurezza della master di prima che la master "
-                    "superasse la data della slave." % (loans, n.a, n.b))
         return ("La rosa di %s nella master e nella slave non coincide e manca il mondo di "
                 "partenza per capire chi ha spostato i giocatori: nessuna scrittura. Ripristina "
                 "una copia di sicurezza di prima dello spostamento." % n.b)

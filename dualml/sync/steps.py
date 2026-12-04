@@ -285,8 +285,8 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
     `slave_lives_day` replaces it when the dry probe confirms F (below).
     Ruling R76 (A-I-2), on a jump after the classification: `gate.loans_moved` compares
     the loans between the two clubs of the master with the base's (the explained and the
-    held players left out): a difference stops `loan_differs`, a loan with no base
-    `ai_move_no_base` (count, "loans").
+    held players left out), with the slave's when there is no base (ruling R78): a
+    difference stops `loan_differs`.
 
     `b_digest`: club B's digest the last master step gave; `base`: as `master_step`.
     The slave ahead of the master receives nothing. Before the loop: B's matches the

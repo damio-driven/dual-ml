@@ -358,20 +358,10 @@ class TextTest(unittest.TestCase):
                          "non si può portare nella slave. Nessuna scrittura: chiudi il gioco, "
                          "ripristina una copia di sicurezza di prima che l'affare fosse scritto "
                          "nella master e registra di nuovo l'affare.")
-        # R76 (A-I-2): a loan between the clubs on a jump with no base to compare with
-        self.assertEqual(T.finding(gate.Finding("ai_move_no_base", gate.STOP, (1, "loans")), N),
-                         "Manca il mondo che la slave ha ricevuto l'ultima volta: con la master più "
-                         "avanti della slave non posso controllare il prestito tra Milan e "
-                         "Benevento. Nessuna scrittura: ripristina una copia di sicurezza della "
-                         "master di prima che la master superasse la data della slave.")
-        self.assertEqual(T.finding(gate.Finding("ai_move_no_base", gate.STOP, (2, "loans")), N),
-                         "Manca il mondo che la slave ha ricevuto l'ultima volta: con la master più "
-                         "avanti della slave non posso controllare i 2 prestiti tra Milan e "
-                         "Benevento. Nessuna scrittura: ripristina una copia di sicurezza della "
-                         "master di prima che la master superasse la data della slave.")
-        # the squads' variant unchanged
-        self.assertTrue(T.finding(gate.Finding("ai_move_no_base", gate.STOP, (2,)), N).startswith(
-            "La rosa di Benevento nella master e nella slave non coincide"))
+        # R78: the "loans" variant of `ai_move_no_base` is gone (one text, the squads')
+        squads = T.finding(gate.Finding("ai_move_no_base", gate.STOP, (2,)), N)
+        self.assertTrue(squads.startswith("La rosa di Benevento nella master e nella slave non coincide"))
+        self.assertEqual(T.finding(gate.Finding("ai_move_no_base", gate.STOP, (2, "loans")), N), squads)
 
     def test_slave_day_first_text(self):
         # R77: the master's step when the slave must first live a day alone
