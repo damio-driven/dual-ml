@@ -402,6 +402,7 @@ Ranking row (`0x14`, scorers and assists): `u32 player slot, u32 id, u32 club to
 | Team id | `token >> 14` | proven | [blockmap] |
 | Examples | AS Roma `0x001F4023` (id 125, index 35); Cagliari `0x00500016` (22); Benevento `0x0422013B` (315); Brentford `0x04150003` (3); Frosinone `0x04228019` (25); Al Ahli SFC `0x015141CB` | proven | `stage-1 §1`; `stage-7 §3`; `re-notes §ID utili` |
 | None | `0xFFFFFFFF` | proven | – |
+| English clubs (stage 20a, dump) | AS Roma `0x001F4023` (as above); Wrexham AFC `0x05ED410F` (EFL Championship) | proven (dump) | `stage-20a-report`; `s20.py date` |
 | Index 731 | "no club" marker in `+0x28C` of the user club; team-sheet entry 731 = user formation | proven | `stage-3 A2`; `stage-8 §1` |
 
 ### 2.6 Competition codes seen
@@ -413,6 +414,8 @@ Ranking row (`0x14`, scorers and assists): `u32 player slot, u32 id, u32 club to
 | `0x13`, `0x14`, `0x15`, `0x16` | LaLiga, Ligue 1, Eredivisie, Liga Portugal | proven | `seacal.py:NAMES` |
 | `0x32`, `0x4F`, `0x50`, `0x51` | Bundesliga, EFL Championship, LaLiga 2, Ligue 2 | proven | same |
 | `0x52` | Serie BKT (#3684-4063 s1) | proven | `stage-1 §3` |
+| `0x4F` (detail) | EFL Championship: off `0x0d85b44`, 46 matchdays x 12 matches (552 matches, numbers 2364-2915), 24 clubs; first matchday 22/08/2026, last 11/06/2027 | dump | `stage-20a §3`; see §9.5 |
+| `0x17` (English) | **FA Cup** (seen: the draw on screen = the `0x17` records); the English Community Shield is `0x56` (inferred); no League Cup on screen. **Contradicts the `0x17` row below, which says "English League Cup"** (not settled here) | seen | `stage-20a`, fact 2; see §9.5 |
 | `0x73`-`0x76`, `0x86`, `0x93` | Belgium, Russia, Greece, Turkey, Scotland, Denmark leagues (`0x85`, `0x8D` also seen in tables) | seen | `seacal.py:NAMES`; `offline-1 item 4` |
 | `0x17`-`0x1C`, `0x35`, `0x7A`-`0x7D`, `0x89`, `0x8E` | national cups (`0x18` Coppa Italia, `0x17` English League Cup) | proven | `stage-1 §3`; `stage-7 §3` |
 | `0x56`-`0x82` | national supercups (`0x59` Supercoppa) | seen | `stage-1 §3`; `stage-6a §2` |
@@ -825,3 +828,17 @@ Labels as the reports: dump = measured in dumps; seen = on screen; inferred; ope
 - The undo of three AI moves on club B at the slave's date worked (verified clean); R8: Cagliari in the master had 31 players and one `--- ---` row after it (inferred: the hole left in the sheet).
 - Timings: `syncstep esegui` 5-15 s, save 45-55 s, reload about 70 s, `verifica` about 1 s; `misura`: poll median 76 ms, per check 97 ms.
 - Defects D1-D6 and what was not run: design §8 (stage 19) and `probes-pending.md`.
+
+**9.5 Stage 20a: Roma + Wrexham, English case (04/12/2026; spike tools only, not the product; labels as the report).**
+- Club tokens: AS Roma `0x001F4023`, Wrexham AFC `0x05ED410F` (dump, `s20.py date`). Slots 17 (Roma) and 18 (Wrexham) used.
+- English competitions on screen (`Database → Info Competizione → INGHILTERRA`, seen): Premier League, EFL Championship, **English Promotion Play-off**, FA Cup, FA Community Shield; no League Cup. `0x17` = FA Cup: 6 rounds, R1 12/09/2026 (12 ties among 24 Championship clubs), R2 17/10/2026 (16 ties, the 20 Premier League clubs enter); FA Cup rules text: "all 44 teams" (seen). Community Shield `0x56`, Arsenal - Man City (inferred from the dump's supercup).
+- English Promotion Play-off (seen, rules text): the 4 clubs ranked 3rd-6th; semi-finals home and away, single final, extra time, penalties. At day zero it has **no records in the calendar**; its competition code is **unknown** (Serie BKT play-off is `0x55`). Earlier "no play-off competition" (from `dumps5`) holds for the day-zero calendar only. When its records appear: open (20c).
+- The game names the Championship as its own "Campionato inferiore" (seen at creation; Promozioni/Retrocessioni: Si; upper league Premier League). Relegation from the Championship: open (inferred possibly none).
+- Championship calendar (dump): `0x4F` first matchday 22/08/2026, md 44 on 01/06/2027, last (md 45, #2904) **11/06/2027**, three weeks after Serie A (23/05). Wrexham's season record window in the slave block 01/08/2026 - 30/06/2027 (dump).
+- Table tie rule (**seen once**, 31/08): points, goal difference, goals scored; clubs equal on all three share the same rank number (6=, 9=, 14=); no head-to-head step visible. `psrank.py` (pts, GD, GF) agrees on this sample.
+- Table copy (dump): `pqtab predict` after a transplant at 31/08: COPY 53, SAME 12, SKIP 0, COPY+DIR 0; (`0x4F`, 2026) at k = 7 (+0x00F1C4), valid; (`0x11`,2026) k 0, (`0x12`,2026) k 1, (`0x17`,2026) k 24; region base identical in both worlds; after copy + save + reload only free positions k 601 / 604 differ.
+- Cup hole confirmed for an English cup: after Wrexham's R1 tie (#5428) was returned, R2 #5440 had an empty side (Wrexham's); filled by `pxcup.py fill 5440 away`. The two worlds draw different FA Cup ties (born slave takes the master's).
+- Stops (seen): Wrexham and Roma both stop on 31/08 (last window day, then the window-closing dialog; no renewal dialog). Unpredicted stops by `s20.py next` on 04/08, 16/08 and 30/08 (the tool predicted later dates; no real stop came later than the prediction). Offers for Wrexham players arrive in the slave, also outside the window (19/09).
+- Master-AI move on club B (dump): one, Janyszka (Lech Poznan → Wrexham, 29-30/08), undone at the common date 31/08; live block = written block after the undo.
+- Objective (seen): first option at the objective question sets "win the Championship" for Wrexham (above the board's "promotion"); the board message "Obiettivo di questa stagione" is the same text for both clubs and names no place.
+- Not reached: record day, play-off records, promotion screens, January window, season change; `-Resume`, `-Jump`, `slotput.ps1` never used live.
