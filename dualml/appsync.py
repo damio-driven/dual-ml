@@ -158,6 +158,34 @@ def pending_pair(p: pair.Pair, role: str, step: steps.Step, sha: str, dump: int,
     return new
 
 
+def _registered(cfg: config.Config) -> bool:
+    return cfg.master.club_token is not None and cfg.slave.club_token is not None
+
+
+def bind_check(p: pair.Pair, cfg: config.Config) -> tuple[pair.Pair, str, str]:
+    """F-6 (ruling R82 (1), (5)): (the pair, the line of its adoption, the text of its hold)
+    for the pair `p` loaded under the settings `cfg`, for the window and `syncstep` alike.
+    An empty pair: bound in memory to the settings when both clubs are registered (the first
+    save of a new pair carries them), no line, no hold. A pair with its binding: the hold of
+    any difference (`pair.binding_differences`), else nothing. A pair file of before F-6 (no
+    binding): with a club not registered nothing (the "Registra…" state holds every write,
+    nothing is adopted); a pair of other clubs than the registered ones, the hold, nothing
+    adopted; else the pair takes the settings once: the binding and its line (the caller
+    saves it). Never an adoption under settings that differ from the pair's clubs."""
+    if p == pair.Pair():
+        return dataclasses.replace(p, binding=pair.binding_of(cfg) if _registered(cfg) else None), "", ""
+    if p.binding is not None:
+        diffs = pair.binding_differences(p, cfg)
+        return p, "", (synctext.binding_hold(diffs, p.binding, cfg) if diffs else "")
+    if not _registered(cfg):
+        return p, "", ""
+    if ((p.a is not None and p.a != cfg.master.club_token)
+            or (p.b is not None and p.b != cfg.slave.club_token)):
+        return p, "", synctext.binding_hold(("clubs",), None, cfg)
+    b = pair.binding_of(cfg)
+    return dataclasses.replace(p, binding=b), synctext.binding_adopted(b), ""
+
+
 TIMINGS_KEPT = 200          # `SyncController.timings`: the last this many of each
 
 
@@ -1002,6 +1030,14 @@ class SyncController:
         self.rotto_left = False
         if reset:                  # an old pair file: its squad digest was dropped
             self.notice = synctext.DIGEST_RESET.format(b=self._names().b)
+        # F-6 (ruling R82): `foreign`, the hold of a pair made for other settings ("" when it
+        # is not): it holds as `broken` does (every switch, every write, every deal) and also
+        # the view, the click, the check of a pending write, the birth and the restores, until
+        # the settings match again or the pair is ended on purpose (`forget`). `adopted`: the
+        # Registro line of a pair file of before F-6 that took the settings at this start
+        self.foreign = ""
+        lines = self._bind()                # a save that failed is the F-5 stop (`unsaved`)
+        self.adopted = lines[0] if lines else ""
         self._key = None
         self._view: advisor.SyncView | None = None
         # cost of a check (Task 22, I-1): the window checks on its own (Tk) thread once a
@@ -1020,6 +1056,89 @@ class SyncController:
         self._settle: tuple[str, bytes] | None = None
         self._birth_written: tuple[bytes, int | None] | None = None
 
+    # -- the settings the pair was made for (F-6, ruling R82) -----------------------
+    def _bind(self) -> list[str]:
+        """The pair against the settings now (`bind_check`): a difference holds it
+        (`foreign`, `broken`, `hold`, the start's `notice`), a hold no longer found ends;
+        a pair file of before F-6 takes the settings once, saved now (`_set_pair`; a file
+        that cannot be written is the F-5 stop). The lines to log: the adoption's, and the
+        stop of a save that failed. Nothing while the pair file is set aside or not
+        readable (the pair is not known)."""
+        if self.unreadable or (self.broken and not self.foreign):
+            return []
+        p, adopted, hold = bind_check(self.pair, self.cfg)
+        held, self.foreign = self.foreign, hold
+        if hold:
+            self.broken, self.hold, self.notice = True, hold, hold
+            return []
+        if held:                                   # the settings match again
+            self.broken, self.hold, self.notice = False, "", ""
+        if not adopted:
+            self.pair = p
+            return []
+        try:
+            self._set_pair(p)
+        except Exception as e:
+            return [adopted, self.unsaved or synctext.pair_not_saved(e)]
+        return [adopted]
+
+    def _bound(self, p: pair.Pair) -> pair.Pair:
+        """`p` with the settings' binding when it has none and holds something (a pair
+        that starts now: its first save carries them)."""
+        if p.binding is None and p != pair.Pair() and _registered(self.cfg):
+            return dataclasses.replace(p, binding=pair.binding_of(self.cfg))
+        return p
+
+    def _pair_club_name(self, role: str) -> str:
+        p, b, w = self.pair, self.pair.binding, self._world(role)
+        name = (b.master_name if role == "master" else b.slave_name) if b is not None else ""
+        token = p.a if role == "master" else p.b
+        if not name and w.club_name and (token is None or token == w.club_token):
+            name = w.club_name
+        return name or synctext.UNKNOWN_CLUB
+
+    def pair_club_names(self) -> tuple[str, str]:
+        """The names of the pair's two clubs (master, slave), for the window's texts."""
+        return self._pair_club_name("master"), self._pair_club_name("slave")
+
+    def keeps_pair(self, role: str, token: int) -> bool:
+        """F-6 (R82 (3)): registering club `token` as `role` gives the pair back its own club
+        (a known pair, not empty, whose club for that role is `token`): the pair is not
+        forgotten, even when another club registered there is replaced."""
+        if self.unreadable or (self.broken and not self.foreign) or self.pair == pair.Pair():
+            return False
+        p, b = self.pair, self.pair.binding
+        own = p.a if role == "master" else p.b
+        if own is None and b is not None:
+            own = b.master_club if role == "master" else b.slave_club
+        return own is not None and own == token
+
+    def registration_question(self, role: str, token: int, name: str) -> str:
+        """F-6 (ruling R82 (3)): "" when registering club `token` (`name`) as `role` leaves
+        the pair as it is - no pair, a pair not known (set aside or not readable: those
+        holds have their own way out), or the pair's own club for that role while the pair
+        differs from the settings in nothing else than the clubs; else the question that
+        ends the pair (`synctext.register_ends_pair`), which the window asks before the
+        settings change and answers by `forget`."""
+        if self.unreadable or (self.broken and not self.foreign):
+            return ""
+        p, b = self.pair, self.pair.binding
+        if p == pair.Pair():
+            return ""
+        own = p.a if role == "master" else p.b
+        if own is None and b is not None:
+            own = b.master_club if role == "master" else b.slave_club
+        if own is None and b is None:
+            own = self._world(role).club_token      # a birth of before F-6: the settings' clubs
+            if own is None:
+                return ""
+        if token == own and not set(pair.binding_differences(p, self.cfg)) - {"clubs"}:
+            return ""
+        m, s = (b.master_slot, b.slave_slot) if b is not None else (self.cfg.master.slot,
+                                                                     self.cfg.slave.slot)
+        a_name, b_name = self.pair_club_names()
+        return synctext.register_ends_pair(a_name, m, b_name, s, name, role)
+
     # -- changes of the pair ---------------------------------------------------
     def _set_pair(self, p: pair.Pair) -> None:
         """Every change is saved at once. F-5 (ruling R72): the pair in memory is the
@@ -1028,6 +1147,7 @@ class SyncController:
         the line that says so, `view` shows it as the stop, every action refuses with
         it and first tries to write the file again (`retry_save`). The error is raised
         again for the caller's line."""
+        p = self._bound(p)                     # F-6: a pair that starts now carries its settings
         self.pair = p
         self._key = None
         try:
@@ -1068,9 +1188,12 @@ class SyncController:
             return synctext.file_busy(e, synctext.AGAIN_WINDOW)
         return self._error(str(e) or type(e).__name__)
 
-    def set_config(self, cfg: config.Config) -> None:
+    def set_config(self, cfg: config.Config) -> list[str]:
+        """New settings (a registration): the pair checked against them again (`_bind`,
+        F-6); the lines to log (a pair file of before F-6 adopted now)."""
         self.cfg = cfg
         self._key = None
+        return self._bind()
 
     def forget(self) -> list[str]:
         """The registration changed: nothing about the old pair holds. The lines to log
@@ -1105,6 +1228,8 @@ class SyncController:
         unsaved = self.retry_save()
         if unsaved:
             return unsaved
+        if self.foreign:                    # F-6: made for other settings, no restore over it
+            return self.foreign
         refused = pair.restore_refusal(self.pair, version, role)
         if refused:
             return synctext.recover_deal_refused(version, refused)
@@ -1130,7 +1255,7 @@ class SyncController:
         the worlds before the restore (R71 (4)); its line is returned. A pair file that
         could not be read at the start (`unreadable`): OSError, nothing written (the pair
         in memory is not the one on disk; the window refuses the restore before)."""
-        if self.unreadable:
+        if self.unreadable or self.foreign:
             raise OSError(self.hold)
         self._settle = self._birth_written = None
         old = self.pair
@@ -1156,7 +1281,7 @@ class SyncController:
                             birth_stage=old.birth_stage if old.born else "",
                             born_version=old.born_version, deals=old.deals, next_deal=old.next_deal,
                             restores=old.restores, blocked=pair.DEALS_UNKNOWN,
-                            blocked_detail=encode_detail(numbers, version))
+                            blocked_detail=encode_detail(numbers, version), binding=old.binding)
             lines = [synctext.blocked(pair.DEALS_UNKNOWN, names, numbers, version)]
         self._set_pair(new)
         lines += self._clear_broken()          # after the save: a crash between keeps the hold
@@ -1165,7 +1290,7 @@ class SyncController:
 
     def _end_hold(self) -> None:
         self.broken = self.unreadable = False
-        self.hold = self.notice = ""
+        self.hold = self.notice = self.foreign = ""
 
     # -- the deals between the two clubs (Task 14-2) -------------------------------------
     def _deal_worlds(self, status, current: dict[str, str | None]
@@ -1404,6 +1529,8 @@ class SyncController:
         whose file could not be written (`unsaved`, F-5) is that stop, born or not."""
         if self.unsaved:
             return advisor.SyncView(blocked=self.unsaved)
+        if self.foreign:                  # F-6: made for other settings, born or not
+            return advisor.SyncView(blocked=self.foreign)
         p = self.pair
         if not p.born:
             return None
@@ -1570,6 +1697,8 @@ class SyncController:
         unsaved = self.retry_save()
         if unsaved:
             return Preflight((), stop=unsaved)
+        if self.foreign:                    # F-6: no stage over a pair made for other settings
+            return Preflight((), stop=self.foreign)
         p = self.pair
         if not p.born or p.a is None or p.b is None:
             return Preflight((), stop=self._error("pair not born"))
@@ -1682,6 +1811,8 @@ class SyncController:
         world (`_birth_write`)."""
         if self.retry_save():               # F-5: memory and disk agree first
             return FAILED, [self.unsaved]
+        if self.foreign:                    # F-6
+            return FAILED, [self.foreign]
         p = self.pair
         role = _loaded_role(status)
         if role is None:
@@ -1783,7 +1914,7 @@ class SyncController:
         sha = self.written.save(step.block)
         if version is None:
             version = newest_backup(self.backups)
-        new = pending_pair(self.pair, role, step, sha, dump, version, slot_sha)
+        new = self._bound(pending_pair(self.pair, role, step, sha, dump, version, slot_sha))
         pair.save(new, self.pair_path)
         self.pair, self._key = new, None
 
@@ -1809,6 +1940,8 @@ class SyncController:
             return FAILED, [self._error("the table copy is switched off")]
         if self.retry_save():               # F-5: memory and disk agree first
             return FAILED, [self.unsaved]
+        if self.foreign:                    # F-6
+            return FAILED, [self.foreign]
         p, pend = self.pair, self.pair.pending
         role = _loaded_role(status)
         if role != "slave":
@@ -1956,6 +2089,8 @@ class SyncController:
         unsaved = self.retry_save()
         if unsaved:
             return Preflight((), stop=unsaved)
+        if self.foreign:                    # F-6
+            return Preflight((), stop=self.foreign)
         a, b = self._tokens()
         if a is None or b is None:
             return Preflight((), stop=advisor.advise(self.cfg, worldstate.State(), dict(current),
@@ -2000,7 +2135,7 @@ class SyncController:
         fails."""
         self._settle = None
         role = _loaded_role(status)
-        if role is None:
+        if role is None or self.foreign:    # F-6: no photograph for a pair of other settings
             return False
         try:
             live = self._read_live()
@@ -2020,6 +2155,8 @@ class SyncController:
         settle begun in this world or a block that cannot be read."""
         kept, self._settle = self._settle, None
         role = _loaded_role(status)
+        if self.foreign:                    # F-6
+            return FAILED, [self.foreign]
         if kept is None:
             return FAILED, [self._error("no settle begun")]
         if role != kept[0]:
@@ -2049,6 +2186,8 @@ class SyncController:
         kept, self._birth_written = self._birth_written, None
         if self.retry_save():               # F-5: memory and disk agree first
             return FAILED, [self.unsaved]
+        if self.foreign:                    # F-6
+            return FAILED, [self.foreign]
         p = self.pair
         try:
             if p.born:
@@ -2113,6 +2252,8 @@ class SyncController:
         says so."""
         if self.retry_save():
             return FAILED, [self.unsaved]
+        if self.foreign:                    # F-6 (W2): no check, no pair change
+            return FAILED, [self.foreign]
         p = self.pair
         pend = p.pending
         role = _loaded_role(status)

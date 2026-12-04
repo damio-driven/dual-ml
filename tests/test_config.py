@@ -160,3 +160,88 @@ class ConfigTest(unittest.TestCase):
         c = config.load(self.path, self.tmp.name)
         self.assertEqual(c.master.slot, 1)
         self.assertTrue(os.path.exists(self.path + ".rotto"))
+
+
+class MissingNextToAPairTest(unittest.TestCase):
+    """F-6 (ruling R82 (2)): a missing or malformed dualml.json while a pair file, its stores
+    or backup copies are in the program's folder is a plain stop, never the defaults; with
+    nothing else there (a true first start) the defaults as before."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = self.tmp.name
+        self.path = os.path.join(self.dir, "dualml.json")
+
+    def put(self, *parts, folder=False):
+        target = os.path.join(self.dir, *parts)
+        os.makedirs(target if folder else os.path.dirname(target), exist_ok=True)
+        if not folder:
+            with open(target, "wb") as f:
+                f.write(b"x")
+
+    def leftovers(self):
+        """Each thing of a pair that forbids the defaults."""
+        return {"coppia.json": lambda: self.put("coppia.json"),
+                "coppia.json.rotto": lambda: self.put("coppia.json.rotto"),
+                "coppia.json.rotto.1": lambda: self.put("coppia.json.rotto.1"),
+                "written block": lambda: self.put("sync", "scritto.bin.z"),
+                "base": lambda: self.put("sync", "base-" + "a" * 64 + ".bin.z"),
+                "predump": lambda: self.put("predump", "000001.bin.z"),
+                "photograph": lambda: self.put("snapshots", "master.bin.z"),
+                "backup copy": lambda: self.put("backups", "000003", folder=True)}
+
+    def fresh(self):
+        self.tmp.cleanup()
+        os.makedirs(self.dir)
+
+    def test_missing_settings_next_to_a_pair_stop(self):
+        for name, make in self.leftovers().items():
+            with self.subTest(name):
+                self.fresh()
+                make()
+                with self.assertRaises(config.Missing) as got:
+                    config.load(self.path, self.dir)
+                self.assertEqual((got.exception.path, got.exception.invalid, got.exception.set_aside),
+                                 (self.path, False, False))
+                self.assertFalse(os.path.exists(self.path))
+
+    def test_malformed_settings_next_to_a_pair_are_set_aside_and_stop(self):
+        for name, make in self.leftovers().items():
+            with self.subTest(name):
+                self.fresh()
+                make()
+                with open(self.path, "w") as f:
+                    f.write("{non json")
+                with self.assertRaises(config.Missing) as got:
+                    config.load(self.path, self.dir)
+                self.assertEqual((got.exception.invalid, got.exception.set_aside), (True, True))
+                self.assertTrue(os.path.exists(self.path + ".rotto"))     # set aside, never deleted
+                self.assertFalse(os.path.exists(self.path))
+                # the next start: missing, and the .rotto still there
+                with self.assertRaises(config.Missing) as got:
+                    config.load(self.path, self.dir)
+                self.assertEqual((got.exception.invalid, got.exception.set_aside), (False, True))
+
+    def test_a_true_first_start_gives_the_defaults(self):
+        c = config.load(self.path, self.dir)
+        self.assertEqual((c.master.slot, c.slave.slot, c.master.club_token), (1, 2, None))
+        # empty folders of the stores and files that are no pair's do not count
+        for folder in ("sync", "predump", "snapshots", "backups"):
+            self.put(folder, folder=True)
+        self.put("backups", "recupero-20261201-101010", folder=True)
+        self.put("stato.json")
+        self.put("auto.lock")
+        c = config.load(self.path, self.dir)
+        self.assertEqual((c.master.slot, c.slave.slot), (1, 2))
+        with open(self.path, "w") as f:
+            f.write("{non json")
+        self.assertEqual(config.load(self.path, self.dir).master.slot, 1)
+        self.assertTrue(os.path.exists(self.path + ".rotto"))
+
+    def test_valid_settings_load_whatever_is_next_to_them(self):
+        for make in self.leftovers().values():
+            make()
+        c = config.register(config.default_config(self.dir), "master", ROMA, "AS Roma")
+        config.save(c, self.path)
+        self.assertEqual(config.load(self.path, self.dir), c)

@@ -807,6 +807,15 @@ class RealGameTest(unittest.TestCase):
             self.assertEqual(g.role_of(ROMA), "slave")
             self.assertEqual(g.role_of(FROSINONE), "sconosciuto")
 
+    def test_no_role_from_default_settings_next_to_a_pair(self):
+        # F-6 (R82 (2)): settings missing next to a pair file give no role, never the defaults'
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "coppia.json"), "w") as f:
+                f.write("{}")
+            g = rd.RealGame(os.path.join(tmp, "dualml.json"), tmp)
+            with mock.patch("dualml.config.default_config", side_effect=AssertionError("defaults")):
+                self.assertEqual(g.role_of(ROMA), "sconosciuto")
+
 
 class MainTest(unittest.TestCase):
     def test_main_wires_the_real_objects(self):

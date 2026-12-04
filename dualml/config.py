@@ -2,6 +2,7 @@
 import dataclasses
 import json
 import os
+import re
 
 from dualml import fileio
 
@@ -22,6 +23,46 @@ class Config:
     master: World
     slave: World
     always_save: bool = False   # a run from the "carica" advice saves before leaving
+
+
+class Missing(Exception):
+    """F-6 (ruling R82 (2)): the settings file is missing or not valid while the program's
+    folder holds a pair file, its stores or backup copies (`pair_data_present`): the
+    defaults (slots 1 and 2, the real save folder) may not be the pair's, so the start stops
+    instead. `path`: the settings file; `invalid`: its content was read now and is not valid
+    settings; `set_aside`: a <path>.rotto is on disk (set aside now or by an earlier start)."""
+
+    def __init__(self, path: str, invalid: bool, set_aside: bool):
+        super().__init__("settings %s %s next to a pair" % (path, "not valid" if invalid else "missing"))
+        self.path, self.invalid, self.set_aside = path, invalid, set_aside
+
+
+_COPY_RE = re.compile(r"^\d{6}$")          # a backup copy's folder (`backups._NUM_RE`)
+
+
+def _has_entry(folder: str, match=None) -> bool:
+    try:
+        with os.scandir(folder) as it:
+            return any(match is None or match(e) for e in it)
+    except OSError:
+        return False
+
+
+def pair_data_present(app_dir: str) -> bool:
+    """Whether the program's folder holds anything of a pair (R82 (2)): coppia.json or a
+    coppia.json.rotto*, a file in its stores (sync: the written blocks and the bases;
+    predump; snapshots: the photographs) or a backup copy in the folder backups there (the default
+    backup folder: with the settings missing no other is known). Empty folders do not count."""
+    try:
+        names = os.listdir(app_dir)
+    except OSError:
+        return False
+    if any(n == "coppia.json" or n.startswith("coppia.json.rotto") for n in names):
+        return True
+    if any(_has_entry(os.path.join(app_dir, sub)) for sub in ("sync", "predump", "snapshots")):
+        return True
+    return _has_entry(os.path.join(app_dir, "backups"),
+                      lambda e: _COPY_RE.match(e.name) is not None and e.is_dir())
 
 
 def default_config(app_dir: str) -> Config:
@@ -68,10 +109,15 @@ def load(path: str, app_dir: str) -> Config:
     is not valid settings is renamed to <path>.rotto and gives defaults. A file
     that exists but cannot be read now (another program holds it; F-5, ruling
     R72) raises `fileio.Unreadable` after the retries and is not touched: never
-    the defaults then (their slots 1 and 2 may be the owner's protected slots)."""
+    the defaults then (their slots 1 and 2 may be the owner's protected slots).
+    F-6 (ruling R82 (2)): never the defaults either while `app_dir` holds a pair file,
+    its stores or backup copies (`pair_data_present`): `Missing` instead (a file not
+    valid is still set aside as <path>.rotto first, never deleted)."""
     try:
         data = fileio.read_bytes(path)
     except FileNotFoundError:
+        if pair_data_present(app_dir):
+            raise Missing(path, False, os.path.exists(path + ".rotto")) from None
         return default_config(app_dir)
     try:                                   # content: not text, not JSON, not settings
         return _config_from_dict(json.loads(data.decode("utf-8-sig")))
@@ -80,6 +126,8 @@ def load(path: str, app_dir: str) -> Config:
             fileio.replace(path, path + ".rotto")
         except OSError:
             pass
+        if pair_data_present(app_dir):
+            raise Missing(path, True, os.path.exists(path + ".rotto")) from None
         return default_config(app_dir)
 
 

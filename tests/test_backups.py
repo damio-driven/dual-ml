@@ -636,3 +636,46 @@ class RescueDirTest(UndoSafetyTest):
                 backups.BackupStore._move_verified(src, self.root, "ML00000000")
         self.assertTrue(os.path.exists(src))
         self.assertEqual(os.listdir(self.root), [])
+
+
+class ForeignVersionTest(BackupTest):
+    """F-6 (ruling R82 (4)): a copy made for other slots is never restored by a store of these
+    slots - refused before any file moves; a copy's meta.json names the slots it covers (its
+    files and its missing ones), a copy of before as well."""
+
+    def other_store(self):
+        self.write(9, b"wrex-1")
+        return backups.BackupStore(self.root, self.save, (1, 9))
+
+    def save_folder(self):
+        out = {}
+        for n in sorted(os.listdir(self.save)):
+            with open(os.path.join(self.save, n), "rb") as f:
+                out[n] = f.read()
+        return out
+
+    def test_the_meta_names_the_slots_it_covers(self):
+        os.remove(os.path.join(self.save, backups.slot_filename(2)))
+        v = self.store.create("manuale")
+        self.assertEqual((v.files, v.missing), (("ML00000000",), ("ML00000001",)))
+        self.assertIsNone(self.store.foreign(v.number))      # made for these slots, one missing
+        self.assertEqual(self.other_store().foreign(v.number), (1, 2))
+
+    def test_a_copy_of_other_slots_is_refused_before_anything_moves(self):
+        v = self.store.create("manuale")                     # slots 1 and 2
+        other = self.other_store()
+        self.write(1, b"roma-2")
+        before, copies = self.save_folder(), sorted(os.listdir(self.root))
+        for only in (None, ("ML00000000",)):
+            with self.subTest(only=only):
+                with self.assertRaises(backups.ForeignVersion) as got:
+                    if only is None:
+                        other.restore(v.number, game_running=False)
+                    else:
+                        other.restore(v.number, game_running=False, only=only)
+                self.assertEqual((got.exception.number, got.exception.slots), (v.number, (1, 2)))
+                self.assertIsNone(other.last_safety_version)   # no "prima del ripristino" copy
+                self.assertEqual(self.save_folder(), before)   # no save file touched
+                self.assertEqual(sorted(os.listdir(self.root)), copies)
+        self.assertIsNone(other.foreign(99))                   # no such copy: not judged here
+        other.restore(other.create("manuale").number, game_running=False)   # its own: restored

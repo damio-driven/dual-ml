@@ -404,13 +404,38 @@ def _hold_text(state: str, detail: str) -> str:
 def _load(env: Env, say) -> pair.Pair | None:
     """The pair file for a command that holds the mutex (`pair.load_state`: a file whose
     content is not a pair is set aside); None (its text said) when it is held or cannot
-    be read now: never an empty pair standing for one not known."""
+    be read now: never an empty pair standing for one not known. F-6 (ruling R82): then
+    the pair against the settings (`appsync.bind_check`): made for other settings, its
+    hold said and None (nothing changed); a pair file of before F-6 takes the settings
+    once, written now and its line said; an empty pair comes bound to the settings, so
+    the first save of a new pair carries them."""
     p, state, detail, _reset = pair.load_state(env.pair_path)
     hold = _hold_text(state, detail)
     if hold:
         say(hold)
         return None
+    p, adopted, hold = appsync.bind_check(p, env.cfg)
+    if hold:
+        say(hold)
+        return None
+    if adopted:
+        if not _save_pair(p, env, say):
+            return None
+        say(adopted)
     return p
+
+
+def _peek(env: Env) -> tuple[pair.Pair | None, str]:
+    """(the pair, the text of its hold) for a command that only reads (`pair.peek_detail`,
+    never renames, never writes): a pair file held or not readable (`_hold_text`), or made
+    for other settings (F-6, `appsync.bind_check`: its hold, the pair None); a pair file
+    of before F-6 is read as if it took the settings, nothing written."""
+    p, state, detail = pair.peek_detail(env.pair_path)
+    hold = _hold_text(state, detail)
+    if hold or p is None:
+        return p, hold
+    p, _adopted, hold = appsync.bind_check(p, env.cfg)
+    return (None, hold) if hold else (p, "")
 
 
 def _blocked_text(p: pair.Pair, names: synctext.Names) -> str:
@@ -642,9 +667,9 @@ def _step_lines(role: str, live: bytes, step: steps.Step, names: synctext.Names,
 def _stato(env: Env, flags, say, ask, clock) -> int:
     """Read only, no mutex (the window may be open and writing coppia.json): the pair
     through `pair.peek`, which never renames. A pair file held or not readable is told
-    first; then the worlds, and nothing that needs the pair."""
-    p, state, detail = pair.peek_detail(env.pair_path)
-    hold = _hold_text(state, detail)
+    first; then the worlds, and nothing that needs the pair. F-6: a pair made for other
+    settings is told the same way (`_peek`)."""
+    p, hold = _peek(env)
     if hold:
         say(hold)
     world = _loaded(env, say)
@@ -751,8 +776,7 @@ def _misura(env: Env, flags, say, ask, clock) -> int:
     the window's threshold. No mutex: the pair through `pair.peek` (never renames); a pair
     file held or not readable is told first, and the computation is not measured."""
     count = next(int(f.split("=")[1]) for f in flags if f.startswith(VOLTE_FLAG + "="))
-    p, state, detail = pair.peek_detail(env.pair_path)
-    hold = _hold_text(state, detail)
+    p, hold = _peek(env)
     if hold:
         say(hold)
     world = _loaded(env, say)
@@ -1673,6 +1697,9 @@ def main(argv=None) -> int:
         cfg = config.load(CFG_PATH, APP_DIR)
     except fileio.Unreadable as e:         # F-5: never the default slots for a file that exists
         print(synctext.file_busy(e, synctext.AGAIN_COMMAND))
+        return 1
+    except config.Missing as e:            # F-6 (R82 (2)): never the defaults next to a pair
+        print(synctext.config_stop(e, synctext.AGAIN_COMMAND))
         return 1
     mon = monitor.Monitor(cfg)
     try:

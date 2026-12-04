@@ -353,10 +353,10 @@ class RealGame:
 
     def role_of(self, token: int) -> str:
         # loaded when needed, the same way the window loads it; settings that cannot be
-        # read now (F-5) are left alone: no role, the dump's own role is used then
+        # read now (F-5), or missing next to a pair (F-6), give no role: the dump's own then
         try:
             cfg = config.load(self._cfg_path, self._app_dir)
-        except fileio.Unreadable:
+        except (fileio.Unreadable, config.Missing):   # F-6: never the defaults next to a pair
             return "sconosciuto"
         return config.role_of(cfg, token)
 

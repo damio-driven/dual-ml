@@ -160,6 +160,9 @@ class SyncStepCase(unittest.TestCase):
                         save_sha or sha(self.slot_bytes[role]))
 
     def set_pair(self, **fields):
+        # F-6: a pair file as the code writes it now, bound to the test's settings (a file of
+        # before F-6, without it, is `BindingStepTest`'s)
+        fields.setdefault("binding", pair.binding_of(self.cfg))
         p = pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1), **fields)
         pair.save(p, self.pair_path)
         return p
@@ -639,7 +642,7 @@ class EseguiTest(SyncStepCase):
 
     def test_pair_not_born_refuses(self):
         master, slave = slave_go()
-        pair.save(pair.Pair(a=A, b=B), self.pair_path)
+        pair.save(pair.Pair(a=A, b=B, binding=pair.binding_of(self.cfg)), self.pair_path)   # F-6: as written now
         self.env(slave, "slave", master)
         self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
         self.assertEqual(self.out, [syncstep.NOT_BORN])
@@ -2744,3 +2747,95 @@ class SyncCodesText:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# -- F-6 (ruling R82): the pair bound to the folder, the slots and the clubs it was made for ----
+class BindingStepTest(SyncStepCase):
+    """Every command compares the pair's binding with the settings: a difference is a plain
+    stop that changes nothing; an old pair file takes the settings once; missing settings
+    next to a pair stop the command."""
+    WRITERS = PairHoldTest.WRITERS + (["affare", "annulla", "1", "--si"], ["riscatto", "1", "--si"])
+
+    def setUp(self):
+        super().setUp()
+        self.master, self.slave = slave_go()
+        self.set_pair(b_digest=overlay.club_digest(self.slave, B), binding=None)   # before F-6
+        self.env(self.slave, "slave", self.master)
+
+    def binding(self, **over):
+        c = self.cfg
+        b = {"save_dir": os.path.abspath(c.save_dir), "master_slot": c.master.slot,
+             "slave_slot": c.slave.slot, "master_file": backups.slot_filename(c.master.slot),
+             "slave_file": backups.slot_filename(c.slave.slot), "master_club": A, "slave_club": B,
+             "master_name": "A", "slave_name": "B"}
+        b.update(over)
+        return b
+
+    def bind(self, **over):
+        import json
+        with open(self.pair_path, encoding="utf-8") as f:
+            raw = json.load(f)
+        raw["binding"] = self.binding(**over)
+        with open(self.pair_path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+
+    def raw(self):
+        import json
+        with open(self.pair_path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_every_command_holds_on_a_pair_made_for_other_slots(self):
+        over = {"slave_slot": 9, "slave_file": "ML00000008"}
+        self.bind(**over)
+        text = synctext.binding_hold(("slots",), pair.Binding(**self.binding(**over)), self.cfg)
+        for argv in self.WRITERS:
+            with self.subTest(argv=argv):
+                PairHoldTest.refused(self, text, argv)
+
+    def test_stato_tells_the_hold_and_no_pair(self):
+        over = {"save_dir": os.path.join(self.root, "altra")}
+        self.bind(**over)
+        before = pair_t.folder_state(self.root)
+        self.assertEqual(self.run_cmd(["stato"]), 0)
+        self.assertEqual(self.out, [
+            synctext.binding_hold(("folder",), pair.Binding(**self.binding(**over)), self.cfg),
+            syncstep.IN_GAME % ("slave", "B", "25/08/2026"),
+            syncstep.PHOTO_LINE % ("master", "A", "25/08/2026")])
+        self.assertEqual(pair_t.folder_state(self.root), before)
+
+    def test_an_old_pair_file_takes_the_settings_once(self):
+        self.assertIsNone(self.raw().get("binding"))
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        adopted = synctext.binding_adopted(pair.Binding(**self.binding()))
+        self.assertEqual(self.out, [adopted, syncstep.NO_PENDING])
+        self.assertEqual(self.raw()["binding"], self.binding())
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out, [syncstep.NO_PENDING])
+        # `stato` reads only: it never writes the adoption
+        os.remove(self.pair_path)
+        self.set_pair(b_digest=overlay.club_digest(self.slave, B), binding=None)   # before F-6
+        self.out.clear()
+        self.run_cmd(["stato"])
+        self.assertIsNone(self.raw().get("binding"))
+        self.assertNotIn(adopted, self.out)
+
+    def test_a_new_pair_is_written_with_the_binding(self):
+        os.remove(self.pair_path)
+        p = syncstep._load(self.e, self.out.append)
+        self.assertEqual(p, pair.Pair())
+        self.assertEqual(p.binding, pair.Binding(**self.binding()))
+
+    def test_missing_settings_next_to_a_pair_stop_the_command(self):
+        app_dir = os.path.join(self.root, "programma")
+        os.makedirs(app_dir)
+        with open(os.path.join(app_dir, "coppia.json"), "w") as f:
+            f.write("{}")
+        out = []
+        with mock.patch.object(syncstep, "CFG_PATH", os.path.join(app_dir, "dualml.json")), \
+                mock.patch.object(syncstep, "APP_DIR", app_dir), \
+                mock.patch.object(syncstep.monitor, "Monitor") as mon, \
+                mock.patch("builtins.print", side_effect=out.append):
+            self.assertEqual(syncstep.main(["stato"]), 1)
+        mon.assert_not_called()                       # nothing started on the default slots
+        self.assertEqual(out, [synctext.CONFIG_MISSING.format(again=synctext.AGAIN_COMMAND)])

@@ -1336,3 +1336,88 @@ class RestoreMarkTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BindingTests(unittest.TestCase):
+    """F-6 (ruling R82 (1), (5), (6)): the pair file records the save folder, the two slots,
+    their file names and the two clubs it was made for (`Pair.binding`)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.path = os.path.join(self.dir, "coppia.json")
+        from dualml import config
+        self.config = config
+        c = config.default_config(self.dir)
+        c = config.register(c, "master", 0x001F4023, "AS Roma")
+        self.cfg = config.register(c, "slave", 0x05ED410F, "Wrexham AFC")
+
+    def raw(self):
+        with open(self.path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_binding_of_the_settings(self):
+        b = pair.binding_of(self.cfg)
+        self.assertEqual(b, pair.Binding(os.path.abspath(self.cfg.save_dir), 1, 2, "ML00000000",
+                                         "ML00000001", 0x001F4023, 0x05ED410F, "AS Roma", "Wrexham AFC"))
+
+    def test_round_trip_and_the_file_shape(self):
+        b = pair.binding_of(self.cfg)
+        p = dataclasses.replace(_full(), binding=b)
+        pair.save(p, self.path)
+        self.assertEqual(self.raw()["binding"], {
+            "save_dir": b.save_dir, "master_slot": 1, "slave_slot": 2, "master_file": "ML00000000",
+            "slave_file": "ML00000001", "master_club": 0x001F4023, "slave_club": 0x05ED410F,
+            "master_name": "AS Roma", "slave_name": "Wrexham AFC"})
+        got, state = pair.peek(self.path)
+        self.assertEqual((got.binding, state), (b, pair.OK))
+
+    def test_a_file_without_the_binding_loads_with_none(self):
+        pair.save(_full(), self.path)
+        self.assertIsNone(self.raw()["binding"])
+        raw = self.raw()
+        del raw["binding"]                                  # a file of before F-6
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        got, state = pair.peek(self.path)
+        self.assertEqual(state, pair.OK)
+        self.assertIsNone(got.binding)
+
+    def test_a_malformed_binding_is_no_pair(self):
+        for bad in ([1], {"save_dir": 3}, dict(dataclasses.asdict(pair.binding_of(self.cfg)),
+                                                master_slot="1"),
+                    dict(dataclasses.asdict(pair.binding_of(self.cfg)), master_slot=0)):
+            with self.subTest(bad=bad):
+                pair.save(_full(), self.path)
+                raw = self.raw()
+                raw["binding"] = bad
+                with open(self.path, "w", encoding="utf-8") as f:
+                    json.dump(raw, f)
+                self.assertEqual(pair.peek(self.path), (None, pair.INVALID))
+
+    def test_equality_ignores_the_binding(self):
+        # what the pair says about the two worlds is compared; the binding is checked apart
+        self.assertEqual(pair.Pair(binding=pair.binding_of(self.cfg)), pair.Pair())
+
+    def test_differences(self):
+        p = pair.Pair(a=0x001F4023, b=0x05ED410F, born=True, binding=pair.binding_of(self.cfg))
+        self.assertEqual(pair.binding_differences(p, self.cfg), ())
+        moved = dataclasses.replace(self.cfg, slave=dataclasses.replace(self.cfg.slave, slot=9))
+        self.assertEqual(pair.binding_differences(p, moved), ("slots",))
+        other = dataclasses.replace(self.cfg, save_dir=os.path.join(self.dir, "altrove"))
+        self.assertEqual(pair.binding_differences(p, other), ("folder",))
+        same = dataclasses.replace(self.cfg, save_dir=self.cfg.save_dir.upper() + os.sep)
+        self.assertEqual(pair.binding_differences(p, same), ())
+        unreg = dataclasses.replace(self.cfg, slave=self.config.World(2))
+        self.assertEqual(pair.binding_differences(p, unreg), ("clubs",))
+        # a born pair's own clubs count too
+        self.assertEqual(pair.binding_differences(dataclasses.replace(p, a=7), self.cfg), ("clubs",))
+        self.assertEqual(pair.binding_differences(dataclasses.replace(p, binding=None), self.cfg), ())
+
+    def test_restores_keep_the_binding(self):
+        b = pair.binding_of(self.cfg)
+        p = pair.Pair(a=3, b=7, born=True, born_version=5, bases=((10, "a" * 64),), binding=b)
+        self.assertEqual(pair.after_restore(p, 12, 13).binding, b)
+        self.assertEqual(pair.after_restore(p, 12, 13, partial=True, role="slave").binding, b)
+        self.assertIsNone(pair.forget(p).binding)

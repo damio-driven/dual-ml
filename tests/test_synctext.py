@@ -1,6 +1,7 @@
 """Italian texts of the sync: pure string tests."""
 import dataclasses
 import datetime
+import types
 import unittest
 
 from dualml import synctext as T
@@ -1179,6 +1180,126 @@ class DealWindowTextTest(unittest.TestCase):
         self.assertEqual(T.deal_row(4, "loan_ba_1231", 99, "new", names),
                          "n. 4 Prestito da Benevento a Milan fino al 31/12, giocatore n. 99: registrato")
         self.assertEqual(T.player_choice("Giulio Vinciati", "Milan"), "Giulio Vinciati (Milan)")
+
+
+
+class BindingTextsTest(unittest.TestCase):
+    """F-6 (ruling R82): every new text, verbatim; names, not ids; each says what to do;
+    none mentions «Dimentica gli affari»."""
+
+    WAS = types.SimpleNamespace(save_dir=r"C:\Users\x\Documents\SPGAME\Football Life\2027\save",
+                                master_slot=17, slave_slot=18, master_file="ML00000010",
+                                slave_file="ML00000011", master_club=0x001F4023, slave_club=0x05ED410F,
+                                master_name="AS Roma", slave_name="Wrexham AFC")
+
+    def now(self, **over):
+        world = lambda slot, token, name: types.SimpleNamespace(slot=slot, club_token=token, club_name=name)
+        d = dict(save_dir=r"D:\altrove\save", master=world(17, 0x001F4023, "AS Roma"),
+                 slave=world(2, 0x05ED410F, "Wrexham AFC"))
+        d.update(over)
+        return types.SimpleNamespace(**d)
+
+    TAIL = ("Finché non coincidono DualML non scrive nel gioco, non salva, non ripristina e non cambia "
+            "nulla della coppia: non ho toccato niente. Per continuare la coppia rimetti le impostazioni "
+            "com'erano e riapri DualML. Se invece vuoi chiudere questa coppia di proposito, nella finestra "
+            "di DualML premi «Registra come master» o «Registra come slave» e conferma: la coppia finisce "
+            "e a stagione iniziata non si può far rinascere.")
+
+    def test_binding_hold(self):
+        self.assertEqual(T.binding_hold(("slots",), self.WAS, self.now()),
+                         "La coppia di salvataggi è stata fatta per gli slot 17 (master) e 18 (slave), ma "
+                         "le impostazioni di DualML (dualml.json) ora indicano gli slot 17 (master) e 2 "
+                         "(slave). " + self.TAIL)
+        self.assertEqual(T.binding_hold(("folder",), self.WAS, self.now()),
+                         "La coppia di salvataggi è stata fatta per la cartella dei salvataggi "
+                         r"C:\Users\x\Documents\SPGAME\Football Life\2027\save, ma le impostazioni di "
+                         r"DualML (dualml.json) ora indicano la cartella dei salvataggi D:\altrove\save. "
+                         + self.TAIL)
+        unreg = self.now(slave=types.SimpleNamespace(slot=18, club_token=None, club_name=""))
+        self.assertEqual(T.binding_hold(("clubs",), self.WAS, unreg),
+                         "La coppia di salvataggi è stata fatta per i club AS Roma (master) e Wrexham AFC "
+                         "(slave), ma le impostazioni di DualML (dualml.json) ora indicano i club AS Roma "
+                         "(master) e nessun club registrato (slave). " + self.TAIL)
+        self.assertEqual(T.binding_hold(("folder", "slots", "clubs"), self.WAS, unreg),
+                         "La coppia di salvataggi è stata fatta per la cartella dei salvataggi "
+                         r"C:\Users\x\Documents\SPGAME\Football Life\2027\save, gli slot 17 (master) e 18 "
+                         "(slave), i club AS Roma (master) e Wrexham AFC (slave), ma le impostazioni di "
+                         r"DualML (dualml.json) ora indicano la cartella dei salvataggi D:\altrove\save, gli "
+                         "slot 17 (master) e 18 (slave), i club AS Roma (master) e nessun club registrato "
+                         "(slave). " + self.TAIL)
+        # an old pair file of other clubs: the pair's clubs are not known by name
+        self.assertEqual(T.binding_hold(("clubs",), None, self.now()),
+                         "La coppia di salvataggi è stata fatta per altri club, ma le impostazioni di DualML "
+                         "(dualml.json) ora indicano i club AS Roma (master) e Wrexham AFC (slave). "
+                         + self.TAIL)
+
+    def test_binding_adopted(self):
+        self.assertEqual(T.binding_adopted(self.WAS),
+                         "Coppia legata agli slot 17 (master, AS Roma) e 18 (slave, Wrexham AFC) della "
+                         r"cartella dei salvataggi C:\Users\x\Documents\SPGAME\Football Life\2027\save: da "
+                         "ora DualML la usa solo con queste impostazioni.")
+
+    def test_config_stop(self):
+        missing = types.SimpleNamespace(invalid=False, set_aside=False)
+        self.assertEqual(T.config_stop(missing, T.AGAIN_START),
+                         "Manca il file delle impostazioni di DualML (dualml.json), ma in questa cartella "
+                         "ci sono una coppia di salvataggi o le sue copie. DualML non parte con le "
+                         "impostazioni di base, perché indicano gli slot 1 e 2, che potrebbero non essere "
+                         "quelli della coppia: non ho toccato nulla. Rimetti al suo posto il file "
+                         "dualml.json di prima e riapri DualML.")
+        aside = types.SimpleNamespace(invalid=True, set_aside=True)
+        self.assertEqual(T.config_stop(aside, T.AGAIN_COMMAND),
+                         "Il file delle impostazioni di DualML (dualml.json) non era valido ed è stato messo "
+                         "da parte come dualml.json.rotto, ma in questa cartella ci sono una coppia di "
+                         "salvataggi o le sue copie. DualML non parte con le impostazioni di base, perché "
+                         "indicano gli slot 1 e 2, che potrebbero non essere quelli della coppia: non ho "
+                         "toccato altro. Rimetti il file dualml.json di prima (se dualml.json.rotto è a "
+                         "posto, basta rinominarlo dualml.json) e ripeti il comando.")
+        # missing now, set aside by an earlier start: the same text
+        self.assertEqual(T.config_stop(types.SimpleNamespace(invalid=False, set_aside=True), T.AGAIN_START),
+                         T.CONFIG_SET_ASIDE.format(again=T.AGAIN_START))
+        kept = types.SimpleNamespace(invalid=True, set_aside=False)
+        self.assertEqual(T.config_stop(kept, T.AGAIN_START),
+                         "Il file delle impostazioni di DualML (dualml.json) non è valido, ma in questa "
+                         "cartella ci sono una coppia di salvataggi o le sue copie. DualML non parte con le "
+                         "impostazioni di base, perché indicano gli slot 1 e 2, che potrebbero non essere "
+                         "quelli della coppia: non ho toccato nulla. Rimetti il file dualml.json di prima e "
+                         "riapri DualML.")
+
+    def test_registration(self):
+        self.assertEqual(T.register_ends_pair("AS Roma", 17, "Wrexham AFC", 18, "Inter", "master"),
+                         "La coppia di salvataggi è tra AS Roma (master, slot 17) e Wrexham AFC (slave, "
+                         "slot 18). Se registri Inter come master, la coppia finisce: DualML la dimentica "
+                         "(le copie di sicurezza restano) e a stagione iniziata non si può far rinascere. "
+                         "Far finire la coppia e registrare Inter?")
+        self.assertEqual(T.register_kept("AS Roma", "Wrexham AFC"),
+                         "Registrazione annullata: la coppia tra AS Roma e Wrexham AFC resta com'era e le "
+                         "impostazioni non sono cambiate.")
+
+    def test_restore_texts(self):
+        self.assertEqual(T.restore_foreign(7, (8, 9), 17, 18),
+                         "Ripristino non eseguito, niente è stato toccato: la copia n. 7 è stata fatta per "
+                         "gli slot 8 e 9, non per gli slot 17 e 18 delle impostazioni di adesso. Scegli una "
+                         "copia di questi slot.")
+        self.assertEqual(T.restore_foreign(7, (8,), 17, 18),
+                         "Ripristino non eseguito, niente è stato toccato: la copia n. 7 è stata fatta per "
+                         "lo slot 8, non per gli slot 17 e 18 delle impostazioni di adesso. Scegli una "
+                         "copia di questi slot.")
+        self.assertEqual(T.safety_kept(13, (17, 18)),
+                         "I salvataggi precedenti degli slot 17 e 18 sono stati conservati nella copia di "
+                         "sicurezza n. 13 (prima del ripristino).")
+        self.assertEqual(T.safety_kept(13, (17,)),
+                         "I salvataggi precedenti dello slot 17 sono stati conservati nella copia di "
+                         "sicurezza n. 13 (prima del ripristino).")
+
+    def test_no_new_text_names_the_deals_forget(self):
+        texts = [T.binding_hold(("folder", "slots", "clubs"), self.WAS, self.now()),
+                 T.binding_adopted(self.WAS), T.CONFIG_MISSING, T.CONFIG_SET_ASIDE, T.CONFIG_INVALID,
+                 T.register_ends_pair("a", 1, "b", 2, "c", "slave"), T.register_kept("a", "b"),
+                 T.restore_foreign(1, (2,), 3, 4), T.safety_kept(1, (2,))]
+        for text in texts:
+            self.assertNotIn("Dimentica gli affari", text)
+            self.assertNotIn("0x", text)                    # names, never a club's token
 
 
 if __name__ == "__main__":

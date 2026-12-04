@@ -7,7 +7,7 @@ import json
 import os
 import re
 
-from dualml import blockmap, fileio, snapshots
+from dualml import backups, blockmap, fileio, snapshots
 from dualml.sync import layout as L
 # by name: a class-body annotation `deals.Deal` would read the field `deals` (Python 3.13)
 from dualml.sync import SyncError
@@ -63,6 +63,36 @@ class RestoreMark:
 
 
 @dataclasses.dataclass(frozen=True)
+class Binding:
+    """F-6 (ruling R82): the settings a pair was made for - the save folder (absolute), the
+    two slot numbers, their save file names (`backups.slot_filename`) and the two clubs
+    (tokens, and their names as the settings gave them, for the texts). Every load of the
+    pair compares it with the settings (`binding_differences`): a difference holds the pair.
+    A pair file of before F-6 has none and takes the settings of its first load once (its
+    caller's rule, `appsync.bind_check`)."""
+    save_dir: str
+    master_slot: int
+    slave_slot: int
+    master_file: str
+    slave_file: str
+    master_club: int | None
+    slave_club: int | None
+    master_name: str = ""
+    slave_name: str = ""
+
+
+def binding_of(cfg) -> Binding:
+    """The binding of the settings `cfg` (a `config.Config`) now."""
+    return Binding(os.path.abspath(cfg.save_dir), cfg.master.slot, cfg.slave.slot,
+                   backups.slot_filename(cfg.master.slot), backups.slot_filename(cfg.slave.slot),
+                   cfg.master.club_token, cfg.slave.club_token, cfg.master.club_name, cfg.slave.club_name)
+
+
+def _same_dir(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+@dataclasses.dataclass(frozen=True)
 class Pair:
     a: int | None = None
     b: int | None = None
@@ -100,6 +130,32 @@ class Pair:
     # older than every listed copy goes (`prune_marks`); a new registration and a restore
     # to before the birth drop them all. Files of before the marks: ().
     restores: tuple[RestoreMark, ...] = ()
+    # F-6 (ruling R82): the settings the pair was made for (`Binding`); None: an empty pair, or
+    # a file of before F-6 not adopted yet. Not compared: two pairs that say the same about
+    # the worlds are equal; the binding is checked against the settings on its own
+    binding: Binding | None = dataclasses.field(default=None, compare=False)
+
+
+def binding_differences(p: Pair, cfg) -> tuple[str, ...]:
+    """What differs between the binding of `p` and the settings `cfg` (R82 (1)), in this
+    order: "folder" (the save folder, compared as Windows does), "slots" (a slot number or
+    its file name), "clubs" (a club of the binding, or of a born pair, not the one
+    registered in its role). () with no binding."""
+    b = p.binding
+    if b is None:
+        return ()
+    out = []
+    if not _same_dir(b.save_dir, cfg.save_dir):
+        out.append("folder")
+    if ((b.master_slot, b.slave_slot) != (cfg.master.slot, cfg.slave.slot)
+            or (b.master_file, b.slave_file) != (backups.slot_filename(cfg.master.slot),
+                                                 backups.slot_filename(cfg.slave.slot))):
+        out.append("slots")
+    tokens = (cfg.master.club_token, cfg.slave.club_token)
+    if ((b.master_club, b.slave_club) != tokens
+            or (p.a is not None and p.a != tokens[0]) or (p.b is not None and p.b != tokens[1])):
+        out.append("clubs")
+    return tuple(out)
 
 
 def forget(p: Pair) -> Pair:
@@ -456,7 +512,7 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
     out = Pair(a=p.a, b=p.b, born=p.born, born_on=p.born_on,
                birth_stage=p.birth_stage if p.born else "", born_version=p.born_version,
                base_sha256=base, bases=bases, deals=tuple(kept), next_deal=p.next_deal, b_digest=digest,
-               restores=marks)
+               restores=marks, binding=p.binding)
     if not held:
         return out
     if partial and p.blocked == DEALS_UNKNOWN:               # R79 (3): the same hold
@@ -641,6 +697,30 @@ def _deal_to_dict(x: Deal) -> dict:
     return out
 
 
+_BINDING_INTS = ("master_slot", "slave_slot")
+_BINDING_STRS = ("save_dir", "master_file", "slave_file", "master_name", "slave_name")
+
+
+def _binding_from(raw) -> Binding | None:
+    """The `binding` of a pair file (R82): absent or null (a file of before F-6, or an
+    empty pair) None; else an object with every field of `Binding`, slots ints of at least
+    1, clubs ints or null; anything else raises (the file becomes .rotto)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise TypeError("binding must be an object")
+    for key in _BINDING_INTS:
+        if not (_is_int(raw[key]) and raw[key] >= 1):
+            raise TypeError("bad binding slot")
+    for key in _BINDING_STRS:
+        if not _str(raw[key]):
+            raise TypeError("bad binding text")
+    for key in ("master_club", "slave_club"):
+        if raw[key] is not None and not _is_int(raw[key]):
+            raise TypeError("bad binding club")
+    return Binding(**{f.name: raw[f.name] for f in dataclasses.fields(Binding)})
+
+
 def _pair_from_dict(d) -> Pair:
     if not isinstance(d, dict):
         raise TypeError("pair must be an object")
@@ -670,7 +750,8 @@ def _pair_from_dict(d) -> Pair:
                 base_sha256=_opt(d, "base_sha256", _str),
                 bases=_bases_from(d.get("bases")), deals=deals, next_deal=next_deal,
                 restores=_marks_from(d.get("restores"), next_deal,
-                                     d.get("digest_unit") == DIGEST_UNIT))
+                                     d.get("digest_unit") == DIGEST_UNIT),
+                binding=_binding_from(d.get("binding")))
 
 
 # The states of a pair file (`peek`, `load_state`).
@@ -790,6 +871,8 @@ def save(p: Pair, path: str) -> None:
         "bases": [[v, sha] for v, sha in p.bases],
         "deals": [_deal_to_dict(x) for x in p.deals], "next_deal": p.next_deal,
         "restores": [_mark_to_dict(m) for m in p.restores],
+        # F-6 (R82): an object the loaders of before F-6 ignore (they read keys by name)
+        "binding": None if p.binding is None else dataclasses.asdict(p.binding),
     }
     # F-5: the replace retried; `fileio.Busy` when another program still holds the file
     fileio.write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2), prefix=".dualml-")

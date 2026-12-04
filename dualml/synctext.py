@@ -193,6 +193,130 @@ def pair_not_saved(e) -> str:
     return PAIR_SAVE_FAILED % (str(e) or type(e).__name__) + " " + PAIR_KEPT
 
 
+# F-6 (ruling R82 (2)): dualml.json missing or not valid while the program's folder holds a pair
+# file, its stores or backup copies (`config.Missing`): the window and `syncstep` stop; {again}:
+# AGAIN_START / AGAIN_COMMAND
+CONFIG_MISSING = ("Manca il file delle impostazioni di DualML (dualml.json), ma in questa cartella ci "
+                  "sono una coppia di salvataggi o le sue copie. DualML non parte con le impostazioni "
+                  "di base, perché indicano gli slot 1 e 2, che potrebbero non essere quelli della "
+                  "coppia: non ho toccato nulla. Rimetti al suo posto il file dualml.json di prima e "
+                  "{again}.")
+CONFIG_SET_ASIDE = ("Il file delle impostazioni di DualML (dualml.json) non era valido ed è stato messo "
+                    "da parte come dualml.json.rotto, ma in questa cartella ci sono una coppia di "
+                    "salvataggi o le sue copie. DualML non parte con le impostazioni di base, perché "
+                    "indicano gli slot 1 e 2, che potrebbero non essere quelli della coppia: non ho "
+                    "toccato altro. Rimetti il file dualml.json di prima (se dualml.json.rotto è a "
+                    "posto, basta rinominarlo dualml.json) e {again}.")
+CONFIG_INVALID = ("Il file delle impostazioni di DualML (dualml.json) non è valido, ma in questa "
+                  "cartella ci sono una coppia di salvataggi o le sue copie. DualML non parte con le "
+                  "impostazioni di base, perché indicano gli slot 1 e 2, che potrebbero non essere "
+                  "quelli della coppia: non ho toccato nulla. Rimetti il file dualml.json di prima e "
+                  "{again}.")
+
+
+def config_stop(e, again: str) -> str:
+    """The stop of `config.Missing` `e` (R82 (2)): set aside (now or by an earlier start),
+    CONFIG_SET_ASIDE; not valid and still there, CONFIG_INVALID; else CONFIG_MISSING."""
+    if e.set_aside:
+        return CONFIG_SET_ASIDE.format(again=again)
+    return (CONFIG_INVALID if e.invalid else CONFIG_MISSING).format(again=again)
+
+
+# F-6 (ruling R82 (1)): the pair file was made for other settings (`pair.binding_differences`):
+# {was} / {now}, the pieces that differ, joined by ", "
+BINDING_HOLD = ("La coppia di salvataggi è stata fatta per {was}, ma le impostazioni di DualML "
+                "(dualml.json) ora indicano {now}. Finché non coincidono DualML non scrive nel gioco, "
+                "non salva, non ripristina e non cambia nulla della coppia: non ho toccato niente. Per "
+                "continuare la coppia rimetti le impostazioni com'erano e riapri DualML. Se invece vuoi "
+                "chiudere questa coppia di proposito, nella finestra di DualML premi «Registra come "
+                "master» o «Registra come slave» e conferma: la coppia finisce e a stagione iniziata non "
+                "si può far rinascere.")
+BINDING_FOLDER = "la cartella dei salvataggi {folder}"
+BINDING_SLOTS = "gli slot {m} (master) e {s} (slave)"
+BINDING_CLUBS = "i club {a} (master) e {b} (slave)"
+BINDING_OTHER_CLUBS = "altri club"            # a pair file of before F-6: its clubs' names not known
+NO_CLUB = "nessun club registrato"
+# R82 (5): a pair file of before F-6 takes the settings of its first load (a Registro line)
+BINDING_ADOPTED = ("Coppia legata agli slot {m} (master, {a}) e {s} (slave, {b}) della cartella dei "
+                   "salvataggi {folder}: da ora DualML la usa solo con queste impostazioni.")
+# R82 (3): registering over a pair (the question, "no" keeps everything; then its Registro line)
+REGISTER_ENDS_PAIR = ("La coppia di salvataggi è tra {a} (master, slot {m}) e {b} (slave, slot {s}). "
+                      "Se registri {c} come {role}, la coppia finisce: DualML la dimentica (le copie di "
+                      "sicurezza restano) e a stagione iniziata non si può far rinascere. Far finire la "
+                      "coppia e registrare {c}?")
+REGISTER_KEPT = ("Registrazione annullata: la coppia tra {a} e {b} resta com'era e le impostazioni non "
+                 "sono cambiate.")
+# R82 (4): a backup copy made for other slots (refused before any file moves); the safety copy
+# of a restore, named by the slots it holds
+RESTORE_FOREIGN = ("Ripristino non eseguito, niente è stato toccato: la copia n. {n} è stata fatta per "
+                   "{slots}, non per gli slot {m} e {s} delle impostazioni di adesso. Scegli una copia "
+                   "di questi slot.")
+SAFETY_KEPT = ("I salvataggi precedenti {slots} sono stati conservati nella copia di sicurezza n. {n} "
+               "(prima del ripristino).")
+
+
+def _club_or_none(name: str, token) -> str:
+    if name:
+        return name
+    return UNKNOWN_CLUB if token is not None else NO_CLUB
+
+
+def _binding_pieces(diffs, folder: str, m, s, a: str, b: str) -> str:
+    pieces = {"folder": BINDING_FOLDER.format(folder=folder),
+              "slots": BINDING_SLOTS.format(m=m, s=s),
+              "clubs": BINDING_CLUBS.format(a=a, b=b)}
+    return ", ".join(pieces[d] for d in ("folder", "slots", "clubs") if d in diffs)
+
+
+def binding_hold(diffs, was, now) -> str:
+    """BINDING_HOLD for the differences `diffs` ("folder", "slots", "clubs") between the
+    binding `was` (a `pair.Binding`; None: a pair file of before F-6 whose clubs differ) and
+    the settings `now` (a `config.Config`), by name."""
+    now_text = _binding_pieces(
+        diffs, now.save_dir, now.master.slot, now.slave.slot,
+        _club_or_none(now.master.club_name, now.master.club_token),
+        _club_or_none(now.slave.club_name, now.slave.club_token))
+    if was is None:
+        was_text = BINDING_OTHER_CLUBS
+    else:
+        was_text = _binding_pieces(diffs, was.save_dir, was.master_slot, was.slave_slot,
+                                   _club_or_none(was.master_name, was.master_club),
+                                   _club_or_none(was.slave_name, was.slave_club))
+    return BINDING_HOLD.format(was=was_text, now=now_text)
+
+
+def binding_adopted(b) -> str:
+    """BINDING_ADOPTED for the binding `b` (a `pair.Binding`)."""
+    return BINDING_ADOPTED.format(m=b.master_slot, s=b.slave_slot, folder=b.save_dir,
+                                  a=_club_or_none(b.master_name, b.master_club),
+                                  b=_club_or_none(b.slave_name, b.slave_club))
+
+
+def register_ends_pair(a: str, m, b: str, s, c: str, role: str) -> str:
+    return REGISTER_ENDS_PAIR.format(a=a, m=m, b=b, s=s, c=c, role=role)
+
+
+def register_kept(a: str, b: str) -> str:
+    return REGISTER_KEPT.format(a=a, b=b)
+
+
+def _slot_list(slots) -> str:
+    slots = [str(x) for x in slots]
+    return slots[0] if len(slots) == 1 else ", ".join(slots[:-1]) + " e " + slots[-1]
+
+
+def restore_foreign(n, slots, m, s) -> str:
+    """RESTORE_FOREIGN: copy `n` covers `slots`, the settings name slots `m` and `s`."""
+    what = ("lo slot " if len(slots) == 1 else "gli slot ") + _slot_list(slots)
+    return RESTORE_FOREIGN.format(n=n, slots=what, m=m, s=s)
+
+
+def safety_kept(n, slots) -> str:
+    """SAFETY_KEPT: the "prima del ripristino" copy `n` holds the files of `slots`."""
+    what = ("dello slot " if len(slots) == 1 else "degli slot ") + _slot_list(slots)
+    return SAFETY_KEPT.format(n=n, slots=what)
+
+
 # a pair file written before the digest unit changed: its squad digest was dropped; logged once
 DIGEST_RESET = ("Il controllo della rosa di {b} va rifatto dopo l'aggiornamento: alla prossima "
                 "visita alla master DualML la riporta di nuovo.")

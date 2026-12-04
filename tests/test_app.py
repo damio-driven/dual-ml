@@ -627,6 +627,21 @@ class SwitchPanelTest(unittest.TestCase):
         self.assertEqual(self.logs(a).count(synctext.REGION_MISSING), 1)
         self.assertNotIn("Copia del mondo non riuscita", self.logs(a))
 
+    def test_no_photograph_over_a_pair_made_for_other_settings(self):
+        # F-6 (R82 (1)): the hold changes nothing, the pair's photographs included
+        snaps = FakeSnaps()
+        a, t, p = self.snap_app(snaps, D(2026, 8, 4))
+        a.sync = FakeSync()
+        a.sync.foreign = "fatta per altri slot"
+        t.queue = [slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 4))]
+        with p: a.refresh()
+        self.assertEqual((snaps.saved, snaps.regions), ([], []))
+        self.assertIn("Salvataggio rilevato", self.logs(a))
+        a.sync.foreign = ""
+        t.queue = [slots.SlotEvent("master", "ML00000000", SHA_M, "master", D(2026, 8, 4))]
+        with p: a.refresh()
+        self.assertEqual(snaps.saved, [("master", D(2026, 8, 4), SHA_M)])
+
     def test_no_snapshot_on_wrong_slot_or_date_mismatch(self):
         snaps = FakeSnaps()
         a, t, p = self.snap_app(snaps, D(2026, 8, 4))
@@ -5437,6 +5452,195 @@ class DealWindowRealControllerTest(tas.RecordingBase):
             self.assertEqual(self.pair_now().deals, ())
             DealWindowTest.fill(w, "sale", tas.AP)                    # its own side: on
             self.assertFalse(w.confirm_btn.instate(["disabled"]))
+
+
+
+# -- F-6 (ruling R82): the window and the pair's binding --------------------------------------
+class NoSnaps:
+    """The controller's photograph store with no photograph."""
+    def info(self, role): return None
+    def region_info(self, role): return None
+    def load(self, role): return None
+
+
+class ForeignStore(PanelStore):
+    """A backup store whose copy `version` was made for other slots (`foreign`), with the
+    safety copy of the last restore holding `safety_files`."""
+    def __init__(self, version=7, slots=(8, 9), safety=None, safety_files=None, exc=None):
+        super().__init__(version, exc)
+        self.slots, self.last_safety_version, self.safety_files = slots, None, safety_files
+        self.safety = safety
+    def foreign(self, number):
+        return self.slots if number == self.version else None
+    def hashes(self, number):
+        if number == self.safety and self.safety_files is not None:
+            return {n: "0" * 64 for n in self.safety_files}
+        return None
+    def restore(self, number, game_running, only=None):
+        super().restore(number, game_running, only)
+        self.last_safety_version = self.safety
+
+
+class BindingWindowTest(unittest.TestCase):
+    setUp_panel = SwitchPanelTest.setUp
+    make = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+    register_app = SwitchPanelTest.register_app
+    INTER = SwitchPanelTest.INTER
+
+    def setUp(self):
+        self.setUp_panel()
+        no_real_box(self)
+        self.pair_path = os.path.join(self.tmp.name, "coppia.json")
+
+    def controller(self, cfg):
+        return appsync.SyncController(cfg, pair_path=self.pair_path,
+                                      written=pair.WrittenStore(os.path.join(self.tmp.name, "sync")),
+                                      snaps=NoSnaps(), predumps=object(), backups=PanelStore(),
+                                      mon=PanelMonitor(monitor.Status(monitor.NO_GAME)), game=object())
+
+    def born_bound(self):
+        """A born pair of AS Roma (club 1, slot 1) and Frosinone (club 2, slot 2), bound to them."""
+        p = pair.Pair(a=1, b=2, born=True, born_on=D(2026, 8, 1), binding=pair.binding_of(both_cfg()))
+        pair.save(p, self.pair_path)
+        with open(self.pair_path, "rb") as f:
+            return f.read()
+
+    def pair_bytes(self):
+        with open(self.pair_path, "rb") as f:
+            return f.read()
+
+    def test_registering_another_club_over_a_pair_is_refused_before_the_settings_change(self):
+        before = self.born_bound()
+        # the master's club no longer in the settings (a hand edit): the pair is held, and
+        # registering Inter there would end it - today it is saved and the pair lives on
+        cfg = dataclasses.replace(both_cfg(), master=config.World(1))
+        a = self.register_app()
+        a.cfg, a.sync = cfg, self.controller(cfg)
+        ask = synctext.register_ends_pair("AS Roma", 1, "Frosinone", 2, "Inter", "master")
+        with mock.patch("tkinter.messagebox.askyesno", return_value=False) as box, \
+                mock.patch("dualml.config.save") as save:
+            a._register_world("master")
+        self.assertEqual([c.args[1] for c in box.call_args_list], [ask])
+        save.assert_not_called()
+        self.assertIs(a.cfg, cfg)
+        self.assertEqual(self.pair_bytes(), before)
+        self.assertIn(synctext.register_kept("AS Roma", "Frosinone"), self.logs(a))
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True) as box, \
+                mock.patch("dualml.config.save") as save:
+            a._register_world("master")
+        save.assert_called_once()
+        self.assertEqual(a.cfg.master.club_token, self.INTER.token)
+        self.assertEqual(pair.load(self.pair_path), pair.Pair())      # the pair ended on purpose
+
+    def test_the_pairs_own_club_is_registered_again_without_a_question(self):
+        self.born_bound()
+        cfg = dataclasses.replace(both_cfg(), master=config.World(1))
+        a = self.make(monitor.Status(monitor.LOADED, "sconosciuto", bm.Club(1, 1, 1, "AS Roma"),
+                                     D(2026, 8, 4), ()), cfg=cfg)
+        a.sync = self.controller(cfg)
+        with mock.patch("dualml.config.save"):
+            a._register_world("master")
+        self.assertEqual(a.cfg.master.club_token, 1)
+        self.assertTrue(pair.load(self.pair_path).born)               # the pair kept, now matching
+        self.assertEqual(a.sync.notice, "")
+
+    def test_giving_the_pair_back_its_own_club_keeps_the_pair(self):
+        self.born_bound()
+        # Inter put in the master's place by hand: registering AS Roma back replaces Inter (the
+        # question of before) and the pair, made for AS Roma, lives on
+        cfg = config.register(both_cfg(), "master", self.INTER.token, "Inter")
+        a = self.make(monitor.Status(monitor.LOADED, "sconosciuto", bm.Club(1, 1, 1, "AS Roma"),
+                                     D(2026, 8, 4), ()), cfg=cfg)
+        a.sync = self.controller(cfg)
+        self.assertTrue(a.sync.notice)                                # held: other clubs
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True),                 mock.patch("dualml.config.save"):
+            a._register_world("master")
+        self.assertTrue(pair.load(self.pair_path).born)
+        self.assertEqual((a.cfg.master.club_token, a.sync.notice), (1, ""))
+
+    def test_a_pair_held_on_other_slots_can_be_ended_by_registering_again(self):
+        self.born_bound()
+        cfg = dataclasses.replace(both_cfg(), slave=dataclasses.replace(both_cfg().slave, slot=9))
+        a = self.make(monitor.Status(monitor.LOADED, "master", bm.Club(1, 1, 1, "AS Roma"),
+                                     D(2026, 8, 4), ()), cfg=cfg)
+        a.sync = self.controller(cfg)
+        ask = synctext.register_ends_pair("AS Roma", 1, "Frosinone", 2, "AS Roma", "master")
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True) as box, \
+                mock.patch("dualml.config.save") as save:
+            a._register_world("master")
+        self.assertEqual([c.args[1] for c in box.call_args_list], [ask])
+        save.assert_called_once()
+        self.assertEqual(pair.load(self.pair_path), pair.Pair())
+
+    def test_the_start_logs_the_adoption_of_an_old_pair_file(self):
+        pair.save(pair.Pair(a=1, b=2, born=True, born_on=D(2026, 8, 1)), self.pair_path)
+        a = self.make(monitor.Status(monitor.NO_GAME), sync=self.controller(both_cfg()))
+        self.assertIn(synctext.binding_adopted(pair.binding_of(both_cfg())), self.logs(a))
+
+    def test_a_copy_of_other_slots_is_refused_before_the_question(self):
+        store = ForeignStore(7, (8, 9))
+        a = self.make(monitor.Status(monitor.NO_GAME), store=store)
+        a._versions = [FakeVersion()]
+        a._versions[0].number = 7
+        a.versions_list.insert("end", "copia 7")
+        a.versions_list.selection_set(0)
+        want = synctext.restore_foreign(7, (8, 9), 1, 2)
+        with mock.patch("tkinter.messagebox.showwarning") as warn, \
+                mock.patch("tkinter.messagebox.askyesno", return_value=True) as box:
+            a._restore()
+        box.assert_not_called()
+        self.assertEqual(store.restored, [])
+        self.assertEqual(warn.call_args.args[1], want)
+        self.assertIn(want, self.logs(a))
+
+    def test_the_store_refusing_a_foreign_copy_is_told_plainly(self):
+        store = PanelStore(7, backups.ForeignVersion(7, (8, 9), ("ML00000007", "ML00000008")))
+        a = self.make(monitor.Status(monitor.NO_GAME), store=store)
+        with mock.patch("tkinter.messagebox.showerror") as err:
+            a._run_restore(7)
+        self.assertEqual(err.call_args.args[1], synctext.restore_foreign(7, (8, 9), 1, 2))
+
+    def test_the_message_names_only_the_slots_the_safety_copy_holds(self):
+        store = ForeignStore(7, None, safety=13, safety_files=("ML00000000",))
+        a = self.make(monitor.Status(monitor.NO_GAME), store=store)
+        with mock.patch("tkinter.messagebox.showinfo") as info:
+            a._run_restore(7)
+        text = info.call_args.args[1]
+        self.assertIn(synctext.safety_kept(13, (1,)), text)
+        self.assertNotIn("I salvataggi precedenti sono stati conservati", text)
+
+    def test_the_window_does_not_start_on_missing_settings_next_to_a_pair(self):
+        import contextlib
+        for name, setup in (("missing", lambda: None), ("malformed", lambda: self.write_cfg("{x"))):
+            with self.subTest(name):
+                for entry in os.listdir(self.tmp.name):
+                    if entry.startswith("dualml.json"):
+                        os.remove(os.path.join(self.tmp.name, entry))
+                pair.save(pair.Pair(a=1, b=2, born=True), self.pair_path)
+                setup()
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(app, "APP_DIR", self.tmp.name))
+                    stack.enter_context(mock.patch.object(app.tk, "Tk"))
+                    err = stack.enter_context(mock.patch.object(app.messagebox, "showerror"))
+                    mon = stack.enter_context(mock.patch.object(app, "monitor"))
+                    win = stack.enter_context(mock.patch.object(app, "App"))
+                    for mod, attr in ((app.backups, "BackupStore"), (app.appsync, "SyncController"),
+                                      (app.snapshots, "SnapshotStore"), (app.predump, "PreDumpStore"),
+                                      (app.slots, "SlotTracker"), (app.autoswitch, "Switcher"),
+                                      (app.keys, "KeySender"), (app.pair, "WrittenStore"),
+                                      (app.syncwrite, "MonitorGame")):
+                        stack.enter_context(mock.patch.object(mod, attr))
+                    app._run()
+                win.assert_not_called()
+                mon.Monitor.assert_not_called()
+                text = synctext.CONFIG_MISSING if name == "missing" else synctext.CONFIG_SET_ASIDE
+                err.assert_called_once_with("Dual Master League", text.format(again=synctext.AGAIN_START))
+                self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "dualml.json")))
+
+    def write_cfg(self, text):
+        with open(os.path.join(self.tmp.name, "dualml.json"), "w") as f:
+            f.write(text)
 
 
 class StartMessageTest(unittest.TestCase):

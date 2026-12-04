@@ -12,8 +12,8 @@ import types
 import unittest
 from unittest import mock
 
-from dualml import (advisor, appsync, blockmap, config, fileio, menustate, monitor, pair, predump,
-                    snapshots, syncchain, synctext, worldstate)
+from dualml import (advisor, appsync, autoswitch, backups, blockmap, config, fileio, menustate, monitor,
+                    pair, predump, snapshots, syncchain, synctext, worldstate)
 from dualml.sync import (SyncError, birthcheck, gate, giro, layout, overlay, proven, standings, steps,
                          transplant, verify)
 from tests import golden, syncfake
@@ -4385,6 +4385,266 @@ class DealWindowChecksTest(RecordingBase):
             view = c.view(self.st(), CURRENT)
         self.assertTrue(view.blocked)
         self.assertEqual(view.warning, synctext.warning(move, c._names(master)))
+
+
+# -- F-6 (ruling R82): the pair bound to the folder, the slots and the clubs it was made for ----
+def binding_json(c=None, **over):
+    """The `binding` object of a pair file made for config `c` (default `cfg()`), with `over`."""
+    c = c or cfg()
+    b = {"save_dir": os.path.abspath(c.save_dir), "master_slot": c.master.slot,
+         "slave_slot": c.slave.slot, "master_file": backups.slot_filename(c.master.slot),
+         "slave_file": backups.slot_filename(c.slave.slot), "master_club": c.master.club_token,
+         "slave_club": c.slave.club_token, "master_name": c.master.club_name,
+         "slave_name": c.slave.club_name}
+    b.update(over)
+    return b
+
+
+def bind_file(path, **over):
+    """Put a `binding` into the pair file at `path` as the new code writes it (a test file)."""
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
+    raw["binding"] = binding_json(**over)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(raw, f)
+
+
+SLAVE_9 = {"slave_slot": 9, "slave_file": "ML00000008"}       # the pair made for slots 1 and 9
+
+
+def was_binding(**over):
+    return pair.Binding(**binding_json(**over))
+
+
+class BindingCase(unittest.TestCase):
+    """The helpers of `ControllerTest` and `PreflightTest`, without their tests."""
+    born = ControllerTest.born
+    make = ControllerTest.make
+    no_snapshot = ControllerTest.no_snapshot
+    patched = PreflightTest.patched
+
+    def setUp(self):
+        ControllerTest.setUp(self)
+        self.live = bytes(syncfake.blank_block())
+        self.photo = edited(self.live, 4, 66)
+
+
+class BindingHoldTest(BindingCase):
+    """R82 (1): the pair file names the folder, the slots, their files and the clubs it was made
+    for; any difference from the config is a hold that changes nothing."""
+
+    def read(self):
+        with open(self.pair_path, "rb") as f:
+            return f.read()
+
+    def hold(self, diffs=("slots",), **over):
+        return synctext.binding_hold(diffs, was_binding(**(over or SLAVE_9)), cfg())
+
+    def test_w1_one_slot_number_changed_no_passage_writes_into_the_new_slot(self):
+        # the pair was made for master slot 1 and slave slot 9; the config now says slot 2 for the
+        # slave (a hand edit, a config put back); the master's photograph still matches slot 1
+        self.born()
+        bind_file(self.pair_path, **SLAVE_9)
+        c = self.make(FakeMonitor(self.live), FakeSnaps(master=(self.photo, SHA_M)))
+        to_master = giro.Move("master", "master_catches_up", True, None, None)
+        p_move, p_master, p_slave = self.patched(to_master)
+        with p_move, p_master, p_slave:
+            pre = c.preflight(loaded("slave"), CURRENT)
+            view = c.view(loaded("slave"), CURRENT)
+        self.assertEqual(pre.stages, (), "a passage now saves the slave's world into slot %d "
+                                         "(autoswitch keys %s), a slot the pair was never made for"
+                         % (cfg().slave.slot, autoswitch.save_keys(cfg().slave.slot)[-6:]))
+        self.assertEqual(pre.stop, self.hold())
+        self.assertEqual(view, advisor.SyncView(blocked=self.hold()))
+        a = advisor.advise(cfg(), worldstate.State(), CURRENT, loaded("slave"), True, sync=view)
+        self.assertEqual(a.kind, advisor.BLOCKED)
+
+    def test_w2_a_pending_write_still_live_is_not_saved_into_a_changed_slot(self):
+        written = pair.WrittenStore(os.path.join(self.dir, "sync"))
+        sha = written.save(self.live)
+        self.born(pending=pair.Pending("slave", "loop_slave", sha, 4, 12, None, slot_sha256=SHA_OLD))
+        bind_file(self.pair_path, **SLAVE_9)
+        before = self.read()
+        c = self.make(FakeMonitor(self.live), FakeSnaps())
+        pre = c.preflight(loaded("slave"), CURRENT)
+        self.assertEqual(pre.stages, (), "the reload saves the slave's world into slot %d (the pair's "
+                                         "slave is slot 9) before the pending write is checked"
+                         % cfg().slave.slot)
+        self.assertEqual(pre.stop, self.hold())
+        self.assertEqual(c.view(loaded("slave"), CURRENT), advisor.SyncView(blocked=self.hold()))
+        self.assertEqual(c.do_verify(loaded("slave"), saved("slave")), ("failed", [self.hold()]))
+        self.assertEqual(self.read(), before)               # no pair change, no block written
+
+    def test_every_difference_holds_and_changes_nothing(self):
+        other_dir = os.path.join(self.dir, "altra cartella")
+        cases = {"folder": ({"save_dir": other_dir}, ("folder",)),
+                 "master slot": ({"master_slot": 3, "master_file": "ML00000002"}, ("slots",)),
+                 "slave slot": (SLAVE_9, ("slots",)),
+                 "clubs": ({"master_club": 0x05ED410F, "master_name": "Wrexham AFC"}, ("clubs",)),
+                 "all": (dict(SLAVE_9, save_dir=other_dir, slave_club=0x05ED410F,
+                              slave_name="Wrexham AFC"), ("folder", "slots", "clubs"))}
+        for name, (over, diffs) in cases.items():
+            with self.subTest(name):
+                self.born()
+                bind_file(self.pair_path, **over)
+                before = self.read()
+                c = self.make(FakeMonitor(self.live), FakeSnaps(slave=(self.photo, SHA_S)))
+                text = synctext.binding_hold(diffs, was_binding(**over), cfg())
+                self.assertEqual(c.view(loaded("master"), CURRENT).blocked, text)
+                self.assertEqual(c.preflight(loaded("master"), CURRENT), appsync.Preflight((), stop=text))
+                self.assertEqual(c.do_write(loaded("master"), frozenset(), CURRENT), ("failed", [text]))
+                self.assertEqual(c.restore_check(12), text)
+                self.assertEqual(c.restore_check(12, "slave"), text)
+                with self.assertRaises(OSError):
+                    c.restored(12)
+                self.assertEqual(c.birth_preflight(loaded("master"), CURRENT).stop, text)
+                self.assertEqual(c.deal_check(sale(), loaded("master"), CURRENT), [text])
+                self.assertEqual(c.notice, text)                      # logged once at the start
+                self.assertEqual(self.read(), before)
+
+    def test_the_hold_comes_before_every_other_answer(self):
+        # a pending write, a stop of the pair, a club not registered: the hold is said first
+        self.born(pending=pair.Pending("master", "return_b", "f" * 64, 4, 12, None))
+        bind_file(self.pair_path, **SLAVE_9)
+        c = self.make()
+        self.assertEqual(c.do_write(loaded("master"), frozenset(), CURRENT), ("failed", [self.hold()]))
+        self.born(blocked="write_failed", blocked_detail=appsync.encode_detail((2,)))
+        bind_file(self.pair_path, **SLAVE_9)
+        self.assertEqual(self.make().do_write(loaded("master"), frozenset(), CURRENT),
+                         ("failed", [self.hold()]))
+        self.born()
+        bind_file(self.pair_path)
+        unreg = dataclasses.replace(cfg(), slave=config.World(cfg().slave.slot))
+        c = appsync.SyncController(unreg, pair_path=self.pair_path,
+                                   written=pair.WrittenStore(os.path.join(self.dir, "sync")),
+                                   snaps=FakeSnaps(), predumps=object(), backups=NoCopies(),
+                                   mon=FakeMonitor(), game=object())
+        held = synctext.binding_hold(("clubs",), was_binding(), unreg)
+        self.assertEqual(c.birth_preflight(loaded("master"), CURRENT).stop, held)
+
+    def test_a_pair_made_for_these_settings_runs_as_before(self):
+        self.born()
+        bind_file(self.pair_path)
+        c = self.make(FakeMonitor(self.live), FakeSnaps(slave=(self.photo, SHA_S)))
+        p_move, p_master, p_slave = self.patched(giro.Move("slave", "b_match_first", True, None, None),
+                                                 step_of(edited(self.live)))
+        with p_move, p_master, p_slave:
+            pre = c.preflight(loaded("master"), CURRENT)
+        self.assertEqual(pre.stop, "")
+        self.assertTrue(pre.stages)
+        self.assertEqual(c.pair.binding, was_binding())
+        # the same folder written another way is the same folder (Windows: case, a trailing sep)
+        self.born()
+        bind_file(self.pair_path, save_dir=os.path.abspath(cfg().save_dir).upper() + os.sep)
+        self.assertEqual(self.make().notice, "")
+
+    def test_the_hold_ends_only_by_ending_the_pair(self):
+        self.born()
+        bind_file(self.pair_path, **SLAVE_9)
+        c = self.make()
+        self.assertEqual(c.set_config(cfg()), [])           # the same settings: still held
+        self.assertEqual(c.view(NO_GAME, CURRENT).blocked, self.hold())
+        put_back = dataclasses.replace(cfg(), slave=dataclasses.replace(cfg().slave, slot=9))
+        c.set_config(put_back)                              # the settings put back as they were
+        self.assertNotEqual(c.view(NO_GAME, CURRENT).blocked, self.hold())
+        c.set_config(cfg())
+        c.forget()                                          # the pair ended on purpose
+        self.assertEqual(pair.load(self.pair_path), pair.Pair())
+        self.assertIsNone(c.view(NO_GAME, CURRENT))
+        self.assertEqual(c.birth_preflight(NO_GAME, CURRENT).stop, synctext.birth_hint(cfg().master.slot))
+
+
+class BindingAdoptTest(BindingCase):
+    """R82 (5): a pair file without the binding (written by earlier code) takes the settings of
+    its first load once, with one Registro line; never from settings with a club not registered."""
+
+    def raw(self):
+        with open(self.pair_path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_an_old_pair_file_takes_the_registered_settings_once(self):
+        self.born()
+        self.assertIsNone(self.raw().get("binding"))
+        c = self.make()
+        self.assertEqual(self.raw()["binding"], binding_json())
+        self.assertEqual(c.adopted, synctext.binding_adopted(was_binding()))
+        self.assertEqual(c.notice, "")
+        self.assertEqual(c.view(NO_GAME, CURRENT).blocked, self.no_snapshot("master"))   # not held
+        self.assertEqual(self.make().adopted, "")           # once: the file now holds it
+
+    def test_no_adoption_while_a_club_is_not_registered(self):
+        self.born()
+        before = self.raw()
+        half = config.register(config.default_config("."), "master", A, "AS Roma")
+        c = appsync.SyncController(half, pair_path=self.pair_path,
+                                   written=pair.WrittenStore(os.path.join(self.dir, "sync")),
+                                   snaps=FakeSnaps(), predumps=object(), backups=NoCopies(),
+                                   mon=FakeMonitor(), game=object())
+        self.assertEqual((c.adopted, c.notice), ("", ""))
+        self.assertEqual(self.raw(), before)
+        # registered later (the "Registra…" state ends): the binding is taken then, once
+        self.assertEqual(c.set_config(cfg()), [synctext.binding_adopted(was_binding())])
+        self.assertEqual(self.raw()["binding"], binding_json())
+
+    def test_an_old_pair_of_other_clubs_holds_and_adopts_nothing(self):
+        pair.save(pair.Pair(a=0x05ED410F, b=B, born=True, born_on=D(2026, 8, 1)), self.pair_path)
+        before = self.raw()
+        c = self.make()
+        self.assertEqual(c.adopted, "")
+        self.assertEqual(c.notice, synctext.binding_hold(("clubs",), None, cfg()))
+        self.assertEqual(c.preflight(loaded("master"), CURRENT).stop, c.notice)
+        self.assertEqual(self.raw(), before)
+
+    def test_a_new_pair_is_written_with_the_binding(self):
+        c = self.make()
+        c._set_pair(pair.Pair(pending=pair.Pending("slave", "birth_slave", "f" * 64, 1, 3, None)))
+        self.assertEqual(self.raw()["binding"], binding_json())
+        c.forget()
+        self.assertIsNone(self.raw().get("binding"))        # an empty pair needs none
+        # the intent record of a birth write over that empty pair (no new settings given since)
+        c._record("slave", steps.Step("birth_slave", bytes(syncfake.blank_block()), gate.verdict([])),
+                  1, 3, None)
+        self.assertEqual(self.raw()["binding"], binding_json())
+        self.assertEqual(self.raw()["pending"]["recipe"], "birth_slave")
+
+
+class RegistrationQuestionTest(BindingCase):
+    """R82 (3): registering over a pair asks to end it unless the club is the pair's own."""
+
+    WREX = 0x05ED410F
+
+    def test_the_pairs_own_club_asks_nothing_another_ends_the_pair(self):
+        self.born()
+        c = self.make()
+        self.assertEqual(c.registration_question("master", A, "AS Roma"), "")
+        self.assertEqual(c.registration_question("slave", B, "Frosinone"), "")
+        ask = synctext.register_ends_pair("AS Roma", 1, "Frosinone", 2, "Wrexham AFC", "master")
+        self.assertEqual(c.registration_question("master", self.WREX, "Wrexham AFC"), ask)
+
+    def test_no_pair_no_question(self):
+        c = self.make()
+        self.assertEqual(c.registration_question("master", self.WREX, "Wrexham AFC"), "")
+
+    def test_a_held_pair_on_other_slots_ends_with_any_registration(self):
+        self.born()
+        bind_file(self.pair_path, **SLAVE_9)
+        c = self.make()
+        self.assertEqual(c.registration_question("master", A, "AS Roma"),
+                         synctext.register_ends_pair("AS Roma", 1, "Frosinone", 9, "AS Roma", "master"))
+
+    def test_a_hold_of_clubs_only_lets_the_pairs_own_club_be_registered_again(self):
+        self.born()
+        bind_file(self.pair_path)
+        unreg = dataclasses.replace(cfg(), slave=config.World(cfg().slave.slot))
+        c = appsync.SyncController(unreg, pair_path=self.pair_path,
+                                   written=pair.WrittenStore(os.path.join(self.dir, "sync")),
+                                   snaps=FakeSnaps(), predumps=object(), backups=NoCopies(),
+                                   mon=FakeMonitor(), game=object())
+        self.assertTrue(c.notice)                           # held: the slave's club is not registered
+        self.assertEqual(c.registration_question("slave", B, "Frosinone"), "")
+        self.assertEqual(c.set_config(cfg()), [])
+        self.assertEqual(c.notice, "")
+        self.assertEqual(c.view(NO_GAME, CURRENT).blocked, self.no_snapshot("master"))   # not held
 
 
 if __name__ == "__main__":

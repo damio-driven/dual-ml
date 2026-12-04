@@ -85,6 +85,17 @@ class IncompleteVersion(ValueError):
     it is not restorable. Raised before anything is touched."""
 
 
+class ForeignVersion(Exception):
+    """F-6 (ruling R82 (4)): the copy was made for other slots than this store's (its
+    files and its missing files, as its meta.json lists them, are not the store's names):
+    never restored here. Raised before anything is touched. `number`: the copy; `slots`:
+    the slots it covers; `names`: their file names. The caller says it (`synctext`)."""
+
+    def __init__(self, number: int, slots: tuple[int, ...], names: tuple[str, ...]):
+        super().__init__("backup version %d covers slots %s" % (number, list(slots)))
+        self.number, self.slots, self.names = number, slots, names
+
+
 class RestoreNotStarted(OSError):
     """An I/O error happened while preparing a restore, before any save file
     was replaced: the real saves were not touched."""
@@ -218,6 +229,24 @@ class BackupStore:
         if r is None:
             return None
         return {n: r[1][n] for n in r[0].files if n in r[1]}
+
+    @staticmethod
+    def _covers(version: Version) -> tuple[str, ...]:
+        """The file names copy `version` was made for: its files and the ones missing then
+        (meta.json's "files" and "missing": the store's names when it was made)."""
+        return tuple(sorted(set(version.files) | set(version.missing)))
+
+    def foreign(self, number: int) -> "tuple[int, ...] | None":
+        """F-6 (R82 (4)): the slots copy `number` covers when they are not this store's,
+        None when they are (or the copy does not exist or its meta does not read: the
+        restore says that itself)."""
+        r = self._read_meta(number) if number in self._numbers() else None
+        if r is None:
+            return None
+        names = self._covers(r[0])
+        if set(names) == set(self.names):
+            return None
+        return tuple(sorted(slot_of_filename(n) for n in names))
 
     def find_version(self, name: str, sha256: str) -> "int | None":
         """Newest non-incomplete version holding file `name` with this sha256."""
@@ -461,7 +490,8 @@ class BackupStore:
         The "prima del ripristino" safety version made on the way (None when
         the current state was already saved) is left in self.last_safety_version.
 
-        Raises RestoreRefused if the game runs, KeyError if the version does
+        Raises ForeignVersion, before anything else is done, if the version was made for
+        other slots (F-6, R82 (4)); RestoreRefused if the game runs, KeyError if the version does
         not exist, ValueError if the version's files fail their sha256 check
         (raised before anything is touched), RestoreNotStarted (an OSError) if
         preparing the copies fails before any save is replaced, RestoreFailed if
@@ -471,6 +501,10 @@ class BackupStore:
         """
         self.last_safety_version = None
         self.last_rescue_dir = None
+        foreign = self.foreign(number)
+        if foreign is not None:              # R82 (4): before any file moves, the stale ones too
+            r = self._read_meta(number)
+            raise ForeignVersion(number, foreign, self._covers(r[0]) if r is not None else ())
         if game_running:
             raise RestoreRefused("the game is running")
         self._clean_stale_temp(number)

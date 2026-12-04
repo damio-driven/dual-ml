@@ -273,6 +273,9 @@ class App(tk.Tk):
         notice = getattr(self.sync, "notice", "") if self.sync is not None else ""
         if isinstance(notice, str) and notice:
             self.log(notice)             # e.g. coppia.json found broken (M6)
+        adopted = getattr(self.sync, "adopted", "") if self.sync is not None else ""
+        if isinstance(adopted, str) and adopted:
+            self.log(adopted)            # F-6: an old pair file took the settings (R82 (5))
         if self.tracker is not None:
             self._pin_backups()
         self._tick()   # first refresh now, then every poll_ms
@@ -828,6 +831,9 @@ class App(tk.Tk):
         self._save_state(old)
         self.log("Salvataggio rilevato: %s al %s nello slot %d."
                  % (self._world_of(event.loaded_role).club_name, _fmt_date(event.date), slot))
+        foreign = getattr(self.sync, "foreign", "") if self.sync is not None else ""
+        if isinstance(foreign, str) and foreign:
+            return              # F-6 (R82 (1)): a pair made for other settings: its photographs stay
         if event.loaded_role == event.role and self.snaps is not None:
             # on the window's thread too: timed (`photo`), read, compressed and written
             t0 = self._now()
@@ -1753,12 +1759,28 @@ class App(tk.Tk):
                 pass
 
     # -- buttons ---------------------------------------------------------
+    def _pair_question(self, role: str, club) -> str:
+        """F-6 (ruling R82 (3)): the question that ends the pair before registering `club`
+        as `role` ("" when the pair stays as it is, or no controller says)."""
+        ask = getattr(self.sync, "registration_question", None) if self.sync is not None else None
+        if not callable(ask):
+            return ""
+        try:
+            got = ask(role, club.token, club.name)
+        except Exception:                   # fail closed: asked, "no" keeps everything
+            return synctext.register_ends_pair(DASH, self.cfg.master.slot, DASH, self.cfg.slave.slot,
+                                               club.name, role)
+        return got if isinstance(got, str) else ""
+
     def _register_world(self, role: str) -> None:
         st = self._status
         if st is None or st.state != monitor.LOADED or st.club is None:
             self.log("Nessuna Master League caricata: impossibile registrare.")
             return
-        if st.role == role:
+        # F-6 (R82 (3)): over a pair, a registration that would change what the pair was made
+        # for is asked first (and over a pair held on other slots, any registration ends it)
+        ends_pair = self._pair_question(role, st.club)
+        if st.role == role and not ends_pair:
             self.log("Questo club è già registrato come %s." % role)
             return
         try:
@@ -1777,7 +1799,14 @@ class App(tk.Tk):
             return
         current = self._world_of(role)
         replacing = current.club_token is not None and current.club_token != st.club.token
-        if replacing and not messagebox.askyesno(
+        if ends_pair:
+            # the refusal comes before the settings change: "no" keeps the pair and the settings
+            if not messagebox.askyesno("Registra", ends_pair):
+                names = getattr(self.sync, "pair_club_names", None)
+                kept = names() if callable(names) else (DASH, DASH)
+                self.log(synctext.register_kept(*kept))
+                return
+        elif replacing and not messagebox.askyesno(
                 "Registra", "%s è già %s (slot %d). Sostituire con %s?"
                 % (role.capitalize(), current.club_name or DASH, current.slot, st.club.name)
                 + " Il programma dimenticherà i salvataggi noti di questo mondo."):
@@ -1800,6 +1829,14 @@ class App(tk.Tk):
             old = self.state
             self.state = worldstate.forget_role(self.state, role)
             self._save_state(old)
+        keeps = getattr(self.sync, "keeps_pair", None) if self.sync is not None else None
+        try:
+            kept_pair = bool(keeps(role, st.club.token)) if callable(keeps) and not ends_pair else False
+        except Exception:
+            kept_pair = False
+        if ends_pair or (replacing and not kept_pair):
+            # the pair ends: the owner answered yes (F-6), or a registered club was replaced by
+            # a club that is not the pair's own
             if self.sync is not None:
                 try:
                     lines = self.sync.forget()
@@ -1813,7 +1850,10 @@ class App(tk.Tk):
         except Exception as e:
             self.log("Errore nell'aggiornare il monitor: %s" % e)
         if self.sync is not None:
-            self.sync.set_config(new_cfg)
+            lines = self.sync.set_config(new_cfg)
+            for line in lines if isinstance(lines, list) else ():     # F-6: an old pair adopted now
+                if isinstance(line, str) and line:
+                    self.log(line)
         self.log("%s registrato come %s" % (st.club.name, role))
         self.refresh()
 
@@ -1881,11 +1921,45 @@ class App(tk.Tk):
                 except Exception as e:
                     got = self._sync_failed(e)
                 line = got if isinstance(got, str) else ""
+        line = line or self._foreign_copy(number)
         if not line:
             return False
         self.log(line)
         messagebox.showwarning(title, line)
         return True
+
+    def _foreign_copy(self, number: int) -> str:
+        """F-6 (ruling R82 (4)): the line refusing copy `number` when it was made for other
+        slots than the settings' (`BackupStore.foreign`), "" otherwise. A store that cannot
+        tell says nothing here: its restore refuses such a copy itself, before any file moves."""
+        foreign = getattr(self.store, "foreign", None)
+        if not callable(foreign):
+            return ""
+        try:
+            slots = foreign(number)
+        except Exception:
+            return ""
+        if not slots:
+            return ""
+        return synctext.restore_foreign(number, tuple(slots), self.cfg.master.slot, self.cfg.slave.slot)
+
+    def _safety_line(self, safety: int) -> str:
+        """What the "prima del ripristino" copy `safety` holds, and only that (F-6, R82 (4)):
+        the slots of its files when the store lists them, else the sentence of before."""
+        hashes = getattr(self.store, "hashes", None)
+        try:
+            files = hashes(safety) if callable(hashes) else None
+        except Exception:
+            files = None
+        if isinstance(files, dict) and files:
+            try:
+                slots = tuple(sorted(backups.slot_of_filename(n) for n in files))
+            except (ValueError, TypeError):
+                slots = ()
+            if slots:
+                return synctext.safety_kept(safety, slots)
+        return ("I salvataggi precedenti sono stati conservati nella "
+                "copia di sicurezza n. %d (prima del ripristino)." % safety)
 
     def _do_restore(self, number: int, only, title: str, done: str | None,
                     role: str | None = None) -> None:
@@ -1917,6 +1991,11 @@ class App(tk.Tk):
                 msg = "Chiudi il gioco prima di ripristinare."
             self.log(msg)
             messagebox.showwarning(title, msg)
+        except backups.ForeignVersion as e:     # F-6: refused by the store before anything moved
+            msg = synctext.restore_foreign(e.number, tuple(e.slots), self.cfg.master.slot,
+                                           self.cfg.slave.slot)
+            self.log(msg)
+            messagebox.showerror(title, msg)
         except (backups.RestoreFailed, backups.RestoreNotStarted) as e:
             msg = str(e)   # Italian message built by the backend
             self.log(msg)
@@ -1946,8 +2025,7 @@ class App(tk.Tk):
             msg = done or "Ripristinata la copia n. %d." % number
             safety = getattr(self.store, "last_safety_version", None)
             if safety is not None:
-                msg += (" I salvataggi precedenti sono stati conservati nella "
-                        "copia di sicurezza n. %d (prima del ripristino)." % safety)
+                msg += " " + self._safety_line(safety)
             try:
                 self.watcher.mark_current_as_handled()   # no extra "automatica" copy
             except Exception as e:
@@ -2644,6 +2722,13 @@ def _run() -> None:
         root = tk.Tk()
         root.withdraw()
         messagebox.showerror("Dual Master League", synctext.file_busy(e, synctext.AGAIN_START))
+        root.destroy()
+        return
+    except config.Missing as e:
+        # F-6 (R82 (2)): settings missing or not valid next to a pair: never the defaults
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror("Dual Master League", synctext.config_stop(e, synctext.AGAIN_START))
         root.destroy()
         return
     choice = resolve_backup_dir(cfg.backup_dir, app_dir)
