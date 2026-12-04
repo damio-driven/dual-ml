@@ -265,7 +265,8 @@ def restore_report(old: Pair, new: Pair, version: int | None) -> list[tuple[str,
     n) for one back in `master_written` from a later state; ("deal_loan_back", n) for a
     loan `exercised` in `old`, `done` in `new`; ("deal_back_restore", n) for a deal of
     `new` that `old` did not hold, or held at an earlier state (R76, B-I-1: the copy belongs
-    to the timeline before a restore that had dropped or rolled it back). `version`: the
+    to the timeline before a restore that had dropped or rolled it back); ("deal_new_back", n)
+    for such a deal that comes back only registered (R79 (6)). `version`: the
     copy restored, which the caller's texts name (the codes do not depend on it)."""
     was = {d.number: d for d in old.deals}
     now = {d.number: d for d in new.deals}
@@ -274,6 +275,8 @@ def restore_report(old: Pair, new: Pair, version: int | None) -> list[tuple[str,
         d, n = was.get(number), now.get(number)
         if n is None:
             out.append(("deal_dropped_restore", number))
+        elif d is None and n.state == "new":                 # R79 (6): registered again
+            out.append(("deal_new_back", number))
         elif d is None or _LATER.get(n.state, 0) > _LATER.get(d.state, 0):
             out.append(("deal_back_restore", number))
         elif n.state == "master_written" and d.state != "master_written":
@@ -349,7 +352,8 @@ def cancel_deal(p: Pair, number: int) -> Pair:
 
 
 def after_restore(p: Pair, version: int | None = None, newest: int | None = None,
-                  partial: bool = False, role: str | None = None, listed=None) -> Pair:
+                  partial: bool = False, role: str | None = None, listed=None,
+                  sure: bool = True) -> Pair:
     """Backup `version` was restored (None: not known). When the files restored
     predate the birth (`version` <= `born_version`, both known): nothing about
     the pair holds, its deals and their numbers included (R64 OPEN-14). Otherwise
@@ -408,7 +412,13 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
     copy is older than every copy in `listed` go (`prune_marks`); a restore to before the
     birth drops them all. The hold's detail names, besides the deals, the newest older copy
     judged by the versions again (`_older_copy`) and, for a copy of a mark's timeline, the
-    mark's copy that puts the deals back (`_hold_detail`)."""
+    mark's copy that puts the deals back (`_hold_detail`) - only a mark not itself held.
+
+    Ruling R79: (2) a mark is never replaced: a restore whose newest copy is not above the
+    last mark's copy (no copy was made on the timeline it closes) records nothing. (3) a
+    one-slot restore of a pair held `DEALS_UNKNOWN` keeps the hold. (5) `sure` False (the
+    caller could not tell the newest copy: the listing raised and no safety copy was made):
+    the deals are judged as for an unknown copy and no mark is used or made."""
     if role is not None and (role not in ROLES or not partial):
         raise ValueError("role %r of a restore with partial=%r" % (role, partial))
     if version is not None and p.born_version is not None and version <= p.born_version:
@@ -420,16 +430,20 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
     if timeline_refusal(p, version, role):
         raise ValueError("restore_refused: a one-slot restore of copy %s of another timeline, "
                          "deals %s" % (version, timeline_refusal(p, version, role)))
-    mark = None if partial else _mark_of(p, version)
+    mark = None if partial or not sure else _mark_of(p, version)
     if mark is not None:
         kept, digest, held = _on_mark(p, mark, version)
         _check_options(kept)
     else:
-        kept, digest, held = _restored_deals(p, version, partial, role)
+        kept, digest, held = _restored_deals(p, None if not sure else version, partial, role)
     marks = prune_marks(p.restores, listed)
-    if newest is not None and tuple(kept) != p.deals:
-        marks = tuple(m for m in marks if m.copy < newest) + (
+    last = max((m.copy for m in p.restores), default=None)
+    if (sure and newest is not None and tuple(kept) != p.deals
+            and (last is None or newest > last)):           # R79 (2): never replaced
+        marks = marks + (
             RestoreMark(newest, p.deals, p.b_digest, p.pending is not None or bool(p.blocked)),)
+    if partial and p.blocked == DEALS_UNKNOWN:               # R79 (3): the hold stays
+        held, digest = True, None
     base, bases = None, ()
     if version is not None:
         base = _base_below(p.bases, version)
@@ -445,9 +459,12 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
                restores=marks)
     if not held:
         return out
+    if partial and p.blocked == DEALS_UNKNOWN:               # R79 (3): the same hold
+        return dataclasses.replace(out, blocked=p.blocked, blocked_detail=p.blocked_detail)
+    # R79 (4): a held mark does not put the deals back as they were: never named so
+    back = mark.copy if mark is not None and mark.copy != version and not mark.held else None
     return dataclasses.replace(out, blocked=DEALS_UNKNOWN, blocked_detail=_hold_detail(
-        (d.number for d in kept), version, _older_copy(out, version),
-        mark.copy if mark is not None and mark.copy != version else None))
+        (d.number for d in kept), version, _older_copy(out, version) if sure else None, back))
 
 
 def _is_int(v) -> bool:

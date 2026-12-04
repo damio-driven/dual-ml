@@ -100,6 +100,13 @@ class FakeSnaps:
         return (self.photos[role][0], self._info(role)) if role in self.photos else None
 
 
+class NoCopies:
+    """A backup store that lists no copy (R79 (5): a restore is unknown only when the listing
+    raises and no safety copy was made)."""
+    def list(self):
+        return []
+
+
 class ControllerTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -117,7 +124,7 @@ class ControllerTest(unittest.TestCase):
         self.snaps = snaps if snaps is not None else FakeSnaps()
         return appsync.SyncController(
             cfg(), pair_path=self.pair_path, written=pair.WrittenStore(os.path.join(self.dir, "sync")),
-            snaps=self.snaps, predumps=object(), backups=object(), mon=self.mon, game=object())
+            snaps=self.snaps, predumps=object(), backups=NoCopies(), mon=self.mon, game=object())
 
     def test_view_records_timings(self):
         self.born()
@@ -760,12 +767,11 @@ class PreflightTest(ControllerTest):
                          advisor.SyncView(world="slave", text=text, step_needed=False))
         self.assertEqual(c.preflight(loaded("master", D(2027, 2, 4)), CURRENT),
                          appsync.Preflight(syncchain.plan("master", "slave", False)))
-        # in the slave: the same advice, nothing to write, no stage; R76 (W-B item 2): the
-        # slave's step note `slave_lives_day` follows it
+        # in the slave: the same advice, nothing to write, no stage; R79 (6): the turn's
+        # sentence once (the step's `slave_lives_day` note is said at the press only)
         c = self.make(FakeMonitor(slave), FakeSnaps(master=(master, SHA_M)))
-        note = synctext.finding(gate.Finding("slave_lives_day", gate.NOTE, (D(2027, 1, 31),)), names())
         self.assertEqual(c.view(loaded("slave", D(2027, 1, 31)), CURRENT),
-                         advisor.SyncView(world="slave", text=text + " " + note, step_needed=False))
+                         advisor.SyncView(world="slave", text=text, step_needed=False))
         self.assertEqual(c.preflight(loaded("slave", D(2027, 1, 31)), CURRENT), appsync.Preflight(()))
 
     def test_view_names_the_jump_before_b_match(self):
@@ -3618,7 +3624,8 @@ class SyncCodesShownTest(DealControllerTest):
         with mock.patch.object(giro, "next_move", return_value=self.boundary()), \
                 mock.patch.object(steps, "slave_step", return_value=step):
             view = c.view(self.status(), CURRENT)
-            self.assertEqual(view.text, synctext.reason(self.boundary(), full_names(self.master)) + " " + self.LIVES_DAY)
+            # R79 (6): the turn's sentence once in the view; the note at the press
+            self.assertEqual(view.text, synctext.reason(self.boundary(), full_names(self.master)))
             self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("nothing", [self.LIVES_DAY]))
         # a step that writes, or stops: its notes are not told this way
         for other in (steps.Step(steps.NONE, b"x", step.verdict),
@@ -3809,6 +3816,18 @@ class RestoreMarkControllerTest(DealControllerTest):
                 c.backups = store
                 c.restored(11)
                 self.assertEqual([m.copy for m in self.pair_now().restores], [15])
+
+    def test_newest_not_known_holds(self):
+        # R79 (5): the listing raises and the restore made no safety copy: an unknown restore
+        loan = dl.loan_with_option(deals_mod.LOAN_AB, master_version=12, slave_version=13)
+        self.born(deals=(loan,), next_deal=2, bases=((9, "9" * 64),))
+        store = RestoreStore(safety=None)
+        store.list = mock.Mock(side_effect=fileio.Unreadable("meta.json"))
+        c = self.make()
+        c.backups = store
+        c.restored(11)
+        p = self.pair_now()
+        self.assertEqual((p.deals, p.blocked, p.restores), ((loan,), pair.DEALS_UNKNOWN, ()))   # 96bb8e2: deals ()
 
     def test_recover_slot_of_the_safety_copy_is_refused_before_any_file(self):
         loan = dl.loan_with_option(deals_mod.LOAN_AB, master_version=12, slave_version=13)

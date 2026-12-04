@@ -1258,6 +1258,57 @@ class RestoreMarkTests(unittest.TestCase):
         self.assertEqual(pair.after_restore(born(dl(1, "done", mv=2, sv=3)), 11, newest=15).restores, ())
         self.assertEqual(pair.after_restore(p0, 11).restores, ())
 
+    # -- R79 (W-B review) ---------------------------------------------------------------------
+    def test_a_mark_is_never_replaced(self):
+        # the reviewer's sequence (probe_mark_replace.py): a pair held deals_unknown, deal 2
+        # written in the master at copy 5 (copy 8 holds the write), an older mark 3; the files
+        # equal copy 10, so neither restore makes a safety copy (newest 10)
+        d1 = dataclasses.replace(dl(1, "done", mv=1, sv=2))
+        d2 = dl(2, "master_written", "loan_ab", mv=5, digest=DIG[2])
+        p = pair.Pair(a=3, b=7, born=True, deals=(d2,), next_deal=3, blocked=pair.DEALS_UNKNOWN,
+                      blocked_detail='{"data": [2], "version": 4}', bases=((2, None), (4, None)),
+                      restores=(pair.RestoreMark(3, (d1,), DIG[1], False),))
+        listed = list(range(1, 11))
+        p = pair.after_restore(p, 1, 10, listed=listed)                  # «Ripristina» copy 1
+        self.assertEqual([m.copy for m in p.restores], [3, 10])
+        p = pair.after_restore(p, 9, 10, listed=listed)                  # «Ripristina» copy 9
+        self.assertEqual(p.restores[-1].deals, (d2,))                   # 96bb8e2: replaced by ()
+        q = pair.after_restore(p, 8, 11, listed=listed + [11])
+        # copy 8's master holds deal 2's write: never "no deal and no hold"
+        self.assertTrue(q.deals == (d2,) or q.blocked == pair.DEALS_UNKNOWN, (q.deals, q.blocked))
+        self.assertIn(2, [d.number for d in q.deals])
+
+    def test_recover_slot_of_a_held_pair_keeps_the_hold(self):
+        held = pair.after_restore(born(dl(1, "done", "loan_ab", mv=12, sv=13)), None)
+        self.assertEqual(held.blocked, "deals_unknown")
+        for role, version in (("slave", 20), ("master", 35)):
+            with self.subTest(role=role):
+                r = pair.after_restore(held, version, newest=40, partial=True, role=role)
+                self.assertEqual((r.blocked, r.blocked_detail), (held.blocked, held.blocked_detail))
+                self.assertIsNone(r.b_digest)
+        self.assertEqual(pair.after_restore(held, 25).blocked, "")       # a whole copy still lifts it
+
+    def test_a_held_mark_is_not_named_as_putting_the_deals_back(self):
+        p0, p1 = self.loan_pair()
+        p1 = dataclasses.replace(p1, restores=(dataclasses.replace(p1.restores[0], held=True),))
+        r = pair.after_restore(p1, 14, newest=16)                        # below the marker: held
+        self.assertEqual(r.blocked, "deals_unknown")
+        self.assertEqual(json.loads(r.blocked_detail)["data"], [[1], 13, None])   # 96bb8e2: back 15
+
+    def test_newest_not_known_is_an_unknown_restore(self):
+        p0, p1 = self.loan_pair()
+        r = pair.after_restore(p0, 11, None, sure=False)
+        self.assertEqual((_states(r), r.blocked, r.restores), ([(1, "done")], "deals_unknown", ()))
+        r = pair.after_restore(p1, 15, None, sure=False)                 # no mark used either
+        self.assertEqual((r.deals, r.blocked), ((), ""))
+        self.assertEqual(pair.after_restore(born(), 11, None, sure=False).blocked, "")
+
+    def test_a_new_deal_brought_back_is_registered_again(self):
+        p0 = born(dl(1, "new"), dl(2, "done", "loan_ab", mv=12, sv=13))
+        p1 = pair.after_restore(p0, 11, newest=15)
+        p2 = pair.after_restore(p1, 15, newest=16)
+        self.assertEqual(pair.restore_report(p1, p2, 15), [("deal_new_back", 1), ("deal_back_restore", 2)])
+
     def test_marks_in_the_file(self):
         p0, p1 = self.loan_pair()
         pair.save(p1, self.path)

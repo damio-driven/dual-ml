@@ -773,7 +773,8 @@ DEAL_BLOCKED = {
     "deals_unknown": (2, 4),
 }
 DEAL_REASONS = {"deal_to_write": ("master", (3,)), "deal_to_slave": ("slave", (3,))}
-DEAL_RESTORE_LINES = ("deal_dropped_restore", "deal_rolled_back", "deal_loan_back", "deal_back_restore")
+DEAL_RESTORE_LINES = ("deal_dropped_restore", "deal_rolled_back", "deal_loan_back", "deal_back_restore",
+                      "deal_new_back")
 
 
 def warned(code, data=()):
@@ -876,6 +877,9 @@ class DealTextTest(unittest.TestCase):
                          "«Ripristina» (i due slot insieme).")
         self.assertEqual(T.restore_line("deal_back_restore", 1, 15, N),
                          "Affare n. 1: rimesso com'è nella copia di sicurezza n. 15.")
+        # R79 (6): a recorded deal that comes back is registered again, never "as in copy V"
+        self.assertEqual(T.restore_line("deal_new_back", 1, 15, N),
+                         "Affare n. 1 di nuovo registrato: non è ancora scritto nella master.")
         # the detail the pair file holds reads back into the same text (appsync's shape)
         from dualml import appsync, pair
         from dualml.sync.deals import Deal

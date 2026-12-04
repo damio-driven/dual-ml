@@ -540,6 +540,8 @@ def restore_line(code: str, number, version, n: Names) -> str:
     if code == "deal_loan_back":             # N31 (R55)
         return ("Prestito dell'affare n. %s: dopo il ripristino %s il riscatto non c'è più e il "
                 "prestito torna in corso." % (number, _of_copy(version)))
+    if code == "deal_new_back":              # R79 (6): a recorded deal comes back, not written
+        return "Affare n. %s di nuovo registrato: non è ancora scritto nella master." % number
     if code == "deal_back_restore":          # R76 (B-I-1): the copy's timeline holds it
         return "Affare n. %s: rimesso com'è nella copia di sicurezza %s." % (
             number, "n. %s" % version if version is not None else "ripristinata")

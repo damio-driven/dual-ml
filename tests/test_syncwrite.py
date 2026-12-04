@@ -155,6 +155,10 @@ class FakeBackups:
         return backups.Version(self.number, datetime.datetime(2026, 12, 1, 10, 0), reason,
                                ("ML00000000", "ML00000001"), (), "unused")
 
+    def list(self):
+        """No copy listed (a listing that reads: R79 (5) holds only when it raises)."""
+        return []
+
 
 class WriteBlockTest(unittest.TestCase):
     @classmethod

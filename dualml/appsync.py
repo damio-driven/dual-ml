@@ -45,16 +45,19 @@ def _step_stop(step: steps.Step | None, names: synctext.Names) -> str:
 
 
 # the notes of a step with nothing to write that say what comes next (R76: the sync layer's
-# `slave_day_first`, R77, and `slave_lives_day`, F-2 / A-I-3): told in the view and at the press
+# `slave_day_first`, R77, and `slave_lives_day`, F-2 / A-I-3): told at the press (Registro);
+# in the view only `slave_day_first` (R79 (6): the turn's sentence already says the slave's)
 TOLD_NOTES = ("slave_day_first", "slave_lives_day")
+VIEW_NOTES = ("slave_day_first",)
 
 
-def told_notes(step: steps.Step | None, names: synctext.Names) -> list[str]:
-    """The lines of `step`'s TOLD_NOTES when it writes nothing and does not stop; [] else."""
+def told_notes(step: steps.Step | None, names: synctext.Names, codes=TOLD_NOTES) -> list[str]:
+    """The lines of `step`'s notes in `codes` when it writes nothing and does not stop; []
+    else."""
     if step is None or step.block is not None or step.verdict.kind == gate.STOP:
         return []
     return [synctext.finding(f, names) for f in step.verdict.findings
-            if f.kind == gate.NOTE and f.code in TOLD_NOTES]
+            if f.kind == gate.NOTE and f.code in codes]
 
 
 def _stale_digest_only(step: steps.Step | None) -> bool:
@@ -1139,8 +1142,10 @@ class SyncController:
         newest = max((n for n in (max(listed) if listed else None, safety)
                       if isinstance(n, int) and not isinstance(n, bool)), default=None)
         try:
+            # R79 (5): the listing raised and no safety copy: the newest copy is not known,
+            # the restore is judged unknown (a hold when deals remain)
             new = pair.after_restore(old, version, newest, partial=partial, role=role,
-                                     listed=listed)
+                                     listed=listed, sure=not (listed is None and safety is None))
             lines = [synctext.restore_line(code, number, version, names)
                      for code, number in pair.restore_report(old, new, version)]
         except Exception:
@@ -1510,7 +1515,7 @@ class SyncController:
         jump = (synctext.jump_dates(step.verdict.findings)
                 if loaded == "slave" and step is not None and step.block is not None else None)
         # R76: a step that writes nothing says why (the slave lives the day F alone first)
-        text = " ".join([synctext.reason(move, names, jump)] + told_notes(step, names))
+        text = " ".join([synctext.reason(move, names, jump)] + told_notes(step, names, VIEW_NOTES))
         return advisor.SyncView(world=move.world, text=text,
                                 step_needed=step is not None and step.block is not None,
                                 warning=warning)
