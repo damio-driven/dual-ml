@@ -5,10 +5,9 @@ import datetime
 import hashlib
 import json
 import os
-import tempfile
 import zlib
 
-from . import blockmap, config
+from . import blockmap, config, fileio
 from .sync import layout as L
 
 _TMP_PREFIX = ".snap-"
@@ -25,22 +24,11 @@ class SnapshotInfo:
 
 
 def atomic_write(path: str, data: bytes) -> None:
-    """Write `data` to `path` through a temp file in the same folder; no
-    temp file stays behind on failure."""
-    folder = os.path.dirname(path)
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=_TMP_PREFIX, suffix=_TMP_SUFFIX)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+    """Write `data` to `path` through a temp file in the same folder
+    (`fileio.write_atomic`: the replace retried, `fileio.Busy` when another
+    program still holds the file); no temp file stays behind on failure unless
+    it cannot be removed either (`remove_leftover_temps` takes it later)."""
+    fileio.write_atomic(path, bytes(data), prefix=_TMP_PREFIX, suffix=_TMP_SUFFIX)
 
 
 def remove_leftover_temps(root: str) -> None:
@@ -51,10 +39,7 @@ def remove_leftover_temps(root: str) -> None:
         return
     for name in names:
         if name.startswith(_TMP_PREFIX) and name.endswith(_TMP_SUFFIX):
-            try:
-                os.remove(os.path.join(root, name))
-            except OSError:
-                pass
+            fileio.discard(os.path.join(root, name))       # retried; never raises
 
 
 def pack(block: bytes) -> tuple[bytes, str]:

@@ -6,9 +6,8 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 
-from dualml import blockmap, snapshots
+from dualml import blockmap, fileio, snapshots
 from dualml.sync import layout as L
 # by name: a class-body annotation `deals.Deal` would read the field `deals` (Python 3.13)
 from dualml.sync import SyncError
@@ -487,14 +486,15 @@ def _read(path: str) -> tuple[Pair | None, str, str, bool]:
     if os.path.exists(path + ".rotto"):          # the hold outlives the run that set it
         return None, HELD, "", False
     try:
-        with open(path, "r", encoding="utf-8-sig") as f:
-            text = f.read()
+        # F-5: a sharing violation is retried for a moment (fileio)
+        text = fileio.read_bytes(path).decode("utf-8-sig")
     except FileNotFoundError:
         return None, MISSING, "", False
     except UnicodeDecodeError as e:              # read, and not text: content, not access
         return None, INVALID, str(e), False
-    except OSError as e:                         # a sharing or permission error: not now
-        return None, UNREADABLE, str(e) or type(e).__name__, False
+    except fileio.Unreadable as e:               # a sharing or permission error: not now
+        cause = e.cause if e.cause is not None else e
+        return None, UNREADABLE, str(cause) or type(cause).__name__, False
     try:
         raw = json.loads(text)
         p = _pair_from_dict(raw)
@@ -531,7 +531,7 @@ def load_state(path: str) -> tuple[Pair, str, str, bool]:
     p, state, detail, reset = _read(path)
     if state == INVALID:
         try:
-            os.replace(path, path + ".rotto")
+            fileio.replace(path, path + ".rotto")
         except OSError:
             pass
         return Pair(), HELD, detail, False
@@ -564,7 +564,7 @@ def clear_broken(path: str) -> None:
     n = 1
     while os.path.exists("%s.%d" % (rotto, n)):
         n += 1
-    os.replace(rotto, "%s.%d" % (rotto, n))
+    fileio.replace(rotto, "%s.%d" % (rotto, n))      # retried; `fileio.Busy` when it still fails
 
 
 def load_full(path: str) -> tuple[Pair, bool, bool]:
@@ -588,19 +588,8 @@ def save(p: Pair, path: str) -> None:
         "bases": [[v, sha] for v, sha in p.bases],
         "deals": [_deal_to_dict(x) for x in p.deals], "next_deal": p.next_deal,
     }
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".dualml-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+    # F-5: the replace retried; `fileio.Busy` when another program still holds the file
+    fileio.write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2), prefix=".dualml-")
 
 
 class WrittenStore:

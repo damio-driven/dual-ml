@@ -71,8 +71,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import (appsync, backups, blockmap, config, instance, monitor, pair, predump, restoredump,
-               snapshots, synctext)
+from . import (appsync, backups, blockmap, config, fileio, instance, monitor, pair, predump,
+               restoredump, snapshots, synctext)
 from . import syncwrite
 from .sync import (SyncError, birthcheck, bmatches, clubs, gate, giro, layout as L, proven, steps,
                    transplant, verify)
@@ -383,7 +383,7 @@ def _photograph(env: Env, role: str, live: bytes, date, sha: str, say, region=_F
     try:
         lines = appsync.save_photographs(env.snaps, role, live, date, sha, region)
     except (OSError, ValueError) as e:
-        say(FILE_FAILED % e)
+        say(_file_failed(e))
         return False
     for line in lines:
         say(line)
@@ -645,11 +645,20 @@ def _misura(env: Env, flags, say, ask, clock) -> int:
     return 0
 
 
+def _file_failed(e: BaseException) -> str:
+    """The line of a file of DualML that could not be written: the plain text when
+    another program still held it after the retries (`fileio.Busy`, F-5), else
+    FILE_FAILED with the error."""
+    if isinstance(e, (fileio.Busy, fileio.Unreadable)):
+        return synctext.file_busy(e, synctext.AGAIN_COMMAND)
+    return FILE_FAILED % e
+
+
 def _save_pair(p: pair.Pair, env: Env, say) -> bool:
     try:
         pair.save(p, env.pair_path)
     except OSError as e:
-        say(FILE_FAILED % e)
+        say(_file_failed(e))
         return False
     return True
 
@@ -856,7 +865,7 @@ def _birth_nothing(env: Env, p: pair.Pair, role: str, live: bytes, slave: bytes,
             new = appsync.with_new_base(dataclasses.replace(p, a=a, b=b, birth_stage="slave_done"),
                                         store, live, appsync.newest_backup(env.backups), env.backups)
         except (OSError, ValueError) as e:
-            say(FILE_FAILED % e)
+            say(_file_failed(e))
             return 1
         if not _save_pair(new, env, say):
             return 1
@@ -901,7 +910,7 @@ def _birth_verified(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes, 
                                                       b=env.cfg.slave.club_token,
                                                       birth_stage="slave_done"), pend, written)
         except (OSError, ValueError) as e:
-            say(FILE_FAILED % e)
+            say(_file_failed(e))
             return 1
         if not _save_pair(rest, env, say):
             return 1
@@ -1101,7 +1110,7 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         try:
             new = _new_base(env, dataclasses.replace(p, pending=None, b_digest=digest), pend, written)
         except (OSError, ValueError) as e:
-            say(FILE_FAILED % e)
+            say(_file_failed(e))
             return 1
         if not _save_pair(new, env, say):
             return 1
@@ -1206,7 +1215,11 @@ def _take(env: Env):
 def main(argv=None) -> int:
     if argv is None:
         argv = sys.argv[1:]
-    cfg = config.load(CFG_PATH, APP_DIR)
+    try:
+        cfg = config.load(CFG_PATH, APP_DIR)
+    except fileio.Unreadable as e:         # F-5: never the default slots for a file that exists
+        print(synctext.file_busy(e, synctext.AGAIN_COMMAND))
+        return 1
     mon = monitor.Monitor(cfg)
     try:
         try:

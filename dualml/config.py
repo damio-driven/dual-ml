@@ -2,7 +2,8 @@
 import dataclasses
 import json
 import os
-import tempfile
+
+from dualml import fileio
 
 ROLES = ("master", "slave")
 
@@ -63,37 +64,32 @@ def _config_from_dict(d: dict) -> Config:
 
 
 def load(path: str, app_dir: str) -> Config:
-    """Read the settings file. A missing file gives defaults. An unreadable or
-    malformed file is renamed to <path>.rotto and gives defaults."""
-    if not os.path.exists(path):
-        return default_config(app_dir)
+    """Read the settings file. A missing file gives defaults. A file whose content
+    is not valid settings is renamed to <path>.rotto and gives defaults. A file
+    that exists but cannot be read now (another program holds it; F-5, ruling
+    R72) raises `fileio.Unreadable` after the retries and is not touched: never
+    the defaults then (their slots 1 and 2 may be the owner's protected slots)."""
     try:
-        with open(path, "r", encoding="utf-8-sig") as f:
-            return _config_from_dict(json.load(f))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        data = fileio.read_bytes(path)
+    except FileNotFoundError:
+        return default_config(app_dir)
+    try:                                   # content: not text, not JSON, not settings
+        return _config_from_dict(json.loads(data.decode("utf-8-sig")))
+    except (ValueError, KeyError, TypeError, AttributeError):
         try:
-            os.replace(path, path + ".rotto")
+            fileio.replace(path, path + ".rotto")
         except OSError:
             pass
         return default_config(app_dir)
 
 
 def save(cfg: Config, path: str) -> None:
+    """The settings file, written whole (`fileio.write_atomic`; `fileio.Busy` when
+    another program still holds it)."""
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".dualml-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(dataclasses.asdict(cfg), f, ensure_ascii=False, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+    fileio.write_atomic(path, json.dumps(dataclasses.asdict(cfg), ensure_ascii=False, indent=2),
+                        prefix=".dualml-")
 
 
 def role_of(cfg: Config, club_token: int | None) -> str:

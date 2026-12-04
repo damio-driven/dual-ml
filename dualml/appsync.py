@@ -20,8 +20,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from dualml import (advisor, blockmap, config, monitor, pair, syncchain, synctext, syncwrite,
-                    worldstate)
+from dualml import (advisor, blockmap, config, fileio, monitor, pair, syncchain, synctext,
+                    syncwrite, worldstate)
 from dualml.sync import (SyncError, birthcheck, gate, giro, layout as L, overlay, proven, standings,
                          steps, transplant, verify)
 
@@ -451,6 +451,10 @@ class SyncController:
         self.hold = (synctext.PAIR_UNREADABLE.format(detail=detail) if self.unreadable
                      else synctext.PAIR_BROKEN if self.broken else "")
         self.notice = self.hold
+        # F-5 (ruling R72): the line of a pair decided in memory whose file could not be
+        # written ("" when memory and disk agree): a stop for every action until
+        # `retry_save` writes it
+        self.unsaved = ""
         if reset:                  # an old pair file: its squad digest was dropped
             self.notice = synctext.DIGEST_RESET.format(b=self._names().b)
         self._key = None
@@ -473,10 +477,46 @@ class SyncController:
 
     # -- changes of the pair ---------------------------------------------------
     def _set_pair(self, p: pair.Pair) -> None:
-        """Every change is saved at once (the file may raise OSError)."""
+        """Every change is saved at once. F-5 (ruling R72): the pair in memory is the
+        one decided even when its file cannot be written (OSError; `fileio.Busy` once
+        the retries are spent), so a stop decided is never lost: `unsaved` then holds
+        the line that says so, `view` shows it as the stop, every action refuses with
+        it and first tries to write the file again (`retry_save`). The error is raised
+        again for the caller's line."""
         self.pair = p
         self._key = None
-        pair.save(p, self.pair_path)
+        try:
+            pair.save(p, self.pair_path)
+        except Exception as e:
+            self.unsaved = synctext.pair_not_saved(e)
+            raise
+        self.unsaved = ""
+
+    def retry_save(self) -> str:
+        """F-5: the pair in memory written to its file when an earlier save failed
+        (`unsaved`): "" once memory and disk agree (also when nothing was waiting),
+        else the stop line. The window calls it every STATE_RETRY_TICKS checks and at
+        its close; every action calls it first."""
+        if not self.unsaved:
+            return ""
+        try:
+            pair.save(self.pair, self.pair_path)
+        except Exception as e:
+            self.unsaved = synctext.pair_not_saved(e)
+            return self.unsaved
+        self.unsaved = ""
+        self._key = None
+        return ""
+
+    def _failed(self, e: BaseException) -> str:
+        """The line of an action that raised: the pair file not written (`unsaved`); a
+        file another program still held after the retries (`fileio.Busy`), plainly;
+        else the "nessuna scrittura" sentence with the technical detail."""
+        if self.unsaved:
+            return self.unsaved
+        if isinstance(e, (fileio.Busy, fileio.Unreadable)):
+            return synctext.file_busy(e, synctext.AGAIN_WINDOW)
+        return self._error(str(e) or type(e).__name__)
 
     def set_config(self, cfg: config.Config) -> None:
         self.cfg = cfg
@@ -562,7 +602,10 @@ class SyncController:
         result is cached on (loaded role, date, the two slot hashes, the pair,
         `matches_fingerprint` of the loaded block): with an unchanged key no
         photograph is unpacked and neither giro nor a step runs. A block or a
-        photograph that cannot be read now gives a stop that is not cached."""
+        photograph that cannot be read now gives a stop that is not cached. A pair
+        whose file could not be written (`unsaved`, F-5) is that stop, born or not."""
+        if self.unsaved:
+            return advisor.SyncView(blocked=self.unsaved)
         p = self.pair
         if not p.born:
             return None
@@ -700,7 +743,11 @@ class SyncController:
         photograph. Any stop gives its text and no stages. A pending write of
         the loaded world is sent to its check first: save and reload when the
         live block is still the written one, then `do_verify`; a pending write
-        of the other world stops the click."""
+        of the other world stops the click. First a pair whose file could not be
+        written is written again (F-5); while it still cannot be, that is the stop."""
+        unsaved = self.retry_save()
+        if unsaved:
+            return Preflight((), stop=unsaved)
         p = self.pair
         if not p.born or p.a is None or p.b is None:
             return Preflight((), stop=self._error("pair not born"))
@@ -802,6 +849,8 @@ class SyncController:
         window's tracker (the photograph of the other world must be the one of
         its save file now). A pair not born: the birth write of the loaded
         world (`_birth_write`)."""
+        if self.retry_save():               # F-5: memory and disk agree first
+            return FAILED, [self.unsaved]
         p = self.pair
         role = _loaded_role(status)
         if role is None:
@@ -838,7 +887,7 @@ class SyncController:
             else:
                 step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base)
         except Exception as e:
-            return FAILED, [self._error(str(e) or type(e).__name__)]
+            return FAILED, [self._failed(e)]
         stop = _step_stop(step, names)        # a stop's recipe is not reliable: the verdict decides
         if stop:
             return FAILED, [stop]
@@ -873,7 +922,7 @@ class SyncController:
                                         predumps=self.predumps, backups=self.backups,
                                         before_write=record)
         except Exception as e:              # loaded() / menu(): nothing was written
-            return FAILED, [self._error(str(e) or type(e).__name__)]
+            return FAILED, [self._failed(e)]
         if got.code == "ok":
             notes = (synctext.finding(f, names) for f in step.verdict.findings if f.kind == gate.NOTE)
             return OK, [synctext.safety_done(got.dump, got.version)] + [t for t in notes if t]
@@ -920,6 +969,8 @@ class SyncController:
         not found (`TABLES_NO_REGION` says it) and `write_failed` (blocked)."""
         if not proven.TABLE_COPY:
             return FAILED, [self._error("the table copy is switched off")]
+        if self.retry_save():               # F-5: memory and disk agree first
+            return FAILED, [self.unsaved]
         p, pend = self.pair, self.pair.pending
         role = _loaded_role(status)
         if role != "slave":
@@ -948,7 +999,7 @@ class SyncController:
             copy = prepare_tables(self.written.load(pend.written_sha256), self._read_live(),
                                   self.snaps, current.get("master"), self.game, reread)
         except Exception as e:
-            return skipped(self._error(str(e) or type(e).__name__))
+            return skipped(self._failed(e))
         if copy.code == "changed":
             return skipped(synctext.write_refusal("changed"))
         if copy.code == "no_photo":
@@ -969,7 +1020,7 @@ class SyncController:
                                          backups=self.backups, before_write=record, base=found[0],
                                          still_there=copy.still_there)
         except Exception as e:              # region() / menu() / still_there(): nothing was written
-            return skipped(self._error(str(e) or type(e).__name__))
+            return skipped(self._failed(e))
         if got.code == "ok":
             return OK, notes
         if got.code == "nothing":           # no COPY block: only the tables without a place
@@ -1029,7 +1080,7 @@ class SyncController:
                 block = bytes(transplant.birth_master(live, photo, a, b))
                 recipe = BIRTH_MASTER
         except Exception as e:              # SyncError of a recipe: the sync_error text
-            return FAILED, [self._error(str(e) or type(e).__name__)]
+            return FAILED, [self._failed(e)]
         if block == live:
             return self._birth_nothing(role, live)
         step = steps.Step(recipe, block, gate.verdict([]))
@@ -1050,7 +1101,7 @@ class SyncController:
                 dataclasses.replace(self.pair, a=a, b=b, birth_stage="slave_done"),
                 self.base, live, newest_backup(self.backups), self.backups))
         except Exception as e:
-            return FAILED, [self._error(str(e) or type(e).__name__)]
+            return FAILED, [self._failed(e)]
         prune_bases(self.pair, self.base)
         return NOTHING, []
 
@@ -1063,7 +1114,10 @@ class SyncController:
         photograph that does not belong to its save file now (`no_snapshot`);
         the refusals of the live master and the slave's photograph, one line
         each. Then `syncchain.birth_plan(pair.birth_stage)`. Fresh reads,
-        nothing cached."""
+        nothing cached. First, as `preflight`, a pair file not written (F-5)."""
+        unsaved = self.retry_save()
+        if unsaved:
+            return Preflight((), stop=unsaved)
         a, b = self._tokens()
         if a is None or b is None:
             return Preflight((), stop=advisor.advise(self.cfg, worldstate.State(), dict(current),
@@ -1144,7 +1198,7 @@ class SyncController:
             lines = save_photographs(self.snaps, role, live, blockmap.current_date(live), sha,
                                      self.mon.read_region())
         except Exception as e:
-            return FAILED, [self._error(str(e) or type(e).__name__)]
+            return FAILED, [self._failed(e)]
         return OK, lines
 
     def do_born(self, current: dict[str, str | None]) -> tuple[str, list[str]]:
@@ -1155,6 +1209,8 @@ class SyncController:
         missing one stops with the `no_snapshot` text, the pair not born. The
         kept block and the written store are cleared, whatever the outcome."""
         kept, self._birth_written = self._birth_written, None
+        if self.retry_save():               # F-5: memory and disk agree first
+            return FAILED, [self.unsaved]
         p = self.pair
         try:
             if p.born:
@@ -1169,7 +1225,7 @@ class SyncController:
             self._set_pair(new)
             return (OK if new.born else FAILED), lines
         except Exception as e:
-            return FAILED, [self._error(str(e) or type(e).__name__)]
+            return FAILED, [self._failed(e)]
         finally:
             try:
                 if self.pair.pending is None:     # never the block of a write not checked
@@ -1184,8 +1240,8 @@ class SyncController:
         try:
             self._set_pair(dataclasses.replace(self.pair, blocked="write_failed",
                                                blocked_detail=encode_detail((slot,))))
-        except Exception as e:
-            return [synctext.PAIR_SAVE_FAILED % (str(e) or type(e).__name__)]
+        except Exception as e:          # F-5: the stop holds in memory, saved again later
+            return [self.unsaved or synctext.pair_not_saved(e)]
         return []
 
     def _nothing(self, step: steps.Step) -> tuple[str, list[str]]:
@@ -1194,7 +1250,7 @@ class SyncController:
             try:
                 self._set_pair(dataclasses.replace(self.pair, b_digest=step.b_digest))
             except Exception as e:
-                return FAILED, [self._error(str(e) or type(e).__name__)]
+                return FAILED, [self._failed(e)]
         return NOTHING, []
 
     def do_verify(self, status, current: dict[str, str | None]) -> tuple[str, list[str]]:
@@ -1213,7 +1269,12 @@ class SyncController:
         `reload_not_saved`, `reload_reverted`) and the copy to restore. Any doubt:
         "failed" with the pending kept. On "verified" and "differs" the known changes
         of the load the check accepted (`PendingCheck.notes`, ruling R65) are told
-        before the last line (`synctext.reload_notes`; F-4)."""
+        before the last line (`synctext.reload_notes`; F-4). F-5: a pair file not
+        written first (`retry_save`); a pair decided here whose file cannot be written
+        stays decided in memory (`_set_pair`), the written block is kept, the line
+        says so."""
+        if self.retry_save():
+            return FAILED, [self.unsaved]
         p = self.pair
         pend = p.pending
         role = _loaded_role(status)
@@ -1229,7 +1290,7 @@ class SyncController:
                                   saved_since(pend, current.get(role)))
             state, written = check.state, check.written
         except Exception as e:              # SyncError of a block that is not whole: fail closed
-            return FAILED, [self._error(str(e) or type(e).__name__)]
+            return FAILED, [self._failed(e)]
         names = self._names(live)
         try:
             if state == "not_reloaded":
@@ -1268,7 +1329,7 @@ class SyncController:
                 return OK, lines + [synctext.VERIFIED]
             return FAILED, synctext.reload_notes(check.notes) + [self._block_reload(check, pend)]
         except Exception as e:
-            return FAILED, [self._error(str(e) or type(e).__name__)]
+            return FAILED, [self._failed(e)]
 
     def _birth_verified(self, role: str, live: bytes, date, sha: str, written: bytes,
                         pend: pair.Pending) -> tuple[str, list[str]]:

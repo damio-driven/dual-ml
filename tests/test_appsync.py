@@ -15,6 +15,7 @@ from dualml import (advisor, appsync, blockmap, config, menustate, monitor, pair
 from dualml.sync import (SyncError, birthcheck, gate, giro, layout, overlay, proven, standings, steps,
                          transplant, verify)
 from tests import golden, syncfake
+from tests import test_fileio as fio
 from tests import test_pair as pair_t
 from tests import test_sync_aimoves as aimoves_t
 from tests import test_sync_birth as birth_t
@@ -1201,6 +1202,77 @@ class WriteSideTest(ControllerTest):
                          ("reload_differs", appsync.encode_detail((2,), 12), self.pending))
         self.assertIsNone(self.snaps.load("slave"))
         self.assertEqual(c.view(self.status(), CURRENT).blocked, text)
+
+    # -- F-5 (ruling R72): coppia.json held by another program ------------------------------
+    def test_a_stop_whose_pair_file_cannot_be_written_holds_and_reaches_the_disk_later(self):
+        player = layout.player_off(5) + 0x30
+        club = layout.club_off(stp.C) + 0x40
+        c = self.pending_ready(stp.noisy(self.written_block, self.noise + [player, club]))
+        text = synctext.blocked("reload_differs", names(), (2,), 12)
+        with fio.held("coppia.json"):
+            self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [synctext.PAIR_NOT_SAVED]))
+            self.assertEqual(c.pair.blocked, "reload_differs")         # the stop holds in memory
+            p = pair.load(self.pair_path)
+            self.assertEqual((p.blocked, p.pending), ("", self.pending))   # the disk: as before
+            self.assertEqual(c.view(self.status(), CURRENT).blocked, synctext.PAIR_NOT_SAVED)
+            # the next press tries again: still held, still the same stop, nothing else done
+            self.assertEqual(c.preflight(self.status(), CURRENT),
+                             appsync.Preflight((), stop=synctext.PAIR_NOT_SAVED))
+            self.assertEqual(c.birth_preflight(self.status(), CURRENT).stop, synctext.PAIR_NOT_SAVED)
+            self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [synctext.PAIR_NOT_SAVED]))
+        # the other program let go: the next action writes the stop decided, then tells it
+        self.assertEqual(c.preflight(self.status(), CURRENT).stop, text)
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.blocked, p.blocked_detail, p.pending),
+                         ("reload_differs", appsync.encode_detail((2,), 12), self.pending))
+        self.assertEqual((c.unsaved, c.pair), ("", p))
+        self.assertEqual(c.view(self.status(), CURRENT).blocked, text)
+
+    def test_a_failed_write_whose_stop_cannot_be_written_keeps_the_stop(self):
+        c = self.slave_ready()
+        slot = cfg().slave.slot
+        self.game.write_ok = False
+        with fio.held("coppia.json", after=1):      # the pending is recorded, the stop is not
+            got = c.do_write(self.status(), frozenset(), CURRENT)
+            self.assertEqual(got, ("failed", [synctext.write_refusal("write_failed", slot=slot),
+                                              synctext.PAIR_NOT_SAVED]))
+            self.assertEqual(c.pair.blocked, "write_failed")
+            on_disk = pair.load(self.pair_path)
+            self.assertEqual((on_disk.blocked, on_disk.pending.recipe), ("", "loop_slave"))
+            writes = self.log.count("write_ranges")
+            self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT),
+                             ("failed", [synctext.PAIR_NOT_SAVED]))
+            self.assertEqual(self.log.count("write_ranges"), writes)  # no second write
+        self.assertEqual(c.retry_save(), "")
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.blocked, p.blocked_detail, p.pending), (
+            "write_failed", appsync.encode_detail((slot,)), on_disk.pending))
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT),
+                         ("failed", [synctext.blocked("write_failed", names(), (slot,))]))
+
+    def test_a_check_whose_pair_file_cannot_be_written_runs_again_at_the_next_start(self):
+        live = stp.noisy(self.written_block, self.noise)
+        c = self.pending_ready(live)
+        with fio.held("coppia.json"):
+            self.assertEqual(c.do_verify(self.status(), CURRENT), ("failed", [synctext.PAIR_NOT_SAVED]))
+        self.assertIsNone(c.pair.pending)                                   # decided in memory
+        self.assertEqual(pair.load(self.pair_path).pending, self.pending)   # not on disk
+        self.assertEqual(self.written.load(self.pending.written_sha256), self.written_block)
+        # DualML closed while the file was held: the next start finds the pending and checks again
+        fresh = self.controller()
+        self.assertEqual(fresh.unsaved, "")
+        self.assertEqual(fresh.do_verify(self.status(), CURRENT)[0], "ok")
+        self.assertIsNone(pair.load(self.pair_path).pending)
+
+    def test_a_file_held_while_the_window_saves_is_waited_for(self):
+        c = self.pending_ready(stp.noisy(self.written_block, self.noise))
+        r = fio.Reader(self.pair_path, secs=1.5)            # a real reader, e.g. `syncstep stato`
+        try:
+            got = c.do_verify(self.status(), CURRENT)
+        finally:
+            r.done()
+        self.assertEqual(got[0], "ok")
+        self.assertIsNone(pair.load(self.pair_path).pending)
 
     def test_do_verify_not_reloaded_or_unreadable_keeps_the_pending(self):
         c = self.pending_ready(self.written_block)              # not saved and reloaded

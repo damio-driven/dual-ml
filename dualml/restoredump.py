@@ -35,7 +35,7 @@ import re
 import sys
 import time
 
-from . import blockmap, blockwrite, config, menustate, predump, process
+from . import blockmap, blockwrite, config, fileio, menustate, predump, process
 
 # Program folder and the lock the window writes during an automatic run:
 # the same two path lines as app._run(), without importing the window.
@@ -349,8 +349,13 @@ class RealGame:
         return self._menu.read()
 
     def role_of(self, token: int) -> str:
-        # loaded when needed, the same way the window loads it
-        return config.role_of(config.load(self._cfg_path, self._app_dir), token)
+        # loaded when needed, the same way the window loads it; settings that cannot be
+        # read now (F-5) are left alone: no role, the dump's own role is used then
+        try:
+            cfg = config.load(self._cfg_path, self._app_dir)
+        except fileio.Unreadable:
+            return "sconosciuto"
+        return config.role_of(cfg, token)
 
     def write(self, base: int, data: bytes) -> bool:
         # the read handle keeps the pid from being reused: alive means same game

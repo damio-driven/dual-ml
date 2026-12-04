@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import datetime
 import json
@@ -6,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from dualml import blockmap, pair
+from dualml import blockmap, fileio, pair
 from dualml.sync.deals import Deal
 from dualml.sync.usertables import OwnRows
 
@@ -21,18 +22,30 @@ def _full():
 
 
 _REAL_OPEN = open
+_REAL_SLEEP = fileio.time.sleep
 
 
+@contextlib.contextmanager
 def unreadable(path: str, error: OSError | None = None):
-    """A patch of `pair`'s `open`: opening `path` raises `error` (a sharing violation by
-    default), every other file opens as usual. The file itself is not touched."""
+    """A patch of the `open` the pair file is read with (`fileio`, F-5): opening `path`
+    raises `error` (a sharing violation by default, retried with no real wait), every
+    other file opens as usual. The file itself is not touched."""
     error = error or PermissionError(13, "file in uso da un altro processo")
+    refused = [False]
 
     def fake_open(file, *args, **kwargs):
-        if os.path.abspath(str(file)) == os.path.abspath(path):
+        refused[0] = os.path.abspath(str(file)) == os.path.abspath(path)
+        if refused[0]:
             raise error
         return _REAL_OPEN(file, *args, **kwargs)
-    return mock.patch.object(pair, "open", side_effect=fake_open, create=True)
+
+    def sleep(secs):                # only the retries of `path` take no time
+        if not refused[0]:
+            _REAL_SLEEP(secs)
+        refused[0] = False
+    with mock.patch.object(fileio, "open", side_effect=fake_open, create=True), \
+            mock.patch.object(fileio.time, "sleep", side_effect=sleep):
+        yield
 
 
 def folder_state(folder: str) -> dict:
@@ -76,7 +89,7 @@ class PairFileTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *exc): return False
             def read(self, *a): raise OSError(5, "errore di I/O")
-        with mock.patch.object(pair, "open", return_value=Failing(), create=True):
+        with mock.patch.object(fileio, "open", return_value=Failing(), create=True):
             self.assertEqual(pair.load_state(self.path)[1], pair.UNREADABLE)
             self.assertEqual(pair.load_full(self.path), (pair.Pair(), True, False))
         self.assertEqual(folder_state(self.tmp.name), before)

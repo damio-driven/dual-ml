@@ -1144,6 +1144,31 @@ class VerificaTest(SyncStepCase):
         self.assertIsNone(self.written.load(self.pending.written_sha256))
         self.assertEqual(self.game.writes, [])
 
+    # -- F-5 (ruling R72): coppia.json held by another program ------------------------------
+    def test_verifica_with_the_pair_file_held_says_so_plainly_and_keeps_the_pending(self):
+        from tests import test_fileio as fio
+        self.verify_env(ts.noisy(self.written_block, self.noise))
+        with fio.held("coppia.json"):
+            self.assertEqual(self.run_cmd(["verifica"]), 1)
+        self.assertEqual(self.out[-1], synctext.FILE_BUSY.format(name="coppia.json",
+                                                                 again=synctext.AGAIN_COMMAND))
+        self.assertFalse(any("WinError" in line or "Errno" in line for line in self.out))
+        self.assertEqual(self.pair_now().pending, self.pending)            # nothing lost
+        self.assertIsNotNone(self.written.load(self.pending.written_sha256))
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["verifica"]), 0)                    # run again: verified
+        self.assertIsNone(self.pair_now().pending)
+
+    def test_verifica_waits_for_a_reader_of_the_pair_file(self):
+        from tests import test_fileio as fio
+        self.verify_env(ts.noisy(self.written_block, self.noise))
+        r = fio.Reader(self.pair_path, secs=1.5)              # e.g. `syncstep stato` reading it
+        try:
+            self.assertEqual(self.run_cmd(["verifica"]), 0)
+        finally:
+            r.done()
+        self.assertIsNone(self.pair_now().pending)
+
     def test_verifica_takes_both_photographs(self):
         live = ts.noisy(self.written_block, self.noise)
         self.verify_env(live)

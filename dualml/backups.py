@@ -8,29 +8,23 @@ import re
 import shutil
 import time
 
+from dualml import fileio
+
 KEEP = 10
 _CHUNK = 1024 * 1024
 _NUM_RE = re.compile(r"^\d{6}$")
 
 
-RENAME_ATTEMPTS = 10
+RENAME_ATTEMPTS = fileio.ATTEMPTS
 
 
 def _retry_rename(src: str, dst: str, rename=os.rename, sleep=None,
                   attempts: int = RENAME_ATTEMPTS) -> None:
     """rename(src, dst), retried on PermissionError: antivirus or indexer often
     hold a just-written file open for a moment on Windows. The sleeps grow
-    (50 ms, 100 ms, ...); after the last attempt the error is raised."""
-    if sleep is None:
-        sleep = time.sleep
-    for attempt in range(1, attempts + 1):
-        try:
-            rename(src, dst)
-            return
-        except PermissionError:
-            if attempt == attempts:
-                raise
-            sleep(0.05 * attempt)
+    (50 ms, 100 ms, ...); after the last attempt the error is raised. The retry
+    of every DualML file (`fileio.retry`, F-5)."""
+    fileio.retry(rename, src, dst, sleep=sleep, attempts=attempts)
 
 
 class RestoreRefused(Exception):

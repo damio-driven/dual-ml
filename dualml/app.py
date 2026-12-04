@@ -13,8 +13,9 @@ try:
 except ImportError:   # not Windows
     winsound = None
 
-from . import (advisor, appsync, autoswitch, backups, blockmap, config, instance, keys, menustate,
-               monitor, pair, predump, slots, snapshots, syncchain, synctext, syncwrite, worldstate)
+from . import (advisor, appsync, autoswitch, backups, blockmap, config, fileio, instance, keys,
+               menustate, monitor, pair, predump, slots, snapshots, syncchain, synctext, syncwrite,
+               worldstate)
 
 LOG_MAX = 200
 AUTO_MS = 100   # ms between two ticks of the automatic switch
@@ -212,6 +213,7 @@ class App(tk.Tk):
         self._state_dirty = False
         self._state_error_shown: tuple | None = None
         self._state_wait = 0
+        self._pair_wait = 0        # F-5: ticks before the pair file not written is tried again
         # automatic switch: buttons exist only with a switcher (and the panel)
         self.switcher, self.sender, self.clock = switcher, sender, clock
         self.predumps = predumps   # dump store; None: no dump before a run
@@ -600,6 +602,33 @@ class App(tk.Tk):
             self._flush_state(force=True)
         except Exception:
             pass
+        try:
+            self._flush_pair(force=True)
+        except Exception:
+            pass
+
+    def _unsaved_pair(self) -> str:
+        """F-5: the controller's line of a pair decided in memory whose file could not
+        be written, "" when there is none."""
+        text = getattr(self.sync, "unsaved", "") if self.sync is not None else ""
+        return text if isinstance(text, str) else ""
+
+    def _flush_pair(self, force: bool = False) -> None:
+        """F-5 (ruling R72): a pair the controller could not write to coppia.json is
+        written again every STATE_RETRY_TICKS ticks (and once more, `force`, when the
+        window closes); the line is logged once it is on disk. Every action of the
+        controller tries first as well."""
+        if not self._unsaved_pair():
+            self._pair_wait = 0
+            return
+        if not force and self._pair_wait > 0:
+            self._pair_wait -= 1
+            return
+        if self.sync.retry_save():
+            self._pair_wait = STATE_RETRY_TICKS
+            return
+        self._pair_wait = 0
+        self.log(synctext.PAIR_SAVED_AGAIN)
 
     def _sync_startup(self) -> None:
         """Once, at startup: a slot already holding its own world's save is
@@ -626,6 +655,7 @@ class App(tk.Tk):
             self._startup_synced = True
             self._sync_startup()
         self._flush_state()
+        self._flush_pair()
         self._pin_backups()
         for role in config.ROLES:
             self.world_vars[role].set(self._world_line(role))
@@ -920,7 +950,11 @@ class App(tk.Tk):
         5). The birth button is the way to go on. A pair file found broken at
         the start (M6) holds too, until a restore or a new registration: the
         pair it described is not known. With no controller, a born
-        pair or a pair no birth touched: ""."""
+        pair or a pair no birth touched: "". A pair the controller could not write
+        (F-5) holds too, born or not, until its file is written."""
+        unsaved = self._unsaved_pair()
+        if unsaved:
+            return unsaved
         if self.sync is not None and getattr(self.sync, "broken", False) is True:
             # coppia.json set aside, or not readable now (R30): the pair is not known
             hold = getattr(self.sync, "hold", "")
@@ -1618,7 +1652,7 @@ class App(tk.Tk):
                 try:
                     self.sync.forget()
                 except Exception as e:
-                    self.log(PAIR_SAVE_FAILED % e)
+                    self.log(synctext.pair_not_saved(e))       # F-5: plain when held by another program
         try:
             self.mon.set_config(new_cfg)
         except Exception as e:
@@ -1738,7 +1772,7 @@ class App(tk.Tk):
                     # ruling F4: the copy restored; R16: one slot only never keeps a guessed base
                     self.sync.restored(number, partial=only is not None)
                 except Exception as e:
-                    self.log(PAIR_SAVE_FAILED % e)
+                    self.log(synctext.pair_not_saved(e))       # F-5: plain when held by another program
             self.log(msg)
             messagebox.showinfo(title, msg)
         rescue = getattr(self.store, "last_rescue_dir", None)
@@ -1768,7 +1802,18 @@ def main() -> None:
 def _run() -> None:
     app_dir = APP_DIR
     cfg_path = os.path.join(app_dir, "dualml.json")
-    cfg = config.load(cfg_path, app_dir)
+    state_path = os.path.join(app_dir, "stato.json")
+    try:
+        # F-5: a file that exists and cannot be read now stops the start, left alone
+        # (never the default slots 1 and 2, never an empty state written over it)
+        cfg = config.load(cfg_path, app_dir)
+        state = worldstate.load(state_path)
+    except fileio.Unreadable as e:
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror("Dual Master League", synctext.file_busy(e, synctext.AGAIN_START))
+        root.destroy()
+        return
     choice = resolve_backup_dir(cfg.backup_dir, app_dir)
     if choice.error:
         root = tk.Tk()
@@ -1795,7 +1840,6 @@ def _run() -> None:
         root.destroy()
         return
     mon = monitor.Monitor(cfg)
-    state_path = os.path.join(app_dir, "stato.json")
     tracker = slots.SlotTracker({"master": paths[0], "slave": paths[1]})
     snaps = snapshots.SnapshotStore(os.path.join(app_dir, "snapshots"))
     predumps = predump.PreDumpStore(os.path.join(app_dir, "predump"))
@@ -1804,7 +1848,7 @@ def _run() -> None:
                                   snaps=snaps, predumps=predumps, backups=store, mon=mon,
                                   game=syncwrite.MonitorGame(mon))
     win = App(mon, monitor.SaveWatcher(store, paths), store, cfg, cfg_path,
-              tracker=tracker, state=worldstate.load(state_path), state_path=state_path,
+              tracker=tracker, state=state, state_path=state_path,
               snaps=snaps, switcher=autoswitch.Switcher(cfg), sender=keys.KeySender(),
               predumps=predumps, lock_path=os.path.join(app_dir, "auto.lock"), sync=sync)
     if note:

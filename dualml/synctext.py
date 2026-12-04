@@ -7,10 +7,11 @@ player names come only from `Names` (`player_names` reads a block's). A code wit
 Offsets and tokens never appear, except inside a "Dettaglio tecnico".
 """
 import datetime
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from dualml import blockmap
+from dualml import blockmap, fileio
 from dualml.sync import gate, giro, layout as L, verify
 
 UNKNOWN_CLUB = "club sconosciuto"
@@ -129,6 +130,48 @@ PAIR_BROKEN = ("ATTENZIONE: il file della coppia (coppia.json) non era leggibile
 PAIR_UNREADABLE = ("ATTENZIONE: il file della coppia (coppia.json) in questo momento non si legge "
                    "({detail}). DualML non scrive nulla finché non lo legge: chiudi DualML e "
                    "riaprilo. Il file non è stato toccato.")
+# F-5 (ruling R72): a file of DualML that could not be written or read even after a few
+# seconds of retries (`fileio.Busy`, `fileio.Unreadable`): another program holds it open.
+# {name}: the file; {again}: what to do next (AGAIN_*)
+_HOLDER = ("probabilmente un altro programma lo tiene aperto in questo momento (un antivirus, un "
+           "programma di backup o di sincronizzazione, un comando syncstep)")
+FILE_BUSY = ("Non riesco a scrivere il file {name} di DualML: " + _HOLDER + ". Non si è perso "
+             "nulla. Chiudi il programma che lo sta usando, se lo conosci, e {again}.")
+FILE_UNREADABLE = ("Non riesco a leggere il file {name} di DualML: " + _HOLDER + ". Il file non è "
+                   "stato toccato e non si è perso nulla. Chiudi il programma che lo sta usando, "
+                   "se lo conosci, e {again}.")
+AGAIN_WINDOW = "premi di nuovo il pulsante"
+AGAIN_COMMAND = "ripeti il comando"
+AGAIN_START = "riapri DualML"
+# the window: the pair changed (a stop, a check done) but coppia.json could not be written; the
+# pair in memory holds, every action stops until the file is written (retried by itself)
+PAIR_NOT_SAVED = ("Non riesco a scrivere il file coppia.json di DualML: " + _HOLDER + ". Non si è "
+                  "perso nulla: DualML ricorda lo stato della coppia e non fa nient'altro finché "
+                  "non riesce a scriverlo; ci riprova da solo ogni mezzo minuto e a ogni pulsante "
+                  "premuto. Chiudi il programma che sta usando il file, se lo conosci, e non "
+                  "chiudere DualML finché questo messaggio non sparisce.")
+PAIR_SAVED_AGAIN = "Il file coppia.json è stato scritto: DualML riprende."
+
+
+def _file_name(e) -> str:
+    return os.path.basename(getattr(e, "path", "") or "") or "?"
+
+
+def file_busy(e, again: str) -> str:
+    """The plain stop of a file that could not be written (`fileio.Busy`) or read
+    (`fileio.Unreadable`) after the retries; `again`: AGAIN_*."""
+    text = FILE_UNREADABLE if isinstance(e, fileio.Unreadable) else FILE_BUSY
+    return text.format(name=_file_name(e), again=again)
+
+
+def pair_not_saved(e) -> str:
+    """The window's line when the pair file could not be written: PAIR_NOT_SAVED
+    after the retries (`fileio.Busy`), else PAIR_SAVE_FAILED with the error."""
+    if isinstance(e, fileio.Busy):
+        return PAIR_NOT_SAVED
+    return PAIR_SAVE_FAILED % (str(e) or type(e).__name__)
+
+
 # a pair file written before the digest unit changed: its squad digest was dropped; logged once
 DIGEST_RESET = ("Il controllo della rosa di {b} va rifatto dopo l'aggiornamento: alla prossima "
                 "visita alla master DualML la riporta di nuovo.")

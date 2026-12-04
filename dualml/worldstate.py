@@ -4,9 +4,8 @@ import dataclasses
 import datetime
 import json
 import os
-import tempfile
 
-from dualml import config
+from dualml import config, fileio
 
 KNOWN_MAX = 60
 
@@ -91,16 +90,20 @@ def _state_from_dict(d: dict) -> State:
 
 
 def load(path: str) -> State:
-    """Read the state file. A missing file gives an empty State. An unreadable or
-    malformed file is renamed to <path>.rotto and gives an empty State."""
-    if not os.path.exists(path):
-        return State()
+    """Read the state file. A missing file gives an empty State. A file whose
+    content is not a valid state is renamed to <path>.rotto and gives an empty
+    State. A file that exists but cannot be read now (another program holds it;
+    F-5, ruling R72) raises `fileio.Unreadable` after the retries and is not
+    touched."""
     try:
-        with open(path, "r", encoding="utf-8-sig") as f:
-            return _state_from_dict(json.load(f))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        data = fileio.read_bytes(path)
+    except FileNotFoundError:
+        return State()
+    try:                                   # content: not text, not JSON, not a state
+        return _state_from_dict(json.loads(data.decode("utf-8-sig")))
+    except (ValueError, KeyError, TypeError, AttributeError):
         try:
-            os.replace(path, path + ".rotto")
+            fileio.replace(path, path + ".rotto")
         except OSError:
             pass
         return State()
@@ -114,16 +117,5 @@ def save(state: State, path: str) -> None:
                   for sha, c in state.known],
         "last_good": dict(state.last_good),
     }
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".dualml-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+    # F-5: the replace retried; `fileio.Busy` when another program still holds the file
+    fileio.write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2), prefix=".dualml-")
