@@ -44,6 +44,19 @@ def _step_stop(step: steps.Step | None, names: synctext.Names) -> str:
     return text or synctext.blocked("step_stop", names)
 
 
+# the notes of a step with nothing to write that say what comes next (R76: the sync layer's
+# `slave_day_first`, R77, and `slave_lives_day`, F-2 / A-I-3): told in the view and at the press
+TOLD_NOTES = ("slave_day_first", "slave_lives_day")
+
+
+def told_notes(step: steps.Step | None, names: synctext.Names) -> list[str]:
+    """The lines of `step`'s TOLD_NOTES when it writes nothing and does not stop; [] else."""
+    if step is None or step.block is not None or step.verdict.kind == gate.STOP:
+        return []
+    return [synctext.finding(f, names) for f in step.verdict.findings
+            if f.kind == gate.NOTE and f.code in TOLD_NOTES]
+
+
 def _stale_digest_only(step: steps.Step | None) -> bool:
     """A slave step whose only stop is `b_not_returned` (ruling F1). At an equal
     date the stored digest is stale by construction after every transplant
@@ -982,6 +995,8 @@ class SyncController:
         # written ("" when memory and disk agree): a stop for every action until
         # `retry_save` writes it
         self.unsaved = ""
+        # R76 (m-8): a coppia.json.rotto a restore or a registration could not rename yet
+        self.rotto_left = False
         if reset:                  # an old pair file: its squad digest was dropped
             self.notice = synctext.DIGEST_RESET.format(b=self._names().b)
         self._key = None
@@ -1023,7 +1038,10 @@ class SyncController:
         """F-5: the pair in memory written to its file when an earlier save failed
         (`unsaved`): "" once memory and disk agree (also when nothing was waiting),
         else the stop line. The window calls it every STATE_RETRY_TICKS checks and at
-        its close; every action calls it first."""
+        its close; every action calls it first. A coppia.json.rotto left by a restore or
+        a registration (R76 m-8) is renamed again first, quietly."""
+        if self.rotto_left and not self.unsaved:
+            self._clear_broken()
         if not self.unsaved:
             return ""
         try:
@@ -1041,6 +1059,8 @@ class SyncController:
         else the "nessuna scrittura" sentence with the technical detail."""
         if self.unsaved:
             return self.unsaved
+        if isinstance(e, _ReadFailed) and isinstance(e.__cause__, fileio.Unreadable):
+            e = e.__cause__                  # a photograph held (F-5, R76 m-2)
         if isinstance(e, (fileio.Busy, fileio.Unreadable)):
             return synctext.file_busy(e, synctext.AGAIN_WINDOW)
         return self._error(str(e) or type(e).__name__)
@@ -1049,12 +1069,26 @@ class SyncController:
         self.cfg = cfg
         self._key = None
 
-    def forget(self) -> None:
-        """The registration changed: nothing about the old pair holds."""
+    def forget(self) -> list[str]:
+        """The registration changed: nothing about the old pair holds. The lines to log
+        (a coppia.json.rotto that could not be renamed: `_clear_broken`)."""
         self._settle = self._birth_written = None
         self._set_pair(pair.forget(self.pair))
-        pair.clear_broken(self.pair_path)      # after the save: a crash between keeps the hold
+        lines = self._clear_broken()           # after the save: a crash between keeps the hold
         self._end_hold()
+        return lines
+
+    def _clear_broken(self) -> list[str]:
+        """`pair.clear_broken` once the pair file is written. R76 (m-8): a coppia.json.rotto
+        another program still holds is not a pair file not written: the line names it
+        (ROTTO_NOT_RENAMED) and the rename is tried again at every action (`retry_save`)."""
+        try:
+            pair.clear_broken(self.pair_path)
+        except OSError:
+            self.rotto_left = True
+            return [synctext.ROTTO_NOT_RENAMED]
+        self.rotto_left = False
+        return []
 
     def restore_check(self, version: int | None, role: str | None = None) -> str:
         """Step 0 of the restore rule (rulings R41, R54, R71 (4)), before any file is
@@ -1071,6 +1105,9 @@ class SyncController:
         refused = pair.restore_refusal(self.pair, version, role)
         if refused:
             return synctext.recover_deal_refused(version, refused)
+        refused = pair.timeline_refusal(self.pair, version, role)
+        if refused:                         # R76 (B-I-1): one slot of another timeline
+            return synctext.recover_timeline_refused(version, refused)
         try:
             pair.after_restore(self.pair, version, newest_backup(self.backups),
                                partial=role is not None, role=role)
@@ -1095,9 +1132,15 @@ class SyncController:
         self._settle = self._birth_written = None
         old = self.pair
         names = self._names()
+        listed = backup_numbers(self.backups)
+        # R76 (B-I-1): the restore's "prima del ripristino" copy, as the store made it (no
+        # listing needed), else the newest listed (the files were already saved)
+        safety = getattr(self.backups, "last_safety_version", None)
+        newest = max((n for n in (max(listed) if listed else None, safety)
+                      if isinstance(n, int) and not isinstance(n, bool)), default=None)
         try:
-            new = pair.after_restore(old, version, newest_backup(self.backups), partial=partial,
-                                     role=role)
+            new = pair.after_restore(old, version, newest, partial=partial, role=role,
+                                     listed=listed)
             lines = [synctext.restore_line(code, number, version, names)
                      for code, number in pair.restore_report(old, new, version)]
         except Exception:
@@ -1107,11 +1150,11 @@ class SyncController:
             new = pair.Pair(a=old.a, b=old.b, born=old.born, born_on=old.born_on,
                             birth_stage=old.birth_stage if old.born else "",
                             born_version=old.born_version, deals=old.deals, next_deal=old.next_deal,
-                            blocked=pair.DEALS_UNKNOWN,
+                            restores=old.restores, blocked=pair.DEALS_UNKNOWN,
                             blocked_detail=encode_detail(numbers, version))
             lines = [synctext.blocked(pair.DEALS_UNKNOWN, names, numbers, version)]
         self._set_pair(new)
-        pair.clear_broken(self.pair_path)      # after the save: a crash between keeps the hold
+        lines += self._clear_broken()          # after the save: a crash between keeps the hold
         self._end_hold()
         return lines
 
@@ -1125,8 +1168,10 @@ class SyncController:
         """(the live master, the slave's photograph of its save file in `current`, the
         names) for a deal action, or the line that refuses it, the first that applies: the
         pair file not written (F-5, `retry_save`); a pair file held or not readable; a pair
-        not born; the hold of an unknown restore (`deals_unknown`, R53); the master not
-        loaded; the slave's photograph not of its save file now. Fresh reads."""
+        not born; a stopped pair - the hold of an unknown restore (`deals_unknown`, R53) or
+        any other stop - by the stop's own text (m-5: not «prima «Esegui passaggio»», which
+        only shows the stop again); the master not loaded; the slave's photograph not of its
+        save file now. Fresh reads."""
         unsaved = self.retry_save()
         if unsaved:
             return unsaved
@@ -1135,7 +1180,7 @@ class SyncController:
         p = self.pair
         if not p.born or p.a is None or p.b is None:
             return self._error("pair not born")
-        if p.blocked == pair.DEALS_UNKNOWN:
+        if p.blocked:
             return self._blocked_text()
         needs_master = synctext.DEAL_NEEDS_MASTER.format(slot=self.cfg.master.slot)
         if _loaded_role(status) != "master":
@@ -1316,6 +1361,16 @@ class SyncController:
     def _unreadable(self, detail: str) -> advisor.SyncView:
         return advisor.SyncView(blocked=synctext.blocked("unreadable", self._names(), (detail,)))
 
+    def _not_read(self, e: BaseException) -> str:
+        """The stop of a read that failed now (never cached): a file of DualML another
+        program holds (`fileio.Unreadable`, also as the cause of `_ReadFailed`: a photograph,
+        a base, a written block) is the plain FILE_UNREADABLE (F-5, R76 m-2/m-3); else the
+        `unreadable` sentence with the detail."""
+        cause = e if isinstance(e, fileio.Unreadable) else e.__cause__
+        if isinstance(cause, fileio.Unreadable):
+            return synctext.file_busy(cause, synctext.AGAIN_WINDOW)
+        return synctext.blocked("unreadable", self._names(), (str(e) or type(e).__name__,))
+
     def _read_live(self) -> bytes:
         try:
             live = self.mon.read_loaded_block()
@@ -1384,9 +1439,11 @@ class SyncController:
         t0 = self.clock()
         try:
             out = self._compute(loaded, live, current)
-        except _ReadFailed as e:
+        except (_ReadFailed, fileio.Unreadable) as e:
+            # F-5 (R76 m-3): a file held for a moment (a photograph, the base) is a stop of
+            # now, not cached: the next check reads it again
             self.record_time("compute", self.clock() - t0)
-            return self._unreadable(str(e))
+            return advisor.SyncView(blocked=self._not_read(e))
         except Exception as e:
             out = self._unreadable(str(e) or type(e).__name__)
         self.record_time("compute", self.clock() - t0)
@@ -1452,7 +1509,9 @@ class SyncController:
         # F-4 (D6): a jump the loaded slave's step writes comes before B's match
         jump = (synctext.jump_dates(step.verdict.findings)
                 if loaded == "slave" and step is not None and step.block is not None else None)
-        return advisor.SyncView(world=move.world, text=synctext.reason(move, names, jump),
+        # R76: a step that writes nothing says why (the slave lives the day F alone first)
+        text = " ".join([synctext.reason(move, names, jump)] + told_notes(step, names))
+        return advisor.SyncView(world=move.world, text=text,
                                 step_needed=step is not None and step.block is not None,
                                 warning=warning)
 
@@ -1580,8 +1639,8 @@ class SyncController:
                                             tables and loop_here),
                              question=synctext.question(asks, names) if asks else "",
                              accepted=frozenset(f.code for f in asks), notes=notes)
-        except _ReadFailed as e:
-            return Preflight((), stop=synctext.blocked("unreadable", self._names(), (str(e),)))
+        except (_ReadFailed, fileio.Unreadable) as e:
+            return Preflight((), stop=self._not_read(e))
         except Exception as e:
             return Preflight((), stop=synctext.blocked("unreadable", self._names(),
                                                        (str(e) or type(e).__name__,)))
@@ -1664,7 +1723,8 @@ class SyncController:
             return FAILED, [t for t in (synctext.finding(f, names) for f in new) if t] \
                 or [synctext.question(new, names)]
         if step.block is None:
-            return self._nothing(step)
+            got, lines = self._nothing(step)
+            return got, lines + (told_notes(step, names) if got == NOTHING else [])
         try:
             # R61 (4), R63 (6): the market rows the write overwrites, read before it
             told = market_lines(market_rows(step, live, role, p.deals, p.a, p.b), role, names)

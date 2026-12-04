@@ -580,9 +580,18 @@ volta, dopo la sua prova sul gioco. Costo di rescissione, bonus e solidarietà
 restano a «No»: DualML non li sa ancora scrivere.
 
 Se ripristini una copia di sicurezza, gli affari scritti dopo quella copia
-vengono tolti dall'elenco, e il Registro lo dice; se la copia non permette di
-capire quali affari contiene, DualML si ferma finché non ripristini un'altra
-copia.
+vengono tolti dall'elenco, e il Registro lo dice; un affare solo registrato
+(non ancora scritto) viene tolto da ogni ripristino, anche da «Recupera slot»;
+un affare già portato nella slave dopo quella copia torna «scritto nella
+master» e si porta di nuovo nella slave con «Esegui passaggio». Se la copia non
+permette di capire quali affari contiene, DualML si ferma e dice quale copia
+ripristinare.
+
+Ogni ripristino che toglie o cambia degli affari è ricordato da DualML insieme
+alla sua copia «prima del ripristino»: se ripristini con «Ripristina» proprio
+quella copia, gli affari tornano com'erano prima di quel ripristino. «Recupera
+slot» di una copia di prima di un ripristino che ha cambiato degli affari viene
+rifiutato: ripristina tutta la copia con «Ripristina».
 
 I fermi di un affare e cosa fare. Nessuno di questi scrive niente; il motivo è
 nella finestra degli affari o nel consiglio, e nel Registro.
@@ -601,12 +610,13 @@ nella finestra degli affari o nel consiglio, e nel Registro.
   posti liberi», alla prima pressione (nella master): cedi o svincola un
   giocatore di quel club e premi di nuovo «Esegui passaggio», oppure toglilo con
   «Annulla l'affare».
-- Lo stesso fermo alla seconda pressione (nella slave), o «… DualML non riesce a
-  riconoscere con certezza un posto da liberare …», o «… ha ancora delle righe
-  nella rosa di …»: se l'affare è ancora solo registrato, toglilo con «Annulla
-  l'affare»; se è già scritto nella master, chiudi il gioco, ripristina la copia
-  che il messaggio indica (di prima che l'affare fosse scritto nella master) e
-  registralo di nuovo.
+- «… DualML non riesce a riconoscere con certezza un posto da liberare …» o «…
+  ha ancora delle righe nella rosa di …», alla prima pressione (nella master):
+  toglilo con «Annulla l'affare».
+- Uno di questi fermi alla seconda pressione (nella slave): l'affare è già
+  scritto nella master; chiudi il gioco, ripristina la copia che il messaggio
+  indica (di prima che l'affare fosse scritto nella master) e registralo di
+  nuovo.
 - «L'affare n. … è scritto nella master, ma la master e la slave non sono più
   insieme alla data dell'affare …»: non avanzare in nessuno dei due mondi;
   chiudi il gioco, ripristina la copia che il messaggio indica (di prima che
@@ -628,8 +638,13 @@ nella finestra degli affari o nel consiglio, e nel Registro.
 - «Recupero non eseguito, niente è stato toccato. La copia n. … è di prima
   dell'affare n. …»: «Recupera slot» rimetterebbe la master a prima dell'affare
   e lascerebbe la slave com'è. Ripristina tutta la copia con «Ripristina».
+- «Recupero non eseguito, niente è stato toccato. La copia di sicurezza n. … è
+  di prima di un ripristino che ha cambiato l'affare n. …»: lo slot recuperato e
+  l'altro non sarebbero d'accordo su quell'affare. Ripristina tutta la copia con
+  «Ripristina».
 - «ATTENZIONE: la copia ripristinata non dice se contiene gli affari n. …»:
-  chiudi il gioco e ripristina un'altra copia dell'elenco.
+  chiudi il gioco e ripristina con «Ripristina» la copia di sicurezza che il
+  messaggio indica (quella «prima del ripristino» rimette gli affari com'erano).
 - «Il prestito di … doveva finire il …, ma in un mondo non è finito»: chiudi il
   gioco e ripristina una copia di sicurezza di prima di quella data, come dice
   il messaggio.

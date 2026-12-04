@@ -489,6 +489,51 @@ class LoadTest(Case):
         self.assertEqual(game.role_of(ROMA), "master")
 
 
+class HeldStoreReadTest(Case):
+    """R76 (W-B item 4; review B m-2, m-12): photographs and backup meta.json read through
+    `fileio`: a file that exists and is held by a real second handle (nobody else may read)
+    raises `fileio.Unreadable` after the retries - never "no photograph", never a listing one
+    copy short; free again, it reads."""
+
+    def test_a_held_photograph_is_unreadable_not_missing(self):
+        self.no_sleep()
+        snaps = snapshots.SnapshotStore(self.path("snapshots"))
+        block = bytes(range(256)) * (snapshots.blockmap.SIZE // 256) + bytes(snapshots.blockmap.SIZE % 256)
+        info = snaps.save("slave", block, D(2026, 8, 1), "ab" * 32)
+        for name, read in (("slave.json", snaps.info), ("slave.json", snaps.load), ("slave.bin.z", snaps.load)):
+            with self.subTest(held=name, read=read.__name__):
+                r = Reader(os.path.join(snaps.root, name), deny_read=True)
+                try:
+                    with self.assertRaises(fileio.Unreadable) as e:      # 6366d0d: None
+                        read("slave")
+                    self.assertEqual(os.path.basename(e.exception.path), name)
+                finally:
+                    r.done()
+                self.assertEqual(snaps.load("slave"), (block, info))
+        self.assertIsNone(snaps.info("master"))                          # no file: none, as before
+        self.assertIsNone(snaps.load_region("slave"))
+
+    def test_a_held_backup_meta_never_shortens_the_listing(self):
+        from dualml import appsync, backups
+        self.no_sleep()
+        save_dir = self.path("save")
+        os.makedirs(save_dir)
+        store = backups.BackupStore(self.path("backups"), save_dir, (2, 3))
+        for n in range(3):
+            with open(os.path.join(save_dir, backups.slot_filename(2)), "wb") as f:
+                f.write(b"salvataggio %d" % n)
+            store.create("manuale")
+        self.assertEqual([v.number for v in store.list()], [3, 2, 1])
+        r = Reader(os.path.join(store.root, "000003", "meta.json"), deny_read=True)
+        try:
+            with self.assertRaises(fileio.Unreadable):                    # 6366d0d: [2, 1]
+                store.list()
+            self.assertIsNone(appsync.newest_backup(store))                # never 2: one too low
+        finally:
+            r.done()
+        self.assertEqual(appsync.newest_backup(store), 3)
+
+
 class TextTest(unittest.TestCase):
     def test_the_plain_texts(self):
         e = fileio.Busy(os.path.join("x", "coppia.json"), busy())
@@ -509,8 +554,11 @@ class TextTest(unittest.TestCase):
         record = synctext.write_refusal("record", "il file coppia.json è aperto in un altro programma")
         self.assertNotIn("Copia di sicurezza", record)
         self.assertTrue(record.startswith("Non riesco a registrare"))
+        # m-1 (R76): coppia.json not readable at the start, whatever the system's error said
+        held_pair = synctext.PAIR_UNREADABLE.format(detail="[Errno 13] Permission denied: 'C:\\x\\coppia.json'")
+        self.assertIn("in questo momento non si legge: probabilmente un altro programma", held_pair)
         for t in (text, synctext.PAIR_NOT_SAVED, str(e), str(u), record, synctext.CLOSE_UNSAVED,
-                  synctext.FILE_NOT_REMOVED):
+                  synctext.FILE_NOT_REMOVED, held_pair):
             self.assertNotIn("WinError", t)
             self.assertNotIn("Errno", t)
 

@@ -145,12 +145,19 @@ class SnapshotStore:
 
     def _read_meta(self, role: str, name: str = "",
                    size: int = blockmap.SIZE) -> tuple[SnapshotInfo, dict] | None:
+        """(info, meta) of `role`'s photograph, None when there is none or it is not whole.
+        F-5 (R76, m-2): the JSON is read through `fileio` (retried); one that exists but
+        cannot be read now raises `fileio.Unreadable` - never None, which would say "no
+        photograph" for a file another program holds a moment."""
         if role not in config.ROLES:
             return None
         bin_path, json_path = self._paths(role, name)
         try:
-            with open(json_path, "r", encoding="utf-8") as f:
-                found = _parse_meta(role, json.load(f), size)
+            raw = fileio.read_bytes(json_path)
+        except FileNotFoundError:
+            return None
+        try:
+            found = _parse_meta(role, json.loads(raw.decode("utf-8")), size)
             if found is None:
                 return None
             # cheap check that the .bin.z belongs to this JSON; no decompression
@@ -177,14 +184,15 @@ class SnapshotStore:
         return self._load(role, _REGION_NAME, L.REGION_SIZE)
 
     def _load(self, role: str, name: str, size: int) -> tuple[bytes, SnapshotInfo] | None:
+        """The photograph, None when there is none or it is not whole; `fileio.Unreadable`
+        when a file of it exists but cannot be read now (F-5, m-2)."""
         found = self._read_meta(role, name, size)
         if found is None:
             return None
         info, meta = found
         try:
-            with open(self._paths(role, name)[0], "rb") as f:
-                packed = f.read()
-        except OSError:
+            packed = fileio.read_bytes(self._paths(role, name)[0])
+        except FileNotFoundError:
             return None
         block = unpack(packed, meta["packed_size"], meta["block_sha256"], size)
         if block is None:

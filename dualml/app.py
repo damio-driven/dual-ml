@@ -410,7 +410,10 @@ class App(tk.Tk):
         self.roster_frame.configure(text="Rosa (%d)" % len(rows) if rows else "Rosa")
 
     def _show_versions(self) -> None:
-        versions = list(self.store.list())
+        try:
+            versions = list(self.store.list())
+        except fileio.Unreadable:
+            return       # F-5 (R76 m-12): a meta.json held a moment: the list shown stays, read again next tick
         rows = tuple("%4d  %s  %s%s" % (v.number, v.created.strftime("%d/%m %H:%M"),
                                         REASON_TEXT.get(v.reason, v.reason),
                                         " (incompleta)" if getattr(v, "incomplete", False) else "")
@@ -1640,14 +1643,19 @@ class App(tk.Tk):
     def _chain_failed(self, message: str | None) -> None:
         """The chain ends here: no further stage, no key. At the copy of the tables,
         which never ran (`do_tables` says its own outcome), the transplant written
-        waits for its save and reload: `TABLES_SKIPPED` follows (ruling R24)."""
+        waits for its save and reload: `TABLES_SKIPPED` follows (ruling R24) - only
+        while the slave is still the world loaded (R76, Phase 2 parked: after a state
+        change, the main menu or another world, «salva nel gioco» would be false)."""
         if self._chain is None:
             return
         self._cancel_auto_job()
         if message:
             self.log(message)
         stage = self._chain.current()
-        if stage is not None and stage.kind == syncchain.TABLES:
+        st = self._status
+        slave_here = (st is not None and st.state == monitor.LOADED
+                      and getattr(st, "role", None) == "slave")
+        if stage is not None and stage.kind == syncchain.TABLES and slave_here:
             self.log(synctext.TABLES_SKIPPED)
         if stage is not None:
             self._chain.done("failed")
@@ -1794,7 +1802,10 @@ class App(tk.Tk):
             self._save_state(old)
             if self.sync is not None:
                 try:
-                    self.sync.forget()
+                    lines = self.sync.forget()
+                    for line in lines if isinstance(lines, list) else ():   # R76 m-8: a .rotto held
+                        if isinstance(line, str) and line:
+                            self.log(line)
                 except Exception as e:
                     self.log(synctext.pair_not_saved(e))       # F-5: plain when held by another program
         try:
@@ -1935,8 +1946,8 @@ class App(tk.Tk):
             msg = done or "Ripristinata la copia n. %d." % number
             safety = getattr(self.store, "last_safety_version", None)
             if safety is not None:
-                msg += (" I salvataggi precedenti sono stati conservati come "
-                        "copia n. %d (prima del ripristino)." % safety)
+                msg += (" I salvataggi precedenti sono stati conservati nella "
+                        "copia di sicurezza n. %d (prima del ripristino)." % safety)
             try:
                 self.watcher.mark_current_as_handled()   # no extra "automatica" copy
             except Exception as e:

@@ -2606,5 +2606,141 @@ class ProvaAffariOtherStepsTest(SyncStepCase):
         self.assertIn(syncstep.PROVA_AFFARI_WRITE % (MASTER_SLOT, "A", SLAVE_SLOT, "B"), self.out)
 
 
+class SameRulesTest(SyncStepCase):
+    """R76 (W-B items 2 and 3; review B m-5, m-6): `esegui` asks the turn rule's deal rows and
+    says their stops with the window's texts; `stato` shows the R42 / R74 stops the window
+    shows; the sync layer's new codes of W-A through synctext; a stopped pair is told its stop
+    by the deal commands."""
+    F = D(2026, 12, 31)
+
+    def deal_worlds(self, deals_, live="master", worlds=None, digest=None):
+        master, slave = worlds or tuple(map(bytes, ts.deal_pair()))
+        self.set_pair(b_digest=digest or overlay.club_digest(slave, B), deals=tuple(deals_),
+                      next_deal=max((d.number for d in deals_), default=0) + 1)
+        self.env(master if live == "master" else slave, live, slave if live == "master" else master)
+        return master, slave, deal_names(self.cfg, master, slave)
+
+    def test_esegui_a_new_deal_whose_date_passed(self):
+        d = ts.a_deal(deals.SALE_BA, "new", date=D(2026, 7, 31))
+        master, slave, names = self.deal_worlds((d,))
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ba"})):
+            self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        want = synctext.blocked("deal_date_passed", names, (1, D(2026, 7, 31), "master"))
+        self.assertEqual(self.out[-1], syncstep.MOVE_BLOCKED % want)
+        # 6366d0d: the master's step, its technical `sync_error` ("deal date")
+        self.assertFalse([line for line in self.out if "Dettaglio tecnico" in line])
+        self.assert_no_write()
+
+    def test_esegui_a_slave_changed_after_the_master_write(self):
+        after, slave, d, every = ts.written_pair(deals.SALE_AB)
+        d = dataclasses.replace(d, master_version=12)
+        self.deal_worlds((d,), "slave", (after, slave), digest="ff" * 32)
+        names = deal_names(self.cfg, after, slave)
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        want = synctext.blocked("deal_slave_changed", names, (1, 12))
+        self.assertEqual(self.out[-1], syncstep.MOVE_BLOCKED % want)
+        # 6366d0d: `b_not_returned` («prima il ritorno nella master»), a loop: the master's
+        # step gives no digest
+        self.assertFalse([line for line in self.out if "b_not_returned" in line])
+        self.assert_no_write()
+
+    def test_esegui_a_deal_to_write_from_the_slave(self):
+        master, slave, names = self.deal_worlds((ts.a_deal(deals.SALE_AB, "new"),), "slave")
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        move = giro.next_move(master, slave, A, B, overlay.club_digest(slave, B),
+                              pending_deals=(ts.a_deal(deals.SALE_AB, "new"),))
+        self.assertEqual((move.world, move.reason), ("master", "deal_to_write"))
+        self.assertEqual(self.out[-1], syncstep.MOVE_LINE % ("master", synctext.reason(move, names)))
+        self.assert_no_write()
+
+    def test_esegui_and_stato_say_every_blocked_deal_row(self):
+        master, slave, names = self.deal_worlds(())
+        for code, data in (("loan_not_ended", (1, AP, D(2026, 12, 31))), ("deal_needs_same_date", (1, 12)),
+                           ("deal_slave_changed", (1, 12)), ("deal_date_passed", (1, D(2026, 7, 31), "slave"))):
+            move = giro.Move("master", "", False, None, None, code, data)
+            want = syncstep.MOVE_BLOCKED % synctext.blocked(code, names, data)
+            for argv in (["esegui", "--si"], ["stato"]):
+                with self.subTest(code=code, argv=argv):
+                    self.out.clear()
+                    with mock.patch.object(giro, "next_move", return_value=move):
+                        self.run_cmd(argv)
+                    self.assertIn(want, self.out)
+                    self.assertFalse([line for line in self.out if "Sincronizzazione non possibile" in line])
+        self.assertEqual(syncstep.MOVE_BLOCKED % synctext.blocked("deal_needs_same_date", names, (1, 12)),
+                         "Turno: fermo. " + SyncCodesText.SAME_DATE)
+        self.assert_no_write()
+
+    def test_stato_shows_the_window_switch_and_table_stops(self):
+        d = ts.a_deal(deals.SALE_BA, "new")
+        master, slave, names = self.deal_worlds((d,))
+        self.assertEqual(self.run_cmd(["stato"]), 0)
+        # R42: the function off - the window's stop takes the turn's place (6366d0d: the turn
+        # line and «deal, N intervalli» for a deal the window may not write)
+        want = synctext.deal_not_proven_step(1, "sale_ba", names)
+        self.assertIn(syncstep.MOVE_BLOCKED % want, self.out)
+        self.assertFalse([line for line in self.out if line.startswith("Turno: master.")])
+        # R74 (1): with the function on, club A's tables without a place
+        self.out.clear()
+        refused = synctext.deal_write_refusal("table_full", names, 1, "A", ("full",))
+        with mock.patch.object(proven, "DEAL_KINDS", frozenset({"sale_ba"})), \
+                mock.patch.object(appsync, "deal_table_stop", return_value=refused) as table:
+            self.assertEqual(self.run_cmd(["stato"]), 0)
+        step = table.call_args.args[0]
+        self.assertEqual((step.recipe, table.call_args.args[1:]),
+                         (steps.DEAL, ("master", master, slave, (d,), A, B, names)))
+        self.assertIn(syncstep.MOVE_BLOCKED % refused, self.out)
+        self.assertFalse([line for line in self.out if line.startswith("Turno: master.")])
+        self.assert_no_write()
+
+    def test_the_new_codes_of_the_sync_layer(self):
+        master, slave, names = self.deal_worlds(())
+        boundary = giro.Move("slave", "boundary", True, None, None, data=(self.F,))
+        cases = (
+            ("master", "master_step", gate.Finding("slave_day_first", gate.NOTE, (self.F,)), SyncCodesText.DAY_FIRST),
+            ("slave", "slave_step", gate.Finding("slave_lives_day", gate.NOTE, (self.F,)), SyncCodesText.LIVES_DAY),
+            ("slave", "slave_step", gate.Finding("deal_not_in_master", gate.STOP, (1, 12)), SyncCodesText.NOT_IN_MASTER))
+        for role, function, finding, text in cases:
+            step = steps.Step(steps.NONE if finding.kind == gate.NOTE else steps.LOOP_SLAVE, None,
+                              gate.verdict([finding]))
+            self.env(master if role == "master" else slave, role, slave if role == "master" else master)
+            for argv in (["stato"], ["esegui", "--si"]):
+                with self.subTest(code=finding.code, argv=argv):
+                    self.out.clear()
+                    with mock.patch.object(giro, "next_move", return_value=boundary), \
+                            mock.patch.object(steps, function, return_value=step):
+                        self.run_cmd(argv)
+                    kind = "nota" if finding.kind == gate.NOTE else "stop"
+                    self.assertIn(syncstep.FINDING_LINE % (kind, finding.code, text), self.out)
+        self.assert_no_write()
+
+    def test_a_stopped_pair_is_told_its_stop_by_the_deal_commands(self):
+        # m-5: never «C'è ancora un passaggio da finire: prima «Esegui passaggio»», which only
+        # shows the stop again
+        master, slave = map(bytes, ts.deal_pair())
+        self.set_pair(b_digest=overlay.club_digest(slave, B), blocked="write_failed",
+                      blocked_detail=appsync.encode_detail((MASTER_SLOT,)))
+        self.env(master, "master", slave)
+        stop = synctext.blocked("write_failed", deal_names(self.cfg, master, slave), (MASTER_SLOT,))
+        self.assertEqual(self.run_cmd(SALE + ["--si"]), 1)
+        self.assertIn(stop, self.out)
+        self.assertNotIn(synctext.deal_refusal("pair_busy", deal_names(self.cfg)), self.out)
+        self.assert_no_write()
+
+
+class SyncCodesText:
+    """The literal texts of the W-A codes (synctext; the same in both front ends)."""
+    SAME_DATE = ("L'affare n. 1 è scritto nella master, ma la master e la slave non sono più insieme "
+                 "alla data dell'affare: si porta nella slave solo con i due mondi a quella data. "
+                 "Nessuna scrittura: chiudi il gioco, ripristina la copia n. 12 (di prima che "
+                 "l'affare fosse scritto nella master) e registra di nuovo l'affare.")
+    NOT_IN_MASTER = ("L'affare n. 1 risulta scritto nella master, ma il mondo della master non "
+                     "contiene la sua scrittura (per esempio dopo un ripristino della master): non si "
+                     "può portare nella slave. Nessuna scrittura: chiudi il gioco, ripristina la copia "
+                     "n. 12 (di prima che l'affare fosse scritto nella master) e registra di nuovo "
+                     "l'affare.")
+    DAY_FIRST = "La slave deve prima passare da sola il 31/12/2026: per ora non porto nulla nella master."
+    LIVES_DAY = "Il 31/12/2026 la slave deve passarlo da sola: per ora non porto nulla dalla master."
+
+
 if __name__ == "__main__":
     unittest.main()

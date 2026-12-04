@@ -48,6 +48,21 @@ class Pending:
 
 
 @dataclasses.dataclass(frozen=True)
+class RestoreMark:
+    """Ruling R76 (B-I-1): a restore that changed the deals of the pair, remembered by its
+    "prima del ripristino" safety copy. `copy`: that copy's number (the newest copy right
+    after the restore: the worlds as they were just before it); `deals` and `b_digest`: the
+    pair's deals and digest as they were just before it, the state of the timeline that
+    copy (and every copy after the previous mark's) belongs to; `held`: the pair then had a
+    write pending its check or a stop (its deals were not sure: restoring that copy holds
+    `deals_unknown`)."""
+    copy: int
+    deals: tuple[Deal, ...] = ()
+    b_digest: str | None = None
+    held: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
 class Pair:
     a: int | None = None
     b: int | None = None
@@ -79,6 +94,12 @@ class Pair:
     # the next one; files of before the deals: () and 1
     deals: tuple[Deal, ...] = ()
     next_deal: int = 1
+    # ruling R76 (B-I-1): the restores that changed the deals, by rising safety copy
+    # (`RestoreMark`); a copy restored is judged with the deals of the timeline it belongs
+    # to (`after_restore`). Kept while their copy may still exist: a mark whose copy is
+    # older than every listed copy goes (`prune_marks`); a new registration and a restore
+    # to before the birth drop them all. Files of before the marks: ().
+    restores: tuple[RestoreMark, ...] = ()
 
 
 def forget(p: Pair) -> Pair:
@@ -103,14 +124,25 @@ def with_base(p: Pair, sha: str, version: int | None, listed=None) -> Pair:
     oldest listed backup needs (the one with the greatest version below it); from
     that entry up everything is kept, markers included, so a copy missing from the
     listing for a moment (its meta.json locked) never loses its base."""
+    marks = prune_marks(p.restores, listed)
     if version is None:
-        return dataclasses.replace(p, base_sha256=sha, bases=())
+        return dataclasses.replace(p, base_sha256=sha, bases=(), restores=marks)
     bases = tuple(e for e in p.bases if e[0] < version) + ((version, sha),)
     if listed:
         below = [i for i, e in enumerate(bases) if e[0] < min(listed)]
         if below:
             bases = bases[below[-1]:]
-    return dataclasses.replace(p, base_sha256=sha, bases=bases)
+    return dataclasses.replace(p, base_sha256=sha, bases=bases, restores=marks)
+
+
+def prune_marks(marks: tuple[RestoreMark, ...], listed) -> tuple[RestoreMark, ...]:
+    """The restore marks (R76, B-I-1) whose safety copy may still be restored: a mark whose
+    copy is older than every copy in `listed` (the backup numbers listed now) goes - that
+    copy was rotated away; `listed` None or empty (not known): all kept. Only a prefix goes,
+    so a copy missing from a listing for a moment never loses its mark."""
+    if not listed:
+        return marks
+    return tuple(m for m in marks if m.copy >= min(listed))
 
 
 ROLES = ("master", "slave")                  # the world a one-slot restore («Recupera slot») restored
@@ -124,6 +156,35 @@ def _detail(data, version: int | None) -> str:
     """`blocked_detail` in the shape of `appsync.encode_detail` (which this module cannot
     import): JSON {"data": [...], "version": n or null}."""
     return json.dumps({"data": list(data), "version": version})
+
+
+def _hold_detail(numbers, version: int | None, older: int | None, back: int | None) -> str:
+    """The detail of the `DEALS_UNKNOWN` hold: the deals' numbers, and (m-4, R76) the copy a
+    restore of which is judged again by the versions (`older`) and the safety copy that puts
+    the deals back as they were (`back`): data [[numbers...], older, back]; with neither
+    known, the flat numbers of before (`synctext.blocked` reads both shapes)."""
+    numbers = list(numbers)
+    if older is None and back is None:
+        return _detail(numbers, version)
+    return _detail([numbers, older, back], version)
+
+
+def _older_copy(p: "Pair", version: int | None) -> int | None:
+    """The newest copy below `version` that a restore of judges by the versions again (m-4):
+    the base entry below it not a marker, no deal past `new` without its versions, after the
+    birth. None when there is none or it cannot be told (`version` None)."""
+    if version is None or any((d.state in _PAST_NEW and d.master_version is None)
+                              or (d.state in _DELIVERED and d.slave_version is None) for d in p.deals):
+        return None
+    c = version - 1
+    while c >= 1:
+        below = [(v, sha) for v, sha in p.bases if v < c]
+        if not below or below[-1][1] is not None:
+            break
+        c = below[-1][0]                       # every copy down to the marker has it below
+    if c < 1 or (p.born_version is not None and c <= p.born_version):
+        return None
+    return c
 
 
 def _check_options(found) -> None:
@@ -202,19 +263,73 @@ def restore_report(old: Pair, new: Pair, version: int | None) -> list[tuple[str,
     """The Registro lines of a restore (ruling R57; pure), one per deal in number order:
     ("deal_dropped_restore", n) for a deal of `old` gone from `new`; ("deal_rolled_back",
     n) for one back in `master_written` from a later state; ("deal_loan_back", n) for a
-    loan `exercised` in `old`, `done` in `new`. `version`: the copy restored, which the
-    caller's texts name (the codes do not depend on it)."""
+    loan `exercised` in `old`, `done` in `new`; ("deal_back_restore", n) for a deal of
+    `new` that `old` did not hold, or held at an earlier state (R76, B-I-1: the copy belongs
+    to the timeline before a restore that had dropped or rolled it back). `version`: the
+    copy restored, which the caller's texts name (the codes do not depend on it)."""
+    was = {d.number: d for d in old.deals}
     now = {d.number: d for d in new.deals}
     out = []
-    for d in sorted(old.deals, key=lambda d: d.number):
-        n = now.get(d.number)
+    for number in sorted(set(was) | set(now)):
+        d, n = was.get(number), now.get(number)
         if n is None:
-            out.append(("deal_dropped_restore", d.number))
+            out.append(("deal_dropped_restore", number))
+        elif d is None or _LATER.get(n.state, 0) > _LATER.get(d.state, 0):
+            out.append(("deal_back_restore", number))
         elif n.state == "master_written" and d.state != "master_written":
-            out.append(("deal_rolled_back", d.number))
+            out.append(("deal_rolled_back", number))
         elif d.state == "exercised" and n.state == "done":
-            out.append(("deal_loan_back", d.number))
+            out.append(("deal_loan_back", number))
     return out
+
+
+# the order of a deal's states, for `restore_report` (ended and exercised both follow done)
+_LATER = {"new": 0, "master_written": 1, "done": 2, "ended": 3, "exercised": 3}
+
+
+def _mark_of(p: Pair, version: int | None) -> "RestoreMark | None":
+    """The mark of the timeline copy `version` belongs to (R76, B-I-1): copies are made in
+    number order on the timeline of their moment, and each mark's copy closes one timeline,
+    so it is the mark with the smallest copy at or above `version`. None: the copy came after
+    every mark (the pair's own timeline), or `version` is not known."""
+    if version is None:
+        return None
+    return next((m for m in p.restores if m.copy >= version), None)
+
+
+def _on_mark(p: Pair, mark: RestoreMark, version: int) -> tuple[tuple[Deal, ...], str | None, bool]:
+    """(deals, digest, held) of a full restore of copy `version` on `mark`'s timeline: its
+    own copy, the deals and digest as they were (held when they were not sure then, unless
+    only done sales and swaps); an older copy of it, the restore rule on those deals as the
+    restore would have judged it then (with the pair's bases, which may make it unknown)."""
+    if mark.copy == version:
+        held = mark.held and any(not (d.state == "done" and d.kind in _NO_HOLD_KINDS)
+                                 for d in mark.deals)
+        return mark.deals, (None if mark.held else mark.b_digest), held
+    return _restored_deals(dataclasses.replace(p, deals=mark.deals), version, False, None)
+
+
+def _settled(found) -> dict[int, str]:
+    """{number: state} of the deals past `new`, `ended` as `done` (R56): what two judgments
+    of one copy are compared on."""
+    return {d.number: ("done" if d.state == "ended" else d.state) for d in found if d.state != "new"}
+
+
+def timeline_refusal(p: Pair, version: int | None, role: str | None) -> tuple[int, ...]:
+    """Step 0 of the restore rule for the marks (R76, B-I-1; pure): the numbers of the deals
+    that forbid a «Recupera slot» (`role` "master" / "slave") of copy `version` because that
+    copy belongs to the timeline of a restore mark and holds them otherwise than the pair's
+    own timeline does at that copy: the world restored and the other would disagree on them,
+    and no write of the product repairs it (as R54). Empty for a full restore, `version` None,
+    or a copy after every mark."""
+    if role not in ROLES or version is None:
+        return ()
+    mark = _mark_of(p, version)
+    if mark is None:
+        return ()
+    there = _settled(_on_mark(p, mark, version)[0])
+    here = _settled(_restored_deals(p, version, False, None)[0])
+    return tuple(sorted(n for n in set(there) | set(here) if there.get(n) != here.get(n)))
 
 
 def cancel_deal(p: Pair, number: int) -> Pair:
@@ -234,7 +349,7 @@ def cancel_deal(p: Pair, number: int) -> Pair:
 
 
 def after_restore(p: Pair, version: int | None = None, newest: int | None = None,
-                  partial: bool = False, role: str | None = None) -> Pair:
+                  partial: bool = False, role: str | None = None, listed=None) -> Pair:
     """Backup `version` was restored (None: not known). When the files restored
     predate the birth (`version` <= `born_version`, both known): nothing about
     the pair holds, its deals and their numbers included (R64 OPEN-14). Otherwise
@@ -276,7 +391,24 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
     8. After a known restore, the lowest deal left in `master_written` - rolled back or
        kept - puts its `master_digest` back as the pair's `b_digest` (R68, R71 (1)); with
        none, or an unknown copy, no digest, as before.
-    A blocked pair (the hold included) is cleared as before, and judged again."""
+    A blocked pair (the hold included) is cleared as before, and judged again.
+
+    The marks (ruling R76, B-I-1; `Pair.restores`). A restore whose deals come out other
+    than they went in is remembered by its safety copy `newest` (the "prima del ripristino"
+    copy, or the newest copy when the files were already saved): `RestoreMark(newest, the
+    deals and digest before, held)` - `held` when a write was pending its check or the pair
+    was stopped. A later full restore of a copy that belongs to a mark's timeline (`_mark_of`:
+    the mark with the smallest copy at or above it) is judged on that timeline's deals:
+    exactly the mark's copy puts the deals and the digest back as they were (a `held` mark
+    holds `DEALS_UNKNOWN` instead, digest none); an older copy of that timeline gets the
+    rule above applied to the mark's deals. A copy after every mark is judged on the pair's
+    own deals, as before. A one-slot restore of a copy whose timeline holds the deals
+    otherwise than the pair's raises ValueError (`timeline_refusal`, step 0, the caller's
+    before any file moves); otherwise it follows steps 2-8 on the pair's deals. Marks whose
+    copy is older than every copy in `listed` go (`prune_marks`); a restore to before the
+    birth drops them all. The hold's detail names, besides the deals, the newest older copy
+    judged by the versions again (`_older_copy`) and, for a copy of a mark's timeline, the
+    mark's copy that puts the deals back (`_hold_detail`)."""
     if role is not None and (role not in ROLES or not partial):
         raise ValueError("role %r of a restore with partial=%r" % (role, partial))
     if version is not None and p.born_version is not None and version <= p.born_version:
@@ -285,7 +417,19 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
     if restore_refusal(p, version, role):
         raise ValueError("restore_refused: a master-only restore of copy %s across deals %s"
                          % (version, restore_refusal(p, version, role)))
-    kept, digest, held = _restored_deals(p, version, partial, role)
+    if timeline_refusal(p, version, role):
+        raise ValueError("restore_refused: a one-slot restore of copy %s of another timeline, "
+                         "deals %s" % (version, timeline_refusal(p, version, role)))
+    mark = None if partial else _mark_of(p, version)
+    if mark is not None:
+        kept, digest, held = _on_mark(p, mark, version)
+        _check_options(kept)
+    else:
+        kept, digest, held = _restored_deals(p, version, partial, role)
+    marks = prune_marks(p.restores, listed)
+    if newest is not None and tuple(kept) != p.deals:
+        marks = tuple(m for m in marks if m.copy < newest) + (
+            RestoreMark(newest, p.deals, p.b_digest, p.pending is not None or bool(p.blocked)),)
     base, bases = None, ()
     if version is not None:
         base = _base_below(p.bases, version)
@@ -295,11 +439,15 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
         bases = tuple(e for e in p.bases if e[0] < version) + (((later[0], None),) if later else ())
         if newest is not None and newest >= version:
             bases = tuple(e for e in bases if e[0] < newest) + ((newest, base),)
-    return Pair(a=p.a, b=p.b, born=p.born, born_on=p.born_on,
-                birth_stage=p.birth_stage if p.born else "", born_version=p.born_version,
-                base_sha256=base, bases=bases, deals=kept, next_deal=p.next_deal, b_digest=digest,
-                blocked=DEALS_UNKNOWN if held else "",
-                blocked_detail=_detail((d.number for d in kept), version) if held else "")
+    out = Pair(a=p.a, b=p.b, born=p.born, born_on=p.born_on,
+               birth_stage=p.birth_stage if p.born else "", born_version=p.born_version,
+               base_sha256=base, bases=bases, deals=tuple(kept), next_deal=p.next_deal, b_digest=digest,
+               restores=marks)
+    if not held:
+        return out
+    return dataclasses.replace(out, blocked=DEALS_UNKNOWN, blocked_detail=_hold_detail(
+        (d.number for d in kept), version, _older_copy(out, version),
+        mark.copy if mark is not None and mark.copy != version else None))
 
 
 def _is_int(v) -> bool:
@@ -409,6 +557,19 @@ def _deal_from_dict(d) -> Deal:
                 state=state, master_digest=_opt(d, "master_digest", _str), **fields)
 
 
+def _deal_list(raw, next_deal: int) -> tuple[Deal, ...]:
+    """The deals of a list in a pair file: numbers distinct positive ints below `next_deal`,
+    every option with its loan (ruling R55: an orphan option is not a pair); else raises."""
+    if not isinstance(raw, list):
+        raise TypeError("deals must be a list")
+    found = tuple(_deal_from_dict(e) for e in raw)
+    numbers = [x.number for x in found]
+    if len(set(numbers)) != len(numbers) or not all(0 < n < next_deal for n in numbers):
+        raise TypeError("deal numbers must be distinct, positive and below next_deal")
+    _check_options(found)
+    return found
+
+
 def _deals_from(d: dict) -> tuple[tuple[Deal, ...], int]:
     """(deals, next_deal) of a pair file; a file without the keys: ((), 1). A deal or a
     counter that is not well formed raises (the file becomes .rotto): numbers must be
@@ -418,14 +579,36 @@ def _deals_from(d: dict) -> tuple[tuple[Deal, ...], int]:
     raw = d["deals"] if "deals" in d else []
     if not (_is_int(next_deal) and next_deal >= 1):
         raise TypeError("next_deal must be an int of at least 1")
+    return _deal_list(raw, next_deal), next_deal
+
+
+def _marks_from(raw, next_deal: int, digests: bool) -> tuple[RestoreMark, ...]:
+    """The restore marks of a pair file (R76, B-I-1): [{"copy": n, "deals": [...], "b_digest":
+    str or null, "held": bool}, ...] by strictly rising copy; absent (a file of before the
+    marks): (). Anything else raises (the file becomes .rotto). `digests` False (a file with
+    no `digest_unit`): the marks' digests are stale too and dropped."""
+    if raw is None:
+        return ()
     if not isinstance(raw, list):
-        raise TypeError("deals must be a list")
-    found = tuple(_deal_from_dict(e) for e in raw)
-    numbers = [x.number for x in found]
-    if len(set(numbers)) != len(numbers) or not all(0 < n < next_deal for n in numbers):
-        raise TypeError("deal numbers must be distinct, positive and below next_deal")
-    _check_options(found)
-    return found, next_deal
+        raise TypeError("restores must be a list")
+    out = []
+    for e in raw:
+        if not isinstance(e, dict):
+            raise TypeError("a restore mark must be an object")
+        copy, held = e["copy"], e.get("held", False)
+        if not (_is_int(copy) and copy >= 1 and isinstance(held, bool)):
+            raise TypeError("bad restore mark")
+        if out and copy <= out[-1].copy:
+            raise TypeError("restore marks must rise")
+        digest = _opt(e, "b_digest", _str)
+        out.append(RestoreMark(copy, _deal_list(e.get("deals", []), next_deal),
+                               digest if digests else None, held))
+    return tuple(out)
+
+
+def _mark_to_dict(m: RestoreMark) -> dict:
+    return {"copy": m.copy, "deals": [_deal_to_dict(x) for x in m.deals], "b_digest": m.b_digest,
+            "held": m.held}
 
 
 def _deal_to_dict(x: Deal) -> dict:
@@ -468,7 +651,9 @@ def _pair_from_dict(d) -> Pair:
                 blocked=blocked, blocked_detail=detail,
                 born_version=_opt(d, "born_version", _is_int),
                 base_sha256=_opt(d, "base_sha256", _str),
-                bases=_bases_from(d.get("bases")), deals=deals, next_deal=next_deal)
+                bases=_bases_from(d.get("bases")), deals=deals, next_deal=next_deal,
+                restores=_marks_from(d.get("restores"), next_deal,
+                                     d.get("digest_unit") == DIGEST_UNIT))
 
 
 # The states of a pair file (`peek`, `load_state`).
@@ -493,8 +678,8 @@ def _read(path: str) -> tuple[Pair | None, str, str, bool]:
     except UnicodeDecodeError as e:              # read, and not text: content, not access
         return None, INVALID, str(e), False
     except fileio.Unreadable as e:               # a sharing or permission error: not now
-        cause = e.cause if e.cause is not None else e
-        return None, UNREADABLE, str(cause) or type(cause).__name__, False
+        # m-1 (R76): the plain phrase of `fileio.Unreadable`, never «[Errno 13] … 'C:\\…'»
+        return None, UNREADABLE, str(e), False
     try:
         raw = json.loads(text)
         p = _pair_from_dict(raw)
@@ -587,6 +772,7 @@ def save(p: Pair, path: str) -> None:
         "base_sha256": p.base_sha256,
         "bases": [[v, sha] for v, sha in p.bases],
         "deals": [_deal_to_dict(x) for x in p.deals], "next_deal": p.next_deal,
+        "restores": [_mark_to_dict(m) for m in p.restores],
     }
     # F-5: the replace retried; `fileio.Busy` when another program still holds the file
     fileio.write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2), prefix=".dualml-")

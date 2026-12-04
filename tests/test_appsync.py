@@ -497,7 +497,7 @@ class ControllerTest(unittest.TestCase):
             c = self.make()
         unreadable = synctext.PAIR_UNREADABLE.format(detail="[Errno 13] file in uso da un altro processo")
         self.assertEqual((c.pair, c.broken, c.notice), (pair.Pair(), True, unreadable))
-        self.assertIn("non si legge ([Errno 13] file in uso", c.notice)
+        self.assertNotIn("Errno", c.notice)                      # m-1 (R76): the plain text only
         self.assertEqual(c.do_write(loaded("master"), frozenset(), CURRENT), ("failed", [unreadable]))
         self.assertEqual(c.birth_preflight(loaded("master"), CURRENT),
                          appsync.Preflight((), stop=unreadable))
@@ -760,10 +760,12 @@ class PreflightTest(ControllerTest):
                          advisor.SyncView(world="slave", text=text, step_needed=False))
         self.assertEqual(c.preflight(loaded("master", D(2027, 2, 4)), CURRENT),
                          appsync.Preflight(syncchain.plan("master", "slave", False)))
-        # in the slave: the same advice, nothing to write, no stage
+        # in the slave: the same advice, nothing to write, no stage; R76 (W-B item 2): the
+        # slave's step note `slave_lives_day` follows it
         c = self.make(FakeMonitor(slave), FakeSnaps(master=(master, SHA_M)))
+        note = synctext.finding(gate.Finding("slave_lives_day", gate.NOTE, (D(2027, 1, 31),)), names())
         self.assertEqual(c.view(loaded("slave", D(2027, 1, 31)), CURRENT),
-                         advisor.SyncView(world="slave", text=text, step_needed=False))
+                         advisor.SyncView(world="slave", text=text + " " + note, step_needed=False))
         self.assertEqual(c.preflight(loaded("slave", D(2027, 1, 31)), CURRENT), appsync.Preflight(()))
 
     def test_view_names_the_jump_before_b_match(self):
@@ -3539,16 +3541,288 @@ class DealRestoreTest(DealControllerTest):
         self.assertEqual(c.restored(10), [synctext.restore_line("deal_dropped_restore", 1, 10, names())])
         c.restored(11)
         p = self.pair_now()
-        self.assertEqual((p.deals, p.pending, p.next_deal), ((), None, 2))
-        # the master holds the deal, the pair does not: the master's step stops, no write
-        p = dataclasses.replace(p, b_digest=overlay.club_digest(slave, B))
-        pair.save(p, self.pair_path)
+        # R76 (B-I-1): copy 11 is the safety copy of the restore of copy 10, made while the
+        # deal's write waited for its check: the deal comes back and the pair holds
+        # `deals_unknown` (before: no deal, and the master's step stopped `user_clubs_deal`,
+        # «passato … nei menu del gioco», false)
+        self.assertEqual((p.deals, p.pending, p.next_deal, p.blocked), ((d,), None, 2, pair.DEALS_UNKNOWN))
         c = self.ctl(after, "master", slave)
-        want = appsync._step_stop(steps.master_step(after, slave, A, B), full_names(after))
-        self.assertIn("passato tra", want)                                  # user_clubs_deal
+        want = c._blocked_text()
+        self.assertIn("l'affare n. 1", want)
         self.assertEqual(c.view(self.status(), CURRENT).blocked, want)
         self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("failed", [want]))
         self.assert_no_write()
+
+
+class SyncCodesShownTest(DealControllerTest):
+    """R76 (W-B item 2): the window shows the sync layer's new codes of W-A through synctext -
+    the turn row `deal_needs_same_date` (number, master_version), the slave's stop
+    `deal_not_in_master` (number, master_version), the notes `slave_day_first` (F) of a master
+    step that writes nothing and `slave_lives_day` (F) - in the view and at the press."""
+    F = D(2026, 12, 31)
+    SAME_DATE = ("L'affare n. 1 è scritto nella master, ma la master e la slave non sono più insieme "
+                 "alla data dell'affare: si porta nella slave solo con i due mondi a quella data. "
+                 "Nessuna scrittura: chiudi il gioco, ripristina la copia n. 12 (di prima che "
+                 "l'affare fosse scritto nella master) e registra di nuovo l'affare.")
+    NOT_IN_MASTER = ("L'affare n. 1 risulta scritto nella master, ma il mondo della master non "
+                     "contiene la sua scrittura (per esempio dopo un ripristino della master): non si "
+                     "può portare nella slave. Nessuna scrittura: chiudi il gioco, ripristina la copia "
+                     "n. 12 (di prima che l'affare fosse scritto nella master) e registra di nuovo "
+                     "l'affare.")
+    DAY_FIRST = "La slave deve prima passare da sola il 31/12/2026: per ora non porto nulla nella master."
+    LIVES_DAY = "Il 31/12/2026 la slave deve passarlo da sola: per ora non porto nulla dalla master."
+
+    def setUp(self):
+        super().setUp()
+        self.master, self.slave = self.worlds()
+        self.born_with(self.slave, ())
+
+    def boundary(self):
+        return giro.Move("slave", "boundary", True, None, None, data=(self.F,))
+
+    def test_the_turn_row_deal_needs_same_date(self):
+        move = giro.Move("master", "", False, None, None, "deal_needs_same_date", (1, 12))
+        for role, live, other in (("master", self.master, self.slave), ("slave", self.slave, self.master)):
+            with self.subTest(role=role):
+                c = self.ctl(live, role, other)
+                with mock.patch.object(giro, "next_move", return_value=move):
+                    self.assertEqual(c.view(self.status(), CURRENT).blocked, self.SAME_DATE)
+                    self.assertEqual(c.preflight(self.status(), CURRENT).stop, self.SAME_DATE)
+
+    def test_the_slave_stop_deal_not_in_master(self):
+        move = giro.Move("slave", "deal_to_slave", False, None, None, data=(1,))
+        step = steps.Step(steps.LOOP_SLAVE, None, gate.verdict(
+            [gate.Finding("deal_not_in_master", gate.STOP, (1, 12))]))
+        c = self.ctl(self.slave, "slave", self.master)
+        with mock.patch.object(giro, "next_move", return_value=move), \
+                mock.patch.object(steps, "slave_step", return_value=step):
+            self.assertEqual(c.view(self.status(), CURRENT).blocked, self.NOT_IN_MASTER)
+            self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("failed", [self.NOT_IN_MASTER]))
+        self.assert_no_write()
+
+    def test_the_master_note_slave_day_first(self):
+        step = steps.Step(steps.NONE, None, gate.verdict([gate.Finding("slave_day_first", gate.NOTE, (self.F,))]))
+        c = self.ctl(self.master, "master", self.slave)
+        with mock.patch.object(giro, "next_move", return_value=self.boundary()), \
+                mock.patch.object(steps, "master_step", return_value=step):
+            view = c.view(self.status(), CURRENT)
+            self.assertEqual((view.blocked, view.step_needed), ("", False))
+            self.assertEqual(view.text, synctext.reason(self.boundary(), full_names(self.master)) + " " + self.DAY_FIRST)
+            # at the press: nothing written, the note in the Registro (6366d0d: no line at all)
+            self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("nothing", [self.DAY_FIRST]))
+        self.assert_no_write()
+
+    def test_the_slave_note_slave_lives_day(self):
+        step = steps.Step(steps.NONE, None, gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (self.F,))]))
+        c = self.ctl(self.slave, "slave", self.master)
+        with mock.patch.object(giro, "next_move", return_value=self.boundary()), \
+                mock.patch.object(steps, "slave_step", return_value=step):
+            view = c.view(self.status(), CURRENT)
+            self.assertEqual(view.text, synctext.reason(self.boundary(), full_names(self.master)) + " " + self.LIVES_DAY)
+            self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("nothing", [self.LIVES_DAY]))
+        # a step that writes, or stops: its notes are not told this way
+        for other in (steps.Step(steps.NONE, b"x", step.verdict),
+                      steps.Step(steps.NONE, None, gate.verdict(list(step.verdict.findings) + [
+                          gate.Finding("sync_error", gate.STOP, ("x",))]))):
+            self.assertEqual(appsync.told_notes(other, names()), [])
+
+
+class HeldRottoTest(DealCase):
+    """R76 (review B m-8): after a restore or a registration coppia.json is written; a
+    coppia.json.rotto another program holds is named (not «coppia.json non scritto») and
+    renamed at the next action."""
+
+    def test_a_held_rotto_is_named_and_renamed_later(self):
+        for action in ("restored", "forget"):
+            with self.subTest(action=action):
+                self.born()
+                rotto = self.pair_path + ".rotto"
+                pathlib.Path(rotto).write_text("{rotto", encoding="utf-8")
+                c = self.make()
+                self.assertTrue(c.broken)
+                reader = fio.Reader(rotto)                 # others may read it, not rename it
+                try:
+                    with mock.patch.object(fileio.time, "sleep"):
+                        lines = getattr(c, action)()       # 6366d0d: `fileio.Busy` raised
+                finally:
+                    reader.close()
+                self.assertEqual(lines, [synctext.ROTTO_NOT_RENAMED])
+                self.assertIn("coppia.json.rotto", synctext.ROTTO_NOT_RENAMED)
+                self.assertEqual((c.broken, c.unsaved, os.path.exists(rotto)), (False, "", True))
+                self.assertTrue(os.path.exists(self.pair_path))
+                self.assertEqual(c.retry_save(), "")       # the next action renames it
+                self.assertFalse(os.path.exists(rotto))
+                for old in pathlib.Path(self.dir).glob("coppia.json.rotto.*"):
+                    old.unlink()
+
+
+class StoppedPairDealTest(DealControllerTest):
+    """R76 (review B m-5): a pair stopped by any stop tells that stop in the deal window, never
+    «C'è ancora un passaggio da finire: prima «Esegui passaggio»», which only shows it again."""
+
+    def test_every_deal_action_says_the_stop(self):
+        master, slave = self.worlds("a")
+        loan = dl.loan_with_option(deals_mod.LOAN_AB)
+        self.born_with(slave, (loan,), blocked="write_failed", blocked_detail=appsync.encode_detail((3,)))
+        c = self.ctl(master, "master", slave)
+        stop = synctext.blocked("write_failed", names(), (3,))
+        busy = synctext.deal_refusal("pair_busy", names())
+        self.assertEqual(c.deal_form_refusals(self.status(), CURRENT), [stop])     # 6366d0d: [busy]
+        self.assertEqual(c.deal_check(loan_form(), self.status(), CURRENT), [stop])
+        self.assertEqual(c.record_deal(loan_form(), self.status(), CURRENT), ("failed", [stop]))
+        self.assertEqual(c.option_check(1, self.status(), CURRENT), [stop])
+        self.assertEqual(c.record_option(1, self.status(), CURRENT), ("failed", [stop]))
+        self.assertEqual(self.pair_now().deals, (loan,))
+        # a pending write, or a deal in course: «Esegui passaggio» is the way, as before
+        self.born_with(slave, (loan, deal_new(deals_mod.SALE_BA, number=2)))
+        c = self.ctl(master, "master", slave)
+        self.assertIn(busy, c.deal_form_refusals(self.status(), CURRENT))
+
+
+class HeldFileViewTest(DealControllerTest):
+    """F-5 gaps (R76, W-B item 4; review B m-1, m-2, m-3): a file of DualML held by a real
+    second handle (nobody else may read it) is the plain FILE_UNREADABLE stop - never «no
+    photograph», never «[Errno 13] …» - and the view does not keep it once the file is free."""
+
+    def setUp(self):
+        super().setUp()
+        self.master, self.slave = self.worlds()
+        self.born_with(self.slave, ())
+
+    def held_view(self, c, path):
+        reader = fio.Reader(path, deny_read=True)
+        try:
+            with mock.patch.object(fileio.time, "sleep"):          # the retries take no real time
+                return (c.view(self.status(), CURRENT), c.preflight(self.status(), CURRENT),
+                        c.do_write(self.status(), frozenset(), CURRENT))
+        finally:
+            reader.close()
+
+    def test_a_held_photograph(self):
+        self.ctl(self.master, "master", self.slave)
+        free = self.controller().view(self.status(), CURRENT)
+        self.assertFalse(free.blocked)
+        for name in ("slave.json", "slave.bin.z"):
+            with self.subTest(held=name):
+                c = self.controller()
+                view, pre, got = self.held_view(c, os.path.join(self.dir, "snapshots", name))
+                want = synctext.FILE_UNREADABLE.format(name=name, again=synctext.AGAIN_WINDOW)
+                # 6366d0d: `no_snapshot` («carica lo slot … e salvalo»), kept until the key changed
+                self.assertEqual((view.blocked, pre.stop, got), (want, want, ("failed", [want])))
+                self.assertEqual(c.view(self.status(), CURRENT), free)         # not cached
+        self.assert_no_write()
+
+    def test_a_held_base(self):
+        self.ctl(self.master, "master", self.slave)
+        sha = pair.base_store(self.written).save(self.slave)
+        self.born_with(self.slave, (), base_sha256=sha)
+        free = self.controller().view(self.status(), CURRENT)
+        c = self.controller()
+        name = "base-%s.bin.z" % sha
+        view, pre, got = self.held_view(c, os.path.join(self.dir, "sync", name))
+        want = synctext.FILE_UNREADABLE.format(name=name, again=synctext.AGAIN_WINDOW)
+        # 6366d0d: «I due mondi non si possono confrontare … Dettaglio tecnico: il file …», cached
+        self.assertEqual((view.blocked, pre.stop, got), (want, want, ("failed", [want])))
+        self.assertEqual(c.view(self.status(), CURRENT), free)
+        self.assert_no_write()
+
+    def test_a_held_pair_file_says_it_plainly(self):
+        reader = fio.Reader(self.pair_path, deny_read=True)
+        try:
+            with mock.patch.object(fileio.time, "sleep"):
+                c = self.make()
+        finally:
+            reader.close()
+        self.assertEqual((c.unreadable, c.hold), (True, synctext.PAIR_UNREADABLE))
+        self.assertNotIn("Errno", c.hold)                      # m-1: 6366d0d «[Errno 13] … 'C:\\…'»
+        self.assertNotIn(os.path.dirname(self.pair_path), c.hold)
+
+
+class RestoreStore(Listed):
+    """`backups.BackupStore` as `restored` reads it: the copies listed and the safety copy the
+    last restore made (`last_safety_version`)."""
+    def __init__(self, *numbers, safety=None):
+        super().__init__(*numbers)
+        self.last_safety_version = safety
+
+    def restore(self, number, safety):
+        """One more restore: `safety` made, now the newest."""
+        self.numbers += (safety,)
+        self.last_safety_version = safety
+
+
+class RestoreMarkControllerTest(DealControllerTest):
+    """R76 (B-I-1), the controller on the deal worlds: the reviewer's two measured sequences
+    (`probe_q1.py`), «Ripristina» copy 11 (safety copy 15), then «Ripristina» copy 15."""
+
+    def test_safety_copy_of_a_loan_with_option(self):
+        master, slave = self.worlds("a")
+        loan = dl.loan_with_option(deals_mod.LOAN_AB, master_version=12, slave_version=13)
+        self.born_with(slave, (loan,), bases=((9, "9" * 64),))
+        store = RestoreStore(*range(1, 15))
+        c = self.ctl(master, "master", slave, backups=store)
+        store.restore(11, 15)
+        self.assertEqual(c.restored(11), [synctext.restore_line("deal_dropped_restore", 1, 11, names())])
+        store.restore(15, 16)
+        lines = c.restored(15)
+        p = self.pair_now()
+        # 6366d0d: deals=(), no hold, «Esercita il riscatto» `no_option` for ever
+        self.assertEqual((p.deals, p.blocked, p.b_digest), ((loan,), "", overlay.club_digest(slave, B)))
+        self.assertEqual(lines, [synctext.restore_line("deal_back_restore", 1, 15, names())])
+        self.assertEqual(lines, ["Affare n. 1: rimesso com'è nella copia di sicurezza n. 15."])
+        deal, refused = appsync.option_refusals(1, master, slave, p, A, B, ON, frozenset())
+        self.assertIsNotNone(deal)
+        self.assertNotIn(("no_option", ()), refused)
+
+    def test_safety_copy_of_a_sale_written_in_the_master(self):
+        after, slave, d, every = stp.written_pair(deals_mod.SALE_AB)
+        d = dataclasses.replace(d, master_version=12, master_digest=overlay.club_digest(slave, B))
+        self.born_with(slave, (d,), bases=((9, "9" * 64),))
+        store = RestoreStore(*range(1, 15))
+        c = self.ctl(after, "master", slave, backups=store)
+        store.restore(11, 15)
+        c.restored(11)
+        self.assertEqual(self.pair_now().deals, ())
+        store.restore(15, 16)
+        c.restored(15)
+        p = self.pair_now()
+        self.assertEqual((p.deals, p.blocked), ((d,), ""))
+        # 6366d0d: the master's step stopped `user_clubs_deal` («passato … nei menu del gioco»,
+        # false: DualML moved him); now the turn rule hands the deal to the slave
+        view = self.ctl(after, "master", slave, backups=store).view(self.status(), CURRENT)
+        self.assertEqual(view.blocked, "")
+        self.assertNotIn("nei menu del gioco", view.text)
+        self.assertEqual(view.text, synctext.reason(
+            giro.next_move(after, slave, A, B, p.b_digest, pending_deals=p.deals), full_names(after)))
+        self.assertIn("Affare n. 1 scritto nella master", view.text)
+
+    def test_newest_copy_is_the_stores_safety_copy(self):
+        # the restore's own safety copy, even when the listing reads one short or not at all
+        loan = dl.loan_with_option(deals_mod.LOAN_AB, master_version=12, slave_version=13)
+        for listing in ((1, 2, 3, 13), None):
+            with self.subTest(listing=listing):
+                self.born(deals=(loan,), next_deal=2, bases=((9, "9" * 64),))
+                store = RestoreStore(*(listing or ()), safety=15)
+                if listing is None:
+                    store.list = mock.Mock(side_effect=fileio.Unreadable("meta.json"))
+                c = self.make()
+                c.backups = store
+                c.restored(11)
+                self.assertEqual([m.copy for m in self.pair_now().restores], [15])
+
+    def test_recover_slot_of_the_safety_copy_is_refused_before_any_file(self):
+        loan = dl.loan_with_option(deals_mod.LOAN_AB, master_version=12, slave_version=13)
+        self.born(deals=(loan,), next_deal=2, bases=((9, "9" * 64),))
+        c = self.make()
+        c.backups = store = RestoreStore(*range(1, 15))
+        store.restore(11, 15)
+        c.restored(11)
+        before = pathlib.Path(self.pair_path).read_bytes()
+        for role in ("master", "slave"):
+            with self.subTest(role=role):
+                self.assertEqual(c.restore_check(15, role), synctext.recover_timeline_refused(15, (1,)))
+        self.assertEqual(c.restore_check(15, None), "")
+        self.assertEqual(pathlib.Path(self.pair_path).read_bytes(), before)
 
 
 class DealDigestTest(DealControllerTest):
@@ -3842,17 +4116,24 @@ class FixRoundMinorTest(DealControllerTest):
         number = self.predumps.save("master", A, "x", master, blockmap.current_date(master)).number
         pend = pair.Pending("master", "return_b", self.written.save(written), number, 12, None)
         self.born(b_digest="old", pending=pend, deals=(loan,), next_deal=2)
-        c = self.controller()
-        real = self.snaps.load
-
-        def load(role):
-            if role == "slave":
-                raise fileio.Unreadable(os.path.join(self.dir, "slave.bin.z"))
-            return real(role)
-        with mock.patch.object(self.snaps, "load", side_effect=load), \
-                mock.patch.object(deals_mod, "loan_state", side_effect=AssertionError("read")):
-            self.assertEqual(c.do_verify(self.status(), saved("master")), ("ok", [synctext.VERIFIED]))
-        self.assertEqual((self.pair_now().deals, self.pair_now().pending), ((loan,), None))
+        # R76 (W-B item 4): the slave's photograph held by a real second handle (nobody else
+        # may read it), the raise the real store makes (`fileio.Unreadable`), its retries with
+        # no real wait; the JSON or the packed block
+        for name in ("slave.json", "slave.bin.z"):
+            with self.subTest(held=name):
+                pend = pair.Pending("master", "return_b", self.written.save(written), number, 12, None)
+                self.born(b_digest="old", pending=pend, deals=(loan,), next_deal=2)
+                c = self.controller()
+                reader = fio.Reader(os.path.join(self.dir, "snapshots", name), deny_read=True)
+                try:
+                    with self.assertRaises(fileio.Unreadable), mock.patch.object(fileio.time, "sleep"):
+                        self.snaps.load("slave")
+                    with mock.patch.object(fileio.time, "sleep"), \
+                            mock.patch.object(deals_mod, "loan_state", side_effect=AssertionError("read")):
+                        self.assertEqual(c.do_verify(self.status(), saved("master")), ("ok", [synctext.VERIFIED]))
+                finally:
+                    reader.close()
+                self.assertEqual((self.pair_now().deals, self.pair_now().pending), ((loan,), None))
 
     def test_the_hold_after_a_raise_only_with_deals(self):
         self.born(b_digest="D", base_sha256="77" * 32)

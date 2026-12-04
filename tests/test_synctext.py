@@ -262,10 +262,11 @@ class TextTest(unittest.TestCase):
                          "per intero dopo l'annullamento (ordine della rosa cambiato). Nella "
                          "master Benevento è gestito dalla IA; l'effetto è ancora da controllare "
                          "sul gioco.")
+        # R76 (review B m-11): not «l'ultima copia di sicurezza», which may hold the same move
         self.assertEqual(f("user_clubs_deal"),
                          "Giulio Vinciati è passato tra Milan e Benevento nei menu del gioco: gli "
                          "affari tra i due club si fanno dalla finestra di DualML. Nessuna "
-                         "scrittura: ripristina l'ultima copia di sicurezza.")
+                         "scrittura: ripristina una copia di sicurezza di prima di quel passaggio.")
         self.assertEqual(f("slave_departure"),
                          "Giulio Vinciati ha lasciato Benevento nella slave (accordo preso nel "
                          "mondo della slave): portarlo nella master non è ancora gestito. Nessuna "
@@ -283,10 +284,15 @@ class TextTest(unittest.TestCase):
                          "mondi alla stessa data. Nessuna scrittura: ripristina una copia di "
                          "sicurezza della master di prima che la master superasse la data della "
                          "slave.")
+        # R78 (carried to W-B): the way out is a whole copy; the master's slot alone drops the
+        # base again
         self.assertEqual(f("ai_move_no_base"),
                          "La rosa di Benevento nella master e nella slave non coincide e manca il "
                          "mondo di partenza per capire chi ha spostato i giocatori: nessuna "
-                         "scrittura. Ripristina una copia di sicurezza di prima dello spostamento.")
+                         "scrittura. Chiudi il gioco e ripristina con «Ripristina» una copia di "
+                         "sicurezza intera (i due slot insieme) di prima che la master superasse la "
+                         "data della slave: il recupero della sola master non basta, perché toglie "
+                         "di nuovo il mondo di partenza.")
         # a free player the AI signed for B goes back to the free list
         free = gate.Finding("ai_undone", gate.NOTE, (88, "arrival", B_TOK, 0xFFFFFFFF))
         self.assertEqual(T.finding(free, N), "Annullata una mossa della IA della master: Giulio "
@@ -308,10 +314,11 @@ class TextTest(unittest.TestCase):
         self.assertEqual(f("loan_end_waits"),
                          "Il prestito di Giulio Vinciati è finito il 31/12/2026 nella slave: nella "
                          "master finirà da solo quando la master arriverà a quella data.")
+        # R76 (review B m-11): not «l'ultima copia di sicurezza» (R66 (3), R67 (3) elsewhere)
         self.assertEqual(f("loan_end_jump"),
                          "Il prestito di Giulio Vinciati finiva il 31/12/2026: la master ha già "
-                         "passato quella data, la slave no. Nessuna scrittura: ripristina l'ultima "
-                         "copia di sicurezza.")
+                         "passato quella data, la slave no. Nessuna scrittura: ripristina una copia "
+                         "di sicurezza di prima che la master passasse il 31/12/2026.")
         # ruling R66 (3); rulings R66 (2), R67 (2)-(3): one code for both owners
         self.assertEqual(f("deal_waits_ai_moves"),
                          "L'affare n. 3 è scritto nella master e aspetta la slave, ma intanto la IA "
@@ -692,10 +699,31 @@ class TextTest(unittest.TestCase):
                          "finché esiste il file .rotto).")
 
     def test_unreadable_pair_file_message(self):
-        self.assertEqual(T.PAIR_UNREADABLE.format(detail="file in uso"),
+        # R76 (review B m-1): no system error text; the detail given is not shown
+        self.assertEqual(T.PAIR_UNREADABLE.format(detail="[Errno 13] file in uso: 'C:\\x\\coppia.json'"),
                          "ATTENZIONE: il file della coppia (coppia.json) in questo momento non si "
-                         "legge (file in uso). DualML non scrive nulla finché non lo legge: chiudi "
-                         "DualML e riaprilo. Il file non è stato toccato.")
+                         "legge: probabilmente un altro programma lo tiene aperto in questo momento "
+                         "(un antivirus, un programma di backup o di sincronizzazione, un comando "
+                         "syncstep). DualML non scrive nulla finché non lo legge: chiudi il programma "
+                         "che lo sta usando, se lo conosci, poi chiudi DualML e riaprilo. Il file non "
+                         "è stato toccato e non si è perso nulla.")
+        self.assertEqual(T.ROTTO_NOT_RENAMED,
+                         "Non riesco a rinominare il file coppia.json.rotto di DualML: probabilmente "
+                         "un altro programma lo tiene aperto in questo momento (un antivirus, un "
+                         "programma di backup o di sincronizzazione, un comando syncstep). Il file "
+                         "coppia.json è scritto e non si è perso nulla; DualML riprova da solo a ogni "
+                         "pulsante premuto. Se DualML viene chiuso prima, al prossimo avvio si ferma di "
+                         "nuovo per quel file: allora chiudi il programma che lo usa e ripeti il "
+                         "ripristino (o la registrazione).")
+
+    def test_cup_hole_numbers_read_back_as_a_list(self):
+        # R76 (review A T4): one match singular, several plural, also as a list (JSON)
+        for numbers, head in (([5497], "la partita di coppa n. 5497 del 10/01/2027 ha"),
+                              ([5497, 5498], "le partite di coppa n. 5497, 5498 del 10/01/2027 hanno"),
+                              ((5497, 5498), "le partite di coppa n. 5497, 5498 del 10/01/2027 hanno")):
+            with self.subTest(numbers=numbers):
+                self.assertTrue(T.blocked("cup_hole", N, (numbers, D(2027, 1, 10), "slave"))
+                                .startswith("ATTENZIONE: " + head + " un posto vuoto nella slave: "))
 
     def test_misura_without_a_pair_says_so(self):
         self.assertEqual(T.MISURA_NO_PAIR,
@@ -745,7 +773,7 @@ DEAL_BLOCKED = {
     "deals_unknown": (2, 4),
 }
 DEAL_REASONS = {"deal_to_write": ("master", (3,)), "deal_to_slave": ("slave", (3,))}
-DEAL_RESTORE_LINES = ("deal_dropped_restore", "deal_rolled_back", "deal_loan_back")
+DEAL_RESTORE_LINES = ("deal_dropped_restore", "deal_rolled_back", "deal_loan_back", "deal_back_restore")
 
 
 def warned(code, data=()):
@@ -810,14 +838,44 @@ class DealTextTest(unittest.TestCase):
                          "riportata indietro da un ripristino): non si può portare nella slave. Nessuna "
                          "scrittura: chiudi il gioco, ripristina una copia di sicurezza di prima che "
                          "l'affare fosse scritto nella master e registra di nuovo l'affare.")
+        # m-4 (R76): the copies that can be restored named when known; the old flat shape (no
+        # copy known) still reads
         self.assertEqual(T.blocked("deals_unknown", N, (2, 4), 25),
                          "ATTENZIONE: la copia ripristinata non dice se contiene gli affari n. 2, 4: "
                          "DualML non sa più in che stato sono e non scrive nulla. Chiudi il gioco e "
-                         "ripristina un'altra copia dell'elenco.")
+                         "ripristina con «Ripristina» un'altra copia di sicurezza dell'elenco.")
         self.assertEqual(T.blocked("deals_unknown", N, (4,)),
                          "ATTENZIONE: la copia ripristinata non dice se contiene l'affare n. 4: DualML "
                          "non sa più in che stato è e non scrive nulla. Chiudi il gioco e ripristina "
-                         "un'altra copia dell'elenco.")
+                         "con «Ripristina» un'altra copia di sicurezza dell'elenco.")
+        self.assertEqual(T.blocked("deals_unknown", N, ([4], 13, None), 14),
+                         "ATTENZIONE: la copia ripristinata non dice se contiene l'affare n. 4: DualML "
+                         "non sa più in che stato è e non scrive nulla. Chiudi il gioco e ripristina "
+                         "con «Ripristina» la copia di sicurezza n. 13 (i due slot insieme): di quella "
+                         "DualML sa quali affari contiene.")
+        self.assertEqual(T.blocked("deals_unknown", N, ([4], 13, 15), 14),
+                         "ATTENZIONE: la copia ripristinata non dice se contiene l'affare n. 4: DualML "
+                         "non sa più in che stato è e non scrive nulla. Chiudi il gioco e ripristina "
+                         "con «Ripristina» la copia di sicurezza n. 15, che rimette l'affare com'era "
+                         "prima del ripristino che l'aveva cambiato, oppure la copia di sicurezza n. 13.")
+        self.assertEqual(T.blocked("deals_unknown", N, ([2, 4], None, 15), 14),
+                         "ATTENZIONE: la copia ripristinata non dice se contiene gli affari n. 2, 4: "
+                         "DualML non sa più in che stato sono e non scrive nulla. Chiudi il gioco e "
+                         "ripristina con «Ripristina» la copia di sicurezza n. 15, che rimette gli "
+                         "affari com'erano prima del ripristino che li aveva cambiati.")
+        # B-I-1: the timeline refusal and the deal put back
+        self.assertEqual(T.recover_timeline_refused(15, (1,)),
+                         "Recupero non eseguito, niente è stato toccato. La copia di sicurezza n. 15 è di "
+                         "prima di un ripristino che ha cambiato l'affare n. 1: lo slot recuperato e "
+                         "l'altro non sarebbero d'accordo su quell'affare. Ripristina tutta la copia con "
+                         "«Ripristina» (i due slot insieme).")
+        self.assertEqual(T.recover_timeline_refused(15, (1, 2)),
+                         "Recupero non eseguito, niente è stato toccato. La copia di sicurezza n. 15 è di "
+                         "prima di un ripristino che ha cambiato gli affari n. 1, 2: lo slot recuperato e "
+                         "l'altro non sarebbero d'accordo su quegli affari. Ripristina tutta la copia con "
+                         "«Ripristina» (i due slot insieme).")
+        self.assertEqual(T.restore_line("deal_back_restore", 1, 15, N),
+                         "Affare n. 1: rimesso com'è nella copia di sicurezza n. 15.")
         # the detail the pair file holds reads back into the same text (appsync's shape)
         from dualml import appsync, pair
         from dualml.sync.deals import Deal
@@ -985,11 +1043,12 @@ class DealRecordingTextTest(unittest.TestCase):
                          "Gli affari tra i due club si registrano con la master caricata: carica lo slot 3.")
 
     def test_deal_not_proven_step(self):
+        # R76 (review B m-10): the window never sends the owner to `syncstep`
         self.assertEqual(T.deal_not_proven_step(4, "loan_ba_1231", N),
                          "L'affare n. 4 (Prestito da Benevento a Milan fino al 31/12) non si scrive dalla "
-                         "finestra: la funzione non è ancora provata sul gioco. Nessuna scrittura. "
-                         "Annullalo dall'elenco degli affari oppure, per la prova di accettazione, "
-                         "scrivilo con «syncstep esegui --prova-affari».")
+                         "finestra: la funzione non è ancora provata sul gioco. Nessuna scrittura: "
+                         "annullalo dall'elenco degli affari.")
+        self.assertNotIn("syncstep", T.deal_not_proven_step(4, "loan_ba_1231", N))
 
     def test_deal_events(self):
         want = {

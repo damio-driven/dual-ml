@@ -522,9 +522,15 @@ def _quiet_photo(env: Env, role: str) -> bytes | None:
 
 def _photo(env: Env, role: str, names: synctext.Names, say) -> bytes | None:
     """The photograph of `role`'s world when it belongs to its slot file as it is now
-    (Review Focus 3); None (the `no_snapshot` text said) otherwise."""
+    (Review Focus 3); None (the `no_snapshot` text said) otherwise. A photograph that
+    exists but cannot be read now (another program holds it, F-5, R76 m-2): the plain
+    FILE_UNREADABLE line, never "no photograph"."""
     world = _world(env.cfg, role)
-    found = env.snaps.load(role)
+    try:
+        found = env.snaps.load(role)
+    except fileio.Unreadable as e:
+        say(synctext.file_busy(e, synctext.AGAIN_COMMAND))
+        return None
     sha = _slot_sha(env.cfg, role)
     if (found is None or sha is None or found[1].save_sha256 != sha
             or blockmap.user_club_token(found[0]) != world.club_token):
@@ -681,8 +687,15 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     jump = (synctext.jump_dates(step.verdict.findings)
             if role == "slave" and step.block is not None else None)
     text = synctext.reason(move, names, jump)
+    # R76 (m-6): as the window, a deal the window may not write (R42, its switches) or whose
+    # receiving tables have no place (R74 (1)) is a stop before the step's own
+    deal_stop = (appsync.deal_switch_stop(step, p.deals, names, proven.DEAL_KINDS, proven.DEAL_TERMS)
+                 or appsync.deal_table_stop(step, role, master, slave, p.deals, p.a, p.b, names)
+                 if shown and not move.blocked else "")
     if move.blocked:
         say(MOVE_BLOCKED % text)
+    elif deal_stop:
+        say(MOVE_BLOCKED % deal_stop)
     elif not stops:
         say(MOVE_LINE % (move.world, text))
     warning = synctext.warning(move, names)            # option_due (plan L603)
@@ -839,8 +852,22 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
     names = _names(env.cfg, live, photo)
     if prova:
         say(PROVA % names.b)
+    master, slave = (live, photo) if role == "master" else (photo, live)
+    # R76 (m-6): the turn rule's deal rows act here as in the window, before the step (a
+    # turn rule that raises leaves the step's own stops, as before: no row covered it)
+    try:
+        move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals)
+    except Exception:
+        move = None
+    refused = _deal_row_stop(move, role, names)
+    if refused:
+        say(refused)
+        return 1
     try:
         step = _step(role, live, photo, p, prova, _base(env, p))
+    except fileio.Unreadable as e:                     # a base held now (F-5)
+        say(synctext.file_busy(e, synctext.AGAIN_COMMAND))
+        return 1
     except Exception as e:
         say(synctext.blocked("unreadable", names, (str(e),)))
         return 1
@@ -875,6 +902,25 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
         return 1
     return _write(env, p, role, live, step, names, flags, say, ask, clock,
                   lambda: _nothing(env, p, step, say), told)
+
+
+# the turn rule's deal rows (`giro._deal_row`) whose stop `esegui` says as the window does
+DEAL_ROW_STOPS = ("loan_not_ended", "deal_needs_same_date", "deal_slave_changed", "deal_date_passed")
+
+
+def _deal_row_stop(move, role: str, names: synctext.Names) -> str:
+    """R76 (m-6), the same rule as the window for `esegui`: a turn rule blocked by a deal row
+    is that stop's text (`synctext.blocked`), never the step's technical `sync_error` or
+    the looping `b_not_returned`; a deal to write keeps the master (`deal_to_write`), so in
+    the slave nothing is written and the reason's text says what to do. "" otherwise (also
+    `move` None: no turn rule)."""
+    if move is None:
+        return ""
+    if move.blocked in DEAL_ROW_STOPS:
+        return MOVE_BLOCKED % synctext.blocked(move.blocked, names, move.data)
+    if move.reason == "deal_to_write" and role != move.world:
+        return MOVE_LINE % (move.world, synctext.reason(move, names))
+    return ""
 
 
 def _deal_step_allowed(p: pair.Pair, step: steps.Step, names: synctext.Names, prova: bool, say) -> bool:
@@ -1392,16 +1438,18 @@ def _fotografa(env: Env, flags, say, ask, clock) -> int:
     return 0
 
 
-def _deal_pair(env: Env, say) -> pair.Pair | None:
+def _deal_pair(env: Env, say, any_stop: bool = True) -> pair.Pair | None:
     """The pair for a deal command: born and bound to the two clubs (`NOT_BORN`), not held
-    by an unknown restore (R53: the `deals_unknown` text); None (said) otherwise."""
+    by an unknown restore (R53: the `deals_unknown` text) and, with `any_stop` (recording a
+    deal or an exercise), not stopped at all: the stop's own text, as the window (m-5: never
+    «prima «Esegui passaggio»», which only shows the stop again); None (said) otherwise."""
     p = _load(env, say)
     if p is None:
         return None
     if not _born(p, env.cfg):
         say(NOT_BORN)
         return None
-    if p.blocked == pair.DEALS_UNKNOWN:
+    if p.blocked == pair.DEALS_UNKNOWN or (any_stop and p.blocked):
         say(_blocked_text(p, _names(env.cfg)))
         return None
     return p
@@ -1539,7 +1587,7 @@ def _annulla(env: Env, flags, say, ask) -> int:
     while a write waits for its check (`cancel_pending`), for a deal past `new`
     (`cancel_not_new`) or no such deal (`cancel_unknown`). No game needed."""
     number = _value(flags, "@0")
-    p = _deal_pair(env, say)
+    p = _deal_pair(env, say, any_stop=False)       # a stop other than R53's: cancel, as the window
     if p is None:
         return 1
     if p.pending is not None:

@@ -125,16 +125,18 @@ PAIR_BROKEN = ("ATTENZIONE: il file della coppia (coppia.json) non era leggibile
                "stagione iniziata non si può far rinascere. Se invece vuoi tenerla: chiudi DualML, "
                "guarda coppia.json.rotto e, se è a posto, rinominalo in coppia.json (un coppia.json "
                "messo accanto non conta finché esiste il file .rotto).")
-# coppia.json could not be opened or read now (ruling R30): not set aside, the run held in
-# memory, the next start reads it again ({detail}: the system's error)
-PAIR_UNREADABLE = ("ATTENZIONE: il file della coppia (coppia.json) in questo momento non si legge "
-                   "({detail}). DualML non scrive nulla finché non lo legge: chiudi DualML e "
-                   "riaprilo. Il file non è stato toccato.")
 # F-5 (ruling R72): a file of DualML that could not be written or read even after a few
 # seconds of retries (`fileio.Busy`, `fileio.Unreadable`): another program holds it open.
 # {name}: the file; {again}: what to do next (AGAIN_*)
 _HOLDER = ("probabilmente un altro programma lo tiene aperto in questo momento (un antivirus, un "
            "programma di backup o di sincronizzazione, un comando syncstep)")
+# coppia.json could not be opened or read now, after the retries (ruling R30, F-5): not set
+# aside, the run held in memory, the next start reads it again. m-1 (R76): no system error
+# text («[Errno 13] …», a path); `.format(detail=…)` is still accepted and not shown
+PAIR_UNREADABLE = ("ATTENZIONE: il file della coppia (coppia.json) in questo momento non si legge: "
+                   + _HOLDER + ". DualML non scrive nulla finché non lo legge: chiudi il programma "
+                   "che lo sta usando, se lo conosci, poi chiudi DualML e riaprilo. Il file non è "
+                   "stato toccato e non si è perso nulla.")
 FILE_BUSY = ("Non riesco a scrivere il file {name} di DualML: " + _HOLDER + ". Non si è perso "
              "nulla. Chiudi il programma che lo sta usando, se lo conosci, e {again}.")
 FILE_UNREADABLE = ("Non riesco a leggere il file {name} di DualML: " + _HOLDER + ". Il file non è "
@@ -151,6 +153,12 @@ PAIR_NOT_SAVED = ("Non riesco a scrivere il file coppia.json di DualML: " + _HOL
                   "premuto. Chiudi il programma che sta usando il file, se lo conosci, e non "
                   "chiudere DualML finché questo messaggio non sparisce.")
 PAIR_SAVED_AGAIN = "Il file coppia.json è stato scritto: DualML riprende."
+# R76 (m-8): coppia.json written by a restore or a registration, coppia.json.rotto still held
+ROTTO_NOT_RENAMED = ("Non riesco a rinominare il file coppia.json.rotto di DualML: " + _HOLDER + ". "
+                     "Il file coppia.json è scritto e non si è perso nulla; DualML riprova da solo a "
+                     "ogni pulsante premuto. Se DualML viene chiuso prima, al prossimo avvio si ferma "
+                     "di nuovo per quel file: allora chiudi il programma che lo usa e ripeti il "
+                     "ripristino (o la registrazione).")
 # F-5b (ruling R73): the same hold for a save error of another cause (after its detail)
 PAIR_KEPT = ("Non si è perso nulla: DualML ricorda lo stato della coppia e non fa nient'altro "
              "finché non riesce a scriverlo; ci riprova da solo ogni mezzo minuto e a ogni "
@@ -281,11 +289,12 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
                 "senza superare una sua partita. Nessuna scrittura: serve un controllo." % n.b)
     if code == "cup_hole":
         numbers = _at(data, 0, None)
-        several = isinstance(numbers, tuple) and len(numbers) > 1
+        listed = isinstance(numbers, (tuple, list))         # a list once read back from JSON
+        several = listed and len(numbers) > 1
         head = ("ATTENZIONE: le partite di coppa n. %s del %s hanno un posto vuoto nella %s: "
                 if several else
                 "ATTENZIONE: la partita di coppa n. %s del %s ha un posto vuoto nella %s: ")
-        return (head % (_numbers(numbers) if isinstance(numbers, tuple) else UNKNOWN,
+        return (head % (_numbers(numbers) if listed and numbers else UNKNOWN,
                         _date(_at(data, 1, None)), _at(data, 2))
                 + "il gioco si chiuderebbe quel giorno. Non avanzare e non salvare: nessuna "
                   "scrittura. Ripristina l'ultima copia di sicurezza; se il fermo torna alla "
@@ -357,15 +366,37 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
                 "data. Nessuna scrittura: chiudi il gioco, ripristina %s e registra di nuovo "
                 "l'affare."
                 % (_at(data, 0), _copy_before_master_write(_at(data, 1, None))))
-    if code == "deals_unknown":             # (numbers...) with `version`; R53 (Part 14-4: N19b)
-        if len(data) == 1:
-            return ("ATTENZIONE: la copia ripristinata non dice se contiene l'affare n. %s: DualML "
-                    "non sa più in che stato è e non scrive nulla. Chiudi il gioco e ripristina "
-                    "un'altra copia dell'elenco." % _at(data, 0))
-        return ("ATTENZIONE: la copia ripristinata non dice se contiene gli affari n. %s: DualML "
-                "non sa più in che stato sono e non scrive nulla. Chiudi il gioco e ripristina "
-                "un'altra copia dell'elenco." % (_numbers(data) or UNKNOWN))
+    if code == "deals_unknown":             # R53; (numbers...) or ([numbers], older, back): m-4, R76
+        return _deals_unknown(data)
     return _error(code)
+
+
+def _deals_unknown(data: tuple) -> str:
+    """The `deals_unknown` hold (R53). `data`: the deals' numbers, or (m-4, R76 B-I-1)
+    ([numbers], older, back) - `older` the copy whose restore DualML judges again by the
+    versions, `back` the safety copy that puts the deals back as they were (None: not
+    known)."""
+    older = back = None
+    if data and isinstance(data[0], (list, tuple)):
+        numbers, older, back = tuple(data[0]), _at(data, 1, None), _at(data, 2, None)
+    else:
+        numbers = tuple(data)
+    one = len(numbers) == 1
+    head = ("ATTENZIONE: la copia ripristinata non dice se contiene %s n. %s: DualML non sa più in "
+            "che stato %s e non scrive nulla. Chiudi il gioco e ripristina con «Ripristina» "
+            % ("l'affare" if one else "gli affari", _numbers(numbers) or UNKNOWN,
+               "è" if one else "sono"))
+    if back is not None:
+        text = ("la copia di sicurezza n. %s, che rimette %s com'%s prima del ripristino che "
+                "%saveva %s" % (back, "l'affare" if one else "gli affari", "era" if one else "erano",
+                                "l'" if one else "li ", "cambiato" if one else "cambiati"))
+        if older is not None:
+            text += ", oppure la copia di sicurezza n. %s" % older
+        return head + text + "."
+    if older is not None:
+        return head + ("la copia di sicurezza n. %s (i due slot insieme): di quella DualML sa quali "
+                       "affari contiene." % older)
+    return head + "un'altra copia di sicurezza dell'elenco."
 
 
 def jump_dates(findings: Sequence[gate.Finding]) -> tuple | None:
@@ -509,6 +540,9 @@ def restore_line(code: str, number, version, n: Names) -> str:
     if code == "deal_loan_back":             # N31 (R55)
         return ("Prestito dell'affare n. %s: dopo il ripristino %s il riscatto non c'è più e il "
                 "prestito torna in corso." % (number, _of_copy(version)))
+    if code == "deal_back_restore":          # R76 (B-I-1): the copy's timeline holds it
+        return "Affare n. %s: rimesso com'è nella copia di sicurezza %s." % (
+            number, "n. %s" % version if version is not None else "ripristinata")
     return _error(code)
 
 
@@ -517,6 +551,27 @@ def recover_deal_refused(version, numbers: Sequence) -> str:
     if len(numbers) == 1:
         return RECOVER_DEAL_REFUSED.format(version=version, number=numbers[0])
     return RECOVER_DEALS_REFUSED.format(version=version, numbers=_numbers(tuple(numbers)))
+
+
+# «Recupera slot» of a copy of another timeline refused (R76, B-I-1; `pair.timeline_refusal`)
+RECOVER_TIMELINE_REFUSED = ("Recupero non eseguito, niente è stato toccato. La copia di sicurezza "
+                            "n. {version} è di prima di un ripristino che ha cambiato l'affare n. "
+                            "{number}: lo slot recuperato e l'altro non sarebbero d'accordo su "
+                            "quell'affare. Ripristina tutta la copia con «Ripristina» (i due slot "
+                            "insieme).")
+RECOVER_TIMELINE_REFUSED_MANY = ("Recupero non eseguito, niente è stato toccato. La copia di "
+                                 "sicurezza n. {version} è di prima di un ripristino che ha cambiato "
+                                 "gli affari n. {numbers}: lo slot recuperato e l'altro non sarebbero "
+                                 "d'accordo su quegli affari. Ripristina tutta la copia con "
+                                 "«Ripristina» (i due slot insieme).")
+
+
+def recover_timeline_refused(version, numbers: Sequence) -> str:
+    """«Recupera slot» of a copy whose timeline holds the deals otherwise (R76):
+    `pair.timeline_refusal`'s numbers."""
+    if len(numbers) == 1:
+        return RECOVER_TIMELINE_REFUSED.format(version=version, number=numbers[0])
+    return RECOVER_TIMELINE_REFUSED_MANY.format(version=version, numbers=_numbers(tuple(numbers)))
 
 
 # -- recording a deal, its switch and its Registro lines (Task 14-2) ---------------------
@@ -651,9 +706,9 @@ def option_end_shown(date) -> str:
 
 def deal_not_proven_step(number, function: str, n: Names) -> str:
     """N20 (ruling R42): the window's master step of a `new` deal whose function is off."""
+    # m-10: the window never sends the owner to `syncstep` (the README: only «Annulla»)
     return ("L'affare n. %s (%s) non si scrive dalla finestra: la funzione non è ancora provata "
-            "sul gioco. Nessuna scrittura. Annullalo dall'elenco degli affari oppure, per la prova "
-            "di accettazione, scrivilo con «syncstep esegui --prova-affari»."
+            "sul gioco. Nessuna scrittura: annullalo dall'elenco degli affari."
             % (number, function_name(function, n)))
 
 
@@ -869,10 +924,10 @@ def finding(f: gate.Finding, n: Names) -> str:
         return ("Il foglio di formazione di %s nella master non è stato rimappato per intero "
                 "dopo l'annullamento (ordine della rosa cambiato). Nella master %s è gestito "
                 "dalla IA; l'effetto è ancora da controllare sul gioco." % (n.b, n.b))
-    if c == "user_clubs_deal":
+    if c == "user_clubs_deal":               # m-11: the last copy may hold the same move
         return ("%s è passato tra %s e %s nei menu del gioco: gli affari tra i due club si fanno "
-                "dalla finestra di DualML. Nessuna scrittura: ripristina l'ultima copia di "
-                "sicurezza." % (n.player(_at(d, 0)), n.a, n.b))
+                "dalla finestra di DualML. Nessuna scrittura: ripristina una copia di sicurezza di "
+                "prima di quel passaggio." % (n.player(_at(d, 0)), n.a, n.b))
     if c == "slave_departure":
         return ("%s ha lasciato %s nella slave (accordo preso nel mondo della slave): portarlo "
                 "nella master non è ancora gestito. Nessuna scrittura: per continuare ripristina "
@@ -892,10 +947,12 @@ def finding(f: gate.Finding, n: Names) -> str:
     if c == "ai_moves_to_undo":
         return ("La IA della master ha spostato giocatori di %s: prima vanno rimessi a posto "
                 "nella master. Carica la master ed esegui il passaggio." % n.b)
-    if c == "ai_move_no_base":
+    if c == "ai_move_no_base":               # R78: only a whole copy brings the base back
         return ("La rosa di %s nella master e nella slave non coincide e manca il mondo di "
-                "partenza per capire chi ha spostato i giocatori: nessuna scrittura. Ripristina "
-                "una copia di sicurezza di prima dello spostamento." % n.b)
+                "partenza per capire chi ha spostato i giocatori: nessuna scrittura. Chiudi il "
+                "gioco e ripristina con «Ripristina» una copia di sicurezza intera (i due slot "
+                "insieme) di prima che la master superasse la data della slave: il recupero della "
+                "sola master non basta, perché toglie di nuovo il mondo di partenza." % n.b)
     if c == "deal_received":                 # (number, kind, player)
         return "Affare n. %s portato nella slave: %s." % (_at(d, 0), n.player(_at(d, 2)))
     if c == "deal_needs_same_date":          # (number,); R76 (A-I-4): the turn row's text
@@ -910,9 +967,11 @@ def finding(f: gate.Finding, n: Names) -> str:
                 "quando la master arriverà a quella data."
                 % (n.player(_at(d, 0)), _date(_at(d, 1, None))))
     if c == "loan_end_jump":                 # (player, loan end); ruling R40
+        # m-11: the last copy may hold the same state (R66 (3), R67 (3) elsewhere)
+        end = _date(_at(d, 1, None))
         return ("Il prestito di %s finiva il %s: la master ha già passato quella data, la "
-                "slave no. Nessuna scrittura: ripristina l'ultima copia di sicurezza."
-                % (n.player(_at(d, 0)), _date(_at(d, 1, None))))
+                "slave no. Nessuna scrittura: ripristina una copia di sicurezza di prima che la "
+                "master passasse il %s." % (n.player(_at(d, 0)), end, end))
     if c == "deal_waits_ai_moves":           # (number, moves); ruling R66 (3)
         return ("L'affare n. %s è scritto nella master e aspetta la slave, ma intanto la IA "
                 "della master ha spostato giocatori di %s. Nessuna scrittura: ripristina la "

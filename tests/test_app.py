@@ -209,7 +209,8 @@ class ErrorTextTest(unittest.TestCase):
             a._restore()
         text = info.call_args.args[1]
         self.assertIn("copia n. 12", text)
-        self.assertIn("copia n. 13 (prima del ripristino)", text)
+        # R76: one name for one thing, the list's «Copie di sicurezza»
+        self.assertIn("conservati nella copia di sicurezza n. 13 (prima del ripristino)", text)
         self.assertEqual(a.watcher.handled, 1)
         self.assertIn("copia n. 12", self.last_log(a))
 
@@ -3815,6 +3816,25 @@ class SyncChainTest(unittest.TestCase):
             self.step(a, 10.0)
         self.assertNotIn(synctext.TABLES_SKIPPED, self.lines(a))
 
+    def test_tables_never_started_after_the_slave_left_say_nothing_false(self):
+        # R76 (Phase 2 parked, before TABLE_COPY is ever on): the chain ends at the tables
+        # while the slave is no longer loaded (the main menu, the master): «Il trapianto è già
+        # scritto: salva nel gioco…» would be false there, so it is not said
+        for status in (monitor.Status(monitor.NO_ML), ready("master")):
+            with self.subTest(state=status.state, role=status.role):
+                pre = appsync.Preflight(syncchain.plan("slave", "slave", True, tables_here=True))
+                a = self.chain_app(pre=pre, status=ready("slave"), writes=[("ok", [])])
+                a._start_auto()
+                self.assertEqual(a._chain.current().kind, syncchain.TABLES)
+                a.mon.status = status                     # the state changes: the chain ends
+                for _ in range(6):
+                    if not self.jobs:
+                        break
+                    self.cstep(a, 10.0)
+                self.assertEqual(self.calls, ["preflight", "do_write"])
+                self.assertNotIn(synctext.TABLES_SKIPPED, self.lines(a))    # 6366d0d: said
+                self.assert_ended(a)
+
     def test_nothing_to_write_skips_the_reload(self):
         a = self.chain_app(stages=syncchain.plan("master", "master", True), writes=[("nothing", [])])
         a._start_auto()
@@ -5122,6 +5142,27 @@ class DealWindowTest(unittest.TestCase):
         self.assertEqual(shown, [sync.hold])
         self.assertEqual([c for c in sync.calls if c[0] in ("restore_check", "restored")], [])
         self.assertEqual(len(store.restored), 1)
+
+    def test_recover_slot_refused_by_the_real_controller(self):
+        # review B m-7: the window reaches the REAL controller's `restore_check` (not a fake
+        # behind its `getattr`): «Recupera slot» of the slave from copy 7, the safety copy of a
+        # restore that dropped a loan (R76, B-I-1), refused before the question, nothing touched
+        path = os.path.join(self.tmp.name, "coppia.json")
+        loan = option_loan(1, state="done")
+        pair.save(pair.Pair(a=1, b=2, born=True, next_deal=2,
+                            restores=(pair.RestoreMark(7, (loan,), None, False),)), path)
+        sync = appsync.SyncController(
+            both_cfg(), pair_path=path, written=pair.WrittenStore(os.path.join(self.tmp.name, "w")),
+            snaps=object(), predumps=object(), backups=object(), mon=object(), game=object())
+        store = PanelStore(7)
+        a = self.wrong_slot_app(store=store, sync=sync)
+        ask, shown = self.recover(a)
+        ask.assert_not_called()
+        refused = synctext.recover_timeline_refused(7, (1,))
+        self.assertEqual(shown, [refused])
+        self.assertIn(refused, self.logs(a))
+        self.assertEqual(store.restored, [])
+        self.assertEqual(pair.load(path).restores[0].deals, (loan,))
 
     def test_ripristina_checks_before_its_question(self):
         """R75 (4): «Ripristina» runs its checks before asking, as «Recupera slot»: nobody is

@@ -77,7 +77,8 @@ class PairFileTests(unittest.TestCase):
             self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
             got, state, detail, reset = pair.load_state(self.path)
             self.assertEqual((got, state, reset), (pair.Pair(), pair.UNREADABLE, False))
-            self.assertIn("file in uso", detail)
+            # m-1 (R76): the plain phrase, never the system's «[Errno 13] … 'C:\\…'»
+            self.assertEqual(detail, "il file coppia.json non si legge in questo momento")
         self.assertEqual(folder_state(self.tmp.name), before)        # not renamed, not touched
         self.assertEqual(pair.load_checked(self.path), (p, False))     # the next start reads it
 
@@ -135,7 +136,7 @@ class PairFileTests(unittest.TestCase):
             os.remove(self.path + ".rotto")
             got, state, detail = pair.peek_detail(self.path)
         self.assertEqual((got, state), (None, pair.UNREADABLE))
-        self.assertIn("errore di I/O", detail)
+        self.assertEqual(detail, "il file coppia.json non si legge in questo momento")   # m-1 (R76)
 
     def test_round_trip_all_fields(self):
         p = _full()
@@ -776,8 +777,10 @@ class DealRestoreRuleTests(unittest.TestCase):
                 self.assertNotIn(1, numbers(r))                                  # the new deal dropped
                 self.assertEqual(numbers(r), [d.number for d in p.deals if d.state != "new"])
                 self.assertEqual(r.blocked, "deals_unknown")
-                self.assertEqual(json.loads(r.blocked_detail),
-                                 {"data": numbers(r), "version": kw["version"]})
+                detail = json.loads(r.blocked_detail)
+                data = detail["data"]                   # m-4 (R76): with the copies when known
+                self.assertEqual((data[0] if data and isinstance(data[0], list) else data, detail["version"]),
+                                 (numbers(r), kw["version"]))
                 self.assertEqual(r.next_deal, p.next_deal)
                 self.assertIsNone(r.b_digest)
                 # nothing dropped or rolled back by version: the deals left are as they were,
@@ -816,8 +819,11 @@ class DealRestoreRuleTests(unittest.TestCase):
         self.assertEqual(after.bases[-1], (40, None))
         self.assertEqual(after.blocked, "")
         r = pair.after_restore(after, 41)
+        # m-4 (R76): the hold names copy 30, the newest one below the marker a restore of
+        # judges by the versions again
         self.assertEqual((r.blocked, json.loads(r.blocked_detail)),
-                         ("deals_unknown", {"data": [1], "version": 41}))
+                         ("deals_unknown", {"data": [[1], 30, None], "version": 41}))
+        self.assertEqual(pair.after_restore(r, 30).blocked, "")
         # the same restore with only done sales: no hold
         q = pair.after_restore(pair.after_restore(born(dl(1, "done", mv=12, sv=13)), 30, newest=40,
                                                   partial=True, role="slave"), 41)
@@ -826,11 +832,13 @@ class DealRestoreRuleTests(unittest.TestCase):
     def test_hold_names_the_deals_and_the_copy(self):
         from dualml import appsync
         p = born(dl(1, "new"), dl(2, "done", "loan_ab", mv=12, sv=13), dl(4, "master_written", mv=31))
-        for version in (None, 25):
+        # m-4 (R76): with the copy a restore of judges by the versions again, when known (20:
+        # the newest below the marker)
+        for version, data in ((None, (2, 4)), (25, ([2, 4], 20, None))):
             with self.subTest(version=version):
                 r = pair.after_restore(dataclasses.replace(p, bases=((10, S1), (20, None))), version)
-                self.assertEqual(appsync.decode_detail(r.blocked_detail), ((2, 4), version))
-                self.assertEqual(r.blocked_detail, appsync.encode_detail((2, 4), version))
+                self.assertEqual(appsync.decode_detail(r.blocked_detail), (data, version))
+                self.assertEqual(r.blocked_detail, appsync.encode_detail(data, version))
 
     def test_hold_exits_by_restoring_a_listed_copy(self):
         p = born(dl(1, "done", "loan_ab", mv=12, sv=13), dl(2, "done", mv=31, sv=32))
@@ -1116,6 +1124,163 @@ class DealRestoreRuleTests(unittest.TestCase):
         old, held = pair.load_checked(self.path)
         self.assertEqual((old, held), (p, False))
         self.assertEqual(numbers(pair.after_restore(old, 20)), [1])
+
+
+# -- R76 (B-I-1): a restore that drops or rolls back deals is remembered by its safety copy -----
+
+def _states(p: pair.Pair) -> list[tuple[int, str]]:
+    return [(d.number, d.state) for d in p.deals]
+
+
+class RestoreMarkTests(unittest.TestCase):
+    """The marks of `pair.after_restore` (R76, B-I-1): copy 15 is the «prima del ripristino»
+    copy of a restore of copy 11 that dropped the deals."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "coppia.json")
+
+    def loan_pair(self):
+        """The reviewer's (a): a done loan with option (M=12, S=13), the base of the delivery at
+        13; restored to copy 11 with the safety copy 15."""
+        loan = dl(1, "done", "loan_ab", mv=12, sv=13, digest=DIG[1])
+        p0 = born(loan, bases=((9, S1), (13, S2)))
+        return p0, pair.after_restore(p0, 11, newest=15)
+
+    def test_the_safety_copy_puts_a_dropped_loan_back(self):
+        p0, p1 = self.loan_pair()
+        self.assertEqual((p1.deals, p1.blocked), ((), ""))
+        self.assertEqual(pair.restore_report(p0, p1, 11), [("deal_dropped_restore", 1)])
+        # «Ripristina» of copy 15: the loan as it was (state, versions, digests), no hold
+        # (6366d0d: deals=(), no hold: the running loan and its option lost for ever)
+        p2 = pair.after_restore(p1, 15, newest=16)
+        self.assertEqual((p2.deals, p2.b_digest, p2.blocked, p2.next_deal), (p0.deals, p0.b_digest, "", 2))
+        self.assertEqual(pair.restore_report(p1, p2, 15), [("deal_back_restore", 1)])
+        self.assertEqual(p1.restores, (pair.RestoreMark(15, p0.deals, p0.b_digest, False),))
+
+    def test_the_safety_copy_puts_a_written_sale_back(self):
+        # the reviewer's (b): a sale only written in the master (M=12), no base entry after it
+        sale = dl(1, "master_written", "sale_ab", mv=12, digest=DIG[1])
+        p0 = dataclasses.replace(born(sale, bases=((9, S1),)), b_digest=DIG[1])
+        p1 = pair.after_restore(p0, 11, newest=15)
+        self.assertEqual((p1.deals, p1.b_digest), ((), None))
+        p2 = pair.after_restore(p1, 15, newest=16)
+        self.assertEqual((p2.deals, p2.b_digest, p2.blocked), ((sale,), DIG[1], ""))
+
+    def test_a_second_restore_in_between(self):
+        p0, p1 = self.loan_pair()
+        p2 = pair.after_restore(p1, 9, newest=16)          # nothing changed: no new mark
+        p3 = pair.after_restore(p2, 15, newest=17)
+        self.assertEqual((p3.deals, p3.b_digest, p3.blocked), (p0.deals, p0.b_digest, ""))
+        self.assertEqual([m.copy for m in p2.restores], [15])
+        # copy 16 (made before the second restore) belongs to the timeline of the first one's
+        # restored copy: no deal
+        self.assertEqual(pair.after_restore(p2, 16, newest=17).deals, ())
+        # a deal recorded and written on the new timeline, then the safety copy 15: deal 1 back,
+        # deal 2 dropped; that restore is marked too, and its own safety copy brings deal 2 back
+        d2 = dl(2, "master_written", "sale_ba", mv=16, digest=DIG[2])
+        q1 = dataclasses.replace(p1, deals=(d2,), next_deal=3, b_digest=DIG[2])
+        q2 = pair.after_restore(q1, 15, newest=17)
+        self.assertEqual((q2.deals, q2.next_deal), (p0.deals, 3))
+        self.assertEqual(pair.restore_report(q1, q2, 15), [("deal_back_restore", 1), ("deal_dropped_restore", 2)])
+        self.assertEqual([m.copy for m in q2.restores], [15, 17])
+        q3 = pair.after_restore(q2, 17, newest=18)
+        self.assertEqual((q3.deals, q3.b_digest, q3.blocked), ((d2,), DIG[2], ""))
+
+    def test_an_older_copy_of_the_marked_timeline_is_judged_on_its_deals(self):
+        p0, p1 = self.loan_pair()
+        # copy 13 was made on the timeline of copy 15, before the delivery: written in the master
+        r = pair.after_restore(p1, 13, newest=16)
+        self.assertEqual((_states(r), r.blocked, r.b_digest), ([(1, "master_written")], "", DIG[1]))
+        self.assertEqual(pair.restore_report(p1, r, 13), [("deal_back_restore", 1)])
+        self.assertEqual(pair.after_restore(p1, 12, newest=16).deals, ())     # before the write
+        # copy 14: the base below it is a marker, so not known: the hold names the safety
+        # copy 15 (the deals as they were) and the newest older copy judged by the versions
+        r = pair.after_restore(p1, 14, newest=16)
+        self.assertEqual((_states(r), r.blocked), ([(1, "done")], "deals_unknown"))
+        self.assertEqual(json.loads(r.blocked_detail), {"data": [[1], 13, 15], "version": 14})
+
+    def test_recover_slot_of_the_safety_copy(self):
+        p0, p1 = self.loan_pair()
+        # one slot of copy 15 would hold the loan, the other world not: refused before any file
+        # moves, as R54's master-only case; the whole copy is the way
+        for role in pair.ROLES:
+            with self.subTest(role=role):
+                self.assertEqual(pair.timeline_refusal(p1, 15, role), (1,))
+                with self.assertRaises(ValueError):
+                    pair.after_restore(p1, 15, newest=16, partial=True, role=role)
+        self.assertEqual(pair.timeline_refusal(p1, 15, None), ())
+        self.assertEqual(pair.restore_refusal(p1, 15, "master"), ())           # R54 on the pair's deals
+        self.assertEqual(pair.timeline_refusal(p1, 16, "master"), ())          # the pair's own timeline
+        # R54 still holds on the pair's own deals
+        q = dataclasses.replace(p1, deals=(dl(2, "master_written", mv=16),), next_deal=3)
+        self.assertEqual(pair.restore_refusal(q, 16, "master"), (2,))
+        self.assertEqual(pair.timeline_refusal(q, 13, "slave"), (1,))
+        # a mark whose deals the pair's timeline holds alike at that copy: allowed, R54 applies
+        same = pair.after_restore(born(dl(1, "done", mv=12, sv=13), dl(2, "new")), 30, newest=40)
+        self.assertEqual([m.copy for m in same.restores], [40])
+        self.assertEqual(pair.timeline_refusal(same, 40, "slave"), ())
+        r = pair.after_restore(same, 40, newest=41, partial=True, role="slave")
+        self.assertEqual((_states(r), r.blocked), ([(1, "done")], ""))
+
+    def test_a_mark_of_a_pair_not_sure_then_holds(self):
+        # a write pending its check (or a stop) at the restore: the safety copy may hold an
+        # unchecked write, so its deals come back held, with no digest
+        loan = dl(2, "done", "loan_ab", mv=12, sv=13, digest=DIG[2])
+        for extra in (dict(pending=pair.Pending("master", "deal", "x", 1, 14, None)),
+                      dict(blocked="reload_differs", blocked_detail="{}")):
+            with self.subTest(**{k: str(v)[:20] for k, v in extra.items()}):
+                p0 = dataclasses.replace(born(loan, dl(3, "new")), **extra)
+                p1 = pair.after_restore(p0, 11, newest=15)
+                self.assertTrue(p1.restores[-1].held)
+                p2 = pair.after_restore(p1, 15, newest=16)
+                self.assertEqual((p2.deals, p2.b_digest, p2.blocked), (p0.deals, None, "deals_unknown"))
+                self.assertEqual(json.loads(p2.blocked_detail)["data"][0], [2, 3])
+
+    def test_lifetime_of_a_mark(self):
+        p0, p1 = self.loan_pair()
+        mark = p1.restores
+        # kept while its copy may be listed; gone once every listed copy is newer (rotated away)
+        self.assertEqual(pair.prune_marks(mark, [16, 15]), mark)
+        self.assertEqual(pair.prune_marks(mark, [16, 17]), ())
+        self.assertEqual(pair.prune_marks(mark, None), mark)
+        self.assertEqual(pair.prune_marks(mark, []), mark)
+        self.assertEqual(pair.with_base(p1, S4, 16, listed=[15, 16]).restores, mark)
+        self.assertEqual(pair.with_base(p1, S4, 16, listed=[16, 17]).restores, ())
+        self.assertEqual(pair.after_restore(p1, 16, newest=17, listed=[16, 17]).restores, ())
+        self.assertEqual(pair.after_restore(p1, 16, newest=17, listed=[15, 16, 17]).restores, mark)
+        # a restore to before the birth and a new registration drop them all
+        self.assertEqual(pair.after_restore(p1, 3, newest=16), pair.Pair())
+        self.assertEqual(pair.forget(p1).restores, ())
+        # nothing changed, or no newest copy known: no mark
+        self.assertEqual(pair.after_restore(born(), 11, newest=15).restores, ())
+        self.assertEqual(pair.after_restore(born(dl(1, "done", mv=2, sv=3)), 11, newest=15).restores, ())
+        self.assertEqual(pair.after_restore(p0, 11).restores, ())
+
+    def test_marks_in_the_file(self):
+        p0, p1 = self.loan_pair()
+        pair.save(p1, self.path)
+        self.assertEqual(pair.load_checked(self.path), (p1, False))
+        with open(self.path, encoding="utf-8") as f:
+            raw = json.load(f)
+        self.assertEqual([(m["copy"], m["b_digest"], m["held"], len(m["deals"])) for m in raw["restores"]],
+                         [(15, p0.b_digest, False, 1)])
+        # a file of before the marks loads unchanged, with none
+        old = dict(raw)
+        del old["restores"]
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(old, f)
+        self.assertEqual(pair.load_checked(self.path), (dataclasses.replace(p1, restores=()), False))
+        # a mark not well formed: the file is set aside
+        for bad in ("x", [{"copy": "15"}], [{"copy": 15, "deals": "x"}], [{"copy": 15, "held": 1}],
+                    [{"copy": 15}, {"copy": 15}], [{"copy": 15, "deals": [raw["restores"][0]["deals"][0]] * 2}],
+                    [{"copy": 15, "b_digest": 5}]):
+            with self.subTest(bad=bad):
+                with open(self.path, "w", encoding="utf-8") as f:
+                    json.dump(dict(raw, restores=bad), f)
+                self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
+                os.remove(self.path + ".rotto")
 
 
 if __name__ == "__main__":

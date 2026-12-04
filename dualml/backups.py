@@ -170,12 +170,22 @@ class BackupStore:
     def _folder(self, number: int) -> str:
         return os.path.join(self.root, "%06d" % number)
 
-    def _read_meta(self, number: int):
-        """Return (Version, sha256 dict) or None if meta is missing/unreadable."""
+    def _read_meta(self, number: int, strict: bool = False):
+        """Return (Version, sha256 dict) or None if meta is missing/unreadable. F-5 (R76,
+        m-12): read through `fileio` (retried); with `strict`, a meta.json that exists but
+        cannot be read now raises `fileio.Unreadable` instead of None (a listing must not
+        drop a copy held for a moment: the newest copy would read one too low)."""
         path = self._folder(number)
         try:
-            with open(os.path.join(path, "meta.json"), "r", encoding="utf-8") as f:
-                m = json.load(f)
+            raw = fileio.read_bytes(os.path.join(path, "meta.json"))
+        except fileio.Unreadable:
+            if strict:
+                raise
+            return None
+        except OSError:
+            return None
+        try:
+            m = json.loads(raw.decode("utf-8"))
             version = Version(
                 number=int(m["number"]),
                 created=datetime.datetime.fromisoformat(m["created"]),
@@ -191,9 +201,12 @@ class BackupStore:
             return None
 
     def list(self) -> list[Version]:
+        """The versions, newest first; one whose meta is missing or damaged is left out.
+        `fileio.Unreadable` when a meta.json exists but cannot be read now (F-5, R76 m-12):
+        never a listing one copy short."""
         out = []
         for n in reversed(self._numbers()):
-            r = self._read_meta(n)
+            r = self._read_meta(n, strict=True)
             if r is not None:
                 out.append(r[0])
         return out
