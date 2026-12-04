@@ -147,7 +147,7 @@ def check_place(placed: tuple[int, ...], not_placed: tuple[int, ...]) -> list[Fi
     return found
 
 
-def _lived_day_crossed(start: datetime.date, end: datetime.date) -> datetime.date | None:
+def lived_day_crossed(start: datetime.date, end: datetime.date) -> datetime.date | None:
     """The first day `start <= day < end` that is a period's last day or the season's last
     day (a day the slave must live, never jump), or None."""
     lived = set(L.PERIOD_LAST_DAYS) | {L.SEASON_LAST_DAY}
@@ -163,7 +163,7 @@ def _check_jump(master: bytes, slave: bytes, days: int) -> list[Finding]:
     start, end = blockmap.current_date(slave), blockmap.current_date(master)
     if start is None or end is None:
         raise SyncError("a block has no valid date (master %s, slave %s)" % (end, start))
-    crossed = _lived_day_crossed(start, end)
+    crossed = lived_day_crossed(start, end)
     if crossed is not None:
         return [Finding("jump_across", STOP, (crossed,))]
     return [Finding("jump", ASK, (days, start, end)), Finding("jump_losses", NOTE, (days,))]

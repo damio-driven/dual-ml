@@ -364,7 +364,9 @@ class SlaveLivesDayTest(unittest.TestCase):
     """F-2 (stage 19, D4; ruling R65): a slave on a transfer deadline day with a later
     master is the jump `transplant.loop_slave` refuses; where the turn rule says the slave
     lives that day alone (`giro`, row 6), the slave's step has nothing to write and says
-    so in a note, no `sync_error`. The stops before the loop keep their priority (R66)."""
+    so in a note, no `sync_error`. Ruling R69 (1): every lived day F of the jump the turn
+    rule names (`gate.lived_day_crossed`, `ds <= F < dm`). The stops before the loop keep
+    their priority (R66)."""
 
     def step(self, master, slave, digest="own", base=None, pending=()):
         digest = overlay.club_digest(bytes(slave), B) if digest == "own" else digest
@@ -424,15 +426,71 @@ class SlaveLivesDayTest(unittest.TestCase):
                                  ("loop_slave", None, ["sync_error"]))
                 self.assertIn("deadline day", step.verdict.findings[0].data[0])
 
-    def test_other_lived_days_and_the_same_date_are_as_before(self):
-        # 31/12 and a deadline day inside the jump: the gate's `jump_across`, as before F-2
-        for master_date, slave_date, crossed in ((D(2027, 1, 3), D(2026, 12, 31), D(2026, 12, 31)),
-                                                 (D(2027, 2, 4), D(2027, 1, 30), D(2027, 1, 31))):
-            with self.subTest(slave=slave_date):
+    def test_every_lived_day_the_turn_rule_names_in_the_jump(self):
+        # R69 (1): 31/12 and a lived day strictly inside the jump (before: `jump_across`)
+        from dualml.sync import giro
+        for master_date, slave_date, lived in ((D(2027, 1, 3), D(2026, 12, 31), D(2026, 12, 31)),
+                                               (D(2027, 1, 3), D(2026, 12, 29), D(2026, 12, 31)),
+                                               (D(2027, 2, 4), D(2027, 1, 30), D(2027, 1, 31)),
+                                               (D(2026, 9, 3), D(2026, 8, 28), D(2026, 8, 31))):
+            with self.subTest(slave=slave_date, master=master_date):
                 master, slave = dated(master_date, slave_date)
                 with_b_players(master, slave)
+                move = giro.next_move(bytes(master), bytes(slave), A, B, None)
+                self.assertEqual((move.world, move.reason, move.data), ("slave", "boundary", (lived,)))
+                with mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("loop")):
+                    step = self.step(master, slave)
+                self.assertEqual(step, steps.Step("none", None, gate.verdict(
+                    [gate.Finding("slave_lives_day", gate.NOTE, (lived,))])))
+
+    def test_mocked_turns_name_each_condition(self):
+        # R69 (3): each part of the turn's answer is needed; the same date never asks
+        from dualml.sync import giro
+        lived = D(2027, 1, 31)
+        master, slave = dated(D(2027, 2, 4), D(2027, 1, 30))
+        with_b_players(master, slave)
+        note = steps.Step("none", None, gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (lived,))]))
+        cases = ((giro.Move("slave", "boundary", True, None, None, data=(lived,)), True),
+                 (giro.Move("master", "boundary", True, None, None, data=(lived,)), False),
+                 (giro.Move("slave", "cup_day", True, None, None, data=(lived,)), False),
+                 (giro.Move("slave", "boundary", False, None, None, "season_end", (lived,)), False),
+                 (giro.Move("slave", "boundary", True, None, None, data=(D(2027, 2, 4),)), False),
+                 (giro.Move("slave", "boundary", True, None, None, data=(D(2027, 1, 30),)), False))
+        for move, lives in cases:
+            with self.subTest(move=move):
+                with mock.patch.object(giro, "next_move", return_value=move):
+                    step = self.step(master, slave)
+                if lives:
+                    self.assertEqual(step, note)
+                else:
+                    self.assertEqual((step.block, codes(step)), (None, [("jump_across", gate.STOP, (lived,))]))
+        # the same date: the loop, whatever the turn rule and the lived-day rule say
+        master, slave = dated(D(2027, 1, 31), D(2027, 1, 31))
+        with_b_players(master, slave)
+        with mock.patch.object(giro, "next_move",
+                               return_value=giro.Move("slave", "boundary", True, None, None, data=(lived,))), \
+                mock.patch.object(gate, "lived_day_crossed", return_value=lived):
+            step = self.step(master, slave)
+        self.assertEqual((step.recipe, step.verdict.kind), ("loop_slave", gate.GO))
+        self.assertIsNotNone(step.block)
+
+    def test_the_clash_case_still_stops(self):
+        # R69: NOT in F-2b - the master at a clash date with the slave before a lived day:
+        # the turn rule says `align_before_clash`, the passage stays refused (the owner's)
+        from dualml.sync import giro
+        from tests import test_sync_giro as giro_t
+        for slave_date, code in ((D(2026, 8, 31), "sync_error"), (D(2026, 8, 30), "jump_across")):
+            with self.subTest(slave=slave_date):
+                master, slave = giro_t.at(D(2026, 9, 1), slave_date)    # B's league played to then
+                with_b_players(master, slave)
+                giro_t.cup((master, slave), giro_t.CLASH, D(2026, 9, 1), B, A)
+                move = giro.next_move(bytes(master), bytes(slave), A, B, None)
+                self.assertEqual((move.world, move.reason), ("slave", "align_before_clash"))
                 step = self.step(master, slave)
-                self.assertEqual((step.block, codes(step)), (None, [("jump_across", gate.STOP, (crossed,))]))
+                self.assertEqual((step.block, step.verdict.kind, [f.code for f in step.verdict.findings]),
+                                 (None, gate.STOP, [code]))
+
+    def test_the_same_date_is_as_before(self):
         # on the deadline day at the master's date: the loop as before
         master, slave = dated(D(2027, 1, 31), D(2027, 1, 31))
         with_b_players(master, slave)
@@ -464,6 +522,27 @@ class RealSlaveLivesDayTest(unittest.TestCase):
     def unz(path):
         import zlib
         return zlib.decompress(path.read_bytes())
+
+    def test_a_lived_day_inside_the_jump_and_31_12(self):
+        # R69 (1) on saved pairs (before: `jump_across`): stage 19 master 04/02 with the
+        # slave at 28/01 (31/01 inside the jump), stage 13 master 01/01 with the slave on
+        # 31/12; no base (as the scan of every saved pair, f2b_pairs.py)
+        from tests.test_sync_turns import real_spike_dir
+        from dualml import blockmap
+        from dualml.sync import giro
+        spike = real_spike_dir()
+        for folder, m, s, lived in (("dumps19", "m6_2027-02-04", "s3_2027-01-28", D(2027, 1, 31)),
+                                    ("dumps13", "m17_0103w_20270101_10", "0075_20261231_s", D(2026, 12, 31))):
+            with self.subTest(master=m, slave=s):
+                paths = [spike / folder / (n + ".bin.z") for n in (m, s)]
+                if not all(p.is_file() for p in paths):
+                    self.skipTest("%s dumps not available" % folder)
+                master, slave = (self.unz(p) for p in paths)
+                a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
+                move = giro.next_move(master, slave, a, b, None)
+                self.assertEqual((move.world, move.reason, move.data), ("slave", "boundary", (lived,)))
+                self.assertEqual(steps.slave_step(master, slave, a, b, None, None), steps.Step(
+                    "none", None, gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (lived,))])))
 
     def test_deadline_day_gives_nothing_to_write(self):
         from dualml.sync import giro

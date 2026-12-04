@@ -278,7 +278,8 @@ class TextTest(unittest.TestCase):
                          "La IA della master ha spostato 2 giocatori di Benevento e la master ha "
                          "superato la data della slave: quelle mosse si annullano solo con i due "
                          "mondi alla stessa data. Nessuna scrittura: ripristina una copia di "
-                         "sicurezza di prima che la master superasse la data della slave.")
+                         "sicurezza della master di prima che la master superasse la data della "
+                         "slave.")
         self.assertEqual(f("ai_move_no_base"),
                          "La rosa di Benevento nella master e nella slave non coincide e manca il "
                          "mondo di partenza per capire chi ha spostato i giocatori: nessuna "
@@ -332,6 +333,48 @@ class TextTest(unittest.TestCase):
                          "dalla master.")
         self.assertEqual(T.finding(gate.Finding("slave_lives_day", gate.NOTE), N),
                          "Il ? la slave deve passarlo da sola: per ora non porto nulla dalla master.")
+
+    def test_counts_of_one_are_singular(self):
+        # R69 (2): no "1 giocatori"; every text that carries a count
+        def one(code, data):
+            return T.finding(gate.Finding(code, gate.NOTE, data), N)
+        self.assertEqual(one("ai_move_jump", (1,)),
+                         "La IA della master ha spostato 1 giocatore di Benevento e la master ha "
+                         "superato la data della slave: quella mossa si annulla solo con i due "
+                         "mondi alla stessa data. Nessuna scrittura: ripristina una copia di "
+                         "sicurezza della master di prima che la master superasse la data della "
+                         "slave.")
+        self.assertEqual(one("ai_moves_waiting", (1, D(2027, 2, 1))),
+                         "La IA della master ha spostato 1 giocatore di Benevento: si rimette a "
+                         "posto solo con la master alla stessa data della slave (01/02/2027).")
+        self.assertEqual(one("outside_overlay", (1,)),
+                         "Dopo il trapianto i due mondi differirebbero in 1 punto imprevisto: "
+                         "nessuna scrittura.")
+        self.assertEqual(one("jump", (1, D(2026, 8, 23), D(2026, 8, 24))),
+                         "Benevento salterà 1 giorno (dal 23/08/2026 al 24/08/2026): in quel "
+                         "giorno non si allena, e una trattativa aperta nella slave che scade in "
+                         "quel giorno può andare persa.")
+        self.assertEqual(one("jump_losses", (1,)),
+                         "Salto di 1 giorno: Benevento non ha vissuto quel giorno (allenamento e "
+                         "recupero non accreditati).")
+        self.assertEqual(one("tables_copied", (1,)),
+                         "Classifiche, marcatori e assist della master copiati nella slave "
+                         "(1 competizione).")
+        self.assertEqual(one("tables_not_copied", (1,)),
+                         "1 classifica della master non ha un posto nella slave: lì resta quella "
+                         "della slave fino alla prossima giornata.")
+        self.assertEqual(T.blocked("reload_differs", N, (1,), 12),
+                         "ATTENZIONE: dopo il ricaricamento il mondo non è quello scritto (1 "
+                         "differenza imprevista). Non giocare: chiudi il gioco e ripristina la "
+                         "copia n. 12.")
+        self.assertEqual(T.blocked("birth_differs", N, (1,), 9),
+                         "ATTENZIONE: dopo la nascita i due mondi differiscono in 1 punto "
+                         "imprevisto. Non giocare: chiudi il gioco e ripristina la copia n. 9.")
+        # any other count (and a missing one) keeps the plural
+        self.assertIn("ha spostato 2 giocatori di Benevento: si rimettono",
+                      one("ai_moves_waiting", (2, D(2027, 2, 1))))
+        self.assertIn("(0 differenze impreviste)", T.blocked("reload_differs", N, (0,)))
+        self.assertIn("ha spostato ? giocatori", one("ai_move_jump", ()))
 
     def test_ai_moves_to_undo_text(self):
         # ruling R11: AI moves seen by the slave's step at an equal date

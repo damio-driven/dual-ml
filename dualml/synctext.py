@@ -56,6 +56,10 @@ TRANSPLANT_DONE_TABLES = "{b} ha ricevuto il mondo della master al {date}, class
 TABLES_COPIED = "Classifiche, marcatori e assist della master copiati nella slave ({n} competizioni)."
 TABLES_NOT_COPIED = ("{n} classifiche della master non hanno un posto nella slave: lì restano "
                      "quelle della slave fino alla prossima giornata.")
+# the same for a count of one (ruling R69 (2))
+TABLES_COPIED_ONE = "Classifiche, marcatori e assist della master copiati nella slave (1 competizione)."
+TABLES_NOT_COPIED_ONE = ("1 classifica della master non ha un posto nella slave: lì resta quella "
+                         "della slave fino alla prossima giornata.")
 TABLES_NO_PHOTO = ("Manca la fotografia delle classifiche della master: nella slave restano "
                    "indietro fino alla prossima giornata.")
 WRITING_TABLES = "Copio le classifiche della master nella slave…"
@@ -143,6 +147,12 @@ def _date(d) -> str:
 
 def _at(data: tuple, i: int, default=UNKNOWN):
     return data[i] if len(data) > i else default
+
+
+def _one(count) -> bool:
+    """A count of exactly one: the singular form (ruling R69 (2)); anything else, an
+    unknown count included, the plural."""
+    return isinstance(count, int) and not isinstance(count, bool) and count == 1
 
 
 def _numbers(data: tuple) -> str:
@@ -242,12 +252,15 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
     if code in ("reload_differs", "birth_differs"):
         copy = ("la copia n. %d" % version if version is not None
                 else "l'ultima copia di sicurezza")
+        count = _at(data, 0)
         if code == "reload_differs":
-            return ("ATTENZIONE: dopo il ricaricamento il mondo non è quello scritto (%s "
-                    "differenze impreviste). Non giocare: chiudi il gioco e ripristina %s."
-                    % (_at(data, 0), copy))
-        return ("ATTENZIONE: dopo la nascita i due mondi differiscono in %s punti imprevisti. "
-                "Non giocare: chiudi il gioco e ripristina %s." % (_at(data, 0), copy))
+            return ("ATTENZIONE: dopo il ricaricamento il mondo non è quello scritto (%s %s). "
+                    "Non giocare: chiudi il gioco e ripristina %s."
+                    % (count, "differenza imprevista" if _one(count) else "differenze impreviste",
+                       copy))
+        return ("ATTENZIONE: dopo la nascita i due mondi differiscono in %s %s. Non giocare: "
+                "chiudi il gioco e ripristina %s."
+                % (count, "punto imprevisto" if _one(count) else "punti imprevisti", copy))
     if code == "write_failed":
         return ("Scrittura NON riuscita. Niente è stato salvato: esci dal gioco senza salvare "
                 "e ricarica lo slot %s." % _at(data, 0))
@@ -341,14 +354,17 @@ def finding(f: gate.Finding, n: Names) -> str:
         return ("La rosa di %s non è ancora nella master a questa data: prima il ritorno "
                 "nella master." % n.b)
     if c == "outside_overlay":
-        return ("Dopo il trapianto i due mondi differirebbero in %s punti imprevisti: "
-                "nessuna scrittura." % _at(d, 0))
+        return ("Dopo il trapianto i due mondi differirebbero in %s %s: nessuna scrittura."
+                % (_at(d, 0), "punto imprevisto" if _one(_at(d, 0)) else "punti imprevisti"))
     if c == "sync_error":
         return _error(_at(d, 0, ""))
     if c == "jump":
-        return ("%s salterà %s giorni (dal %s al %s): in quei giorni non si allena, e una "
-                "trattativa aperta nella slave che scade in quei giorni può andare persa."
-                % (n.b, _at(d, 0), _date(_at(d, 1, None)), _date(_at(d, 2, None))))
+        days, those = (("giorno", "quel giorno") if _one(_at(d, 0))
+                       else ("giorni", "quei giorni"))
+        return ("%s salterà %s %s (dal %s al %s): in %s non si allena, e una trattativa aperta "
+                "nella slave che scade in %s può andare persa."
+                % (n.b, _at(d, 0), days, _date(_at(d, 1, None)), _date(_at(d, 2, None)), those,
+                   those))
     if c == "friendly_lost":
         return ("L'amichevole di %s del %s non può essere conservata da questa versione: "
                 "nella slave andrà persa." % (n.b, _date(_at(d, 1, None))))
@@ -361,8 +377,10 @@ def finding(f: gate.Finding, n: Names) -> str:
     if c == "cup_placed":
         return "Scritto nella master il passaggio del turno di coppa."
     if c == "jump_losses":
-        return ("Salto di %s giorni: %s non ha vissuto quei giorni (allenamento e recupero "
-                "non accreditati)." % (_at(d, 0), n.b))
+        days, those = (("giorno", "quel giorno") if _one(_at(d, 0))
+                       else ("giorni", "quei giorni"))
+        return ("Salto di %s %s: %s non ha vissuto %s (allenamento e recupero non "
+                "accreditati)." % (_at(d, 0), days, n.b, those))
     if c in ("ai_touched_b", "b_kept"):
         return "Per i giocatori di %s vale la versione della slave." % n.b
     if c == "draw_replaced":
@@ -374,9 +392,11 @@ def finding(f: gate.Finding, n: Names) -> str:
         return ("Annullata una mossa della IA della master: %s torna a %s."
                 % (n.player(_at(d, 0)), n.club(_at(d, 3, None))))
     if c == "ai_moves_waiting":
-        return ("La IA della master ha spostato %s giocatori di %s: si rimettono a posto solo con "
-                "la master alla stessa data della slave (%s)." % (_at(d, 0), n.b,
-                                                                  _date(_at(d, 1, None))))
+        moved, back = (("giocatore", "si rimette") if _one(_at(d, 0))
+                       else ("giocatori", "si rimettono"))
+        return ("La IA della master ha spostato %s %s di %s: %s a posto solo con la master "
+                "alla stessa data della slave (%s)." % (_at(d, 0), moved, n.b, back,
+                                                         _date(_at(d, 1, None))))
     if c == "ai_sheet_partial":
         return ("Il foglio di formazione di %s nella master non è stato rimappato per intero "
                 "dopo l'annullamento (ordine della rosa cambiato). Nella master %s è gestito "
@@ -394,10 +414,13 @@ def finding(f: gate.Finding, n: Names) -> str:
                 "Nessuna scrittura: per continuare ripristina una copia di sicurezza di prima "
                 "dell'acquisto." % (n.player(_at(d, 0)), n.b))
     if c == "ai_move_jump":                  # (moves,); F-4 (D5): the master passed the slave's date
-        return ("La IA della master ha spostato %s giocatori di %s e la master ha superato la "
-                "data della slave: quelle mosse si annullano solo con i due mondi alla stessa "
-                "data. Nessuna scrittura: ripristina una copia di sicurezza di prima che la master "
-                "superasse la data della slave." % (_at(d, 0), n.b))
+        # R69 (2): the singular for one move, and the copy is the master's
+        moved, undone = (("giocatore", "quella mossa si annulla") if _one(_at(d, 0))
+                         else ("giocatori", "quelle mosse si annullano"))
+        return ("La IA della master ha spostato %s %s di %s e la master ha superato la data "
+                "della slave: %s solo con i due mondi alla stessa data. Nessuna scrittura: "
+                "ripristina una copia di sicurezza della master di prima che la master "
+                "superasse la data della slave." % (_at(d, 0), moved, n.b, undone))
     if c == "ai_moves_to_undo":
         return ("La IA della master ha spostato giocatori di %s: prima vanno rimessi a posto "
                 "nella master. Carica la master ed esegui il passaggio." % n.b)
@@ -432,9 +455,9 @@ def finding(f: gate.Finding, n: Names) -> str:
         return ("Il %s la slave deve passarlo da sola: per ora non porto nulla dalla master."
                 % _date(_at(d, 0, None)))
     if c == "tables_copied":
-        return TABLES_COPIED.format(n=_at(d, 0))
+        return TABLES_COPIED_ONE if _one(_at(d, 0)) else TABLES_COPIED.format(n=_at(d, 0))
     if c == "tables_not_copied":
-        return TABLES_NOT_COPIED.format(n=_at(d, 0))
+        return TABLES_NOT_COPIED_ONE if _one(_at(d, 0)) else TABLES_NOT_COPIED.format(n=_at(d, 0))
     if c == "tables_no_photo":
         return TABLES_NO_PHOTO
     if c in ("friendly_stays", "table_recomputed"):

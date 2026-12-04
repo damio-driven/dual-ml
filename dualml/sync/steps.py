@@ -5,6 +5,7 @@ recipe or of a check becomes a stop `sync_error` with no block. A pending write
 found after a restart is classified by `pending_state`.
 """
 import dataclasses
+import datetime
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -82,20 +83,25 @@ def _needs_same_date(number: int) -> Step:
     return _stop(NONE, [gate.Finding("deal_needs_same_date", gate.STOP, (number,))])
 
 
-def _lives_day_alone(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None) -> bool:
-    """F-2 (stage 19, D4; ruling R65): the jump `transplant.loop_slave` refuses (the slave
-    on a transfer deadline day, the master later: `transplant.deadline_jump`) in a state
-    where the turn rule sends the slave to live that day alone (`giro.next_move`: the
-    slave, `boundary`, the slave's own date). A turn rule that says anything else, or
-    raises, leaves the transplant's refusal as it was."""
-    if not transplant.deadline_jump(master, slave):
-        return False
+def _lives_day_alone(master: bytes, slave: bytes, a: int, b: int,
+                     b_digest: str | None) -> datetime.date | None:
+    """F-2 (stage 19, D4; rulings R65, R69 (1)): the day F the slave must live alone
+    before the master's date, or None. F is the first lived day of the jump
+    (`gate.lived_day_crossed(ds, dm)`: a period's last day or the season's, `ds <= F <
+    dm`; the slave on 31/08 or 31/01 is the jump `transplant.loop_slave` refuses, a later
+    one the gate's `jump_across`), and only where the turn rule names that same day
+    (`giro.next_move`: not blocked, the slave, `boundary`, data (F,)). A turn rule that
+    says anything else, or raises, leaves the step's stop as it was."""
+    lived = gate.lived_day_crossed(blockmap.current_date(slave), blockmap.current_date(master))
+    if lived is None:
+        return None
     try:
         move = giro.next_move(master, slave, a, b, b_digest)
     except SyncError:
-        return False
-    return (not move.blocked and move.world == "slave" and move.reason == "boundary"
-            and move.data == (blockmap.current_date(slave),))
+        return None
+    if not move.blocked and move.world == "slave" and move.reason == "boundary" and move.data == (lived,):
+        return lived
+    return None
 
 
 def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None = None,
@@ -236,11 +242,12 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
     moves `ai_move_jump` (count) when the master is later than the slave, else
     `ai_moves_to_undo` (count; ruling R11: at the same date the master's step undoes
     them first, a stop of its own, never read as a stale digest).
-    After those stops (ruling R66: they keep their priority), F-2: a slave on a transfer
-    deadline day with a later master, where the turn rule sends the slave to live that
-    day alone (`_lives_day_alone`), gives recipe "none", no block, and a note
-    `slave_lives_day` (the slave's date) in place of the transplant's refusal; any other
-    jump out of a deadline day still stops `sync_error` (no `TIMESTATE` here).
+    After those stops (ruling R66: they keep their priority), F-2 (R69 (1)): a jump
+    across a lived day F (`ds <= F < dm`) that the turn rule sends the slave to live
+    alone (`_lives_day_alone`) gives recipe "none", no block, and a note
+    `slave_lives_day` (F) in place of the transplant's refusal (the slave on 31/08 or
+    31/01) or the gate's `jump_across`; where the turn rule says otherwise those stops
+    stay (no `TIMESTATE` here).
     At the same date the master must hold club B as the slave has it (the digest), else stop. On a jump
     club B's records come from the slave (`keep_b`) when the master never got them,
     or when the master's AI changed more than the time bytes (design sec 5.1).
@@ -273,9 +280,10 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
                 moved = [gate.Finding("ai_move_jump", gate.STOP, (len(moves),)) if dm > ds
                          else gate.Finding("ai_moves_to_undo", gate.STOP, (len(moves),))]
             return _stop(recipe, list(stops) + moved)
-        if dm > ds and _lives_day_alone(master, slave, a, b, b_digest):
-            # F-2: the slave lives its deadline day on its own; the jump comes after it
-            return Step(NONE, None, gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (ds,))]))
+        lived = _lives_day_alone(master, slave, a, b, b_digest) if dm > ds else None
+        if lived is not None:
+            # F-2, R69 (1): the slave lives that day on its own; the jump comes after it
+            return Step(NONE, None, gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (lived,))]))
         returned = b_digest is not None and b_digest == overlay.club_digest(slave, b)
         notes = []
         if dm == ds:
