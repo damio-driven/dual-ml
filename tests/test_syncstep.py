@@ -1931,6 +1931,7 @@ class MisuraTest(SyncStepCase):
 
 from dualml.sync import deals, proven, usertables                    # noqa: E402
 from tests import test_sync_deals as dl                              # noqa: E402
+from tests import test_fileio as fio                                 # noqa: E402
 
 AP, BP = dl.A_PLAYER, dl.B_PLAYER
 SALE = ["affare", "cessione", str(AP), "--costo", "10000000", "--ingaggio", "1000000", "--anni", "3"]
@@ -1955,7 +1956,8 @@ class DealUsageTest(SyncStepCase):
             "affare scambio GIOCATORE_A GIOCATORE_B --costo N --ingaggio N --anni N --ingaggio-altro N "
             "--anni-altro N [--si] [--prova-affari [--conferma-slot N]] | affare prestito GIOCATORE --costo N "
             "--mesi 6|12 [--riscatto N --ingaggio-riscatto N --anni-riscatto N] [--si] [--prova-affari "
-            "[--conferma-slot N]] | affare annulla NUMERO [--si] | riscatto NUMERO [--si] [--prova-affari "
+            "[--conferma-slot N]] | affare annulla NUMERO [--si] | affare dimentica [--si] | "
+            "riscatto NUMERO [--si] [--prova-affari "
             "[--conferma-slot N]]\n"
             "Clausole (ancora spente): --rescissione N --bonus-presenze N --bonus-vittoria N --zero-gol N "
             "--solidarieta N"))
@@ -2310,6 +2312,176 @@ class DealMutexTest(SyncStepCase):
                 with self.subTest(argv=argv):
                     self.refused(text, argv)
         self.assertEqual(self.pair_now(), self.born)
+
+
+def tree_state(root):
+    """{relative path: bytes} of every file under `root` (None for a folder)."""
+    out = {}
+    for folder, dirs, files in os.walk(root):
+        for name in dirs:
+            out[os.path.relpath(os.path.join(folder, name), root)] = None
+        for name in files:
+            full = os.path.join(folder, name)
+            with open(full, "rb") as f:
+                out[os.path.relpath(full, root)] = f.read()
+    return out
+
+
+class DealForgetTest(SyncStepCase):
+    """Part 14-4 (OPEN-2, the owner's decision of 05/12, option 1): `affare dimentica [--si]`, the
+    command-line form of «Dimentica gli affari»: only during the `deals_unknown` hold (R53); the
+    mutex and the held-pair refusals as `affare`; only coppia.json changes."""
+    DIMENTICA = ["affare", "dimentica", "--si"]
+
+    def setUp(self):
+        super().setUp()
+        self.master, self.slave = map(bytes, ts.deal_pair("a"))
+        self.loan = dl.loan_with_option(deals.LOAN_AB, master_version=12, slave_version=13)
+        self.sale = ts.a_deal(deals.SALE_BA, "master_written", number=2, master_version=31)
+        self.every = (self.loan, self.sale)
+        self.hold()
+
+    def hold(self, **fields):
+        fields.setdefault("blocked", pair.DEALS_UNKNOWN)
+        fields.setdefault("blocked_detail", appsync.encode_detail((1, 2), None))
+        self.born = self.set_pair(deals=self.every, next_deal=5, **fields)
+        self.env(self.master, "master", self.slave)
+        self.backups.list = lambda: [types.SimpleNamespace(number=n) for n in range(1, 16)]
+        self.log.clear()
+
+    def names(self):
+        """The names the command uses: the photographs' players (the game is not read)."""
+        return deal_names(self.cfg, self.slave)
+
+    def items(self):
+        return [(d.number, appsync.deal_function(d, self.every), d.player, d.state) for d in self.every]
+
+    def test_affare_dimentica(self):
+        n = self.names()
+        question = synctext.forget_question(self.items(), n)
+        lines = [synctext.deal_forgotten(*item, n) for item in self.items()]
+        before = tree_state(self.root)
+        # without --si the question, and «no» changes nothing
+        self.assertEqual(self.run_cmd(["affare", "dimentica"], ["no"]), 1)
+        self.assertEqual(self.out, [question, restoredump.CANCELLED])
+        self.assertEqual(self.prompts, [syncstep.ASK_PROMPT])
+        self.assertEqual(tree_state(self.root), before)
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["affare", "dimentica"], ["sì"]), 0)
+        self.assertEqual(self.out, [question] + lines)
+        p = self.pair_now()
+        self.assertEqual((p.deals, p.blocked, p.next_deal), ((), "", 5))
+        self.assertEqual(p.restores, (pair.RestoreMark(15, self.every, None, True),))
+        after = tree_state(self.root)
+        self.assertEqual({k for k in set(before) | set(after) if before.get(k) != after.get(k)}, {"coppia.json"})
+        self.assertEqual(self.log, [])                      # the game was not read
+        self.assert_no_write()
+        # twice: refused, nothing changed
+        self.out.clear()
+        self.assertEqual(self.run_cmd(self.DIMENTICA), 1)
+        self.assertEqual(self.out, [synctext.FORGET_NOT_HELD])
+        self.assertEqual(tree_state(self.root), after)
+
+    def test_affare_dimentica_only_during_the_hold(self):
+        for name, fields in (("no stop", dict(blocked="", blocked_detail="")),
+                             ("another stop", dict(blocked="write_failed",
+                                                   blocked_detail=appsync.encode_detail((3,))))):
+            with self.subTest(name):
+                self.hold(**fields)
+                self.out.clear()
+                before = tree_state(self.root)
+                self.assertEqual(self.run_cmd(self.DIMENTICA), 1)
+                self.assertEqual(self.out, [synctext.FORGET_NOT_HELD])
+                self.assertEqual(tree_state(self.root), before)
+                self.assertEqual(self.log, [])
+
+    def test_affare_dimentica_takes_the_mutex_and_refuses_a_held_pair(self):
+        seen = []
+        real = syncstep._RUN["affare"]
+
+        def probe(env, flags, say, ask, clock):
+            seen.append(self.held)
+            return real(env, flags, say, ask, clock)
+        with mock.patch.dict(syncstep._RUN, {"affare": probe}):
+            self.run_cmd(self.DIMENTICA)
+        self.assertEqual((seen, self.acquired, self.held), ([True], 1, False))
+        cases = []
+        self.hold()
+        self.taken = True                                   # the window open (its mutex)
+        cases.append(("taken", syncstep.WINDOW_OPEN))
+        for name, text in cases:
+            with self.subTest(name):
+                self.out.clear()
+                before = tree_state(self.root)
+                self.assertEqual(self.run_cmd(self.DIMENTICA), 1)
+                self.assertEqual(self.out, [text])
+                self.assertEqual(tree_state(self.root), before)
+        self.taken = False
+        # a run of the window going on (auto.lock young)
+        with open(self.lock, "w", encoding="utf-8") as f:
+            f.write("x")
+        with mock.patch.object(syncstep, "_young", return_value=True):
+            self.out.clear()
+            before = tree_state(self.root)
+            self.assertEqual(self.run_cmd(self.DIMENTICA), 1)
+            self.assertEqual(self.out, [restoredump.AUTO_RUNNING])
+            self.assertEqual(tree_state(self.root), before)
+        os.remove(self.lock)
+        # a pair file set aside, not readable, or made for other settings (F-6: nothing may change)
+        self.hold()
+        with open(self.pair_path + ".rotto", "w", encoding="utf-8") as f:
+            f.write("{rotto")
+        self.out.clear()
+        before = tree_state(self.root)
+        self.assertEqual(self.run_cmd(self.DIMENTICA), 1)
+        self.assertEqual(self.out, [synctext.PAIR_BROKEN])
+        self.assertEqual(tree_state(self.root), before)
+        os.remove(self.pair_path + ".rotto")
+        text = synctext.PAIR_UNREADABLE.format(detail="[Errno 13] file in uso da un altro processo")
+        with pair_t.unreadable(self.pair_path):
+            self.out.clear()
+            before = tree_state(self.root)
+            self.assertEqual(self.run_cmd(self.DIMENTICA), 1)
+            self.assertEqual(self.out, [text])
+            self.assertEqual(tree_state(self.root), before)
+        other = dataclasses.replace(self.cfg, slave=dataclasses.replace(self.cfg.slave, slot=9))
+        self.hold(binding=pair.binding_of(other))
+        self.out.clear()
+        before = tree_state(self.root)
+        self.assertEqual(self.run_cmd(self.DIMENTICA), 1)
+        self.assertEqual(self.out, [synctext.binding_hold(("slots",), pair.binding_of(other), self.cfg)])
+        self.assertEqual(tree_state(self.root), before)
+        self.assertEqual(self.pair_now().blocked, pair.DEALS_UNKNOWN)
+
+    def test_copies_not_listed_or_pair_not_written(self):
+        def unreadable():
+            raise fileio.Unreadable("meta.json")
+        self.backups.list = unreadable
+        before = tree_state(self.root)
+        self.assertEqual(self.run_cmd(self.DIMENTICA), 1)
+        self.assertEqual(self.out[-1], synctext.FORGET_NO_LIST.format(again=synctext.AGAIN_COMMAND))
+        self.assertEqual(tree_state(self.root), before)
+        self.hold()
+        self.out.clear()
+        before = tree_state(self.root)
+        with fio.held("coppia.json"):
+            self.assertEqual(self.run_cmd(self.DIMENTICA), 1)
+        self.assertEqual(self.out[-1], synctext.forget_not_written(fileio.Busy(self.pair_path),
+                                                                   synctext.AGAIN_COMMAND))
+        self.assertEqual(tree_state(self.root), before)
+        self.assertEqual(self.pair_now().blocked, pair.DEALS_UNKNOWN)
+
+    def test_usage(self):
+        self.assertEqual(syncstep._parse(["affare", "dimentica"]), ("affare", frozenset({"@sub=dimentica"})))
+        self.assertEqual(syncstep._parse(["affare", "dimentica", "--si"]),
+                         ("affare", frozenset({"@sub=dimentica", "--si"})))
+        for argv in (["affare", "dimentica", "1"], ["affare", "dimentica", "--prova-affari"],
+                     ["affare", "dimentica", "--si", "--si"], ["affare", "dimentica", "--conferma-slot", "3"]):
+            with self.subTest(argv=argv):
+                self.out.clear()
+                self.assertEqual(self.run_cmd(argv), 2)
+                self.assertEqual(self.out, [syncstep.USAGE])
+        self.assertIn("| affare dimentica [--si] |", syncstep.USAGE)
 
 
 class DealEseguiTest(SyncStepCase):

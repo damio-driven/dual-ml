@@ -587,6 +587,19 @@ master» e si porta di nuovo nella slave con «Esegui passaggio». Se la copia n
 permette di capire quali affari contiene, DualML si ferma e dice quale copia
 ripristinare.
 
+Durante questo fermo, e solo allora, nel riquadro «Passaggio tra mondi» compare
+anche il pulsante «Dimentica gli affari»: è l'altra uscita, al posto del
+ripristino. Chiede conferma ed elenca gli affari con quello che DualML ne
+sapeva; con «Sì» DualML toglie quegli affari dal suo elenco e riprende, e il
+Registro scrive una riga per ogni affare dimenticato. Non li annulla nei
+salvataggi: quello che un affare ha già scritto in un mondo resta lì, e se un
+affare è in un mondo e non nell'altro DualML non lo porta più nell'altro. Usalo
+solo se nel gioco ogni affare c'è in tutti e due i mondi o in nessuno dei due;
+altrimenti ripristina un'altra copia. Se più avanti ripristini una copia fatta
+prima di aver dimenticato gli affari, DualML può rimetterli nell'elenco, e il
+Registro lo dice. Da riga di comando è `python -m dualml.syncstep affare
+dimentica`.
+
 Ogni ripristino che toglie o cambia degli affari è ricordato da DualML insieme
 alla sua copia «prima del ripristino»: se ripristini con «Ripristina» proprio
 quella copia, gli affari tornano com'erano prima di quel ripristino. «Recupera

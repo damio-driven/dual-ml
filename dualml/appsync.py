@@ -888,6 +888,18 @@ def deal_line(deal: deals.Deal, all_deals, names: synctext.Names) -> str:
     return synctext.deal_line(deal.number, deal_function(deal, all_deals), deal.player, names)
 
 
+def forget_items(p: pair.Pair) -> list[tuple]:
+    """Part 14-4: (number, function, player, state) of every deal of `p`, by number - what
+    «Dimentica gli affari» names (`synctext.forget_question`, `synctext.deal_forgotten`)."""
+    return [(d.number, deal_function(d, p.deals), d.player, d.state)
+            for d in sorted(p.deals, key=lambda d: d.number)]
+
+
+def forgotten_lines(p: pair.Pair, names: synctext.Names) -> list[str]:
+    """Part 14-4: one Registro line per deal of `p` forgotten (N32), by number."""
+    return [synctext.deal_forgotten(*item, names) for item in forget_items(p)]
+
+
 def deal_switch_stop(step: steps.Step | None, all_deals, names: synctext.Names,
                      enabled: frozenset[str], enabled_terms: frozenset[str]) -> str:
     """Ruling R42, the caller's switch: "" unless `step` is a master step of recipe
@@ -1431,6 +1443,78 @@ class SyncController:
         except Exception as e:
             return FAILED, [self._failed(e)]
         return OK, [synctext.deal_event("deal_cancelled", number, None, self._names())]
+
+    # -- «Dimentica gli affari» (Part 14-4; OPEN-2, the owner's decision of 05/12, option 1) ----
+    def forget_offered(self) -> bool:
+        """Whether the window shows «Dimentica gli affari»: the pair is held by an unknown restore
+        (`deals_unknown`, R53), known (not set aside, not unreadable), made for these settings
+        (F-6: not `foreign`) and written (F-5: no `unsaved`). Memory only: writes nothing."""
+        return (not self.unsaved and not self.foreign and not self.broken and not self.unreadable
+                and self.pair.blocked == pair.DEALS_UNKNOWN)
+
+    def _forget_refusal(self) -> str:
+        """The line that refuses «Dimentica gli affari» now, "" when it may run, the first that
+        applies: the pair file not written (F-5, `retry_save`); a pair made for other settings
+        (F-6, `foreign`: nothing may change, R86); a pair file set aside or not readable (its
+        hold); a pair not held `deals_unknown` - no stop, another stop, already forgotten
+        (FORGET_NOT_HELD)."""
+        unsaved = self.retry_save()
+        if unsaved:
+            return unsaved
+        if self.foreign:
+            return self.foreign
+        if self.broken or self.unreadable:
+            return self.hold or synctext.PAIR_BROKEN
+        if self.pair.blocked != pair.DEALS_UNKNOWN:
+            return synctext.FORGET_NOT_HELD
+        return ""
+
+    def _forget_names(self) -> synctext.Names:
+        """The names of the forget's texts: the players' from a photograph of either world (the
+        game is not read: it may be closed during the hold), else the registered clubs and the
+        players' numbers."""
+        for role in config.ROLES:
+            try:
+                found = self.snaps.load(role)
+                if found is not None:
+                    return self._names(found[0])
+            except Exception:
+                continue
+        return self._names()
+
+    def forget_question(self) -> tuple[bool, str]:
+        """(True, the question naming every deal, `synctext.forget_question`) when «Dimentica gli
+        affari» may run now; (False, the line that refuses it) otherwise. Changes nothing (but the
+        F-5 retry of a pair file not written)."""
+        line = self._forget_refusal()
+        if line:
+            return False, line
+        names = self._forget_names()
+        return True, synctext.forget_question(forget_items(self.pair), names)
+
+    def forget_deals(self) -> tuple[str, list[str]]:
+        """«Dimentica gli affari», after the user's yes: the deals go from the pair file only
+        (`pair.forget_deals`, remembered by the newest copy listed), the hold ends; the saves, the
+        stores, the photographs and the copies are not touched. ("ok", one `deal_forgotten` line
+        per deal) - the lines are made before the write, so nothing but returning follows it; or
+        ("failed", the line): `_forget_refusal`'s; the copies not listed now (FORGET_NO_LIST); the
+        pair file not written (FORGET_NOT_WRITTEN: the hold stays, in memory as in the file - it
+        ends only once coppia.json says so, so no F-5 stop is left)."""
+        line = self._forget_refusal()
+        if line:
+            return FAILED, [line]
+        listed = backup_numbers(self.backups)
+        if listed is None:
+            return FAILED, [synctext.FORGET_NO_LIST.format(again=synctext.AGAIN_WINDOW)]
+        old = self.pair
+        lines = forgotten_lines(old, self._forget_names())
+        new = pair.forget_deals(old, max(listed, default=None), listed)
+        try:
+            self._set_pair(new)
+        except Exception as e:
+            self.pair, self.unsaved, self._key = old, "", None
+            return FAILED, [synctext.forget_not_written(e, synctext.AGAIN_WINDOW)]
+        return OK, lines
 
     def deal_form_refusals(self, status, current: dict[str, str | None]) -> list[str]:
         """Task 14-3 (R64 OPEN-11): the lines that take the place of the window's new-deal

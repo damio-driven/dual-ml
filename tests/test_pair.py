@@ -1421,3 +1421,118 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(pair.after_restore(p, 12, 13).binding, b)
         self.assertEqual(pair.after_restore(p, 12, 13, partial=True, role="slave").binding, b)
         self.assertIsNone(pair.forget(p).binding)
+
+
+class ForgetDealsTests(unittest.TestCase):
+    """Part 14-4 (OPEN-2, the owner's decision of 05/12, option 1): «Dimentica gli affari», the
+    second way out of the R53 hold (`pair.forget_deals`): the deals go from the pair file only,
+    the hold ends, `next_deal` is kept, and the forgotten deals are remembered by the newest copy
+    (a held restore mark, R76 / R79) so a later restore of a copy that knew them is judged on them."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "coppia.json")
+        self.loan = dl(1, "done", "loan_ab", mv=12, sv=13, digest=DIG[1])
+        self.sale = dl(2, "master_written", "sale_ab", mv=31, digest=DIG[2])
+
+    def held(self, *extra, newest=40):
+        """A pair held `deals_unknown` by a restore of a copy not known (version None): a done
+        loan (M=12, S=13) and a sale written in the master (M=31); `newest` the safety copy."""
+        p0 = born(self.loan, self.sale, *extra, bases=((9, S1), (13, S2)))
+        p1 = pair.after_restore(p0, None, newest=newest)
+        self.assertEqual((p1.blocked, p1.deals), (pair.DEALS_UNKNOWN, (self.loan, self.sale)))
+        return p0, p1
+
+    def test_forget_deals_only_during_the_hold(self):
+        _p0, p1 = self.held()
+        stopped = dataclasses.replace(p1, blocked="reload_differs", blocked_detail="{}")
+        for name, p in (("no pair", pair.Pair()), ("deals, no stop", born(self.loan, self.sale)),
+                        ("another stop", stopped),
+                        ("a pending write", dataclasses.replace(
+                            born(self.loan), pending=pair.Pending("master", "deal", "x", 1, 14, None)))):
+            with self.subTest(name):
+                with self.assertRaises(ValueError) as e:
+                    pair.forget_deals(p, 42, listed=list(range(6, 43)))
+                self.assertEqual(str(e.exception), "forget_not_held")
+
+    def test_hold_exits_by_forgetting_the_deals(self):
+        _p0, p1 = self.held()
+        listed = list(range(6, 43))
+        q = pair.forget_deals(p1, 42, listed=listed)
+        self.assertEqual((q.deals, q.blocked, q.blocked_detail, q.next_deal), ((), "", "", p1.next_deal))
+        # nothing else of the pair changes: clubs, birth, bases, base, digest, binding, pending
+        self.assertEqual(dataclasses.replace(q, deals=p1.deals, blocked=p1.blocked,
+                                             blocked_detail=p1.blocked_detail, restores=p1.restores), p1)
+        self.assertEqual(q.binding, p1.binding)
+        kept = dataclasses.replace(p1, pending=pair.Pending("slave", "loop_slave", "x", 1, 2, None))
+        self.assertEqual(pair.forget_deals(kept, 42, listed=listed).pending, kept.pending)
+        # the deals are remembered by the newest copy, held: the worlds of that copy are the ones
+        # whose deals are not known
+        self.assertEqual(q.restores, (pair.RestoreMark(42, p1.deals, None, True),))
+        # doing it twice: refused, the caller changes nothing
+        with self.assertRaises(ValueError):
+            pair.forget_deals(q, 42, listed=listed)
+        # a number is never used again (R57)
+        self.assertEqual(q.next_deal, 3)
+
+    def test_a_later_restore_of_a_copy_that_knew_the_deals(self):
+        # R76 / R79 on the forget's mark (copy 42): an older copy is judged on the forgotten deals
+        # by the versions, as it would have been without the forget; the forget's own copy holds
+        # again; a copy made after the forget holds no deal
+        _p0, p1 = self.held()
+        q = pair.forget_deals(p1, 42, listed=list(range(6, 43)))
+        for version in (32, 30, 20, 14):
+            with self.subTest(version=version):
+                r, without = pair.after_restore(q, version, newest=43), pair.after_restore(p1, version, newest=43)
+                self.assertEqual((r.deals, r.b_digest, r.blocked), (without.deals, without.b_digest, without.blocked))
+        r = pair.after_restore(q, 32, newest=43)
+        self.assertEqual((_states(r), r.b_digest, r.blocked), ([(1, "done"), (2, "master_written")], DIG[2], ""))
+        self.assertEqual(pair.restore_report(q, r, 32), [("deal_back_restore", 1), ("deal_back_restore", 2)])
+        r = pair.after_restore(q, 30, newest=43)                   # before the sale's master write
+        self.assertEqual((_states(r), r.blocked), ([(1, "done")], ""))
+        r = pair.after_restore(q, 42, newest=43)                   # the forget's own copy
+        self.assertEqual((r.deals, r.b_digest, r.blocked), (p1.deals, None, pair.DEALS_UNKNOWN))
+        r = pair.after_restore(q, 43, newest=44)                   # made after the forget
+        self.assertEqual((r.deals, r.blocked), ((), ""))
+        # «Recupera slot» of a copy that knew the deals: the two worlds would disagree on them
+        for role in pair.ROLES:
+            with self.subTest(role=role):
+                self.assertEqual(pair.timeline_refusal(q, 32, role), (1, 2))
+                self.assertEqual(pair.timeline_refusal(q, 43, role), ())
+
+    def test_the_holds_own_safety_copy_holds_again(self):
+        # forgotten right after the restore that held (no copy made since): the newest copy is that
+        # restore's own safety copy 40, so a later «Ripristina» of copy 40 holds again (safe; the
+        # hold's way out is an older copy, or forgetting again) - pinned as built
+        _p0, p1 = self.held()
+        q = pair.forget_deals(p1, 40, listed=list(range(6, 41)))
+        self.assertEqual(q.restores, (pair.RestoreMark(40, p1.deals, None, True),))
+        r = pair.after_restore(q, 40, newest=41)
+        self.assertEqual((r.deals, r.blocked), (p1.deals, pair.DEALS_UNKNOWN))
+        self.assertEqual(pair.after_restore(q, 32, newest=41).blocked, "")
+
+    def test_no_copy_to_remember(self):
+        _p0, p1 = self.held()
+        # no copy listed: nothing can be restored, no mark
+        self.assertEqual(pair.forget_deals(p1, None, listed=[]).restores, ())
+        # the restore that held made a mark (a `new` deal dropped) and no copy was made since:
+        # every copy already belongs to that mark's timeline; never replaced (R79 (2))
+        _p0, p1 = self.held(dl(3, "new"))
+        self.assertEqual([m.copy for m in p1.restores], [40])
+        q = pair.forget_deals(p1, 40, listed=list(range(6, 41)))
+        self.assertEqual(q.restores, p1.restores)
+        self.assertEqual(pair.after_restore(q, 40, newest=41).deals, _p0.deals)   # R76: as it was
+        # a later copy: a mark of its own; marks older than every listed copy go (`prune_marks`)
+        q = pair.forget_deals(p1, 45, listed=list(range(41, 46)))
+        self.assertEqual(q.restores, (pair.RestoreMark(45, p1.deals, None, True),))
+
+    def test_forgotten_pair_in_the_file(self):
+        _p0, p1 = self.held()
+        q = pair.forget_deals(p1, 42, listed=list(range(6, 43)))
+        pair.save(q, self.path)
+        self.assertEqual(pair.load_checked(self.path), (q, False))
+        with open(self.path, encoding="utf-8") as f:
+            raw = json.load(f)
+        self.assertEqual((raw["deals"], raw["blocked"], raw["next_deal"]), ([], "", 3))
+        self.assertEqual([(m["copy"], m["held"], len(m["deals"])) for m in raw["restores"]], [(42, True, 2)])

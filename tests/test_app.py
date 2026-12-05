@@ -5839,6 +5839,195 @@ class StartMessageTest(unittest.TestCase):
         load.assert_not_called()
 
 
+class ForgetSync(FakeSync):
+    """«Dimentica gli affari» as the window sees the controller (Part 14-4): answers set by the test."""
+    def __init__(self, offered=True):
+        super().__init__(advisor.SyncView(blocked="ATTENZIONE: fermo per un ripristino."))
+        self.offered, self.unsaved = offered, ""
+        self.question = (True, "Dimenticare gli affari n. 1, 2? (prova)")
+        self.result = advisor.SyncView(blocked="ATTENZIONE: fermo per un ripristino.")
+        self.answer = ("ok", ["Affare n. 1 dimenticato (prova).", "Affare n. 2 dimenticato (prova)."])
+
+    def retry_save(self):
+        return self.unsaved
+
+    def forget_offered(self):
+        return self.offered
+
+    def forget_question(self):
+        self.calls.append(("forget_question",))
+        return self.question
+
+    def forget_deals(self):
+        self.calls.append(("forget_deals",))
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        return self.answer
+
+
+class ForgetButtonTest(unittest.TestCase):
+    """Part 14-4 (OPEN-2, the owner's decision of 05/12, option 1): the button «Dimentica gli
+    affari» in the switch panel, shown only while the pair is held by an unknown restore
+    (`deals_unknown`), with a question; its lines in the Registro."""
+
+    @property
+    def TITLE(self):
+        return synctext.FORGET_DEALS_TITLE
+
+    def setUp(self):
+        SwitchPanelTest.setUp(self)
+        no_real_box(self)
+
+    make = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+
+    def pair_path(self):
+        return os.path.join(self.tmp.name, "coppia.json")
+
+    def controller(self, binding_cfg=None, **fields):
+        """A real controller on a pair of clubs 1 and 2 held `deals_unknown` (a done loan and a
+        sale written in the master), unless `fields` say otherwise."""
+        fields.setdefault("blocked", pair.DEALS_UNKNOWN)
+        fields.setdefault("blocked_detail", appsync.encode_detail((1, 2), None))
+        deals_ = (deals_mod.Deal(1, "loan_ab", D(2026, 8, 10), 88, 1_000_000, months=6, state="done",
+                                 master_version=12, slave_version=13),
+                  deals_mod.Deal(2, "sale_ab", D(2026, 8, 10), 89, 1_000_000, state="master_written",
+                                 master_version=31))
+        pair.save(pair.Pair(a=1, b=2, born=True, born_on=D(2026, 8, 1), deals=deals_, next_deal=3,
+                            binding=pair.binding_of(binding_cfg or both_cfg()), **fields), self.pair_path())
+        return appsync.SyncController(
+            both_cfg(), pair_path=self.pair_path(), written=pair.WrittenStore(os.path.join(self.tmp.name, "sync")),
+            snaps=object(), predumps=object(), backups=PanelStore(), mon=object(), game=object())
+
+    def app_with(self, sync):
+        return self.make(monitor.Status(monitor.NO_GAME), sync=sync)
+
+    def shown(self, a):
+        return a.forget_btn.winfo_manager() != ""
+
+    def read(self):
+        with open(self.pair_path(), "rb") as f:
+            return f.read()
+
+    def test_forget_button_only_during_the_hold(self):
+        a = self.app_with(self.controller())
+        a.refresh()
+        self.assertTrue(self.shown(a))
+        self.assertEqual(a.forget_btn.cget("text"), "Dimentica gli affari")
+        cases = {
+            "no stop": (self.controller(blocked="", blocked_detail=""), None),
+            "another stop": (self.controller(blocked="write_failed",
+                                             blocked_detail=appsync.encode_detail((3,))), None),
+            "made for other settings (F-6)": (self.controller(binding_cfg=dataclasses.replace(
+                both_cfg(), slave=dataclasses.replace(both_cfg().slave, slot=9))), None),
+            "the pair file not written (F-5)": (self.controller(), "coppia.json non scritto (prova)"),
+        }
+        for name, (sync, unsaved) in cases.items():
+            with self.subTest(name):
+                if unsaved:
+                    sync.unsaved = unsaved
+                a.sync = sync
+                # the window's own retry of the file (F-5) still fails while the check runs
+                with mock.patch.object(pair, "save", side_effect=fileio.Busy("coppia.json")):
+                    a.refresh()
+                self.assertFalse(self.shown(a))
+        # without a controller, or one of before 14-4 (no `forget_offered`): never
+        a.sync = FakeSync()
+        a.refresh()
+        self.assertFalse(self.shown(a))
+
+    def test_the_press_asks_first_and_logs_one_line_per_deal(self):
+        sync = self.controller()
+        a = self.app_with(sync)
+        a.refresh()
+        before = self.read()
+        ok, question = sync.forget_question()
+        self.assertTrue(ok)
+        with mock.patch("tkinter.messagebox.askyesno", return_value=False) as ask:
+            a._forget_deals()
+        ask.assert_called_once_with(self.TITLE, question, icon="warning", default="no")
+        self.assertEqual(self.read(), before)              # «No»: nothing changed
+        self.assertEqual(sync.pair.blocked, pair.DEALS_UNKNOWN)
+        self.assertNotIn("dimenticato", self.logs(a))
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True):
+            a._forget_deals()
+        logs = self.logs(a)
+        self.assertEqual((logs.count("Affare n. 1 dimenticato"), logs.count("Affare n. 2 dimenticato")), (1, 1))
+        p = pair.load(self.pair_path())
+        self.assertEqual((p.deals, p.blocked), ((), ""))
+        a.refresh()
+        self.assertFalse(self.shown(a))
+        self.assertNotIn("ATTENZIONE: la copia ripristinata", a.advice_var.get())
+
+    def test_refused_at_the_press(self):
+        sync = ForgetSync()
+        sync.question = (False, synctext.FORGET_NOT_HELD)
+        a = self.app_with(sync)
+        with mock.patch("tkinter.messagebox.showwarning") as warn:
+            a._forget_deals()
+        warn.assert_called_once_with(self.TITLE, synctext.FORGET_NOT_HELD)
+        self.assertIn(synctext.FORGET_NOT_HELD, self.logs(a))
+        self.assertNotIn(("forget_deals",), sync.calls)
+        # the pair file not written (F-5): refused before the question
+        sync = ForgetSync()
+        sync.unsaved = "coppia.json non scritto (prova)"
+        a = self.app_with(sync)
+        with mock.patch("tkinter.messagebox.showwarning") as warn:
+            a._forget_deals()
+        warn.assert_called_once_with(self.TITLE, sync.unsaved)
+        self.assertEqual([c for c in sync.calls if c[0].startswith("forget")], [])
+
+    def test_a_failure_is_shown(self):
+        sync = ForgetSync()
+        sync.answer = ("failed", ["Affari non dimenticati (prova)."])
+        a = self.app_with(sync)
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
+                mock.patch("tkinter.messagebox.showwarning") as warn:
+            a._forget_deals()
+        warn.assert_called_once_with(self.TITLE, "Affari non dimenticati (prova).")
+        self.assertIn("Affari non dimenticati (prova).", self.logs(a))
+        sync.answer = OSError("disco")
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
+                mock.patch("tkinter.messagebox.showwarning") as warn:
+            a._forget_deals()                               # a controller that raises: told, not lost
+        warn.assert_called_once()
+
+    def test_nothing_during_a_run_or_a_restore(self):
+        sync = ForgetSync()
+        a = self.app_with(sync)
+        a.refresh()
+        self.assertTrue(self.shown(a))
+        for name in ("_chain", "_restoring"):
+            with self.subTest(name):
+                setattr(a, name, object() if name == "_chain" else True)
+                a._update_auto_buttons()
+                self.assertEqual(str(a.forget_btn.cget("state")), "disabled")
+                a._forget_deals()                           # askyesno would fail the test
+                self.assertEqual([c for c in sync.calls if c[0].startswith("forget")], [])
+                setattr(a, name, None if name == "_chain" else False)
+                a._update_auto_buttons()
+                self.assertEqual(str(a.forget_btn.cget("state")), "normal")
+
+    def test_a_crash_before_the_registro_leaves_a_consistent_pair(self):
+        # DualML killed between the write of coppia.json and the first Registro line
+        sync = self.controller()
+        a = self.app_with(sync)
+
+        class Killed(BaseException):
+            pass
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True), \
+                mock.patch.object(a, "log", side_effect=Killed()):
+            with self.assertRaises(Killed):
+                a._forget_deals()
+        p = pair.load(self.pair_path())
+        self.assertEqual((p.deals, p.blocked, p.next_deal), ((), "", 3))
+        again = appsync.SyncController(
+            both_cfg(), pair_path=self.pair_path(), written=pair.WrittenStore(os.path.join(self.tmp.name, "sync")),
+            snaps=object(), predumps=object(), backups=PanelStore(), mon=object(), game=object())
+        self.assertEqual((again.broken, again.pair.blocked, again.forget_offered()), (False, "", False))
+        self.assertEqual(again.forget_deals(), ("failed", [synctext.FORGET_NOT_HELD]))
+
+
 class ScreenGuardTest(unittest.TestCase):
     """R75 (3): the window tests never show a window or a real dialog (`tests.screenguard`)."""
 

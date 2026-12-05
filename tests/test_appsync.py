@@ -4723,5 +4723,235 @@ class RegistrationQuestionTest(BindingCase):
         self.assertEqual(c.view(NO_GAME, CURRENT).blocked, self.no_snapshot("master"))   # not held
 
 
+def tree_state(root):
+    """{relative path: bytes} of every file under `root` (None for a folder)."""
+    out = {}
+    for folder, dirs, files in os.walk(root):
+        for name in dirs:
+            out[os.path.relpath(os.path.join(folder, name), root)] = None
+        for name in files:
+            full = os.path.join(folder, name)
+            out[os.path.relpath(full, root)] = pathlib.Path(full).read_bytes()
+    return out
+
+
+class ForgetDealsControllerTest(DealControllerTest):
+    """Part 14-4 (OPEN-2, the owner's decision of 05/12, option 1): «Dimentica gli affari» through
+    the controller - offered and run only during the `deals_unknown` hold (R53), never under the
+    F-6 hold, a stopped, unsaved, set-aside or unreadable pair; only coppia.json changes; one
+    Registro line per deal forgotten."""
+
+    def setUp(self):
+        super().setUp()
+        self.master, self.slave = self.worlds("a")
+        self.loan = dl.loan_with_option(deals_mod.LOAN_AB, master_version=12, slave_version=13)
+        self.sale = stp.a_deal(deals_mod.SALE_BA, "master_written", number=2, master_version=31,
+                               master_digest="D2")
+        self.every = (self.loan, self.sale)
+
+    def held(self, backups=None, **fields):
+        fields.setdefault("blocked", pair.DEALS_UNKNOWN)
+        fields.setdefault("blocked_detail", appsync.encode_detail((1, 2), None))
+        self.born_with(self.slave, self.every, b_digest=None, next_deal=5, **fields)
+        return self.ctl(self.master, "master", self.slave, backups=backups or Listed(*range(1, 16)))
+
+    def names(self):
+        """The names the forget's texts use: a photograph's players (the game is not read)."""
+        return full_names(self.slave)
+
+    def lines(self):
+        n = self.names()
+        return [synctext.deal_forgotten(d.number, appsync.deal_function(d, self.every), d.player, d.state, n)
+                for d in self.every]
+
+    def question(self):
+        n = self.names()
+        return synctext.forget_question(
+            [(d.number, appsync.deal_function(d, self.every), d.player, d.state) for d in self.every], n)
+
+    def read(self):
+        return pathlib.Path(self.pair_path).read_bytes()
+
+    def test_forget_deals_logs_one_line_per_deal(self):
+        c = self.held()
+        self.assertTrue(c.forget_offered())
+        self.assertEqual(c.forget_question(), (True, self.question()))
+        result, lines = c.forget_deals()
+        self.assertEqual((result, lines), ("ok", self.lines()))
+        self.assertEqual(len(lines), 2)
+        self.assertIn("Affare n. 1 dimenticato", lines[0])
+        self.assertIn("Affare n. 2 dimenticato", lines[1])
+        p = self.pair_now()
+        self.assertEqual((p.deals, p.blocked, p.blocked_detail, p.next_deal), ((), "", "", 5))
+        self.assertEqual(p.restores, (pair.RestoreMark(15, self.every, None, True),))
+        # the hold has ended: the view no longer shows it, the button is no longer offered
+        self.assertFalse(c.forget_offered())
+        self.assertNotIn("ATTENZIONE: la copia ripristinata", c.view(self.status(), CURRENT).blocked)
+        self.assertEqual(self.log, [])                     # the game was not read nor written
+
+    def test_forget_deals_only_during_the_hold(self):
+        cases = {
+            "no stop": dict(blocked="", blocked_detail=""),
+            "another stop": dict(blocked="write_failed", blocked_detail=appsync.encode_detail((3,))),
+        }
+        for name, fields in cases.items():
+            with self.subTest(name):
+                c = self.held(**fields)
+                before = tree_state(self.dir)
+                self.assertFalse(c.forget_offered())
+                self.assertEqual(c.forget_question(), (False, synctext.FORGET_NOT_HELD))
+                self.assertEqual(c.forget_deals(), ("failed", [synctext.FORGET_NOT_HELD]))
+                self.assertEqual(tree_state(self.dir), before)
+
+    def test_refused_under_every_other_hold(self):
+        # F-6: made for other settings (the hold of `foreign`, R86: nothing may change)
+        self.held()
+        bind_file(self.pair_path, **SLAVE_9)
+        c = self.controller()
+        text = synctext.binding_hold(("slots",), was_binding(**SLAVE_9), cfg())
+        self.assertEqual(c.foreign, text)
+        before = tree_state(self.dir)
+        self.assertFalse(c.forget_offered())
+        self.assertEqual(c.forget_question(), (False, text))
+        self.assertEqual(c.forget_deals(), ("failed", [text]))
+        self.assertEqual(tree_state(self.dir), before)
+        # a pair file set aside (coppia.json.rotto) or not readable now
+        self.held()
+        pathlib.Path(self.pair_path + ".rotto").write_text("{rotto", encoding="utf-8")
+        c = self.controller()
+        before = tree_state(self.dir)
+        self.assertFalse(c.forget_offered())
+        self.assertEqual(c.forget_deals(), ("failed", [synctext.PAIR_BROKEN]))
+        self.assertEqual(tree_state(self.dir), before)
+        os.remove(self.pair_path + ".rotto")
+        self.held()
+        with pair_t.unreadable(self.pair_path):
+            c = self.controller()
+        self.assertTrue(c.unreadable)
+        before = tree_state(self.dir)
+        self.assertFalse(c.forget_offered())
+        self.assertEqual(c.forget_deals(), ("failed", [c.hold]))
+        self.assertEqual(tree_state(self.dir), before)
+        # a pair decided in memory and not yet written (F-5): its line, nothing forgotten
+        c = self.held()
+        c.unsaved = "coppia.json non scritto (prova)"
+        before = tree_state(self.dir)
+        self.assertFalse(c.forget_offered())
+        with fio.held("coppia.json"):
+            self.assertEqual(c.forget_deals(), ("failed", [synctext.PAIR_NOT_SAVED]))
+            self.assertEqual(c.forget_question(), (False, synctext.PAIR_NOT_SAVED))
+        self.assertEqual(c.unsaved, synctext.PAIR_NOT_SAVED)     # the F-5 stop stands
+        self.assertEqual(c.pair.deals, self.every)
+        self.assertEqual(tree_state(self.dir), before)
+
+    def test_the_question_changes_nothing(self):
+        c = self.held()
+        before = tree_state(self.dir)
+        for _ in range(3):
+            self.assertEqual(c.forget_question()[0], True)
+        self.assertEqual(tree_state(self.dir), before)
+        self.assertEqual(c.pair.blocked, pair.DEALS_UNKNOWN)
+
+    def test_only_the_pair_file_changes(self):
+        c = self.held()
+        # every other file of DualML and of the game: a written block, a base, a photograph (made
+        # by `ctl`), a predump, a backup copy, the two save slots
+        self.written.save(self.master)
+        pair.base_store(self.written).save(self.slave)
+        os.makedirs(os.path.join(self.dir, "predump"), exist_ok=True)
+        pathlib.Path(self.dir, "predump", "master.bin.z").write_bytes(b"predump")
+        os.makedirs(os.path.join(self.dir, "backups", "0015"))
+        pathlib.Path(self.dir, "backups", "0015", "meta.json").write_text("{}", encoding="utf-8")
+        os.makedirs(os.path.join(self.dir, "save"))
+        for name in ("ML00000000", "ML00000001"):
+            pathlib.Path(self.dir, "save", name).write_bytes(name.encode() * 100)
+        before = tree_state(self.dir)
+        self.assertEqual(c.forget_deals()[0], "ok")
+        after = tree_state(self.dir)
+        self.assertEqual(set(before), set(after))           # nothing made, nothing removed
+        self.assertEqual({k for k in before if before[k] != after[k]}, {"coppia.json"})
+        self.assertEqual(self.game.writes, [])              # the game neither written nor read
+        self.assertEqual(self.log, [])
+
+    def test_doing_it_twice_is_harmless(self):
+        c = self.held()
+        self.assertEqual(c.forget_deals()[0], "ok")
+        before = tree_state(self.dir)
+        self.assertEqual(c.forget_deals(), ("failed", [synctext.FORGET_NOT_HELD]))
+        self.assertEqual(self.controller().forget_deals(), ("failed", [synctext.FORGET_NOT_HELD]))
+        self.assertEqual(tree_state(self.dir), before)
+
+    def test_a_pair_file_that_cannot_be_written_keeps_the_hold(self):
+        c = self.held()
+        before = self.read()
+        with fio.held("coppia.json"):
+            result, lines = c.forget_deals()
+        self.assertEqual((result, lines), ("failed", [synctext.forget_not_written(
+            fileio.Busy(self.pair_path), synctext.AGAIN_WINDOW)]))
+        self.assertIn("Affari non dimenticati, niente è cambiato", lines[0])
+        # the hold ends only once coppia.json says so: memory as the file, no F-5 stop left
+        self.assertEqual((c.pair.blocked, c.pair.deals, c.unsaved), (pair.DEALS_UNKNOWN, self.every, ""))
+        self.assertEqual(self.read(), before)
+        self.assertTrue(c.forget_offered())
+        self.assertEqual(c.forget_deals()[0], "ok")         # the other program let go
+
+    def test_copies_not_listed_refuse(self):
+        store = Listed()
+        store.list = mock.Mock(side_effect=fileio.Unreadable("meta.json"))
+        c = self.held(backups=store)
+        before = tree_state(self.dir)
+        self.assertEqual(c.forget_deals(), ("failed", [synctext.FORGET_NO_LIST.format(
+            again=synctext.AGAIN_WINDOW)]))
+        self.assertEqual(tree_state(self.dir), before)
+        # no copy at all: nothing to remember, the deals are forgotten with no mark
+        c = self.held(backups=Listed())
+        self.assertEqual(c.forget_deals()[0], "ok")
+        self.assertEqual(self.pair_now().restores, ())
+
+    def test_a_crash_after_the_write_leaves_a_consistent_pair(self):
+        # DualML killed right after coppia.json is written, before any Registro line
+        c = self.held()
+        real = appsync.SyncController._set_pair
+
+        def write_then_die(ctl, p):
+            real(ctl, p)
+            raise Died()
+        with mock.patch.object(appsync.SyncController, "_set_pair", write_then_die):
+            with self.assertRaises(Died):
+                c.forget_deals()
+        p = self.pair_now()
+        self.assertEqual((p.deals, p.blocked, p.next_deal), ((), "", 5))
+        self.assertEqual(p.restores, (pair.RestoreMark(15, self.every, None, True),))
+        again = self.controller()                          # the next start reads it whole
+        self.assertEqual((again.broken, again.unsaved, again.pair), (False, "", p))
+        self.assertFalse(again.forget_offered())
+        # killed inside the write, before the replace: the file of before, still held
+        c = self.held()
+        before = self.read()
+        with mock.patch.object(fileio, "replace", side_effect=Died()):
+            with self.assertRaises(Died):
+                c.forget_deals()
+        self.assertEqual(self.read(), before)
+        self.assertTrue(self.controller().forget_offered())
+
+    def test_a_later_restore_of_a_copy_that_knew_the_deals(self):
+        # R76 / R79: the forget is remembered by copy 15 (the newest), held: an older copy brings
+        # the deals back by the versions, the Registro says so; copy 15 itself holds again
+        store = RestoreStore(*range(1, 16))
+        c = self.held(backups=store)
+        self.assertEqual(c.forget_deals()[0], "ok")
+        store.restore(14, 16)
+        lines = c.restored(14)
+        p = self.pair_now()
+        self.assertEqual(([(d.number, d.state) for d in p.deals], p.blocked), ([(1, "done")], ""))
+        self.assertEqual(lines, [synctext.restore_line("deal_back_restore", 1, 14, names())])
+        c = self.held(backups=RestoreStore(*range(1, 16)))
+        c.forget_deals()
+        c.backups.restore(15, 16)
+        c.restored(15)
+        self.assertEqual((self.pair_now().deals, self.pair_now().blocked), (self.every, pair.DEALS_UNKNOWN))
+        self.assertTrue(c.forget_offered())
+
+
 if __name__ == "__main__":
     unittest.main()

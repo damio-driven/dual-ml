@@ -582,17 +582,28 @@ def _deals_unknown(data: tuple) -> str:
             "che stato %s e non scrive nulla. Chiudi il gioco e ripristina con «Ripristina» "
             % ("l'affare" if one else "gli affari", _numbers(numbers) or UNKNOWN,
                "è" if one else "sono"))
+    # Part 14-4 (N19b): the second way out, and what it does not do
+    forget = FORGET_WAY_ONE if one else FORGET_WAY_MANY
     if back is not None:
         text = ("la copia di sicurezza n. %s, che rimette %s com'%s prima del ripristino che "
                 "%saveva %s" % (back, "l'affare" if one else "gli affari", "era" if one else "erano",
                                 "l'" if one else "li ", "cambiato" if one else "cambiati"))
         if older is not None:
             text += ", oppure la copia di sicurezza n. %s" % older
-        return head + text + "."
+        return head + text + "." + forget
     if older is not None:
         return head + ("la copia di sicurezza n. %s (i due slot insieme): di quella DualML sa quali "
-                       "affari contiene." % older)
-    return head + "un'altra copia di sicurezza dell'elenco."
+                       "affari contiene." % older) + forget
+    return head + "un'altra copia di sicurezza dell'elenco." + forget
+
+
+# Part 14-4 (N19b): the `deals_unknown` hold's second way out (OPEN-2, the owner's decision of 05/12)
+FORGET_WAY_ONE = (" Oppure, se nel gioco l'affare c'è in tutti e due i mondi o in nessuno dei due, premi "
+                  "«Dimentica gli affari»: DualML lo toglie dall'elenco degli affari, ma non lo annulla "
+                  "nei salvataggi.")
+FORGET_WAY_MANY = (" Oppure, se nel gioco ogni affare c'è in tutti e due i mondi o in nessuno dei due, "
+                   "premi «Dimentica gli affari»: DualML li toglie dall'elenco degli affari, ma non li "
+                   "annulla nei salvataggi.")
 
 
 def jump_dates(findings: Sequence[gate.Finding]) -> tuple | None:
@@ -939,6 +950,71 @@ def cancel_refusal(code: str, number) -> str:
     if code == "cancel_unknown":
         return "Non c'è nessun affare n. %s." % number
     return _error(code)
+
+
+# -- «Dimentica gli affari» (Part 14-4; OPEN-2, the owner's decision of 05/12, option 1) -----------
+# The second way out of the `deals_unknown` hold (R53): the deals go from the pair file (the list of
+# the deals) only, never from the saves. Every text says what the command does not do: it does not
+# undo in the saves what a deal already wrote there
+FORGET_DEALS_BUTTON = "Dimentica gli affari"        # shown only during the hold (N38's button)
+FORGET_DEALS_TITLE = "Dimentica gli affari"         # the question's and the refusals' box title
+# refused: the pair is not held by an unknown restore (no stop, another stop, already forgotten)
+FORGET_NOT_HELD = ("Non c'è nessun affare da dimenticare: la coppia non è ferma per un ripristino che "
+                   "non dice quali affari contiene. Niente è cambiato.")
+# refused: the copies cannot be listed now (the forget is remembered by the newest copy); {again}
+FORGET_NO_LIST = ("Affari non dimenticati, niente è cambiato: in questo momento non riesco a leggere "
+                  "l'elenco delle copie di sicurezza, che DualML deve conoscere per ricordare quali "
+                  "copie contengono ancora questi affari. Aspetta un momento e {again}.")
+# coppia.json could not be written: the hold stays; {detail} plainly (`fileio.plain`), {again}
+FORGET_NOT_WRITTEN = ("Affari non dimenticati, niente è cambiato: non riesco a scrivere il file "
+                      "coppia.json di DualML ({detail}). La coppia resta ferma come prima. Chiudi il "
+                      "programma che lo sta usando, se lo conosci, e {again}.")
+
+
+def forget_not_written(e: BaseException, again: str) -> str:
+    return FORGET_NOT_WRITTEN.format(detail=fileio.plain(e), again=again)
+
+
+def _forget_item(number, function: str, player, state: str, n: Names) -> str:
+    return "n. %s %s, %s: per DualML era «%s»" % (number, function_name(function, n), n.player(player),
+                                                  deal_state(state))
+
+
+def forget_question(items, n: Names) -> str:
+    """N38 FORGET_DEALS_ASK: the question of «Dimentica gli affari» (window: yes/no, «No» by
+    default; `syncstep affare dimentica`: printed before its question). `items`: (number,
+    function, player, state) of every deal of the hold; listed by number with what DualML last
+    knew of each. A loan (or an option) adds what DualML no longer follows."""
+    items = sorted(items, key=lambda i: i[0])
+    one = len(items) == 1
+    if one:
+        head = ("Dimenticare l'affare n. %s? DualML lo toglie dall'elenco degli affari e smette di "
+                "seguirlo, ma non lo annulla nei salvataggi e non scrive nulla nel gioco: quello che "
+                "l'affare ha già scritto in un mondo resta in quel mondo." % items[0][0])
+    else:
+        head = ("Dimenticare gli affari n. %s? DualML li toglie dall'elenco degli affari e smette di "
+                "seguirli, ma non li annulla nei salvataggi e non scrive nulla nel gioco: quello che "
+                "un affare ha già scritto in un mondo resta in quel mondo."
+                % _numbers(tuple(i[0] for i in items)))
+    body = "\n".join("- %s." % _forget_item(*item, n) for item in items)
+    loan = any(str(item[1]).startswith(("loan", "option")) for item in items)
+    tail = ("Se %s è in un mondo e non nell'altro, DualML non lo porta più nell'altro mondo e i due "
+            "mondi restano diversi su quel giocatore.%s Rispondi sì solo se nel gioco %s c'è in tutti "
+            "e due i mondi o in nessuno dei due; altrimenti rispondi no e ripristina un'altra copia di "
+            "sicurezza. Se più avanti ripristini una copia fatta prima di adesso, DualML può rimettere "
+            "%s nell'elenco: il Registro lo dirà."
+            % ("l'affare" if one else "un affare",
+               " Di un prestito DualML non segue più la fine e non propone più il riscatto." if loan else "",
+               "l'affare" if one else "ogni affare", "l'affare" if one else "questi affari"))
+    return head + "\n\n" + body + "\n\n" + tail
+
+
+def deal_forgotten(number, function: str, player, state: str, n: Names) -> str:
+    """N32: the Registro line of one deal forgotten (one per deal), named plainly, with what DualML
+    last knew of it and what the saves still hold."""
+    return ("Affare n. %s dimenticato (%s, %s; per DualML era «%s»): DualML non lo segue più. Non è "
+            "stato annullato nei salvataggi: se un mondo lo contiene, lì resta."
+            % (number, function_name(function, n), n.player(player), deal_state(state)))
 
 
 def deal_write_refusal(code: str, n: Names, number, club, data: tuple = (), world: str = "master",

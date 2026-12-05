@@ -92,7 +92,8 @@ USAGE = ("Uso: python -m dualml.syncstep stato | esegui [--si] [--prova-passi-6-
          "--anni-altro N [--si] [--prova-affari [--conferma-slot N]] "
          "| affare prestito GIOCATORE --costo N --mesi 6|12 [--riscatto N --ingaggio-riscatto N "
          "--anni-riscatto N] [--si] [--prova-affari [--conferma-slot N]] "
-         "| affare annulla NUMERO [--si] | riscatto NUMERO [--si] [--prova-affari [--conferma-slot N]]\n"
+         "| affare annulla NUMERO [--si] | affare dimentica [--si] | riscatto NUMERO [--si] [--prova-affari "
+         "[--conferma-slot N]]\n"
          "Clausole (ancora spente): --rescissione N --bonus-presenze N --bonus-vittoria N --zero-gol N "
          "--solidarieta N")
 # `stato`'s list of the deals (N40)
@@ -194,6 +195,7 @@ _AFFARE = {
     "prestito": (1, ("--costo", "--mesi", "--riscatto", "--ingaggio-riscatto", "--anni-riscatto", SLOT_OPTION)
                  + tuple(_TERM_OPTIONS), _DEAL_FLAGS),
     "annulla": (1, (), (YES_FLAG,)),
+    "dimentica": (0, (), (YES_FLAG,)),        # Part 14-4: «Dimentica gli affari»
 }
 _RISCATTO = (1, (SLOT_OPTION,), _DEAL_FLAGS)
 _SIGNED = ("scambio", "--costo")          # the one option whose value may be negative
@@ -1562,6 +1564,8 @@ def _affare(env: Env, flags, say, ask, clock) -> int:
     cancelled. Takes the mutex (R27); nothing is written to the game."""
     if _sub(flags) == "annulla":
         return _annulla(env, flags, say, ask)
+    if _sub(flags) == "dimentica":
+        return _dimentica(env, flags, say, ask)
     prova = PROVA_AFFARI_FLAG in flags
     p = _deal_pair(env, say)
     if p is None:
@@ -1633,6 +1637,57 @@ def _annulla(env: Env, flags, say, ask) -> int:
     if not _save_pair(new, env, say):
         return 1
     say(synctext.deal_event("deal_cancelled", number, deal.player, names))
+    return 0
+
+
+def _forget_names(env: Env) -> synctext.Names:
+    """The names of the forget's texts: the players' from the photographs that read (the game is
+    not read: it may be closed during the hold)."""
+    blocks = []
+    for role in ("master", "slave"):
+        try:
+            found = env.snaps.load(role)
+        except Exception:
+            continue
+        if found is not None:
+            blocks.append(found[0])
+    try:
+        return _names(env.cfg, *blocks)
+    except Exception:
+        return _names(env.cfg)
+
+
+def _dimentica(env: Env, flags, say, ask) -> int:
+    """`affare dimentica [--si]` (Part 14-4; OPEN-2, the owner's decision of 05/12, option 1): the
+    window's «Dimentica gli affari» - only while the pair is held by an unknown restore
+    (`deals_unknown`, R53; FORGET_NOT_HELD otherwise); the question naming every deal, then (yes,
+    or `--si`) the deals go from coppia.json only (`pair.forget_deals`, remembered by the newest
+    copy listed), one `deal_forgotten` line each. The mutex, a pair file held or not readable and
+    a pair made for other settings (F-6) are refused before (`run`, `_guarded`, `_load`). No game
+    needed; the saves, the stores, the photographs and the copies are not touched."""
+    p = _load(env, say)
+    if p is None:
+        return 1
+    if p.blocked != pair.DEALS_UNKNOWN:
+        say(synctext.FORGET_NOT_HELD)
+        return 1
+    listed = appsync.backup_numbers(env.backups)
+    if listed is None:
+        say(synctext.FORGET_NO_LIST.format(again=synctext.AGAIN_COMMAND))
+        return 1
+    names = _forget_names(env)
+    say(synctext.forget_question(appsync.forget_items(p), names))
+    if YES_FLAG not in flags and _answer(ask, ASK_PROMPT) != YES_ANSWER:
+        say(restoredump.CANCELLED)
+        return 1
+    lines = appsync.forgotten_lines(p, names)
+    try:
+        pair.save(pair.forget_deals(p, max(listed, default=None), listed), env.pair_path)
+    except OSError as e:
+        say(synctext.forget_not_written(e, synctext.AGAIN_COMMAND))
+        return 1
+    for line in lines:
+        say(line)
     return 0
 
 

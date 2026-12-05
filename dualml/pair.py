@@ -407,6 +407,32 @@ def cancel_deal(p: Pair, number: int) -> Pair:
     return dataclasses.replace(p, deals=tuple(d for d in p.deals if d.number != number))
 
 
+def forget_deals(p: Pair, newest: int | None = None, listed=None) -> Pair:
+    """«Dimentica gli affari» (Part 14-4; OPEN-2, the owner's decision of 05/12, option 1): the
+    second way out of the `DEALS_UNKNOWN` hold (ruling R53; pure). Only while `p` is held so, else
+    ValueError("forget_not_held") (no stop, another stop, already forgotten). Every deal goes from
+    the pair, the hold ends, `next_deal` is kept (R57: a number is never used again); nothing else
+    changes (clubs, birth, bases, digest, a pending write, the binding). The saves are never
+    touched: what a deal wrote into a world stays there.
+
+    The forgotten deals are remembered as a restore mark (R76) at `newest`, the newest copy listed
+    now, held as R76 marks a restore made on a stopped pair: a later «Ripristina» of an older copy
+    is judged on those deals by the versions, as it would have been without the forget (which can
+    bring them back, said in the Registro by `restore_report`); `newest` itself (the worlds whose
+    deals were not known) holds `DEALS_UNKNOWN` again; a copy made after the forget holds none; a
+    «Recupera slot» of a copy that knew them is refused (`timeline_refusal`). As R79 (2) no mark
+    is replaced: none when `newest` is None (no copy) or not above the last mark's copy (every
+    copy already belongs to a mark's timeline), or when no deal is left to remember. Marks whose
+    copy is older than every copy in `listed` go (`prune_marks`)."""
+    if p.blocked != DEALS_UNKNOWN:
+        raise ValueError("forget_not_held")
+    marks = prune_marks(p.restores, listed)
+    last = max((m.copy for m in p.restores), default=None)
+    if newest is not None and p.deals and (last is None or newest > last):
+        marks = marks + (RestoreMark(newest, p.deals, None, True),)
+    return dataclasses.replace(p, deals=(), blocked="", blocked_detail="", restores=marks)
+
+
 def after_restore(p: Pair, version: int | None = None, newest: int | None = None,
                   partial: bool = False, role: str | None = None, listed=None,
                   sure: bool = True) -> Pair:

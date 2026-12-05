@@ -233,6 +233,8 @@ class App(tk.Tk):
         # Task 14-3: «Affare tra i due club» (only with a sync controller) and its window
         self.deal_btn = None
         self.deal_win = None             # the DealWindow while it is open
+        # Part 14-4: «Dimentica gli affari», in the switch panel (only with a tracker)
+        self.forget_btn = None
         self._deal_error_shown: str | None = None
         # the turn rule's warning (a buy option due): what was logged, and the game day of it
         self._warning_logged: tuple | None = None
@@ -349,6 +351,8 @@ class App(tk.Tk):
                   justify="left").pack(anchor="w", padx=4, pady=(0, 2))
         self.recover_btn = ttk.Button(frame, text="Recupera slot", command=self._recover_slot)
         # shown only while the advice is WRONG_SLOT and recovering loses nothing
+        # Part 14-4 (OPEN-2): shown only while the pair is held by an unknown restore (R53)
+        self.forget_btn = ttk.Button(frame, text=synctext.FORGET_DEALS_BUTTON, command=self._forget_deals)
         self._auto_frame = None
         if self.switcher is not None:
             self._auto_frame = ttk.Frame(frame)
@@ -725,6 +729,7 @@ class App(tk.Tk):
         self._pin_backups()
         for role in config.ROLES:
             self.world_vars[role].set(self._world_line(role))
+        self._show_forget()                  # follows the pair, whatever the advice
         if self.tracker.changing():
             # a save is being written: no advice now, the previous kind is kept
             self.advice_var.set(SAVING_TEXT)
@@ -920,6 +925,63 @@ class App(tk.Tk):
                           done="Recuperato lo slot %d dalla copia n. %d." % (w.slot, number),
                           role=advice.role)
 
+    # -- «Dimentica gli affari» (Part 14-4; OPEN-2, the owner's decision of 05/12, option 1) --------
+    def _forget_offered(self) -> bool:
+        """The controller offers «Dimentica gli affari» (`forget_offered`: the pair held by an
+        unknown restore, known, of these settings, written); never without it or when it raises."""
+        offered = getattr(self.sync, "forget_offered", None) if self.sync is not None else None
+        if not callable(offered):
+            return False
+        try:
+            return offered() is True
+        except Exception:
+            return False
+
+    def _show_forget(self) -> None:
+        """The button is in the panel only while the controller offers it (like «Recupera slot»
+        on WRONG_SLOT)."""
+        if self.forget_btn is None:
+            return
+        if self._forget_offered():
+            if not self.forget_btn.winfo_manager():
+                where = {"before": self._auto_frame} if self._auto_frame is not None else {}
+                self.forget_btn.pack(anchor="w", padx=4, pady=(0, 4), **where)
+        elif self.forget_btn.winfo_manager():
+            self.forget_btn.pack_forget()
+
+    def _forget_deals(self) -> None:
+        """«Dimentica gli affari»: never during a run, chain or restore (the button is disabled
+        too); the pair file not written first (F-5b); then the controller's question (a refusal:
+        the line logged and shown in a warning box, the user is in this window answering it); the
+        question with «No» by default - «No» changes nothing; yes: the controller's lines (one per
+        deal forgotten) logged, a failure also shown in the box."""
+        if self.sync is None or self._deal_actions_stopped():
+            return
+        title = synctext.FORGET_DEALS_TITLE
+        line = self._pair_not_written()
+        if line:
+            self.log(line)
+            messagebox.showwarning(title, line)
+            return
+        try:
+            ok, text = self.sync.forget_question()
+        except Exception as e:
+            ok, text = False, self._sync_failed(e)
+        if not ok:
+            self.log(text)
+            messagebox.showwarning(title, text)
+            return
+        if not messagebox.askyesno(title, text, icon=messagebox.WARNING, default=messagebox.NO):
+            return
+        try:
+            result, lines = self.sync.forget_deals()
+        except Exception as e:
+            result, lines = appsync.FAILED, [self._sync_failed(e)]
+        for line in lines:
+            self.log(line)
+        if result != appsync.OK:
+            messagebox.showwarning(title, "\n".join(lines))
+
     # -- automatic switch ------------------------------------------------
     def _auto_running(self) -> bool:
         """A run of the engine goes on, or a sync chain (also between two runs)."""
@@ -937,6 +999,8 @@ class App(tk.Tk):
         self.restore_btn.configure(state=state)
         self.copy_btn.configure(state=state)   # no slot copy while the run makes the game save
         self._update_deals()
+        if self.forget_btn is not None:        # Part 14-4: nothing during a run, chain or restore
+            self.forget_btn.configure(state="disabled" if self._deal_actions_stopped() else "normal")
         if self.tracker is None or self.switcher is None:
             return
         self.recover_btn.configure(state=state)
