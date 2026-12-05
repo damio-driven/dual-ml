@@ -431,6 +431,24 @@ class StatoTest(SyncStepCase):
         names = synctext.Names("A", "B", {t: c.name for t, c in blockmap.clubs(slave).items()})
         self.assert_said(syncstep.MOVE_LINE % ("slave", synctext.reason(move, names)))
 
+    def test_stato_hides_the_stale_digest_stop_only_on_the_slaves_turn(self):
+        # F-8 (D15, mutant MB5): the stop is left out only where the window hides the slave's step
+        # (the slave loaded and its turn); on the master's turn the slave's step still prints it
+        master, slave = slave_go()
+        self.set_pair()
+        real = giro.next_move(master, slave, A, B, None)
+        stop = gate.Finding("b_not_returned", gate.STOP)
+        names = synctext.Names("A", "B", {t: c.name for t, c in blockmap.clubs(slave).items()})
+        line = syncstep.FINDING_LINE % ("stop", "b_not_returned", synctext.finding(stop, names))
+        for world, said in (("slave", False), ("master", True)):
+            with self.subTest(world=world):
+                self.out.clear()
+                self.env(slave, "slave", master)
+                with mock.patch.object(giro, "next_move", return_value=dataclasses.replace(real, world=world)):
+                    self.assertEqual(self.run_cmd(["stato"]), 0)
+                self.assertEqual(line in self.out, said)
+                self.assertEqual(self.out[-1 - said], syncstep.STEP_NOTHING % ("slave", "loop_slave"))
+
     def test_stato_names_the_jump_before_b_match(self):
         # F-4 (D6): "prima la slave" with a jump due in the slave says the passage comes first
         master, slave = slave_jump()
@@ -3219,6 +3237,43 @@ class ProvaGateTest(ProvaCaseMixin, SyncStepCase):
         self.assertTrue(syncstep._gate_ok(self.seeded(), gated, self.e, self.out.append))
         self.assertTrue(syncstep._gate_ok(pair.Pair(), frozenset({"--si"}), self.e, self.out.append))
         self.assertEqual(self.out, [])
+
+    def test_m2_a_future_command_that_forgets_the_gate_fails_closed(self):
+        # F-8 (marker review m-2): the gate runs once for every command whose flags meet _GATED,
+        # right after the pair is read (`_guarded`): a new command that takes --prova-affari and
+        # never calls `_gate_ok` is still refused on a pair that is not a valid test pair; a
+        # command that takes no mutex is refused with a gated flag at all
+        master, slave = slave_go()
+        body = mock.Mock(return_value=0)
+        argv = ["nuovo", syncstep.PROVA_AFFARI_FLAG]
+        with mock.patch.dict(syncstep._COMMANDS, {"nuovo": (syncstep.PROVA_AFFARI_FLAG,)}), \
+                mock.patch.dict(syncstep._RUN, {"nuovo": body}):
+            for read_only in (False, True):
+                with self.subTest(read_only=read_only), \
+                        mock.patch.object(syncstep, "_READ_ONLY",
+                                          syncstep._READ_ONLY | ({"nuovo"} if read_only else set())):
+                    self.set_pair(b_digest=overlay.club_digest(slave, B))
+                    self.env(slave, "slave", master)
+                    self.refused_unmarked(argv)
+                    body.assert_not_called()
+            # a valid test pair: the command runs
+            pair.save(self.seeded(), self.pair_path)
+            self.env(slave, "slave", master)
+            self.out.clear()
+            self.assertEqual(self.run_cmd(argv), 0)
+            body.assert_called_once()
+            self.assertEqual(self.out, [])
+
+    def test_m2_the_deal_pair_needs_its_flags(self):
+        # F-8 (m-2): `_deal_pair` has no default for `flags`: a deal command that forgets them
+        # raises instead of passing the gate by
+        master, slave = slave_go()
+        self.set_pair(b_digest=overlay.club_digest(slave, B))
+        self.env(slave, "slave", master)
+        with self.assertRaises(TypeError):
+            syncstep._deal_pair(self.e, self.out.append)
+        with self.assertRaises(TypeError):
+            syncstep._deal_pair(self.e, self.out.append, any_stop=False)
 
     def test_b12_each_later_gate_is_one_line(self):
         self.assertEqual(syncstep._GATED, frozenset({syncstep.PROVA_AFFARI_FLAG}))

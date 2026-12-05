@@ -1529,8 +1529,9 @@ def _fotografa(env: Env, flags, say, ask, clock) -> int:
     return 0
 
 
-def _deal_pair(env: Env, say, any_stop: bool = True, flags=frozenset()) -> pair.Pair | None:
-    """The pair for a deal command: a test flag of `flags` only on a test pair (R91, `_gate_ok`),
+def _deal_pair(env: Env, say, any_stop: bool = True, *, flags) -> pair.Pair | None:
+    """The pair for a deal command: a test flag of `flags` only on a test pair (R91, `_gate_ok`;
+    `flags` has no default, F-8 m-2: a command that forgets them raises, never passes by),
     born and bound to the two clubs (`NOT_BORN`), not held
     by an unknown restore (R53: the `deals_unknown` text) and, with `any_stop` (recording a
     deal or an exercise), not stopped at all: the stop's own text, as the window (m-5: never
@@ -1683,7 +1684,7 @@ def _annulla(env: Env, flags, say, ask) -> int:
     while a write waits for its check (`cancel_pending`), for a deal past `new`
     (`cancel_not_new`) or no such deal (`cancel_unknown`). No game needed."""
     number = _value(flags, "@0")
-    p = _deal_pair(env, say, any_stop=False)       # a stop other than R53's: cancel, as the window
+    p = _deal_pair(env, say, any_stop=False, flags=flags)   # a stop other than R53's: cancel, as the window
     if p is None:
         return 1
     if p.pending is not None:
@@ -1799,9 +1800,21 @@ def run(argv, *, env: Env, out, ask, clock) -> int:
 def _guarded(command, flags, env: Env, out, ask, clock) -> int:
     """A command that holds the mutex first reads the pair file (`_load`): held or not
     readable now, its text and a refusal before anything is read from the game or
-    written. `stato` and `misura` tell it themselves and go on (`pair.peek`)."""
-    if command not in _READ_ONLY and _load(env, out) is None:
-        return 1
+    written. `stato` and `misura` tell it themselves and go on (`pair.peek`).
+    F-8 (marker review m-2): a flag of `_GATED` meets the gate here, once for every command
+    (`_gate_ok` right after the pair is read; a command that takes no mutex is refused with
+    such a flag), so a command that forgets its own gate fails closed."""
+    gated = bool(_GATED & set(flags))
+    if command in _READ_ONLY:
+        if gated:
+            out(synctext.TEST_NOT_MARKED)
+            return 1
+    else:
+        p = _load(env, out)
+        if p is None:
+            return 1
+        if gated and not _gate_ok(p, flags, env, out):
+            return 1
     return _RUN[command](env, flags, out, ask, clock)
 
 

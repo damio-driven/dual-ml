@@ -5297,6 +5297,16 @@ class ProvaMarkControllerTest(ProvaCase):
                 self.assertEqual(c.restore_check(12), text)
                 self.assertEqual(self.read(), before)               # the mark stays on disk
 
+    def test_c5_with_no_folder_a_marked_pair_is_held(self):
+        # F-8 (marker review m-1, mutant R20): `bind_check` without DualML's folder (the default
+        # None: not known) holds a marked pair that fits everything else; with its folder it is valid
+        p = self.save()
+        self.assertEqual(appsync.bind_check(p, cfg(), self.dir), (p, "", ""))
+        for got in (appsync.bind_check(p, cfg()), appsync.bind_check(p, cfg(), None)):
+            self.assertEqual(got, (p, "", synctext.prova_hold(("dualml_folder",), p.prova_mark, p.binding,
+                                                              cfg(), None)))
+            self.assertTrue(got[2])
+
     def test_c5_the_settings_put_back_end_the_hold(self):
         p = self.save()
         c = self.controller(SLOT_9)

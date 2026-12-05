@@ -1620,14 +1620,23 @@ class ProvaTextsTest(unittest.TestCase):
         self.assertEqual(T.TEST_PAIR_HELD_ELSEWHERE_BANNER,
                          "COPPIA DI PROVA FATTA ALTROVE — DualML è fermo e non scrive nulla: il motivo e cosa "
                          "fare sono nel Registro.")
+        # F-8 (marker review m-8): one banner for every held-in-its-folder case (other settings,
+        # no binding, F-6 only, a seed's pair «scritta» and not «nata»)
         self.assertEqual(T.TEST_PAIR_HELD_SETTINGS_BANNER,
-                         "COPPIA DI PROVA FERMA — le impostazioni di adesso non sono quelle con cui è nata: "
-                         "DualML non scrive nulla; il motivo e cosa fare sono nel Registro.")
+                         "COPPIA DI PROVA FERMA — DualML non scrive nulla: il motivo e cosa fare sono nel "
+                         "Registro.")
+        # F-8 (m-8, m-9): the normal way named; «nessuna scrittura» was false where F-6's adoption
+        # had just saved a pre-F-6 coppia.json (said by its own line): no deal, nothing in the game
         self.assertEqual(T.TEST_NOT_MARKED,
                          "Questa coppia non è una coppia di prova: --prova-affari vale solo su una coppia di "
                          "prova (nata con python -m dualml.syncstep nascita --coppia-di-prova, o scritta da "
                          "uno script di prova). Il segno si mette solo alla nascita: una coppia già cominciata "
-                         "non può prenderlo. Nessuna registrazione e nessuna scrittura.")
+                         "non può prenderlo. Nessun affare registrato e niente scritto nel gioco. Senza "
+                         "--prova-affari il comando funziona come sempre.")
+        self.assertEqual(T.TEST_PAIR_BANNER_FAILED % "rotto",
+                         "La finestra non riesce a dire se questa è una coppia di prova (rotto): il titolo e "
+                         "la striscia della coppia di prova sono nascosti. Per saperlo: python -m "
+                         "dualml.syncstep stato.")
         self.assertEqual(T.TEST_BIRTH_FOLDER % self.HERE, r"Cartella di DualML: D:\Games\DualML.")
         self.assertEqual(T.TEST_BIRTH_WARNING % (8, "AS Roma", 9, "Wrexham AFC"),
                          "COPPIA DI PROVA (--coppia-di-prova): questa coppia nasce come coppia di prova e lo "

@@ -1577,6 +1577,19 @@ class NoiseOnlyStepTest(unittest.TestCase):
         self.assertEqual(step, steps.Step("loop_slave", None, gate.verdict(
             [gate.Finding("b_not_returned", gate.STOP)])))
 
+    def test_a_stop_of_the_loop_is_kept_on_the_noise_path(self):
+        # F-8 (F-7 M-2, the reviewer's mutant N18): with the digest the step reaches the noise
+        # rule; a stop of the loop's check (here a cup hole's kind, forced) stays in the verdict
+        lo, _ = sheet_list(C & layout.CLUB_INDEX_MASK)
+        slave = self.edited(lo)
+        stop = gate.Finding("outside_overlay", gate.STOP, (3,))
+        for found in ([stop], [gate.Finding("draw_replaced", gate.NOTE, (5480,)), stop]):
+            with self.subTest(len(found)):
+                with mock.patch.object(gate, "check_loop", return_value=list(found)):
+                    step = self.step(slave)
+                self.assertEqual(step, steps.Step("loop_slave", None, gate.verdict(found)))
+                self.assertEqual(step.verdict.kind, gate.STOP)
+
     def test_a_jump_is_never_judged(self):
         # at another date the block's date is no noise: the check is not even run there (a
         # jump's block of stage 21 differs in 121956 ranges: 0.5 s more per step otherwise)
@@ -1733,6 +1746,41 @@ class ClashKeptBTest(unittest.TestCase):
         other[off + layout.DETAIL_HOME:off + layout.DETAIL_HOME + 4] = away
         other[off + layout.DETAIL_AWAY:off + layout.DETAIL_AWAY + 4] = home
         self.assertIsNone(steps._clash_in_master(bytes(other), slave, RA, RB))
+
+    def test_the_clash_is_judged_on_the_masters_world_not_its_raw_block(self):
+        # F-8 (F-7 M-3, the reviewer's mutant N13): the slave's step looks for the clash in the
+        # master's world numbered as the slave (`bmatches.master_world`), never in the master's
+        # raw block. Stage 21 keeps number 620 in both, so the world is changed here, seen by the
+        # step only: the clash only in the world asks, the clash only in the raw block does not
+        from dualml.sync import bmatches
+        master, slave = stage21("m14_2027-02-04", "J_s_0201_jump_pre")
+        world = bmatches.master_world(master, slave, RA, RB)[0]
+        off = layout.detail_off(CLASH)
+        h, a_ = slice(off + layout.DETAIL_HOME, off + layout.DETAIL_HOME + 4), \
+            slice(off + layout.DETAIL_AWAY, off + layout.DETAIL_AWAY + 4)
+
+        def swapped(block):
+            out = bytearray(block)
+            out[h], out[a_] = block[a_], block[h]
+            return bytes(out)
+
+        class World:                            # `bmatches` as `steps` sees it, its world given
+            def __init__(self, given):
+                self.given = given
+
+            def __getattr__(self, name):
+                return getattr(bmatches, name)
+
+            def master_world(self, *args):
+                return (self.given,) + tuple(bmatches.master_world(*args)[1:])
+
+        for name, raw, given, asks in (("only in the world", swapped(master), world, True),
+                                       ("only in the raw block", master, swapped(world), False)):
+            with self.subTest(name):
+                with mock.patch.object(steps, "bmatches", World(given)):
+                    step = steps.slave_step(raw, slave, RA, RB, "stale")
+                self.assertTrue(step.keep_b)
+                self.assertEqual("clash_kept_b" in [f.code for f in step.verdict.findings], asks)
 
     def test_a_b_match_against_another_club_is_no_clash(self):
         master, slave = dated(D(2026, 8, 25), D(2026, 8, 20))

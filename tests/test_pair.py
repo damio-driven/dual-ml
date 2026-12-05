@@ -1806,6 +1806,11 @@ class ProvaMarkTests(unittest.TestCase):
                  "slot not int": self.mark_json(master_slot="1"),
                  "null club": self.mark_json(master_club=None),
                  "pair_dir not text": self.mark_json(pair_dir=3),
+                 # F-8 (marker review m-4): a folder the reader would resolve against its own
+                 # working folder is no mark either (mark_prova refuses it too)
+                 "pair_dir empty": self.mark_json(pair_dir=""),
+                 "pair_dir relative": self.mark_json(pair_dir="dualml_here"),
+                 "pair_dir dot": self.mark_json(pair_dir="."),
                  "non-object": [1, 2]}
         for key in self.mark_json():
             missing = self.mark_json()

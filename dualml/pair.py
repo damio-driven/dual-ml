@@ -1034,7 +1034,8 @@ def _prova_mark_from(raw) -> ProvaMark | None:
     """The "coppia di prova" mark of a pair file (key "test_pair"): absent or null (an unmarked
     pair, every file of before the marker) None; else an object with every field of `ProvaMark`:
     `origin` in PROVA_ORIGINS, `marked_on` YYYY-MM-DD, `seed` a string not empty exactly for
-    "seed", the two folders strings, slots ints of at least 1, clubs ints; anything else raises
+    "seed", the two folders strings (DualML's folder absolute, as `mark_prova` writes it: F-8),
+    slots ints of at least 1, clubs ints; anything else raises
     (the file becomes .rotto). A mark with no binding loads: it is held (`prova_differences`)."""
     if raw is None:
         return None
@@ -1048,6 +1049,8 @@ def _prova_mark_from(raw) -> ProvaMark | None:
     for key in ("pair_dir", "save_dir"):
         if not _str(raw[key]):
             raise TypeError("bad test_pair folder")
+    if not os.path.isabs(raw["pair_dir"]):  # F-8 (m-4): never resolved against the reader's folder
+        raise TypeError("test_pair folder not absolute")
     for key in ("master_slot", "slave_slot"):
         if not (_is_int(raw[key]) and raw[key] >= 1):
             raise TypeError("bad test_pair slot")

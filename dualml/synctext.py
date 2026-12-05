@@ -382,9 +382,15 @@ TEST_PAIR_SUFFIX = " — COPPIA DI PROVA"                         # after the de
 # made for another DualML folder, or held in its own folder (other settings, no binding, or F-6)
 TEST_PAIR_HELD_ELSEWHERE_BANNER = ("COPPIA DI PROVA FATTA ALTROVE — DualML è fermo e non scrive nulla: il "
                                    "motivo e cosa fare sono nel Registro.")
-TEST_PAIR_HELD_SETTINGS_BANNER = ("COPPIA DI PROVA FERMA — le impostazioni di adesso non sono quelle con "
-                                  "cui è nata: DualML non scrive nulla; il motivo e cosa fare sono nel "
-                                  "Registro.")
+# F-8 (marker review m-8): neutral, true for every hold in its own folder (other settings, no
+# binding, F-6 only, a seed's pair that was «scritta» and not «nata»)
+TEST_PAIR_HELD_SETTINGS_BANNER = ("COPPIA DI PROVA FERMA — DualML non scrive nulla: il motivo e cosa fare "
+                                  "sono nel Registro.")
+# F-8 (m-5): the window could not tell whether this is a test pair (its banner raised): logged
+# once (% the error), the title and banner hidden
+TEST_PAIR_BANNER_FAILED = ("La finestra non riesce a dire se questa è una coppia di prova (%s): il titolo "
+                           "e la striscia della coppia di prova sono nascosti. Per saperlo: python -m "
+                           "dualml.syncstep stato.")
 # the hold of a mark made for another DualML folder: {origine} TEST_ORIGIN_*, {mark_dir} the mark's
 # folder, {differenze} one TEST_HERE_* phrase per difference, in order
 TEST_PAIR_HELD_ELSEWHERE = (
@@ -413,11 +419,14 @@ TEST_PAIR_NO_BINDING = (
     "niente. Per continuare rimetti il coppia.json com'era, se ne hai una copia (DualML non ne tiene). Se "
     "invece vuoi chiudere questa coppia di proposito, nella finestra di DualML registra altri club: DualML "
     "chiede conferma.")
-# syncstep: --prova-affari on a pair that is not a valid test pair
+# syncstep: --prova-affari on a pair that is not a valid test pair. F-8 (m-9): not «nessuna
+# scrittura» (F-6's one-time adoption may just have saved a coppia.json of before F-6, said by
+# its own line); (m-8) the normal way named
 TEST_NOT_MARKED = ("Questa coppia non è una coppia di prova: --prova-affari vale solo su una coppia di prova "
                    "(nata con python -m dualml.syncstep nascita --coppia-di-prova, o scritta da uno script "
                    "di prova). Il segno si mette solo alla nascita: una coppia già cominciata non può "
-                   "prenderlo. Nessuna registrazione e nessuna scrittura.")
+                   "prenderlo. Nessun affare registrato e niente scritto nel gioco. Senza --prova-affari "
+                   "il comando funziona come sempre.")
 # syncstep nascita --coppia-di-prova: DualML's folder (% the folder), then the warning (% master
 # slot, A, slave slot, B) before the master's slot number is asked
 TEST_BIRTH_FOLDER = "Cartella di DualML: %s."

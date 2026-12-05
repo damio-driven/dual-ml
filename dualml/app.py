@@ -345,10 +345,11 @@ class App(tk.Tk):
         # the "coppia di prova" marker (ruling R91): the title, the banner, and the test pair's
         # line logged once now (a held one: its hold is the notice above)
         self._prova_kind = ""
+        self._prova_error_shown: str | None = None    # F-8 (m-5): a banner error said once
         try:
             self._show_prova(at_start=True)
-        except Exception:
-            self._hide_prova()
+        except Exception as e:
+            self._prova_failed(e)
         if self.tracker is not None:
             self._pin_backups()
         self._tick()   # first refresh now, then every poll_ms
@@ -480,6 +481,7 @@ class App(tk.Tk):
         test pair's line at the start; the controller's hold when the banner turns "held" after
         the start (a hold begun by a registration), once. May raise (the caller hides it)."""
         kind, text = self._prova_banner()
+        self._prova_error_shown = None               # F-8 (m-5): the banner answered
         if at_start and kind == "valid":
             self.log(text)
         elif not at_start and kind == "held" and self._prova_kind != "held":
@@ -496,6 +498,18 @@ class App(tk.Tk):
                 != (text, bg, fg):
             self.prova_label.configure(text=text, bg=bg, fg=fg)
         self.prova_label.grid()
+
+    def _prova_failed(self, e: Exception) -> None:
+        """F-8 (marker review m-5): the banner raised: hidden, and said in the Registro once
+        while the same error repeats (as `_poll_error_shown`); said again after a banner that
+        worked. Never raises."""
+        try:
+            self._hide_prova()
+            if str(e) != self._prova_error_shown:
+                self._prova_error_shown = str(e)
+                self.log(synctext.TEST_PAIR_BANNER_FAILED % e)
+        except Exception:
+            pass
 
     def _hide_prova(self) -> None:
         self._prova_kind = ""
@@ -627,8 +641,8 @@ class App(tk.Tk):
                 self.log("Errore di lettura del gioco: %s" % e)
         try:
             self._show_prova()           # R91: a test pair's title and banner
-        except Exception:
-            self._hide_prova()
+        except Exception as e:
+            self._prova_failed(e)
         try:
             # R84 (S-1): while the pair is held for other settings no automatic copy is made,
             # so no rotation takes the pair's own copies away (the hold text says so)

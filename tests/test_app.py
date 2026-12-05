@@ -6183,6 +6183,32 @@ class ProvaBannerTest(unittest.TestCase):
                 self.assertFalse(self.shown(a))
                 self.assertEqual(a.title(), "Dual Master League")
 
+    def test_d7_a_banner_that_raises_leaves_one_registro_line(self):
+        # F-8 (marker review m-5): hidden, and said once in the Registro (not at every refresh);
+        # said again only after the banner worked in between
+        class Raising(FakeSync):
+            broken = True
+
+            def prova_banner(self):
+                if self.broken:
+                    raise RuntimeError("rotto")
+                return "valid", ProvaBannerTest.TEXT
+        sync = Raising()
+        a = self.app_with(sync)
+        for _ in range(3):
+            a.refresh()
+        line = synctext.TEST_PAIR_BANNER_FAILED % "rotto"
+        self.assertEqual(self.logs(a).count(line), 1)
+        self.assertFalse(self.shown(a))
+        sync.broken = False
+        a.refresh()
+        self.assertTrue(self.shown(a))
+        sync.broken = True
+        a.refresh()
+        a.refresh()
+        self.assertEqual(self.logs(a).count(line), 2)
+        self.assertFalse(self.shown(a))
+
     def test_d8_the_banner_without_a_tracker_has_its_own_bold_font(self):
         from tkinter import font as tkfont
         a = self.app_with(ProvaSync("valid", self.TEXT), with_tracker=False)
