@@ -516,10 +516,14 @@ class RefusalsTest(unittest.TestCase):
             with self.subTest(kind, full="both"):
                 self.assertEqual(self.newcomer(kind, master=full_m, slave=full_s),
                                  ["table_full"] if kind != deals.OPTION else [])
-        # a short table of 40 rows of unknown kind (keys that are no player) is full too
+        # a short table of 40 rows of unknown kind (keys that are no player: the low u16
+        # 0xFCE6 is past the last slot) is full too. Correction of 05/12/2026 (F-10): these
+        # bytes were written bytes.fromhex("e6fc4bed00009eb8"), as if a real key that is no
+        # player; the real row so printed is a market row of player 40632 keyed with his
+        # record word 0xE6FC4BED, and these bytes are it with each u32's bytes swapped
         alien = bytearray(self.slave)
         for k in range(40):
-            alien[L.SHORT_TABLE + 0x18 * k:L.SHORT_TABLE + 0x18 * k + 8] = bytes.fromhex("e6fc4bed00009eb8")
+            struct.pack_into("<II", alien, L.SHORT_TABLE + 0x18 * k, 0xED4BFCE6, 0xB89E0000)
         self.assertEqual(self.newcomer(deals.SALE_AB, slave=alien), ["table_full"])
         # a swap: each world judged after the removal of its leaver (B's player in the
         # slave, A's player in the master); table_full listed once
@@ -1486,6 +1490,36 @@ def entry_word(blk: bytes, club: int, player: int) -> int:
     return word
 
 
+class OptionHighWordKeyTest(unittest.TestCase):
+    """F-10 (ruling R102): an option's checks and writes find the loan's rows keyed with
+    the player's record word, high word kept, as the game keys them; the status rows are
+    read through `usertables.status_of` (one key rule, no copy in `deals`). The high word
+    is made up: no career's value is assumed."""
+    HW = 0x5A5A << 16
+
+    def rekey(self, blk: bytearray, slot: int, pid: int) -> None:
+        """His record word `HW | slot`, and every user-table key (slot, pid) made that word."""
+        put_record_word(blk, slot, self.HW | slot)
+        for start, stride, n, _ in L.USER_TABLES:
+            for k in range(n):
+                if struct.unpack_from("<II", blk, start + stride * k) == (slot, pid):
+                    struct.pack_into("<II", blk, start + stride * k, self.HW | slot, pid)
+
+    def test_an_option_on_rows_keyed_with_the_record_word(self):
+        for owner in ("a", "b"):
+            with self.subTest(owner=owner):
+                master, d, loan = side_case("option_" + owner)
+                slot = A_SLOT if owner == "a" else B_SLOT
+                bare = deals.master_side(bytes(master), None, A, B, d, loan)
+                keyed = bytearray(master)
+                self.rekey(keyed, slot, d.player)
+                out = deals.master_side(bytes(keyed), None, A, B, d, loan)
+                self.rekey(bare, slot, d.player)
+                self.assertEqual(bytes(out), bytes(bare))         # the same write, his keys kept
+                self.assertEqual(usertables.status_of(out, slot, d.player),
+                                 [L.STATUS_LEFT if owner == "a" else L.STATUS_BOUGHT])
+
+
 class DeliveryWordTest(unittest.TestCase):
     """F-9 (review of F-8, SHOULD-1): the moved player's entry in the receiving club gets
     the squad word of his record (`clubs.record_word`, high word kept), as the game's own
@@ -1546,8 +1580,9 @@ class RealDeliveryWordTest(unittest.TestCase):
     """F-9 (SHOULD-1) on real data read in place: stage 21's master before the undo
     (`D_m_0128_undo_pre`, AS Roma at 28/01/2027), where Cagliari's Giuseppe Ciocci holds
     0xE6FC56AF in Cagliari's list and in his record. A sale or a loan of him to AS Roma
-    gives AS Roma's new entry all 32 bits; nothing else differs from the same delivery of
-    a player whose word has no high word."""
+    gives AS Roma's new entry all 32 bits, and (F-10) the keys of his new rows in AS Roma's
+    user tables; nothing else differs from the same delivery of a player whose word has no
+    high word."""
 
     CIOCCI, SLOT = 133191, 22191
 
@@ -1581,8 +1616,15 @@ class RealDeliveryWordTest(unittest.TestCase):
                 i = [p for _, p in clubs.squad_words(out, self.a)].index(self.CIOCCI)
                 at = clubs.squad_list_off(self.a) + i * L.SQUAD_ENTRY
                 rec = L.player_off(self.SLOT) + L.PLAYER_SQUAD_WORD_REL
+                # F-10: his new rows in AS Roma's user tables are keyed with the record word too
+                keys = [start + stride * k for start, stride, n, _ in L.USER_TABLES for k in range(n)
+                        if struct.unpack_from("<II", out, start + stride * k)[1] == self.CIOCCI]
+                self.assertEqual(len(keys), len(L.USER_TABLES))
+                for off in keys:
+                    self.assertEqual(struct.unpack_from("<II", out, off), (0xE6FC56AF, self.CIOCCI))
+                    self.assertEqual(struct.unpack_from("<II", other, off), (self.SLOT, self.CIOCCI))
                 self.assertEqual(syncfake.diff_ranges(bytes(out), bytes(other)),
-                                 sorted([(rec + 2, rec + 4), (at + 2, at + 4)]))
+                                 sorted([(rec + 2, rec + 4), (at + 2, at + 4)] + [(off + 2, off + 4) for off in keys]))
 
     def test_an_old_entry_zeroed_still_gives_the_record_word(self):
         # as stage 13's spike undo left Ciocci's entry at Bologna, and the game then moved him

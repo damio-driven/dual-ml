@@ -1,8 +1,9 @@
 """The user club tables of a player who moves between the two user clubs.
 
 `layout.USER_TABLES`: the tables only the user club has, one row per player keyed by
-(slot, id). A moved player's own rows (`OwnRows`: development, history, training points)
-travel with him; his other rows are made as the spike's recipe made them
+(u32, id), the u32 his record word as the game writes it (slot in the low u16, his
+career's high word above: `_named`, F-10). A moved player's own rows (`OwnRows`:
+development, history, training points) travel with him; his other rows are made as the spike's recipe made them
 (`tools\\dealwrite.py` `tables_add` / `tables_remove`, `tools\\dlwrite.py`
 `tables_loan_out`, `status_move_end`, `status_set`, `budget_add`, `tools\\pggrow.py rows`),
 with the 82-row bound and the short table at `0x1674DA8` (O-5).
@@ -50,9 +51,34 @@ def _free(block, off: int) -> bool:
     return _key(block, off) in L.ROW_FREE_KEYS
 
 
+def _named(block, key: tuple[int, int]) -> tuple[int, int]:
+    """The (slot, id) a row key names: the one key rule of every reader. The game keys a
+    player's rows with his record word (`clubs.record_word`: his slot in the low u16, his
+    career's high word above, 0 for many players), as it writes his squad entries: every
+    non-free key of the stored dumps with a high word is the record word of its slot,
+    with that slot's id (F-9, F-10). So the slot is the key's low u16 when the key's u32
+    is the bare slot (the product's own rows before F-10 too) or the record word of that
+    slot. Any other key (a high word that is not that record's, a low u16 past the last
+    slot) is given back as read: it names no player and matches no (slot, id), as before
+    F-10 (never seen in a dump: open for a game probe)."""
+    word, pid = key
+    slot = word & L.SQUAD_SLOT_MASK
+    if word == slot or (slot < L.PLAYER_COUNT and clubs.record_word(block, slot) == word):
+        return slot, pid
+    return key
+
+
 def _keyed(block, table: tuple, slot: int, player: int) -> list[int]:
-    """Offsets of the rows of `table` keyed (slot, player)."""
-    return [off for off in _offs(table) if _key(block, off) == (slot, player)]
+    """Offsets of the rows of `table` keyed (slot, player) by `_named`."""
+    return [off for off in _offs(table) if _named(block, _key(block, off)) == (slot, player)]
+
+
+def _new_key(block, slot: int, player: int) -> bytes:
+    """The key `add` writes for (slot, player) in `block`: his record word there, high
+    word kept, as the game keys a row (F-10); the bare slot when the record word does not
+    name his slot (a block taken mid-load holds 0 there: as before F-10)."""
+    word = clubs.record_word(block, slot)
+    return _KEY.pack(slot if word is None else word, player)
 
 
 def _one_row(block, start: int, slot: int, player: int) -> int:
@@ -71,8 +97,15 @@ def _first_free(block, table: tuple) -> int | None:
 
 def rows_of(block: bytes, slot: int, player: int) -> list[int]:
     """The start of each table of `layout.USER_TABLES` that holds a row keyed (slot,
-    player), in table order (ruling R52; read only)."""
+    player) (`_named`: with the bare slot or his record word), in table order (ruling
+    R52; read only)."""
     return [t[0] for t in L.USER_TABLES if _keyed(block, t, slot, player)]
+
+
+def status_of(block: bytes, slot: int, player: int) -> list[int]:
+    """The status byte (`STATUS_REL`) of each status row keyed (slot, player) by
+    `_named`, in row order (read only)."""
+    return [block[off + L.STATUS_REL] for off in _keyed(block, _STATUS, slot, player)]
 
 
 def own_rows(block: bytes, slot: int, player: int) -> OwnRows:
@@ -120,26 +153,28 @@ def fill_rows(out: bytearray, slot: int, player: int, rows: OwnRows) -> None:
 # -- the short table (ruling R48) -------------------------------------------------------
 
 def _status_keys(block) -> set[tuple[int, int]]:
-    return {_key(block, off) for off in _offs(_STATUS) if not _free(block, off)}
+    return {_named(block, _key(block, off)) for off in _offs(_STATUS) if not _free(block, off)}
 
 
 def short_kinds(block: bytes, club: int) -> list[str]:
     """The kind of each of the 40 short rows for the user club `club` (R48; read only):
-    "free" (key in `ROW_FREE_KEYS`); "own" (the key names a player record - the id at
-    that slot is the key's id - whose club is `club`, or who has a status row and whose
-    record shows the loan out: +0x11A 1, owner +0x130 `club`); "market" (the key names a
-    player record of another club or none, with no status row: the game's 01/01 and 02/07
-    fills, offline-5 sec 2, 7); "unknown" (anything else: a key that is no player, a
-    former player with a status row, a key whose id is not the record's). An unknown row
-    is never overwritten."""
+    "free" (key in `ROW_FREE_KEYS`); "own" (the key names a player record - `_named`: the
+    bare slot or his record word, and the id at that slot is the key's id - whose club is
+    `club`, or who has a status row and whose record shows the loan out: +0x11A 1, owner
+    +0x130 `club`); "market" (the key names a player record of another club or none, with
+    no status row: the game's 01/01 and 02/07 fills, offline-5 sec 2, 7, keyed with the
+    record word: a clubless player's high word kept, F-10); "unknown" (anything else: a
+    key that is no player, a former player with a status row, a key whose id is not the
+    record's). An unknown row is never overwritten."""
     check_size(block)
     status = _status_keys(block)
     kinds = []
     for off in _offs(_TABLES[L.SHORT_TABLE]):
-        slot, pid = _key(block, off)
-        if (slot, pid) in L.ROW_FREE_KEYS:
+        key = _key(block, off)
+        if key in L.ROW_FREE_KEYS:
             kinds.append("free")
             continue
+        slot, pid = _named(block, key)
         if not (slot < L.PLAYER_COUNT and pid != 0 and clubs.player_id(block, slot) == pid):
             kinds.append("unknown")
             continue
@@ -175,7 +210,8 @@ def short_place(block: bytes, club: int) -> tuple[str, int | None]:
 def overwritten_market_rows(before: bytes, after: bytes, club: int
                             ) -> list[tuple[int, tuple[int, int], tuple[int, int]]]:
     """(index, old key, new key) of each short-table row that `short_kinds(before, club)`
-    calls "market" and whose key differs in `after`, in row order (read only; rulings
+    calls "market" and whose key differs in `after`, in row order, the keys as read (u32,
+    id) (read only; rulings
     R61 (4), R63 (6)): the kinds are read in the block before the write, the keys in the
     block about to be written, both before any byte reaches the game."""
     check_size(after, "after")
@@ -230,7 +266,9 @@ def _date4(date: datetime.date) -> bytes:
 def add(out: bytearray, slot: int, player: int, rows: OwnRows, status: int, date: datetime.date,
         club: int, template: tuple[int, int]) -> tuple[int, int, int] | None:
     """Give the newcomer (slot, player) a row in every user table of `club`'s world `out`,
-    as `dealwrite.tables_add` did with `template` (R37), then `fill_rows`:
+    as `dealwrite.tables_add` did with `template` (R37), then `fill_rows`. Every key is
+    his record word in `out` and his id (`_new_key`: high word kept, as the game keys a
+    row; the tools and the product before F-10 wrote the bare slot):
     - a fill table except contracts: the first free row, key + the template's body;
     - contracts `CONTRACTS_TABLE`: the first free row, key, 8 x 0, date4 of `date`, 4 x 0;
     - status: the first free row, its other bytes kept, key + `status` at `STATUS_REL`;
@@ -239,7 +277,8 @@ def add(out: bytearray, slot: int, player: int, rows: OwnRows, status: int, date
     - the short table: the row `short_place` gives (R48), key + zeros;
     - then `fill_rows`: the three `OWN_ROWS` from `rows`, the statistics body zeros, the
       short body `NEWCOMER_SHORT` then zeros.
-    Returns (index, slot, id) of the market row overwritten in the short table, else None.
+    Returns (index, key u32, id) of the market row overwritten in the short table, its key
+    as read (the u32 holds the high word of a record word), else None.
 
     Atomic: SyncError and `out` unchanged when `status` is not `STATUS_BOUGHT` /
     `STATUS_LOAN_IN`, a body of `rows` has the wrong length, the newcomer already holds a
@@ -257,7 +296,7 @@ def add(out: bytearray, slot: int, player: int, rows: OwnRows, status: int, date
     if not _has_fill_rows(out, *template):
         raise SyncError("template %d (slot %d) has not one row in every fill table"
                         % (template[1], template[0]))
-    key = _KEY.pack(slot, player)
+    key = _new_key(out, slot, player)
     writes, overwritten = [], None
     for table in L.USER_TABLES:
         start, stride, n, rule = table

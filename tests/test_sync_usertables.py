@@ -25,7 +25,23 @@ FREE = L.ROW_FREE_KEYS[0]
 # the tools' "short row" at their old origin 0x1674E38 + 35 x 0x18: statistics row 0
 # +0x18..+0x2B and statistics row 1's slot (O-5, offline-5 sec 4); never reproduced
 TOOLS_SPOT = (0x1675180, 0x1675198)
-ALIEN_KEY = bytes.fromhex("e6fc4bed00009eb8")     # a key that is no player (Roma, 02/07/2027)
+# A key that names no player: its u32 0xED4BFCE6 has the low u16 0xFCE6, past the last
+# slot (26474), and its id 0xB89E0000 is no player's. Correction of 05/12/2026 (F-10): it
+# was written bytes.fromhex("e6fc4bed00009eb8") and called a real key of Roma at
+# 02/07/2027 (dumps6\0278). That real row, read as two u32s, is REAL_HIGH_KEY below: a
+# market row of player 40632, no key that is no player. The bytes here are that row's
+# with each u32's bytes swapped, which is what the old constant held.
+ALIEN_KEY = struct.pack("<II", 0xED4BFCE6, 0xB89E0000)
+# dumps6\0278 short row 6 as it is: player 40632 (slot 19437, no club) keyed with his
+# record word 0xE6FC4BED; 0xE6FC is the high word of that career only (stage 20's is 0xE656)
+REAL_HIGH_KEY = struct.pack("<II", 0xE6FC4BED, 40632)
+# a made-up high word for the synthetic worlds: the module never names a career's value
+HW = 0x5A5A << 16
+
+
+def put_word(blk: bytearray, slot: int, word: int) -> None:
+    """The record word of `slot` (`layout.PLAYER_SQUAD_WORD_REL`)."""
+    struct.pack_into("<I", blk, L.player_off(slot) + L.PLAYER_SQUAD_WORD_REL, word)
 
 
 def tbl(start: int) -> tuple[int, int, int, str]:
@@ -114,7 +130,11 @@ def short_world(kinds: list[str]) -> tuple[bytearray, dict[int, tuple[int, int]]
     player of OTHER, no status row), "agent" (a free agent: club NO_TOKEN, no status row),
     "left" (a former player: club OTHER, a status row C3), "alien" (a key that is no
     player), "mismatch" (a key whose id is not the record's at its slot, club CLUB),
-    "free". Returns the block and {row: key}."""
+    "free". With a record word `HW | slot` and the key's u32 that word (F-10): "hw_own",
+    "hw_loaned" (his status row keyed with the word too), "hw_agent", "hw_left"; with that
+    record word and another key: "hw_bare" (a free agent keyed with the bare slot),
+    "hw_other" (a free agent keyed with another high word). Returns the block and {row:
+    key as two u32s}."""
     assert len(kinds) == 40
     blk = world()
     keys = {}
@@ -128,20 +148,27 @@ def short_world(kinds: list[str]) -> tuple[bytearray, dict[int, tuple[int, int]]
             put_row(blk, SHORT, k, ALIEN_KEY, b"\x14")
             keys[k] = struct.unpack("<II", ALIEN_KEY)
             continue
+        high = kind.startswith("hw_")
+        base = kind[3:] if high else kind
+        base = {"bare": "agent", "other": "agent"}.get(base, base)
         club = {"own": CLUB, "loaned": OTHER, "market": OTHER, "agent": L.NO_TOKEN,
-                "left": OTHER, "mismatch": CLUB}[kind]
+                "left": OTHER, "mismatch": CLUB}[base]
         syncfake.put_player(blk, slot, pid, club)
-        if kind == "mismatch":
+        word = slot
+        if high:
+            put_word(blk, slot, HW | slot)
+            word = {"hw_bare": slot, "hw_other": (HW + 0x10000) | slot}.get(kind, HW | slot)
+        if base == "mismatch":
             pid += 1                          # the record at `slot` holds 100000 + k
-        if kind == "loaned":
+        if base == "loaned":
             off = L.player_off(slot)
             blk[off + L.PLAYER_LOAN_FLAG] = 1
             struct.pack_into("<I", blk, off + L.PLAYER_PREV_CLUB, CLUB)
-        if kind in ("loaned", "left"):
-            put_status(blk, status_row, (slot, pid), L.STATUS_LOAN_IN if kind == "loaned" else L.STATUS_LEFT)
+        if base in ("loaned", "left"):
+            put_status(blk, status_row, (word, pid), L.STATUS_LOAN_IN if base == "loaned" else L.STATUS_LEFT)
             status_row += 1
-        put_row(blk, SHORT, k, (slot, pid), b"\x14" if kind in ("market", "agent") else b"\x30")
-        keys[k] = (slot, pid)
+        put_row(blk, SHORT, k, (word, pid), b"\x14" if base in ("market", "agent") else b"\x30")
+        keys[k] = (word, pid)
     return blk, keys
 
 
@@ -496,6 +523,25 @@ class ShortTableTest(unittest.TestCase):
                  "mismatch": "unknown"}.get(k, k) for k in kinds]
         self.assertEqual(U.short_kinds(bytes(blk), CLUB), want)
 
+    def test_short_kinds_of_keys_with_the_record_word(self):
+        # F-10: the game keys a row with the player's record word (high word kept); the
+        # kind is read on the key's low u16, so the record word gives the kind of its
+        # bare twin. A key whose high word is not the record's names no player: unknown,
+        # as every high-word key was before F-10 (open for a game probe)
+        kinds = ["hw_own", "hw_loaned", "hw_agent", "hw_left", "hw_bare", "hw_other", "own", "free"] * 5
+        blk, _ = short_world(kinds)
+        want = [{"hw_own": "own", "hw_loaned": "own", "hw_agent": "market", "hw_left": "unknown",
+                 "hw_bare": "market", "hw_other": "unknown"}.get(k, k) for k in kinds]
+        self.assertEqual(U.short_kinds(bytes(blk), CLUB), want)
+        # the clubless high-word market row is the one the game's 02/07 fill made (dumps6\0278)
+        blk = world()
+        syncfake.put_player(blk, 19437, 40632, L.NO_TOKEN)
+        put_word(blk, 19437, 0xE6FC4BED)
+        put_row(blk, SHORT, 6, REAL_HIGH_KEY, b"\x14")
+        self.assertEqual(U.short_kinds(bytes(blk), CLUB)[6], "market")
+        put_word(blk, 19437, 19437)               # the same key, his record without the high word
+        self.assertEqual(U.short_kinds(bytes(blk), CLUB)[6], "unknown")
+
     def test_a_loan_out_needs_its_status_row_and_the_club_as_owner(self):
         kinds = ["own"] * 40
         kinds[0] = "loaned"
@@ -712,6 +758,165 @@ class RemoveTest(unittest.TestCase):
         self.assertEqual(bytes(blk2), before)
 
 
+class HighWordKeyTest(unittest.TestCase):
+    """F-10 (ruling R102): a player's rows keyed with his record word (`clubs.record_word`:
+    slot in the low u16, his career's high word above), as the game keys them. Every
+    reader matches a row by the key's low u16 and the id, when the key's u32 is the bare
+    slot or that record word; `add` writes the record word of the block it writes into.
+    The high word is made up (`HW`): no career's value is assumed."""
+    P = (700, 70000)
+
+    def world(self, word=None) -> bytearray:
+        """`RemoveTest.world` with P's record word `word` (default `HW | 700`) and every
+        row of his keyed with it."""
+        word = HW | self.P[0] if word is None else word
+        blk = world()
+        syncfake.put_player(blk, *self.P, CLUB)
+        put_word(blk, self.P[0], word)
+        key = (word, self.P[1])
+        for start, _, _, rule in L.USER_TABLES:
+            if rule == "fill":
+                put_row(blk, start, 1, key, b"\x5A" * 0x2000)
+        put_row(blk, SHORT, 38, key, b"\x30\x00\x31\x54")
+        put_row(blk, COPY2, 1, key, b"\x5A")
+        put_row(blk, COPY2, 2, (801, 80001), b"\x02" * 0x64)
+        put_row(blk, COPY3, 39, key, b"\x5A")
+        put_status(blk, 1, key, 0xC1)
+        put_status(blk, 2, (801, 80001), 0xC0)
+        put_status(blk, 3, (802, 80002), 0xC2)
+        return blk
+
+    def test_rows_of_and_own_rows_find_the_rows_keyed_with_the_record_word(self):
+        blk = self.world()
+        mine = [t[0] for t in L.USER_TABLES if t[0] != COPY1]
+        self.assertEqual(U.rows_of(bytes(blk), *self.P), mine)
+        for start, k in ((DEV, 1), (HIST, 1), (POINTS, 1)):
+            put_row(blk, start, k, (HW | self.P[0], self.P[1]),
+                    {DEV: ROWS.dev, HIST: ROWS.hist, POINTS: ROWS.points}[start])
+        self.assertEqual(U.own_rows(bytes(blk), *self.P), ROWS)
+        self.assertEqual(U.status_of(bytes(blk), *self.P), [0xC1])
+        # the id still decides, and the slot is the low u16 only
+        self.assertEqual(U.rows_of(bytes(blk), self.P[0], self.P[1] + 1), [])
+        self.assertEqual(U.rows_of(bytes(blk), HW | self.P[0], self.P[1]), [])
+
+    def test_a_bare_key_is_still_his(self):
+        # rows written with the bare slot (the product before F-10) stay his: as before
+        blk = self.world(word=self.P[0])
+        put_word(blk, self.P[0], HW | self.P[0])
+        self.assertEqual(U.rows_of(bytes(blk), *self.P), [t[0] for t in L.USER_TABLES if t[0] != COPY1])
+
+    def test_a_key_whose_high_word_is_not_the_records_is_no_row_of_his(self):
+        # not settled by the dumps (every high-word key there is its slot's record word):
+        # left as before F-10, no row of anyone, never changed (open for a game probe)
+        for name, record in (("another high word", (HW + 0x10000) | self.P[0]), ("no high word", self.P[0]),
+                             ("record of another slot", HW | (self.P[0] + 1))):
+            with self.subTest(name):
+                blk = self.world()
+                put_word(blk, self.P[0], record)
+                self.assertEqual(U.rows_of(bytes(blk), *self.P), [])
+                self.assertEqual(U.status_of(bytes(blk), *self.P), [])
+                before = bytes(blk)
+                U.remove(blk, *self.P)
+                U.loan_out(blk, *self.P)
+                self.assertEqual(bytes(blk), before)
+                with self.assertRaises(SyncError):
+                    U.set_status(blk, *self.P, L.STATUS_LEFT)
+                self.assertEqual(U.short_kinds(bytes(blk), CLUB)[38], "unknown")
+
+    def test_remove_with_rows_keyed_with_the_record_word(self):
+        blk = self.world()
+        U.remove(blk, *self.P)
+        for start in (STATS, DEV, HIST, POINTS, SPELLS, CONTRACTS, SHORT):
+            k = 38 if start == SHORT else 1
+            self.assertEqual(key_at(blk, start, k), FREE, hex(start))
+        self.assertEqual([key_at(blk, COPY2, k) for k in range(3)], [TPL, (801, 80001), FREE])
+        self.assertEqual(key_at(blk, COPY3, 39), FREE)
+        self.assertEqual((key_at(blk, STATUS, 1), blk[row_off(STATUS, 1) + L.STATUS_REL]),
+                         ((HW | self.P[0], self.P[1]), L.STATUS_LEFT))
+        self.assertEqual(U.rows_of(bytes(blk), *self.P), [STATUS])
+
+    def test_loan_out_with_rows_keyed_with_the_record_word(self):
+        blk = self.world()
+        before = bytes(blk)
+        U.loan_out(blk, *self.P)
+        self.assertEqual(blk[DEV:DEV + 0x170 * 82], before[DEV:DEV + 0x170 * 82])
+        self.assertEqual([key_at(blk, COPY2, k) for k in range(3)], [TPL, (801, 80001), FREE])
+        self.assertEqual([key_at(blk, STATUS, k) for k in range(5)],
+                         [TPL, (801, 80001), (802, 80002), (HW | self.P[0], self.P[1]), FREE])
+        self.assertEqual(blk[row_off(STATUS, 3) + L.STATUS_REL], L.STATUS_LOAN_IN)
+
+    def test_set_status_on_a_row_keyed_with_the_record_word(self):
+        blk = self.world()
+        before = bytes(blk)
+        U.set_status(blk, *self.P, L.STATUS_LEFT)
+        self.assertEqual(syncfake.diff_ranges(before, blk),
+                         [(row_off(STATUS, 1) + L.STATUS_REL, row_off(STATUS, 1) + L.STATUS_REL + 1)])
+        self.assertEqual(U.status_of(bytes(blk), *self.P), [L.STATUS_LEFT])
+
+    def test_add_writes_the_newcomers_record_word(self):
+        blk = world()
+        put_word(blk, NEW[0], HW | NEW[0])
+        before = bytes(blk)
+        U.add(blk, *NEW, ROWS, L.STATUS_BOUGHT, DATE, CLUB, TPL)
+        changed = [(SHORT, 38), (STATUS, 1), (COPY1, 0)] + [
+            (t, 1) for t in (STATS, DEV, HIST, POINTS, SPELLS, CONTRACTS, COPY2, COPY3)]
+        assert_only_rows_changed(self, before, blk, changed)
+        for t, k in changed:
+            self.assertEqual(key_at(blk, t, k), (HW | NEW[0], NEW[1]), hex(t))
+        self.assertEqual(U.rows_of(bytes(blk), *NEW), [t[0] for t in L.USER_TABLES])
+        self.assertEqual(body_at(blk, DEV, 1), ROWS.dev)
+        self.assertEqual(body_at(blk, SHORT, 38), bytes([L.NEWCOMER_SHORT]) + bytes(0x0F))
+        # with a record word of no high word, that word: the bare slot
+        blk = world()
+        put_word(blk, NEW[0], NEW[0])
+        U.add(blk, *NEW, ROWS, L.STATUS_BOUGHT, DATE, CLUB, TPL)
+        self.assertEqual(key_at(blk, DEV, 1), NEW)
+
+    def test_add_without_a_record_word_of_his_slot_writes_the_bare_slot(self):
+        # the record word does not name his slot (a block taken mid-load holds 0 there):
+        # not settled, the bare slot as before F-10
+        for word in (0, HW | (NEW[0] + 1)):
+            with self.subTest(word=hex(word)):
+                blk = world()
+                put_word(blk, NEW[0], word)
+                U.add(blk, *NEW, ROWS, L.STATUS_BOUGHT, DATE, CLUB, TPL)
+                self.assertEqual([key_at(blk, t, 1) for t in (STATS, DEV, CONTRACTS)], [NEW] * 3)
+
+    def test_add_refuses_a_newcomer_already_keyed_with_his_record_word(self):
+        # R52: no second row for him
+        cases = {"status": [(STATUS, 3)], "short": [(SHORT, 7)], "both": [(SPELLS, 4), (STATUS, 3)]}
+        for name, rows in cases.items():
+            with self.subTest(name):
+                blk = world()
+                put_word(blk, NEW[0], HW | NEW[0])
+                key = (HW | NEW[0], NEW[1])
+                for t, k in rows:
+                    if t == STATUS:
+                        put_status(blk, k, key, L.STATUS_LEFT)
+                    else:
+                        put_row(blk, t, k, key, b"\x01")
+                before = bytes(blk)
+                with self.assertRaises(SyncError) as e:
+                    U.add(blk, *NEW, ROWS, L.STATUS_BOUGHT, DATE, CLUB, TPL)
+                self.assertEqual(str(e.exception),
+                                 "newcomer_has_rows " + " ".join("0x%X" % t for t, _ in sorted(rows)))
+                self.assertEqual(bytes(blk), before)
+
+    def test_a_template_keyed_with_the_record_word(self):
+        # TPL's entry and rows with his record word: he is the template, his bodies copied
+        blk = world()
+        word = HW | TPL[0]
+        put_word(blk, TPL[0], word)
+        syncfake.put_squad(blk, CLUB, [(word, TPL[1])])
+        for start, _, _, rule in L.USER_TABLES:
+            if rule == "fill" or start in (COPY2, COPY3):
+                put_row(blk, start, 0, (word, TPL[1]))
+        self.assertEqual(U.template_of(bytes(blk), CLUB), TPL)
+        U.add(blk, *NEW, ROWS, L.STATUS_BOUGHT, DATE, CLUB, TPL)
+        self.assertEqual(body_at(blk, SPELLS, 1), tpl_body(SPELLS))
+        self.assertEqual(body_at(blk, COPY2, 1), tpl_body(COPY2))
+
+
 class BudgetTest(unittest.TestCase):
     def budget(self, value: int) -> bytearray:
         blk = world()
@@ -926,7 +1131,7 @@ def spike_block(test: unittest.TestCase, rel: str) -> bytes:
     return zlib.decompress(path.read_bytes())
 
 
-ROMA, BENEVENTO = 0x001F4023, 0x0422013B
+ROMA, BENEVENTO, WREXHAM = 0x001F4023, 0x0422013B, 0x05ED410F
 
 
 class RealShortTableTest(unittest.TestCase):
@@ -952,31 +1157,114 @@ class RealShortTableTest(unittest.TestCase):
         self.assertEqual(U.rows_of(after, *aaban), tables)
 
     def test_short_table_kinds_on_real_worlds(self):
-        cases = ((r"dumps18\0208_20270101_s.bin.z", {"own": 34, "market": [0, 1, 2, 3, 4, 5]}),
-                 (r"dumps6\0278_20270702_t.bin.z",
-                  {"own": 27, "market": [0, 1, 2, 3, 4, 5, 14, 15, 26, 27, 32, 33], "unknown": [6]}))
-        for rel, want in cases:
+        # F-10: the rows keyed with a clubless player's record word, high word kept, are
+        # market rows (R48); before F-10 they were "unknown" (dumps6\0278 row 6, dumps17\0088
+        # row 6, dumps13\0534 rows 0 and 4, dumps20\0815 rows 0, 1, 26). No row is unknown
+        cases = ((r"dumps18\0208_20270101_s.bin.z", ROMA, {"own": 34, "market": [0, 1, 2, 3, 4, 5]}),
+                 (r"dumps6\0278_20270702_t.bin.z", ROMA,
+                  {"own": 27, "market": [0, 1, 2, 3, 4, 5, 6, 14, 15, 26, 27, 32, 33]}),
+                 (r"dumps17\0088_20270702_t.bin.z", ROMA, {"own": 30, "market": [0, 1, 2, 3, 4, 5, 6, 15, 27, 32]}),
+                 (r"dumps13\0534_20270810_t.bin.z", ROMA,
+                  {"own": 30, "market": [0, 1, 2, 3, 4, 5, 6, 15, 27, 32]}),
+                 # stage 20, the owner's Roma + Wrexham career: high word 0xE656, Wrexham's tables
+                 (r"dumps20\0815_20270706_t.bin.z", WREXHAM,
+                  {"own": 26, "market": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 26, 31, 35]}))
+        for rel, club, want in cases:
             with self.subTest(rel):
-                self.check(spike_block(self, rel), want)
+                self.check(spike_block(self, rel), want, club)
         with self.subTest("s13_L1_loan_m_pre"):
             if not golden.available("deal_s13_loan"):
                 self.skipTest("golden case deal_s13_loan not available")
             self.check(golden.load("s13_L1_loan_m_pre"), {"own": 33, "market": [0, 1, 2, 3, 4, 5, 6]})
 
-    def check(self, blk: bytes, want: dict):
-        self.assertEqual(blockmap.user_club_token(blk), ROMA)
-        kinds = U.short_kinds(blk, ROMA)
+    def check(self, blk: bytes, want: dict, club: int = ROMA):
+        self.assertEqual(blockmap.user_club_token(blk), club)
+        kinds = U.short_kinds(blk, club)
         self.assertEqual(kinds.count("own"), want["own"])
         self.assertEqual([k for k, v in enumerate(kinds) if v == "market"], want["market"])
         self.assertEqual([k for k, v in enumerate(kinds) if v == "unknown"], want.get("unknown", []))
         self.assertEqual(kinds.count("free"), 0)
-        self.assertEqual(U.short_place(blk, ROMA), ("market", want["market"][0]))
+        self.assertEqual(U.short_place(blk, club), ("market", want["market"][0]))
 
     def test_a_kept_status_row_after_a_loan_end(self):
         # R52: Mannini's loan to Roma ended 31/12; his status row stays in Roma's table
         blk = spike_block(self, r"dumps18\0208_20270101_s.bin.z")
         self.assertEqual(clubs.player_id(blk, 9827), 166143)
         self.assertEqual(U.rows_of(blk, 9827, 166143), [STATUS])
+
+
+class RealHighWordKeyTest(unittest.TestCase):
+    """F-10 (ruling R102) on stored dumps read in place: rows keyed with the record word,
+    in two careers (high word 0xE6FC of stages 1-19, 0xE656 of stage 20)."""
+    # (dump, club, row of the short table, slot, id, his record word)
+    KEYED = ((r"dumps6\0278_20270702_t.bin.z", ROMA, 6, 19437, 40632, 0xE6FC4BED),
+             (r"dumps13\0534_20270810_t.bin.z", ROMA, 0, 20474, 104097, 0xE6FC4FFA),
+             (r"dumps13\0534_20270810_t.bin.z", ROMA, 4, 21091, 116060, 0xE6FC5263),
+             (r"dumps20\0815_20270706_t.bin.z", WREXHAM, 0, 20945, 113758, 0xE65651D1))
+    # (dump, club, slot, id, record word) of a high-word player of an AI club with no row
+    UNKEYED = ((r"dumps6\0278_20270702_t.bin.z", ROMA, 19410, 17554, 0xE6FC4BD2),
+               (r"dumps20\0815_20270706_t.bin.z", WREXHAM, 19504, 47124, 0xE6564C30))
+
+    def test_a_row_keyed_with_the_record_word_is_found(self):
+        for rel, club, k, slot, pid, word in self.KEYED:
+            with self.subTest(rel=rel, row=k):
+                blk = spike_block(self, rel)
+                self.assertEqual(key_at(blk, SHORT, k), (word, pid))
+                self.assertEqual(clubs.record_word(blk, slot), word)
+                self.assertEqual(clubs.player_club(blk, slot), L.NO_TOKEN)
+                self.assertEqual(U.rows_of(blk, slot, pid), [SHORT, DEV, HIST])
+                self.assertEqual(U.short_kinds(blk, club)[k], "market")
+
+    def test_a_row_with_no_high_word_is_found(self):
+        # the rows of a player whose record word is the bare slot: as before F-10
+        blk = spike_block(self, r"dumps6\0278_20270702_t.bin.z")
+        slot, pid = key_at(blk, SHORT, 0)
+        self.assertEqual(clubs.record_word(blk, slot), slot)
+        self.assertIn(SHORT, U.rows_of(blk, slot, pid))
+        self.assertEqual(U.short_kinds(blk, ROMA)[0], "market")
+        tpl = U.template_of(blk, ROMA)
+        self.assertEqual(clubs.record_word(blk, tpl[0]), tpl[0])
+        fill = {t[0] for t in L.USER_TABLES if t[3] == "fill"}
+        self.assertLessEqual(fill, set(U.rows_of(blk, *tpl)))
+
+    def test_a_high_word_newcomer_is_keyed_with_his_record_word(self):
+        for rel, club, slot, pid, word in self.UNKEYED:
+            with self.subTest(rel):
+                blk = spike_block(self, rel)
+                self.assertEqual((clubs.player_id(blk, slot), clubs.record_word(blk, slot)), (pid, word))
+                self.assertEqual(U.rows_of(blk, slot, pid), [])
+                out = bytearray(blk)
+                market = U.short_place(blk, club)[1]
+                got = U.add(out, slot, pid, ROWS, L.STATUS_BOUGHT, blockmap.current_date(blk), club,
+                            U.template_of(blk, club))
+                self.assertEqual(got, (market, *key_at(blk, SHORT, market)))
+                self.assertEqual(U.rows_of(bytes(out), slot, pid), [t[0] for t in L.USER_TABLES])
+                for start, _, n, _ in L.USER_TABLES:
+                    mine = [key_at(out, start, k) for k in range(n) if key_at(out, start, k)[1] == pid]
+                    self.assertEqual(mine, [(word, pid)], hex(start))       # never the bare slot
+
+    def test_no_second_row_for_a_player_keyed_with_his_record_word(self):
+        rel, club, _, slot, pid, _ = self.KEYED[0]
+        blk = spike_block(self, rel)
+        out = bytearray(blk)
+        with self.assertRaises(SyncError) as e:
+            U.add(out, slot, pid, ROWS, L.STATUS_BOUGHT, blockmap.current_date(blk), club,
+                  U.template_of(blk, club))
+        self.assertEqual(str(e.exception), "newcomer_has_rows 0x%X 0x%X 0x%X" % (SHORT, DEV, HIST))
+        self.assertEqual(bytes(out), blk)
+
+    def test_a_statistics_row_keyed_slot_zero_is_left_as_before(self):
+        # dumps8\0080 (stage 8, Benevento, 13/10/2026): statistics row 1 keyed (0, 185002),
+        # his slot 9809. It is the spike tools' short row written at the old origin
+        # (TOOLS_SPOT holds key (1201, 182082), its last u32 0 over row 1's slot; 0079 held
+        # (9809, 185002) there). Not a game key: F-10 leaves it unmatched, as before
+        blk = spike_block(self, r"dumps8\0080_20261013_t.bin.z")
+        self.assertEqual(key_at(blk, STATS, 1), (0, 185002))
+        self.assertEqual(struct.unpack_from("<II", blk, TOOLS_SPOT[0]), (1201, 182082))
+        self.assertEqual(blk[TOOLS_SPOT[1] - 4:TOOLS_SPOT[1]], bytes(4))
+        self.assertEqual(clubs.player_id(blk, 9809), 185002)
+        self.assertEqual(U.rows_of(blk, 9809, 185002), [t[0] for t in L.USER_TABLES if t[0] != STATS])
+        self.assertEqual(U.rows_of(blk, 0, 185002), [STATS])
 
 
 class RealOwnRowsTest(unittest.TestCase):

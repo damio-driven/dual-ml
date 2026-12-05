@@ -746,10 +746,9 @@ def _user_side_ranges(block: bytes) -> list[tuple[int, int]]:
 
 
 def _status_rows(block: bytes, slot: int, player: int) -> list[int]:
-    """The status bytes of the status rows keyed (slot, player)."""
-    start, stride, n, _ = next(t for t in L.USER_TABLES if t[3] == "status")
-    return [block[start + stride * k + L.STATUS_REL] for k in range(n)
-            if struct.unpack_from("<II", block, start + stride * k) == (slot, player)]
+    """The status bytes of the status rows keyed (slot, player): `usertables.status_of`,
+    its one key rule (the bare slot or his record word, F-10)."""
+    return usertables.status_of(block, slot, player)
 
 
 class NotInMaster(SyncError):
