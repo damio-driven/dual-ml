@@ -464,6 +464,166 @@ class LoanEndsTest(unittest.TestCase):
                             step = steps.slave_step(m0, s0, A, B, overlay.club_digest(s0, B))
                             self.assertEqual((step.block, codes(step.verdict.findings)), (None, before))
 
+    def bytes_world(self, master_date, slave_date, earlier_byte, later_byte, kind):
+        """`loan_world` with the loan byte +0x11A of player 90 put to `earlier_byte` in the
+        earlier world and `later_byte` in the later one."""
+        master, slave = loan_world(master_date, slave_date, kind=kind)
+        earlier, later = (master, slave) if master_date < slave_date else (slave, master)
+        p = layout.player_off(9)
+        earlier[p + layout.PLAYER_LOAN_FLAG] = earlier_byte
+        later[p + layout.PLAYER_LOAN_FLAG] = later_byte
+        return bytes(master), bytes(slave)
+
+    # F-12 (R120 S1): the AI's listing bits next to the loan mark: on loan and listed (3, 5,
+    # 7) in the earlier world; back home and listed by the owner that day (2, 4, 6) in the later
+    MARKS = ((3, 0), (5, 0), (7, 0), (1, 2), (1, 4), (7, 6))
+
+    def test_the_loan_mark_is_bit_0_of_the_loan_byte(self):
+        for earlier_byte, later_byte in self.MARKS:
+            for kind in ("deal", "ai"):
+                with self.subTest(earlier=earlier_byte, later=later_byte, kind=kind):
+                    m0, s0 = self.bytes_world(END_DAY, NEW_YEAR, earlier_byte, later_byte, kind)
+                    self.assertEqual(aimoves.loan_ends(m0, s0, A, B),
+                                     (frozenset({90}), (gate.Finding("loan_end_waits", gate.NOTE, (90, END_DAY)),), ()))
+                    step = steps.master_step(m0, s0, A, B)
+                    self.assertNotEqual(step.verdict.kind, gate.STOP)
+                    self.assertIn(("loan_end_waits", gate.NOTE, (90, END_DAY)), codes(step.verdict.findings))
+                    m0, s0 = self.bytes_world(NEW_YEAR, END_DAY, earlier_byte, later_byte, kind)
+                    self.assertEqual(aimoves.loan_ends(m0, s0, A, B),
+                                     (frozenset(), (), (gate.Finding("loan_end_jump", gate.STOP, (90, END_DAY)),)))
+
+    def test_with_the_old_mark_those_bytes_stop_as_before_r40(self):
+        # `layout.LOAN_MARK_BIT0` False: on loan only with 1, ended only with 0 - the step
+        # stops on `classify`'s finding and writes nothing (fail closed, as before F-12)
+        with mock.patch.object(layout, "LOAN_MARK_BIT0", False):
+            for earlier_byte, later_byte in self.MARKS:
+                for dates in ((END_DAY, NEW_YEAR), (NEW_YEAR, END_DAY)):
+                    for kind in ("deal", "ai"):
+                        with self.subTest(earlier=earlier_byte, later=later_byte, master=dates[0], kind=kind):
+                            m0, s0 = self.bytes_world(*dates, earlier_byte, later_byte, kind)
+                            self.assertEqual(aimoves.loan_ends(m0, s0, A, B), (frozenset(), (), ()))
+                            before = codes(aimoves.classify(m0, s0, None, A, B)[1])
+                            step = steps.master_step(m0, s0, A, B)
+                            self.assertEqual((step.block, codes(step.verdict.findings)), (None, before))
+                            self.assertEqual(step.verdict.kind, gate.STOP)
+            # 1 then 0 is a loan end with either mark
+            m0, s0 = self.bytes_world(END_DAY, NEW_YEAR, 1, 0, "ai")
+            self.assertEqual(aimoves.loan_ends(m0, s0, A, B)[0], frozenset({90}))
+
+    def test_a_later_world_still_marked_is_not_judged(self):
+        # bit 0 still set in the later world (3 or 5: still on loan, listed): R66 (5) - not
+        # shown ended, the step behaves as before R40 and stops, nothing written
+        for later_byte in (1, 3, 5, 7):
+            for dates in ((END_DAY, NEW_YEAR), (NEW_YEAR, END_DAY)):
+                with self.subTest(later=later_byte, master=dates[0]):
+                    m0, s0 = self.bytes_world(*dates, 3, later_byte, "ai")
+                    self.assertEqual(aimoves.loan_ends(m0, s0, A, B), (frozenset(), (), ()))
+                    step = steps.master_step(m0, s0, A, B)
+                    self.assertEqual((step.block, step.verdict.kind), (None, gate.STOP))
+                    self.assertEqual(codes(step.verdict.findings), [("ai_move_no_base", gate.STOP, (1,))])
+
+
+def spike_dumps(folder, *names):
+    """The decompressed dumps `names` (`<folder>\\<name>.bin.z` of the spike folder);
+    SkipTest when the folder or a file is missing (git-ignored data)."""
+    import zlib
+    from tests.test_sync_turns import real_spike_dir
+    spike = real_spike_dir()
+    paths = [spike / folder / (n + ".bin.z") for n in names] if spike else []
+    if not paths or not all(p.is_file() for p in paths):
+        raise unittest.SkipTest("spike dumps %s not available" % folder)
+    return tuple(zlib.decompress(p.read_bytes()) for p in paths)
+
+
+JUNE_30_2027 = struct.pack("<HBB", 2027, 6, 30)        # +0x13C of a loan ending 30/06/2027
+
+
+def loan_fields(block, slot):
+    """(club +0xFC, owner +0x130, loan end +0x13C raw, loan byte +0x11A) of `slot`."""
+    p = layout.player_off(slot)
+    return (clubs.player_club(block, slot), struct.unpack_from("<I", block, p + layout.PLAYER_PREV_CLUB)[0],
+            bytes(block[p + layout.PLAYER_LOAN_END:p + layout.PLAYER_LOAN_END + 4]),
+            block[p + layout.PLAYER_LOAN_FLAG])
+
+
+class RealLoanMarkTest(unittest.TestCase):
+    """F-12 (R120 S1) on real records read in place: stage 10's master world (AS Roma) on
+    30/06/2027 (`dumps10\\0030`) and on 01/07/2027 (`dumps10\\0032`, the game's own loan
+    returns of that night). One world on two days, not a pair: a third club stands in for
+    club B in `loan_ends`, which reads only the dates, B's squads and the records."""
+    A_TOKEN = 0x001F4023
+    OWNER = 0x00194000                   # four of its players on loan, ending on 30/06/2027
+    # slot, id, borrower, +0x11A on 30/06 (0 on 01/07)
+    LOANS = ((29, 168063, 0x001C0044, 1), (34, 178080, 0x00614011, 3),
+             (31, 182243, 0x001AC001, 5), (35, 187707, 0x03F9C002, 7))
+    # slot, id, club, +0x11A: no loan end, listed by their club (2 transfer, 4 loan, 6 both)
+    NOT_LOANS = ((0, 101520, 0x00194000, 2), (24, 173025, 0x00194000, 4), (2, 47242, 0x00194000, 6))
+    END = D(2027, 6, 30)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.x, cls.y = spike_dumps("dumps10", "0030_20270630_t", "0032_20270701_t")
+
+    def test_the_records_in_place(self):
+        from dualml.sync import deals
+        self.assertEqual((blockmap.current_date(self.x), blockmap.current_date(self.y)), (self.END, D(2027, 7, 1)))
+        for slot, pid, borrower, byte in self.LOANS:
+            with self.subTest(loan=pid, byte=byte):
+                p = layout.player_off(slot)
+                self.assertEqual(clubs.player_id(self.x, slot), pid)
+                self.assertEqual(loan_fields(self.x, slot), (borrower, self.OWNER, JUNE_30_2027, byte))
+                self.assertEqual(blockmap.date_at(self.x, p + layout.PLAYER_LOAN_END), self.END)
+                self.assertTrue(layout.loan_marked(byte))
+                self.assertTrue(deals.on_loan(self.x, borrower, pid))
+                # 01/07: back at the owner, no loan end, the byte 0
+                self.assertEqual(loan_fields(self.y, slot), (self.OWNER, borrower, layout.LOAN_END_NONE, 0))
+                self.assertTrue(layout.loan_cleared(self.y[p + layout.PLAYER_LOAN_FLAG]))
+                with mock.patch.object(layout, "LOAN_MARK_BIT0", False):
+                    self.assertEqual(layout.loan_marked(byte), byte == 1)
+        for slot, pid, club, byte in self.NOT_LOANS:
+            with self.subTest(not_loan=pid, byte=byte):
+                self.assertEqual(clubs.player_id(self.x, slot), pid)
+                self.assertEqual(loan_fields(self.x, slot)[0::2], (club, layout.LOAN_END_NONE))
+                self.assertEqual(loan_fields(self.x, slot)[3], byte)
+                self.assertFalse(layout.loan_marked(byte))
+                self.assertFalse(deals.on_loan(self.x, club, pid))
+
+    def ends(self, b, master_later=False):
+        master, slave = (self.y, self.x) if master_later else (self.x, self.y)
+        return aimoves.loan_ends(master, slave, self.A_TOKEN, b)
+
+    def test_the_owners_four_loans_end(self):
+        # the club as owner: its players back in its squad on 01/07 only. The bit-0 mark
+        # judges all five (the four of LOANS and 182242, another loan of the same owner
+        # holding 1 and ending that night); the old mark (== 1) only the two holding 1
+        new = (168063, 178080, 182242, 182243, 187707)
+        old = (168063, 182242)
+        for mark, pids in ((True, new), (False, old)):
+            with self.subTest(bit0=mark):
+                with mock.patch.object(layout, "LOAN_MARK_BIT0", mark):
+                    self.assertEqual(self.ends(self.OWNER),
+                                     (frozenset(pids), tuple(gate.Finding("loan_end_waits", gate.NOTE, (p, self.END))
+                                                             for p in sorted(pids, key=self.squad_order)), ()))
+                    self.assertEqual(self.ends(self.OWNER, True),
+                                     (frozenset(), (), tuple(gate.Finding("loan_end_jump", gate.STOP, (p, self.END))
+                                                             for p in sorted(pids, key=self.squad_order))))
+
+    def squad_order(self, pid):
+        return [p for _, p in clubs.squad(self.y, self.OWNER)].index(pid)
+
+    def test_a_loan_back_with_the_owners_listing(self):
+        # back home with +0x11A 4 (176191: 7 on loan; 170964: 1 on loan) at their owner
+        # 0x22407F, and 2 (185135, 1 on loan) seen from his borrower 0x12B0154: ended by bit 0
+        # alone; the old mark (ended only with 0) judged none of them
+        for b, pids in ((0x0022407F, (170964, 176191)), (0x012B0154, (185135,))):
+            for mark in (True, False):
+                with self.subTest(club=hex(b), bit0=mark):
+                    with mock.patch.object(layout, "LOAN_MARK_BIT0", mark):
+                        left, notes, stops = self.ends(b)
+                        self.assertEqual((left, stops), (frozenset(pids) if mark else frozenset(), ()))
+                        self.assertEqual(sorted(f.data for f in notes),
+                                         sorted((p, self.END) for p in pids) if mark else [])
+
 
 class RealLoanEndsTest(unittest.TestCase):
     """Ruling R40 on stage 18's Mannini (166143, slot 9827), loan B -> A ending 31/12/2026

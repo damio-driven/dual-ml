@@ -36,6 +36,15 @@ PLAYER_CONTRACT_END = 0x108
 # appearances (PLAYER_TIME_MASKS). Not the same byte as PLAYER_FLAGS_REL (+0x113, volatile)
 PLAYER_FLAGS = 0x10C
 PLAYER_LOAN_FLAG = 0x11A          # u8, 1 = on loan; the contracts screen reads it (proven, sec 2.1; stage 8 sec 4)
+# F-12 (R120 S1): "on loan" is bit 0 of PLAYER_LOAN_FLAG (`loan_marked`); bits 1-2 are the
+# AI's transfer (0x02) and loan (0x04) lists, bit 3 seen only off loan. Measured (16 dump
+# folders, 1,959,150 records): all 12,920 records with a loan end hold 1, 3, 5 or 7 with
+# their owner at +0x130 (1,314 hold 3, 5 or 7); off loan bit 0 is clear in every game-made
+# record (one exception, stage 8's Morucci, the spike's option recipe); of 9,504 game loan
+# returns 9,494 leave 0 and 10 leave 2 or 4 (the club that took him back listed him that
+# day), never bit 0. False puts back the test before F-12: on loan only with 1, ended only
+# with 0 (`loan_cleared`)
+LOAN_MARK_BIT0 = True
 # u8 that the spike's deal writes or-ed with 0x40 (sale) and 0x41 (loan out): measured
 # (stage 8, tools\dlwrite.py), meaning unknown; written only as the once-run recipe
 PLAYER_DEAL_BYTE = 0x117
@@ -334,6 +343,18 @@ CLUB_INDEX_MASK = 0x3FFF
 
 def player_off(slot: int) -> int:
     return PLAYERS_OFF + slot * PLAYER_STRIDE
+
+
+def loan_marked(value: int) -> bool:
+    """The loan byte `value` (PLAYER_LOAN_FLAG) marks the player on loan: bit 0, or exactly
+    1 when LOAN_MARK_BIT0 is False (read at each call)."""
+    return value & 1 == 1 if LOAN_MARK_BIT0 else value == 1
+
+
+def loan_cleared(value: int) -> bool:
+    """The loan byte `value` shows no loan, as the game's loan return leaves it: bit 0
+    clear, or exactly 0 when LOAN_MARK_BIT0 is False (read at each call)."""
+    return value & 1 == 0 if LOAN_MARK_BIT0 else value == 0
 
 
 def player_own_range(slot: int) -> tuple[int, int]:

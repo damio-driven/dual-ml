@@ -110,11 +110,12 @@ def loan_ends(master: bytes, slave: bytes, a: int, b: int
     between the two worlds' dates (ruling R40, closing R14 for the slave-later case).
 
     Only the players `classify` examines are looked at: in B's squad of one world and
-    not of the other. Such a player's record in the earlier world (by date) with +0x11A
-    = 1 and a loan end d (+0x13C) with earlier date <= d < later date is on a loan that
-    each game ends by itself (stage 8 sec 4, stage 18 sec 3.2), a deal loan or an AI
-    loan alike - only when the later world shows the loan ended (ruling R66 (5)): there
-    the slot holds the player, at the earlier record's owner (+0x130), with +0x11A 0.
+    not of the other. Such a player's record in the earlier world (by date) marked on loan
+    (+0x11A bit 0, `L.loan_marked`, F-12) with a loan end d (+0x13C) with earlier date <= d
+    < later date is on a loan that each game ends by itself (stage 8 sec 4, stage 18 sec
+    3.2), a deal loan or an AI loan alike - only when the later world shows the loan ended
+    (ruling R66 (5)): there the slot holds the player, at the earlier record's owner
+    (+0x130), with +0x11A bit 0 clear (`L.loan_cleared`).
     Otherwise the player is not judged here and the step behaves as before R40.
     Slave later: the player is left out, note `loan_end_waits` (player, d).
     Master later: stop `loan_end_jump` (player, d). Same date: nothing. A slot that does
@@ -138,11 +139,11 @@ def loan_ends(master: bytes, slave: bytes, a: int, b: int
             continue
         p = L.player_off(slot)
         end = blockmap.date_at(earlier, p + L.PLAYER_LOAN_END)
-        if earlier[p + L.PLAYER_LOAN_FLAG] != 1 or end is None or not first <= end < last:
+        if not L.loan_marked(earlier[p + L.PLAYER_LOAN_FLAG]) or end is None or not first <= end < last:
             continue
         owner = struct.unpack_from("<I", earlier, p + L.PLAYER_PREV_CLUB)[0]
         if (clubs.player_id(later, slot) != pid or clubs.player_club(later, slot) != owner
-                or later[p + L.PLAYER_LOAN_FLAG] != 0):
+                or not L.loan_cleared(later[p + L.PLAYER_LOAN_FLAG])):
             continue                    # R66 (5): the later world does not show the end
         if ds > dm:
             left.add(pid)

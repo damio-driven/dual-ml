@@ -141,6 +141,21 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual((L.CLUBS_OFF, L.CLUB_STRIDE, L.CLUB_NAME_FIELD),
                          (blockmap._CLUBS_OFF, blockmap._CLUB_STRIDE, blockmap._CLUB_NAME_OFF))
 
+    def test_the_loan_mark_is_bit_0_of_the_loan_byte(self):
+        # F-12 (R120 S1): +0x11A bit 0 = on loan, bits 1-3 the AI's listings (dumps: 12,920
+        # loans hold 1, 3, 5 or 7; not one game-made record off loan has bit 0; a returned
+        # loan holds 0, or 2 / 4 when the owner listed him that day). LOAN_MARK_BIT0 False
+        # puts back the old test: on loan only with 1, ended only with 0
+        from unittest import mock
+        self.assertTrue(L.LOAN_MARK_BIT0)
+        for value in range(256):
+            with self.subTest(value=value):
+                self.assertEqual(L.loan_marked(value), value & 1 == 1)
+                self.assertEqual(L.loan_cleared(value), value & 1 == 0)
+                with mock.patch.object(L, "LOAN_MARK_BIT0", False):
+                    self.assertEqual(L.loan_marked(value), value == 1)
+                    self.assertEqual(L.loan_cleared(value), value == 0)
+
     def test_every_layout_name_is_used(self):
         texts = [p.read_text(encoding="utf-8") for p in SYNC.glob("*.py")]
         texts += [p.read_text(encoding="utf-8")

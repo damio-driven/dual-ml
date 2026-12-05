@@ -3,6 +3,7 @@ import datetime
 import functools
 import struct
 import unittest
+from unittest import mock
 
 from dualml.sync import SyncError, bmatches, clubs, gate, layout, matches, overlay, returnb, transplant
 from tests import golden, syncfake
@@ -661,6 +662,24 @@ class BLoansGateTest(unittest.TestCase):
         self.assertEqual(self.check(master, slave), [])
         struct.pack_into("<HBB", master, p + layout.PLAYER_LOAN_END, 2027, 1, 31)
         self.assertEqual(self.check(master, slave), [("loan_differs", gate.STOP, (self.PLAYER, B))])
+
+    def test_a_loan_seen_by_bit_0_alone(self):
+        # F-12 (R120 S1): no loan end in either world and +0x11A with bit 0 set (3, 5: on loan
+        # and listed): still B's loan out, so a difference in its byte stops. With
+        # `layout.LOAN_MARK_BIT0` False only 1 marks a loan: these are no loan, no check
+        p = layout.player_off(self.SLOT)
+        for mark in (True, False):
+            with self.subTest(bit0=mark), mock.patch.object(layout, "LOAN_MARK_BIT0", mark):
+                master, slave = self.loaned(C)
+                for blk in (master, slave):
+                    blk[p + layout.PLAYER_LOAN_END:p + layout.PLAYER_LOAN_END + 4] = layout.LOAN_END_NONE
+                    blk[p + layout.PLAYER_LOAN_FLAG] = 3
+                self.assertEqual(self.check(master, slave), [])
+                master[p + layout.PLAYER_LOAN_FLAG] = 5
+                self.assertEqual(self.check(master, slave),
+                                 [("loan_differs", gate.STOP, (self.PLAYER, B))] if mark else [])
+                self.assertEqual(gate.loans_differ(bytes(master), bytes(slave), A, B),
+                                 [gate.Finding("loan_differs", gate.STOP, (self.PLAYER, B))] if mark else [])
 
     def a_loan_to_b(self):
         """A's player 91 (slot 7) at B on loan from A until 30/06/2027, in both worlds."""

@@ -527,10 +527,10 @@ def _arrival_word(block: bytes, m: _Move) -> int:
 
 def _on_loan(block: bytes, slot: int) -> bool:
     """The record shows a running loan: +0x13C not `LOAN_END_NONE` (the recipe's
-    `has_loan`) or +0x11A = 1."""
+    `has_loan`) or +0x11A marks a loan (bit 0, `L.loan_marked`, F-12)."""
     p = L.player_off(slot)
     return (bytes(block[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + L.DATE4_SIZE]) != L.LOAN_END_NONE
-            or block[p + L.PLAYER_LOAN_FLAG] == 1)
+            or L.loan_marked(block[p + L.PLAYER_LOAN_FLAG]))
 
 
 def _moves(master: bytes, a: int, b: int, deal: Deal) -> list[_Move]:
@@ -1058,7 +1058,7 @@ def option_due(all_deals: Sequence[Deal], today: datetime.date) -> list[tuple[in
 
 def on_loan(block: bytes, club: int, player: int) -> bool:
     """`player`'s record shows a running loan (`_on_loan`, the rule `master_side` refuses
-    by: +0x13C not `LOAN_END_NONE` or +0x11A 1), his slot from `club`'s squad list. Read
+    by: +0x13C not `LOAN_END_NONE` or +0x11A bit 0), his slot from `club`'s squad list. Read
     only; SyncError, never a guess, when he is not in that list or the slot's record is
     not his at `club` (`_slot_at`)."""
     check_size(block)
@@ -1067,8 +1067,8 @@ def on_loan(block: bytes, club: int, player: int) -> bool:
 
 def _back_home(block: bytes, owner: int, borrower: int, player: int) -> bool:
     """The record of `player` (his slot from `owner`'s squad list, else `borrower`'s)
-    is at `owner` with +0x13C `LOAN_END_NONE` and +0x11A 0. False when he is in neither
-    list or the slot holds another player."""
+    is at `owner` with +0x13C `LOAN_END_NONE` and +0x11A bit 0 clear (`L.loan_cleared`,
+    F-12). False when he is in neither list or the slot holds another player."""
     for club in (owner, borrower):
         slot = next((s for s, pid in clubs.squad(block, club) if pid == player), None)
         if slot is None:
@@ -1078,7 +1078,7 @@ def _back_home(block: bytes, owner: int, borrower: int, player: int) -> bool:
         p = L.player_off(slot)
         return (clubs.player_club(block, slot) == owner
                 and bytes(block[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + L.DATE4_SIZE]) == L.LOAN_END_NONE
-                and block[p + L.PLAYER_LOAN_FLAG] == 0)
+                and L.loan_cleared(block[p + L.PLAYER_LOAN_FLAG]))
     return False
 
 
@@ -1086,7 +1086,7 @@ def loan_state(master: bytes, slave: bytes, deal: Deal) -> str:
     """The state of the loan `deal` (`loan_ab` / `loan_ba`) in the two worlds (plan L602;
     read only): "running" while either world's date is on or before `loan_end`; with both
     dates later, "ended" when the player's record in both blocks is at the owner (A for
-    `loan_ab`, B for `loan_ba`), +0x13C `LOAN_END_NONE` and +0x11A 0, else "not_ended". His
+    `loan_ab`, B for `loan_ba`), +0x13C `LOAN_END_NONE` and +0x11A bit 0 clear, else "not_ended". His
     slot from the owner's squad list, else the borrower's, in each block; in neither, or
     a slot holding another player: "not_ended". A is the master's user club, B the
     slave's. SyncError when `deal` is not a loan, has no `loan_end`, or a block has no

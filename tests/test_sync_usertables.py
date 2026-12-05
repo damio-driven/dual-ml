@@ -561,6 +561,16 @@ class ShortTableTest(unittest.TestCase):
             b2 = bytearray(blk)
             put_status(b2, 1, FREE, L.STATUS_EMPTY)
             self.assertEqual(U.short_kinds(bytes(b2), CLUB)[0], "market")
+        # F-12 (R120 S1): the loan mark is bit 0 of +0x11A (3, 5, 7: on loan and listed by
+        # his borrower); with `L.LOAN_MARK_BIT0` False only 1, as before
+        from unittest import mock
+        for value in (2, 3, 4, 5, 6, 7):
+            for mark in (True, False):
+                with self.subTest(flag=value, bit0=mark), mock.patch.object(L, "LOAN_MARK_BIT0", mark):
+                    b2 = bytearray(blk)
+                    b2[off + L.PLAYER_LOAN_FLAG] = value
+                    self.assertEqual(U.short_kinds(bytes(b2), CLUB)[0],
+                                     "own" if mark and value & 1 else "unknown")
 
     def test_short_place_each_outcome(self):
         cases = (

@@ -160,7 +160,7 @@ def short_kinds(block: bytes, club: int) -> list[str]:
     """The kind of each of the 40 short rows for the user club `club` (R48; read only):
     "free" (key in `ROW_FREE_KEYS`); "own" (the key names a player record - `_named`: the
     bare slot or his record word, and the id at that slot is the key's id - whose club is
-    `club`, or who has a status row and whose record shows the loan out: +0x11A 1, owner
+    `club`, or who has a status row and whose record shows the loan out: +0x11A bit 0 (F-12), owner
     +0x130 `club`); "market" (the key names a player record of another club or none, with
     no status row: the game's 01/01 and 02/07 fills, offline-5 sec 2, 7, keyed with the
     record word: a clubless player's high word kept, F-10); "unknown" (anything else: a
@@ -183,7 +183,7 @@ def short_kinds(block: bytes, club: int) -> list[str]:
         if record_club == club:
             kinds.append("own")
         elif (slot, pid) in status:
-            loaned_out = (block[p + L.PLAYER_LOAN_FLAG] == 1
+            loaned_out = (L.loan_marked(block[p + L.PLAYER_LOAN_FLAG])
                           and struct.unpack_from("<I", block, p + L.PLAYER_PREV_CLUB)[0] == club)
             kinds.append("own" if loaned_out else "unknown")
         else:

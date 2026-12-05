@@ -2831,6 +2831,25 @@ class LoanStateTest(unittest.TestCase):
                 struct.pack_into("<I", other, p + L.PLAYER_ID, 999_999)
                 self.assertEqual(deals.loan_state(m, bytes(other), loan), "not_ended")
 
+    def test_loan_state_ended_by_bit_0(self):
+        # F-12 (R120 S1): back at the owner, no loan end, +0x11A 2 / 4 / 6 (listed by the
+        # club that took him back: 10 of 9,504 game returns, dumps) is ended; bit 0 still
+        # set (1, 3) is not. With `layout.LOAN_MARK_BIT0` False only 0 is ended, as before
+        after = D(2027, 1, 1)
+        for owner, kind in (("a", deals.LOAN_AB), ("b", deals.LOAN_BA)):
+            m, s = loan_worlds(owner, after, after, "ms")
+            p = L.player_off(A_SLOT if owner == "a" else B_SLOT)
+            for flag in (1, 2, 3, 4, 6):
+                for world in (0, 1):
+                    for mark in (True, False):
+                        blocks = [bytearray(m), bytearray(s)]
+                        blocks[world][p + L.PLAYER_LOAN_FLAG] = flag
+                        want = "ended" if mark and flag & 1 == 0 else "not_ended"
+                        with self.subTest(kind=kind, flag=flag, world=world, bit0=mark), \
+                                mock.patch.object(L, "LOAN_MARK_BIT0", mark):
+                            self.assertEqual(deals.loan_state(bytes(blocks[0]), bytes(blocks[1]), done_loan(kind)),
+                                             want)
+
     def test_loan_state_reads_the_owners_list_first(self):
         # the player listed by his owner (his slot there) and by the borrower at another
         # slot that shows the loan: the owner's entry decides
@@ -2982,6 +3001,18 @@ class DealStatesTest(unittest.TestCase):
                 self.assertEqual(deals.on_loan(bytes(blk), B, A_PLAYER), want)
                 self.assertEqual(deals.on_loan(bytes(blk), B, A_PLAYER),
                                  deals._on_loan(bytes(blk), A_SLOT))
+        # F-12 (R120 S1): the loan mark is bit 0 of +0x11A (3, 5, 7: on loan and listed by
+        # the AI); with `layout.LOAN_MARK_BIT0` False only 1 marks it, as before
+        for flag in (2, 3, 4, 5, 6, 7):
+            for mark in (True, False):
+                blk = bytearray(master)
+                p = L.player_off(A_SLOT)
+                blk[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + 4] = L.LOAN_END_NONE
+                blk[p + L.PLAYER_LOAN_FLAG] = flag
+                with self.subTest(flag=flag, bit0=mark), mock.patch.object(L, "LOAN_MARK_BIT0", mark):
+                    self.assertEqual(deals.on_loan(bytes(blk), B, A_PLAYER), mark and flag & 1 == 1)
+                    blk[p + L.PLAYER_LOAN_END:p + L.PLAYER_LOAN_END + 4] = date4(LOAN_END)
+                    self.assertTrue(deals.on_loan(bytes(blk), B, A_PLAYER))     # the end alone
         # not in the club's list, or his record at another club: never guessed
         for club, player in ((A, A_PLAYER), (B, 424242)):
             with self.subTest(club=club, player=player):
