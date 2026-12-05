@@ -5638,6 +5638,115 @@ class BindingWindowTest(unittest.TestCase):
                 err.assert_called_once_with("Dual Master League", text.format(again=synctext.AGAIN_START))
                 self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "dualml.json")))
 
+    # -- R84 (S-1): no automatic copy, no rotation while the pair is held ------------------
+    def test_no_automatic_copy_and_no_rotation_while_the_pair_is_held(self):
+        save_dir, root = os.path.join(self.tmp.name, "save"), os.path.join(self.tmp.name, "backups")
+        os.makedirs(save_dir)
+
+        def put(slot, data):
+            with open(os.path.join(save_dir, backups.slot_filename(slot)), "wb") as f:
+                f.write(data)
+        # the pair, born on slots 8 and 9: its three copies in the backup folder
+        pair_store = backups.BackupStore(root, save_dir, (8, 9))
+        for i in range(3):
+            put(8, b"coppia master %d" % i)
+            put(9, b"coppia slave %d" % i)
+            self.assertIsNotNone(pair_store.create("automatico"))
+        pair_copies = [v.number for v in pair_store.list()]
+        self.assertEqual(len(pair_copies), 3)
+        # the settings now name slots 1 and 2 (the same clubs): the pair is held, and the owner
+        # plays his own career in slot 1 with DualML open
+        store = backups.BackupStore(root, save_dir, (1, 2))
+        paths = tuple(os.path.join(save_dir, backups.slot_filename(s)) for s in (1, 2))
+        put(1, b"carriera 0")
+        put(2, b"altro 0")
+        a = self.make(monitor.Status(monitor.NO_GAME), store=store,
+                      watcher=monitor.SaveWatcher(store, paths))
+        a.sync = FakeSync()
+        a.sync.foreign = "fatta per gli slot 8 e 9"
+        a.refresh()
+        for i in range(1, 2 * backups.KEEP + 1):           # many save events during the hold
+            put(1, b"carriera %d " % i + b"x" * i)
+            a.refresh()
+            a.refresh()                                      # stable: a copy would be made now
+        self.assertEqual([v.number for v in store.list()], pair_copies)    # no copy, none rotated
+        self.assertNotIn("Copia automatica", self.logs(a))
+        # «Copia ora»: the owner's own copy is made, still no copy of the pair rotated away
+        for i in range(backups.KEEP + 2):
+            put(1, b"copia manuale %d " % i + b"y" * i)
+            a._copy_now()
+        numbers = [v.number for v in store.list()]
+        self.assertEqual(len(numbers), 3 + backups.KEEP + 2)
+        self.assertTrue(set(pair_copies) <= set(numbers))
+        for n in pair_copies:                                # each still whole on disk
+            self.assertEqual(store.foreign(n), (8, 9))
+        # the hold over: the automatic copies come back
+        a.sync.foreign = ""
+        put(1, b"carriera dopo")
+        a.refresh()
+        a.refresh()
+        self.assertIn("Copia automatica n. %d" % (max(numbers) + 1), self.logs(a))
+
+    # -- R83: the first start writes dualml.json -------------------------------------------
+    def start_window(self, patches=()):
+        """`app._run` in the test folder, nothing on screen, the game and the stores replaced:
+        (the App class, the error box, the monitor module), all mocks."""
+        import contextlib
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(app, "APP_DIR", self.tmp.name))
+            stack.enter_context(mock.patch.dict(os.environ, {"USERPROFILE": self.tmp.name}))
+            stack.enter_context(mock.patch.object(app.tk, "Tk"))
+            err = stack.enter_context(mock.patch.object(app.messagebox, "showerror"))
+            mon = stack.enter_context(mock.patch.object(app, "monitor"))
+            win = stack.enter_context(mock.patch.object(app, "App"))
+            for mod, attr in ((app.backups, "BackupStore"), (app.appsync, "SyncController"),
+                              (app.snapshots, "SnapshotStore"), (app.predump, "PreDumpStore"),
+                              (app.slots, "SlotTracker"), (app.autoswitch, "Switcher"),
+                              (app.keys, "KeySender"), (app.pair, "WrittenStore"),
+                              (app.syncwrite, "MonitorGame")):
+                stack.enter_context(mock.patch.object(mod, attr))
+            for mod, attr, value in patches:
+                stack.enter_context(mock.patch.object(mod, attr, value))
+            app._run()
+        return win, err, mon
+
+    def test_the_first_start_writes_the_settings_and_the_next_start_goes_on(self):
+        cfg_path = os.path.join(self.tmp.name, "dualml.json")
+        # first start, nothing registered
+        win, err, _ = self.start_window()
+        err.assert_not_called()
+        win.assert_called_once()
+        with mock.patch.dict(os.environ, {"USERPROFILE": self.tmp.name}):
+            defaults = config.default_config(self.tmp.name)
+        self.assertEqual(config.load(cfg_path, self.tmp.name), defaults)
+        self.assertEqual((defaults.master.club_token, defaults.slave.club_token), (None, None))
+        # automatic copies made in that session
+        save_dir = os.path.join(self.tmp.name, "save")
+        os.makedirs(save_dir)
+        with open(os.path.join(save_dir, backups.slot_filename(1)), "wb") as f:
+            f.write(b"carriera")
+        made = backups.BackupStore(os.path.join(self.tmp.name, "backups"), save_dir, (1, 2))
+        self.assertIsNotNone(made.create("automatico"))
+        self.assertTrue(config.pair_data_present(self.tmp.name))
+        # the second start: no stop
+        win, err, _ = self.start_window()
+        err.assert_not_called()
+        win.assert_called_once()
+        # the file deleted after that: the stop, and nothing written in its place
+        os.remove(cfg_path)
+        win, err, mon = self.start_window()
+        win.assert_not_called()
+        mon.Monitor.assert_not_called()
+        err.assert_called_once_with("Dual Master League",
+                                    synctext.CONFIG_MISSING.format(again=synctext.AGAIN_START))
+        self.assertFalse(os.path.exists(cfg_path))
+
+    def test_a_first_start_that_cannot_write_the_settings_says_so(self):
+        boom = OSError(28, "Spazio esaurito")
+        win, err, _ = self.start_window([(app.config, "save", mock.Mock(side_effect=boom))])
+        err.assert_not_called()
+        win.return_value.log.assert_called_once_with(synctext.config_not_written(boom))
+
     def write_cfg(self, text):
         with open(os.path.join(self.tmp.name, "dualml.json"), "w") as f:
             f.write(text)

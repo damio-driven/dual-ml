@@ -2377,6 +2377,44 @@ class BirthTest(ControllerTest):
         self.assertEqual(c.do_born(CURRENT)[0], "failed")                       # nothing to check again
         self.assertTrue(pair.load(self.pair_path).born)
 
+    # -- R84 (m-1): the settle and the born check refuse a pair held in the middle of a chain --
+    def held_mid_chain(self, c):
+        """The settings changed under `c` (the slave's slot moved to 9): the hold's text."""
+        moved = dataclasses.replace(cfg(), slave=dataclasses.replace(cfg().slave, slot=9))
+        self.assertEqual(c.set_config(moved), [])
+        hold = synctext.binding_hold(("slots",), pair.binding_of(cfg()), moved)
+        self.assertEqual(c.foreign, hold)
+        return hold
+
+    def test_the_settle_does_not_start_over_a_held_pair(self):
+        c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done"))
+        st = self.mon.status
+        self.held_mid_chain(c)
+        self.assertFalse(c.begin_settle(st))
+        self.assertIsNone(c._settle)
+        c.set_config(cfg())                                  # the settings put back: it starts
+        self.assertTrue(c.begin_settle(st))
+
+    def test_a_settle_begun_takes_no_photograph_once_the_pair_is_held(self):
+        c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done"))
+        st = self.mon.status
+        self.assertTrue(c.begin_settle(st))
+        hold = self.held_mid_chain(c)
+        self.assertEqual(c.do_settle(st, {"master": SHA_X, "slave": SHA_S}), ("failed", [hold]))
+        self.assertIsNone(self.snaps.info("master"))         # no photograph saved
+        self.assertIsNone(self.snaps.region_info("master"))
+        self.assert_no_write()
+
+    def test_the_born_check_refuses_a_pair_held_after_the_masters_check(self):
+        born_slave = stp.noisy(bytes(transplant.birth_slave(self.master, self.slave, A, B)), NOISE)
+        c = self.ctl(pair.Pair(a=A, b=B, birth_stage="slave_done"))
+        self.master_verified(c, born_slave)
+        before = pair.load(self.pair_path)
+        hold = self.held_mid_chain(c)
+        self.assertEqual(c.do_born(CURRENT), ("failed", [hold]))
+        p = pair.load(self.pair_path)
+        self.assertEqual((p, p.born, p.birth_stage), (before, False, "slave_done"))
+
     def test_do_born_needs_the_slave_photograph_of_its_save_file(self):
         # M4: the photograph checked against the slot's hash, as everywhere else
         born_slave = stp.noisy(bytes(transplant.birth_slave(self.master, self.slave, A, B)), NOISE)
@@ -4502,6 +4540,19 @@ class BindingHoldTest(BindingCase):
                 self.assertEqual(c.notice, text)                      # logged once at the start
                 self.assertEqual(self.read(), before)
 
+    def test_the_table_copy_refuses_a_held_pair_first(self):
+        # R84 (m-1): the hold before the world loaded and before a stop of the pair
+        self.born()
+        bind_file(self.pair_path, **SLAVE_9)
+        before = self.read()
+        with mock.patch.object(proven, "TABLE_COPY", True):
+            self.assertEqual(self.make().do_tables(loaded("master"), CURRENT), ("failed", [self.hold()]))
+            self.born(blocked="write_failed", blocked_detail=appsync.encode_detail((2,)))
+            bind_file(self.pair_path, **SLAVE_9)
+            before = self.read()
+            self.assertEqual(self.make().do_tables(loaded("slave"), CURRENT), ("failed", [self.hold()]))
+        self.assertEqual(self.read(), before)
+
     def test_the_hold_comes_before_every_other_answer(self):
         # a pending write, a stop of the pair, a club not registered: the hold is said first
         self.born(pending=pair.Pending("master", "return_b", "f" * 64, 4, 12, None))
@@ -4585,6 +4636,31 @@ class BindingAdoptTest(BindingCase):
         # registered later (the "Registra…" state ends): the binding is taken then, once
         self.assertEqual(c.set_config(cfg()), [synctext.binding_adopted(was_binding())])
         self.assertEqual(self.raw()["binding"], binding_json())
+
+    def test_no_restore_over_an_old_pair_file_while_a_club_is_not_registered(self):
+        # R84 (m-4): the pair file of before F-6 does not say its slots yet; a restore would
+        # move its bases and marks for slots it may never have been made for
+        self.born()
+        before = self.raw()
+        half = config.register(config.default_config("."), "master", A, "AS Roma")
+        c = appsync.SyncController(half, pair_path=self.pair_path,
+                                   written=pair.WrittenStore(os.path.join(self.dir, "sync")),
+                                   snaps=FakeSnaps(), predumps=object(), backups=NoCopies(),
+                                   mon=FakeMonitor(), game=object())
+        self.assertEqual(c.restore_check(12), synctext.RESTORE_NOT_BOUND)
+        self.assertEqual(c.restore_check(12, "slave"), synctext.RESTORE_NOT_BOUND)
+        self.assertEqual(c.restore_check(12, "master"), synctext.RESTORE_NOT_BOUND)
+        self.assertEqual(self.raw(), before)
+        # registered: the binding taken, the restore judged as before
+        self.assertEqual(c.set_config(cfg()), [synctext.binding_adopted(was_binding())])
+        self.assertEqual(c.restore_check(12), "")
+        # no pair at all: nothing to guard
+        pair.save(pair.Pair(), self.pair_path)
+        empty = appsync.SyncController(half, pair_path=self.pair_path,
+                                       written=pair.WrittenStore(os.path.join(self.dir, "sync")),
+                                       snaps=FakeSnaps(), predumps=object(), backups=NoCopies(),
+                                       mon=FakeMonitor(), game=object())
+        self.assertEqual(empty.restore_check(12), "")
 
     def test_an_old_pair_of_other_clubs_holds_and_adopts_nothing(self):
         pair.save(pair.Pair(a=0x05ED410F, b=B, born=True, born_on=D(2026, 8, 1)), self.pair_path)

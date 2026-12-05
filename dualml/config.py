@@ -30,7 +30,9 @@ class Missing(Exception):
     folder holds a pair file, its stores or backup copies (`pair_data_present`): the
     defaults (slots 1 and 2, the real save folder) may not be the pair's, so the start stops
     instead. `path`: the settings file; `invalid`: its content was read now and is not valid
-    settings; `set_aside`: a <path>.rotto is on disk (set aside now or by an earlier start)."""
+    settings; `set_aside`: the file was set aside as <path>.rotto now, or it is missing and a
+    <path>.rotto of an earlier start is on disk (R84 (m-3): never an older <path>.rotto while
+    the file not valid could not be set aside now)."""
 
     def __init__(self, path: str, invalid: bool, set_aside: bool):
         super().__init__("settings %s %s next to a pair" % (path, "not valid" if invalid else "missing"))
@@ -41,22 +43,29 @@ _COPY_RE = re.compile(r"^\d{6}$")          # a backup copy's folder (`backups._N
 
 
 def _has_entry(folder: str, match=None) -> bool:
+    """Whether `folder` holds an entry (`match`ing). R84 (m-5): a folder that is not there
+    holds nothing; one that cannot be listed may hold pair data (True: the stop)."""
     try:
         with os.scandir(folder) as it:
             return any(match is None or match(e) for e in it)
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError:
+        return True
 
 
 def pair_data_present(app_dir: str) -> bool:
     """Whether the program's folder holds anything of a pair (R82 (2)): coppia.json or a
     coppia.json.rotto*, a file in its stores (sync: the written blocks and the bases;
     predump; snapshots: the photographs) or a backup copy in the folder backups there (the default
-    backup folder: with the settings missing no other is known). Empty folders do not count."""
+    backup folder: with the settings missing no other is known). Empty folders do not count;
+    a folder that cannot be listed counts (R84 (m-5): pair data may be there)."""
     try:
         names = os.listdir(app_dir)
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError:
+        return True
     if any(n == "coppia.json" or n.startswith("coppia.json.rotto") for n in names):
         return True
     if any(_has_entry(os.path.join(app_dir, sub)) for sub in ("sync", "predump", "snapshots")):
@@ -124,11 +133,30 @@ def load(path: str, app_dir: str) -> Config:
     except (ValueError, KeyError, TypeError, AttributeError):
         try:
             fileio.replace(path, path + ".rotto")
+            set_aside = True
         except OSError:
-            pass
+            set_aside = False              # still there: an older .rotto is not this file
         if pair_data_present(app_dir):
-            raise Missing(path, True, os.path.exists(path + ".rotto")) from None
+            raise Missing(path, True, set_aside) from None
         return default_config(app_dir)
+
+
+def load_at_start(path: str, app_dir: str) -> "tuple[Config, OSError | None]":
+    """The window's start (ruling R83): `load`, and when it gave the defaults with no settings
+    file left on disk (a first start, or a file not valid set aside with no pair data next to
+    it) the defaults written to `path` now, before any automatic copy is made: from then on a
+    settings file missing next to a pair's files or copies is one that went missing. Never
+    written next to a pair (`load` raises `Missing`) nor over a file still on disk (a valid
+    one, or one not valid that could not be set aside). (the settings, the error of a write
+    that failed or None): the caller says it in the Registro."""
+    cfg = load(path, app_dir)
+    if os.path.lexists(path):
+        return cfg, None
+    try:
+        save(cfg, path)
+    except OSError as e:
+        return cfg, e
+    return cfg, None
 
 
 def save(cfg: Config, path: str) -> None:

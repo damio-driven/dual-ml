@@ -1220,9 +1220,10 @@ class SyncController:
         """Step 0 of the restore rule (rulings R41, R54, R71 (4)), before any file is
         touched: "" when the restore of copy `version` may go on, else the line that
         refuses it. `role`: the world a «Recupera slot» restores ("master" / "slave"),
-        None for «Ripristina» (both slots). In order: a pair file not written (F-5); a
-        restore of the master's slot alone across a deal's master write
-        (`pair.restore_refusal`, `RECOVER_DEAL_REFUSED`); a dry run of
+        None for «Ripristina» (both slots). In order: a pair file not written (F-5); a pair
+        made for other settings (F-6, `foreign`); a born pair of before F-6 with a club not
+        registered (R84 (m-4), RESTORE_NOT_BOUND); a restore of the master's slot alone
+        across a deal's master write (`pair.restore_refusal`, `RECOVER_DEAL_REFUSED`); a dry run of
         `pair.after_restore` on the pair in memory that raises (an orphan option, a bad
         role): the technical line. Changes nothing."""
         unsaved = self.retry_save()
@@ -1230,6 +1231,10 @@ class SyncController:
             return unsaved
         if self.foreign:                    # F-6: made for other settings, no restore over it
             return self.foreign
+        if self.pair.born and self.pair.binding is None and not _registered(self.cfg):
+            # R84 (m-4): a pair file of before F-6 does not say its slots until it takes the
+            # registered settings: no restore that would move its bases and marks before that
+            return synctext.RESTORE_NOT_BOUND
         refused = pair.restore_refusal(self.pair, version, role)
         if refused:
             return synctext.recover_deal_refused(version, refused)

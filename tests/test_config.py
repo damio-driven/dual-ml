@@ -1,5 +1,6 @@
 import dataclasses, json, os, tempfile, unittest
-from dualml import config
+from unittest import mock
+from dualml import config, fileio
 
 ROMA, FROS = 0x001F4023, 0x04228019
 
@@ -245,3 +246,108 @@ class MissingNextToAPairTest(unittest.TestCase):
         c = config.register(config.default_config(self.dir), "master", ROMA, "AS Roma")
         config.save(c, self.path)
         self.assertEqual(config.load(self.path, self.dir), c)
+
+    # -- R84 (m-3 (b)): "set aside" only when the file was set aside now ------------------
+    def test_an_old_rotto_is_not_said_set_aside_when_the_rename_fails_now(self):
+        self.put("coppia.json")
+        with open(self.path + ".rotto", "w") as f:
+            f.write("{vecchio")                        # set aside by an earlier start
+        with open(self.path, "w") as f:
+            f.write("{non json")
+        with mock.patch.object(config.fileio, "replace", side_effect=fileio.Busy("held")):
+            with self.assertRaises(config.Missing) as got:
+                config.load(self.path, self.dir)
+        self.assertEqual((got.exception.invalid, got.exception.set_aside), (True, False))
+        with open(self.path) as f:
+            self.assertEqual(f.read(), "{non json")    # left where it was
+        with open(self.path + ".rotto") as f:
+            self.assertEqual(f.read(), "{vecchio")
+
+    # -- R84 (m-5): a folder that cannot be listed may hold pair data ---------------------
+    def test_a_folder_that_cannot_be_listed_counts_as_pair_data(self):
+        real_scandir, real_listdir = os.scandir, os.listdir
+        for sub in ("sync", "predump", "snapshots", "backups"):
+            with self.subTest(sub):
+                self.fresh()
+                self.put(sub, folder=True)
+                locked = os.path.join(self.dir, sub)
+
+                def scandir(path, _locked=locked):
+                    if os.path.normcase(os.path.abspath(path)) == os.path.normcase(_locked):
+                        raise PermissionError(13, "Accesso negato", path)
+                    return real_scandir(path)
+                with mock.patch.object(config.os, "scandir", side_effect=scandir):
+                    self.assertTrue(config.pair_data_present(self.dir))
+                    with self.assertRaises(config.Missing):
+                        config.load(self.path, self.dir)
+        # the program's folder itself cannot be listed: the stop too
+        self.fresh()
+
+        def listdir(path):
+            if os.path.normcase(os.path.abspath(path)) == os.path.normcase(self.dir):
+                raise PermissionError(13, "Accesso negato", path)
+            return real_listdir(path)
+        with mock.patch.object(config.os, "listdir", side_effect=listdir):
+            self.assertTrue(config.pair_data_present(self.dir))
+        # folders that are not there are no pair data (a true first start)
+        self.assertFalse(config.pair_data_present(os.path.join(self.dir, "non esiste")))
+        self.assertFalse(config.pair_data_present(self.dir))
+
+
+class FirstStartTest(unittest.TestCase):
+    """R83: the window's first start writes dualml.json (the defaults, no club registered), so a
+    settings file missing next to a pair's files or copies can only be one that went missing."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = self.tmp.name
+        self.path = os.path.join(self.dir, "dualml.json")
+
+    def test_the_first_start_writes_the_defaults(self):
+        c, err = config.load_at_start(self.path, self.dir)
+        self.assertIsNone(err)
+        self.assertEqual(c, config.default_config(self.dir))
+        self.assertEqual(config.load(self.path, self.dir), c)        # on disk now
+        self.assertIsNone(c.master.club_token)
+        # a backup copy made after it: the next start reads the file, no stop
+        os.makedirs(os.path.join(self.dir, "backups", "000001"))
+        self.assertEqual(config.load_at_start(self.path, self.dir), (c, None))
+
+    def test_settings_already_there_are_not_written(self):
+        c = config.register(config.default_config(self.dir), "master", ROMA, "AS Roma")
+        config.save(c, self.path)
+        with mock.patch.object(config, "save") as save:
+            self.assertEqual(config.load_at_start(self.path, self.dir), (c, None))
+        save.assert_not_called()
+
+    def test_never_written_next_to_a_pair(self):
+        os.makedirs(os.path.join(self.dir, "backups", "000001"))
+        with self.assertRaises(config.Missing):
+            config.load_at_start(self.path, self.dir)
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_a_file_not_valid_set_aside_with_no_pair_gives_the_defaults_written(self):
+        with open(self.path, "w") as f:
+            f.write("{non json")
+        c, err = config.load_at_start(self.path, self.dir)
+        self.assertEqual((c, err), (config.default_config(self.dir), None))
+        self.assertEqual(config.load(self.path, self.dir), c)
+        with open(self.path + ".rotto") as f:
+            self.assertEqual(f.read(), "{non json")    # kept, never deleted
+
+    def test_a_file_not_valid_that_stays_is_never_written_over(self):
+        with open(self.path, "w") as f:
+            f.write("{non json")
+        with mock.patch.object(config.fileio, "replace", side_effect=fileio.Busy("held")):
+            c, err = config.load_at_start(self.path, self.dir)
+        self.assertEqual((c, err), (config.default_config(self.dir), None))
+        with open(self.path) as f:
+            self.assertEqual(f.read(), "{non json")
+
+    def test_a_write_that_fails_is_returned(self):
+        boom = PermissionError(13, "Accesso negato")
+        with mock.patch.object(config, "save", side_effect=boom):
+            c, err = config.load_at_start(self.path, self.dir)
+        self.assertEqual((c, err), (config.default_config(self.dir), boom))
+        self.assertFalse(os.path.exists(self.path))

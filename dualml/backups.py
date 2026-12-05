@@ -272,8 +272,10 @@ class BackupStore:
             return False
 
     # -- creating --------------------------------------------------------
-    def create(self, reason: str) -> Version | None:
-        return self._create(reason, rotate=True)
+    def create(self, reason: str, rotate: bool = True) -> Version | None:
+        """A new copy of the slots (None: nothing new to copy). `rotate`: the oldest copies
+        beyond KEEP are deleted after it (False: none, R84 (S-1): while the pair is held)."""
+        return self._create(reason, rotate=rotate)
 
     def _create(self, reason: str, rotate: bool, force: bool = False) -> Version | None:
         present = [n for n in self.names if os.path.isfile(os.path.join(self.save_dir, n))]

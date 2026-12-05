@@ -499,7 +499,9 @@ class App(tk.Tk):
                 self._poll_error_shown = str(e)
                 self.log("Errore di lettura del gioco: %s" % e)
         try:
-            version = self.watcher.check()
+            # R84 (S-1): while the pair is held for other settings no automatic copy is made,
+            # so no rotation takes the pair's own copies away (the hold text says so)
+            version = None if self._pair_foreign() else self.watcher.check()
             if version is not None:
                 self.log("Copia automatica n. %d" % version.number)
             err = getattr(self.watcher, "last_error", None)
@@ -568,6 +570,11 @@ class App(tk.Tk):
     # -- switch panel ----------------------------------------------------
     def _world_of(self, role: str) -> config.World:
         return self.cfg.master if role == "master" else self.cfg.slave
+
+    def _pair_foreign(self) -> bool:
+        """F-6 (R82 (1)): the pair is held for other settings (the controller's `foreign`)."""
+        foreign = getattr(self.sync, "foreign", "") if self.sync is not None else ""
+        return isinstance(foreign, str) and bool(foreign)
 
     def _pin_backups(self) -> None:
         """Tell the backup store which files must never be rotated away: the
@@ -831,8 +838,7 @@ class App(tk.Tk):
         self._save_state(old)
         self.log("Salvataggio rilevato: %s al %s nello slot %d."
                  % (self._world_of(event.loaded_role).club_name, _fmt_date(event.date), slot))
-        foreign = getattr(self.sync, "foreign", "") if self.sync is not None else ""
-        if isinstance(foreign, str) and foreign:
+        if self._pair_foreign():
             return              # F-6 (R82 (1)): a pair made for other settings: its photographs stay
         if event.loaded_role == event.role and self.snaps is not None:
             # on the window's thread too: timed (`photo`), read, compressed and written
@@ -1861,7 +1867,12 @@ class App(tk.Tk):
         if self._auto_running():
             return   # the button is disabled too: no slot copy while the run makes the game save
         try:
-            v = self.store.create("manuale")
+            if self._pair_foreign():
+                # R84 (S-1): the owner's copy is made, but no rotation while the pair is held:
+                # the pair's own copies stay
+                v = self.store.create("manuale", rotate=False)
+            else:
+                v = self.store.create("manuale")
         except Exception as e:
             self.log("Copia non riuscita: %s" % e)
             return
@@ -2716,7 +2727,8 @@ def _run() -> None:
     try:
         # F-5: a file that exists and cannot be read now stops the start, left alone
         # (never the default slots 1 and 2, never an empty state written over it)
-        cfg = config.load(cfg_path, app_dir)
+        # R83: a first start writes the settings (the defaults) before any copy is made
+        cfg, not_written = config.load_at_start(cfg_path, app_dir)
         state = worldstate.load(state_path)
     except fileio.Unreadable as e:
         root = tk.Tk()
@@ -2739,6 +2751,8 @@ def _run() -> None:
         root.destroy()
         return
     note = choice.note
+    if not_written is not None:
+        note = (note + " " if note else "") + synctext.config_not_written(not_written)
     if choice.persist:
         cfg = dataclasses.replace(cfg, backup_dir=choice.path)
         try:
