@@ -3447,15 +3447,19 @@ class ChainSync(FakeSync):
         self.log.append("preflight")
         return self.pre
 
-    def do_write(self, status, accepted, current):
+    def do_write(self, status, accepted, current, announce=None):
+        # F-8 (D12): like the real gate, `announce` only where a write starts: an "ok"
+        # answer, or a scripted third item True (a write that failed inside the game)
         self.log.append("do_write")
         self.seen.append(("do_write", status.role, accepted))
         if self.on_write is not None:
             self.on_write()
         got = self.writes.pop(0)
+        if announce is not None and (got[0] == "ok" or got[2:] == (True,)):
+            announce()
         if got[0] == "ok":
             self.pending = status.role
-        return got
+        return got[:2]
 
     def do_verify(self, status, current):
         self.log.append("do_verify")
@@ -3602,8 +3606,8 @@ class SyncChainTest(unittest.TestCase):
         question = synctext.question(asks, names)
         self.assertTrue(question.endswith("Lo scontro diretto del 01/02/2027 è nella master: con la "
                                           "versione della slave dei giocatori di Frosinone, le loro "
-                                          "presenze di quella partita non arrivano nella slave. Passo "
-                                          "lo stesso?"))
+                                          "presenze di quella partita non arrivano nella slave. "
+                                          + synctext.CLASH_KEPT_B_NO + " Passo lo stesso?"))
         pre = appsync.Preflight(syncchain.plan("master", "master", True), question=question,
                                 accepted=frozenset({"jump", "clash_kept_b"}))
         a = self.chain_app(pre=pre, writes=[("nothing", [])])
@@ -3881,7 +3885,9 @@ class SyncChainTest(unittest.TestCase):
         self.assertEqual(self.calls, ["preflight", "do_write"])
         self.assertEqual(self.sw.starts, [])
         self.assert_ended(a, autoswitch.DONE)
-        self.assertEqual(self.chain_lines(a), [synctext.WRITING])
+        # F-8 (stage 21, D12): nothing written, so no «Scrivo nel gioco…» (it was said here)
+        self.assertEqual(self.chain_lines(a), [])
+        self.assertNotIn(synctext.WRITING, self.lines(a))
         # a switch follows, after a fresh reading, when the step had nothing to write
         a = self.chain_app(writes=[("nothing", [])])
         a._start_auto()
@@ -3889,10 +3895,21 @@ class SyncChainTest(unittest.TestCase):
         self.cstep(a)
         self.assertEqual(self.calls, ["preflight", "do_write", "start"])
         self.assertTrue(self.sw.starts[0][3])     # nothing reloaded here: it saves (decision 3)
+        self.assertNotIn(synctext.WRITING, self.lines(a))
+
+    def test_the_writing_line_comes_from_the_write_itself(self):
+        # F-8 (D12): the window logs «Scrivo nel gioco…» through do_write's `announce`, right
+        # before the first byte, not before the stage: a refusal says only itself
+        a = self.chain_app(writes=[("failed", ["rifiutato"])])
+        a._start_auto()
+        self.assertEqual(self.chain_lines(a), ["rifiutato"])
+        a = self.chain_app(writes=[("ok", ["dump 1"])])
+        a._start_auto()
+        self.assertEqual(self.chain_lines(a), [synctext.WRITING, "dump 1"])
 
     # -- Review Focus 5 ----------------------------------------------------------------
     def test_failed_write_never_starts_a_reload(self):
-        a = self.chain_app(writes=[("failed", [FAIL_TEXT])])
+        a = self.chain_app(writes=[("failed", [FAIL_TEXT], True)])     # the write started
         a._start_auto()
         self.assertEqual(self.calls, ["preflight", "do_write"])
         self.assertNotIn("start_reload", self.calls)

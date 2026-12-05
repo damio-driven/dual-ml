@@ -924,6 +924,22 @@ class Stage21Test(SyncStepCase):
         self.assertEqual(syncstep.prova_slave_step(master, reload, ts.RA, ts.RB, p.b_digest),
                          steps.Step("loop_slave", None, gate.verdict([])))
 
+    def test_stato_after_the_jump_prints_no_stop_under_the_turn(self):
+        # F-8 (stage 21, D15): on 04/02 after the jump the slave's step stops only on the stale
+        # digest (ruling F1): the turn says to play the slave, as the window does, and no stop
+        # line follows it (the window hides that step)
+        master, reload = ts.stage21("m14_2027-02-04", "J_s_0204_jump_reload")
+        p = self.real_pair("0" * 64)
+        step = steps.slave_step(master, reload, ts.RA, ts.RB, p.b_digest)
+        self.assertEqual(step, steps.Step("loop_slave", None, gate.verdict(
+            [gate.Finding("b_not_returned", gate.STOP)])))
+        self.env(reload, "slave", master)
+        self.assertEqual(self.run_cmd(["stato"]), 0)
+        self.assertEqual(self.out[-2:], [
+            syncstep.MOVE_LINE % ("slave", "Cagliari Calcio gioca il 04/02/2027: prima la slave."),
+            syncstep.STEP_NOTHING % ("slave", "loop_slave")])
+        self.assertFalse([line for line in self.out if "stop" in line or "b_not_returned" in line])
+
     def test_esegui_asks_before_the_jump_across_the_clash(self):
         master, slave = ts.stage21("m14_2027-02-04", "J_s_0201_jump_pre")
         p = self.real_pair("0" * 64)                       # the digest of 31/01, stale
@@ -943,7 +959,9 @@ class Stage21Test(SyncStepCase):
                 self.assertTrue([line for line in self.out if line.endswith(
                     " Lo scontro diretto del 01/02/2027 è nella master: con la versione della slave "
                     "dei giocatori di Cagliari Calcio, le loro presenze di quella partita non "
-                    "arrivano nella slave. Passo lo stesso?")])
+                    "arrivano nella slave. Se rispondi no non cambia nulla e la stessa domanda torna "
+                    "al prossimo passaggio: l'unica altra strada è riportare la master a una copia "
+                    "di sicurezza di prima dello scontro. Passo lo stesso?")])     # F-8 (M-1)
                 self.assertEqual(self.prompts, [syncstep.ASK_PROMPT])
                 self.assert_said(restoredump.CANCELLED)
                 self.assert_no_write()

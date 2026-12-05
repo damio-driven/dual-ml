@@ -1927,7 +1927,7 @@ class SyncController:
         return Preflight((syncchain.Stage(syncchain.VERIFY, loaded),))
 
     def do_write(self, status, accepted: frozenset[str],
-                 current: dict[str, str | None]) -> tuple[str, list[str]]:
+                 current: dict[str, str | None], announce=None) -> tuple[str, list[str]]:
         """The step of the loaded world, recomputed on fresh reads, written
         through `syncwrite.write_block`. Its verdict must be go, or ask with
         every ask code in `accepted`. The written block and the `Pending` are
@@ -1939,7 +1939,9 @@ class SyncController:
         `current`: the slot hashes of the
         window's tracker (the photograph of the other world must be the one of
         its save file now). A pair not born: the birth write of the loaded
-        world (`_birth_write`)."""
+        world (`_birth_write`). `announce()` (F-8, stage 21 D12; None: none):
+        called once right before the first byte, after the intent record, so
+        that the window says «Scrivo nel gioco…» only of a write that starts."""
         if self.retry_save():               # F-5: memory and disk agree first
             return FAILED, [self.unsaved]
         if self.foreign:                    # F-6
@@ -1955,7 +1957,7 @@ class SyncController:
         if self.broken:
             return FAILED, [self.hold]
         if not p.born:
-            return self._birth_write(role, current)
+            return self._birth_write(role, current, announce)
         if p.a is None or p.b is None:
             return FAILED, [self._error("pair not born")]
         slot = self._world(role).slot
@@ -1998,11 +2000,12 @@ class SyncController:
         except Exception as e:
             return FAILED, [self._failed(e)]
         return self._write_step(role, slot, live, step, names, lambda: self._nothing(step),
-                                current.get(role), told)
+                                current.get(role), told, announce)
 
     def _write_step(self, role: str, slot: int, live: bytes, step: steps.Step,
                     names: synctext.Names, nothing,
-                    slot_sha: str | None, told: list[str] = ()) -> tuple[str, list[str]]:
+                    slot_sha: str | None, told: list[str] = (),
+                    announce=None) -> tuple[str, list[str]]:
         """`step.block` through the write gate, over `live` (the block it was
         made from); `nothing()` answers when the gate finds nothing to write.
         The written block and its `Pending` reach the disk inside the gate,
@@ -2010,9 +2013,15 @@ class SyncController:
         `slot_sha`, the hash of `role`'s slot file in the window's tracker (None:
         not read): a write that fails, or DualML dying inside it, leaves the
         pending for its check (`steps.pending_state`); a write that failed also
-        blocks the pair `write_failed`."""
+        blocks the pair `write_failed`. `announce()`: after the record, right
+        before the first byte (see `do_write`)."""
         def record(dump: int, version: int | None) -> None:
             self._record(role, step, dump, version, slot_sha)
+            if announce is not None:
+                try:                        # a progress line: it never refuses a recorded write
+                    announce()
+                except Exception:
+                    pass
         try:
             # right before the gate: the block of the last poll is the one written to
             if not self._polled(role):
@@ -2138,7 +2147,8 @@ class SyncController:
     def _tokens(self) -> tuple[int | None, int | None]:
         return self.cfg.master.club_token, self.cfg.slave.club_token
 
-    def _birth_write(self, role: str, current: dict[str, str | None]) -> tuple[str, list[str]]:
+    def _birth_write(self, role: str, current: dict[str, str | None],
+                     announce=None) -> tuple[str, list[str]]:
         """The birth write of the loaded world, recomputed on fresh reads. The
         slave (birth stage ""): the refusals again, on the master's photograph
         and the live slave, then `transplant.birth_slave`. The master (birth
@@ -2187,7 +2197,8 @@ class SyncController:
             return self._birth_nothing(role, live)
         step = steps.Step(recipe, block, gate.verdict([]))
         return self._write_step(role, slot, live, step, names,
-                                lambda: self._birth_nothing(role, live), current.get(role))
+                                lambda: self._birth_nothing(role, live), current.get(role),
+                                announce=announce)
 
     def _birth_nothing(self, role: str, live: bytes) -> tuple[str, list[str]]:
         """The world already holds its birth block: the master's is kept for

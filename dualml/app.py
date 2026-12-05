@@ -1731,9 +1731,11 @@ class App(tk.Tk):
         elif kind == syncchain.BORN:
             self._stage_done(*self.sync.do_born(dict(self.tracker.current)))
         elif kind == syncchain.WRITE:
-            self.log(synctext.WRITING)
+            # F-8 (stage 21, D12): «Scrivo nel gioco…» only when a write starts (do_write
+            # calls it right before the first byte), never on a stage that writes nothing
             self._stage_done(*self.sync.do_write(status, self._chain_accepted,
-                                                 dict(self.tracker.current)))
+                                                 dict(self.tracker.current),
+                                                 announce=lambda: self.log(synctext.WRITING)))
         elif kind == syncchain.TABLES:
             self.log(synctext.WRITING_TABLES)
             self._stage_done(*self.sync.do_tables(status, dict(self.tracker.current)))

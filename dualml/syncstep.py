@@ -689,14 +689,18 @@ def _finding_text(f: gate.Finding, names: synctext.Names, prova: bool) -> str:
 
 
 def _step_lines(role: str, live: bytes, step: steps.Step, names: synctext.Names,
-                prova: bool = False) -> list[str]:
+                prova: bool = False, stale_digest: bool = False) -> list[str]:
+    """The step line and one line per finding. `stale_digest` (F-8, stage 21 D15): the
+    `b_not_returned` stop is left out, as the window leaves out a slave step whose only
+    stop is the stale digest (ruling F1, `appsync._stale_digest_only`)."""
     if step.block is None:
         lines = [STEP_NOTHING % (role, step.recipe)]
     else:
         ranges = verify.diff_ranges(live, step.block)
         lines = [STEP_LINE % (role, step.recipe, len(ranges), sum(hi - lo for lo, hi in ranges))]
     return lines + [FINDING_LINE % (KINDS[f.kind], f.code, _finding_text(f, names, prova))
-                    for f in step.verdict.findings]
+                    for f in step.verdict.findings
+                    if not (stale_digest and f.kind == gate.STOP and f.code == "b_not_returned")]
 
 
 # -- commands ---------------------------------------------------------------------------
@@ -746,7 +750,8 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     # the master's step always, the slave's while the slave is the world to be in and its
     # stop is not only the stale digest (ruling F1); a jump the slave's step writes comes
     # before B's match
-    shown = role == "master" or (move.world == "slave" and not appsync._stale_digest_only(step))
+    stale = role == "slave" and move.world == "slave" and appsync._stale_digest_only(step)
+    shown = role == "master" or (move.world == "slave" and not stale)
     stops = shown and step.verdict.kind == gate.STOP
     jump = (synctext.jump_dates(step.verdict.findings)
             if role == "slave" and step.block is not None else None)
@@ -765,7 +770,7 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     warning = synctext.warning(move, names)            # option_due (plan L603)
     if warning:
         say(warning)
-    for line in _step_lines(role, live, step, names):
+    for line in _step_lines(role, live, step, names, stale_digest=stale):   # F-8 (D15)
         say(line)
     return 0
 

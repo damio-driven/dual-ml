@@ -939,6 +939,44 @@ class WriteSideTest(ControllerTest):
                          ("failed", [synctext.PENDING_NOT_CHECKED % "slave"]))
         self.assertEqual(self.log, [])
 
+    def test_do_write_announces_only_a_write_that_starts(self):
+        # F-8 (stage 21, D12): `announce` («Scrivo nel gioco…» in the window) is called once,
+        # right before the first byte (after the copies and the intent record), never on a
+        # passage that writes nothing or is refused
+        seen = []
+        c = self.slave_ready()
+        got = c.do_write(self.status(), frozenset(), CURRENT,
+                         announce=lambda: seen.append((list(self.log), pair.load(self.pair_path).pending)))
+        self.assertEqual(got[0], "ok")
+        self.assertEqual(len(seen), 1)
+        log_then, pending_then = seen[0]
+        self.assertEqual(log_then, ["poll", "loaded", "poll", "loaded", "menu", "backup create",
+                                    "loaded", "menu"])                  # the write comes next
+        self.assertIsNotNone(pending_then)                              # on record first
+        # refused (the pending above): not called
+        seen.clear()
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT, announce=lambda: seen.append(1))[0],
+                         "failed")
+        # no block (the master's step of a looped pair): not called
+        master, slave = sstep.slave_go()
+        self.born()
+        c = self.ctl(master, "master", slave)
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT, announce=lambda: seen.append(2)),
+                         ("nothing", []))
+        # a block equal to the live one (the gate finds nothing to write): not called
+        self.born()
+        c = self.ctl(master, "master", slave)
+        same = steps.Step("return_b", master, gate.verdict([]))
+        with mock.patch.object(steps, "master_step", return_value=same):
+            self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT,
+                                        announce=lambda: seen.append(3))[0], "nothing")
+        # the intent record fails: refused, not called
+        c = self.slave_ready()
+        with mock.patch.object(pair, "save", side_effect=OSError("disco pieno")):
+            self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT,
+                                        announce=lambda: seen.append(4))[0], "failed")
+        self.assertEqual(seen, [])
+
     def test_do_write_lines_carry_the_notes(self):
         master, slave = sstep.master_go()
         self.born()
@@ -2262,6 +2300,27 @@ class BirthTest(ControllerTest):
         p = pair.load(self.pair_path)
         self.assertEqual((p.pending.version, p.born_version), (7, 7))
 
+    def test_a_birth_write_announces_its_write_only(self):
+        # F-8 (D12): the birth write says «Scrivo nel gioco…» (through `announce`) right before
+        # its first byte; the birth with nothing to write never says it
+        seen = []
+        c = self.ctl()
+        self.photo("master", self.master)
+        st = self.load(c, "slave", self.slave)
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT, announce=lambda: seen.append(
+            len(self.game.writes)))[0], "ok")
+        self.assertEqual(seen, [0])                         # once, before the write
+
+    def test_a_birth_with_nothing_to_write_announces_nothing(self):
+        seen = [0]
+        born = bytes(transplant.birth_slave(self.master, self.slave, A, B))
+        c = self.ctl()
+        self.photo("master", self.master)
+        st = self.load(c, "slave", born)
+        self.assertEqual(c.do_write(st, frozenset(), CURRENT, announce=lambda: seen.append("x")),
+                         ("nothing", []))
+        self.assertEqual(seen, [0])
+
     def test_restore_of_that_version_forgets_the_pair(self):
         c = self.ctl()
         self.photo("master", self.master)
@@ -2778,7 +2837,8 @@ class NoiseOnlyControllerTest(unittest.TestCase):
                                                 accepted=frozenset({"jump", "clash_kept_b"})))
         self.assertIn("Lo scontro diretto del 01/02/2027 è nella master: con la versione della slave "
                       "dei giocatori di Cagliari Calcio, le loro presenze di quella partita non "
-                      "arrivano nella slave. Passo lo stesso?", pre.question)
+                      "arrivano nella slave. " + synctext.CLASH_KEPT_B_NO + " Passo lo stesso?",
+                      pre.question)                                   # F-8 (M-1)
         # the jump alone accepted: the write refuses with the clash's line, nothing written
         before = c.pair
         self.assertEqual(c.do_write(loaded("slave"), frozenset({"jump"}), CURRENT),

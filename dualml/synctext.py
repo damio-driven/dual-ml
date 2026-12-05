@@ -1308,7 +1308,9 @@ def market_row_overwritten(club, market, player, n: Names) -> str:
 # be in one world only, so «nei menu del gioco» is not said as a fact; {player}, {a}, {b}, {number}
 # (the deal), {copy} (its forget's mark, `pair.forgotten_players`: a whole copy made before it is
 # judged on the deal as before any forget)
-USER_CLUBS_FORGOTTEN = ("{player} è al {a} in un mondo e al {b} nell'altro, ed è il giocatore "
+# F-8: «è nella rosa di {a}» (was «è al {a}»: wrong with a club name, «al AS Roma»)
+USER_CLUBS_FORGOTTEN = ("{player} è nella rosa di {a} in un mondo e in quella di {b} nell'altro, "
+                        "ed è il giocatore "
                         "dell'affare n. {number}, che hai fatto dimenticare a DualML: forse quell'affare "
                         "è rimasto in un mondo solo, oppure il giocatore è stato spostato nei menu del "
                         "gioco. Nessuna scrittura: chiudi il gioco e ripristina con «Ripristina» (i due "
@@ -1318,7 +1320,8 @@ USER_CLUBS_FORGOTTEN = ("{player} è al {a} in un mondo e al {b} nell'altro, ed 
 # R88 (m-a): the same with no copy known from before the forget (the forget's own mark has rotated
 # away; a copy before a mark that only carries the forget on was made after it and does not judge
 # the deal): no copy named, only a way out the owner can check in the game
-USER_CLUBS_FORGOTTEN_NO_COPY = ("{player} è al {a} in un mondo e al {b} nell'altro, ed è il giocatore "
+USER_CLUBS_FORGOTTEN_NO_COPY = ("{player} è nella rosa di {a} in un mondo e in quella di {b} "
+                                "nell'altro, ed è il giocatore "
                                 "dell'affare n. {number}, che hai fatto dimenticare a DualML: forse "
                                 "quell'affare è rimasto in un mondo solo, oppure il giocatore è stato "
                                 "spostato nei menu del gioco. Nessuna scrittura: controlla nel gioco in "
@@ -1333,6 +1336,12 @@ USER_CLUBS_FORGOTTEN_NO_COPY = ("{player} è al {a} in un mondo e al {b} nell'al
 # QUESTION_TAIL. {date}: the clash's date; {b}: club B
 CLASH_KEPT_B = ("Lo scontro diretto del {date} è nella master: con la versione della slave dei "
                 "giocatori di {b}, le loro presenze di quella partita non arrivano nella slave.")
+# F-8 (F-7 M-1): in the question only (`question`), after CLASH_KEPT_B: a «no» changes nothing and
+# the same ask comes back; only the master taken back to before the clash avoids it (a same-date
+# return before the clash is no longer possible once the master has played it)
+CLASH_KEPT_B_NO = ("Se rispondi no non cambia nulla e la stessa domanda torna al prossimo passaggio: "
+                   "l'unica altra strada è riportare la master a una copia di sicurezza di prima "
+                   "dello scontro.")
 
 
 def _forgotten(n: Names, player) -> tuple | None:
@@ -1499,8 +1508,11 @@ def finding(f: gate.Finding, n: Names) -> str:
 
 
 def question(asks: Sequence[gate.Finding], n: Names) -> str:
-    """The asks joined by a space, then the closing question."""
+    """The asks joined by a space, then (F-8) what a «no» to `clash_kept_b` leaves, then the
+    closing question."""
     lines = [t for t in (finding(f, n) for f in asks) if t]
+    if any(f.code == "clash_kept_b" for f in asks):
+        lines.append(CLASH_KEPT_B_NO)
     return " ".join(lines) + QUESTION_TAIL
 
 

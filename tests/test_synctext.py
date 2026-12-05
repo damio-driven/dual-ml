@@ -404,7 +404,19 @@ class TextTest(unittest.TestCase):
                          "si allena, e una trattativa aperta nella slave che scade in quei giorni può "
                          "andare persa. Lo scontro diretto del 01/02/2027 è nella master: con la "
                          "versione della slave dei giocatori di Benevento, le loro presenze di quella "
-                         "partita non arrivano nella slave. Passo lo stesso?")
+                         "partita non arrivano nella slave. Se rispondi no non cambia nulla e la stessa "
+                         "domanda torna al prossimo passaggio: l'unica altra strada è riportare la "
+                         "master a una copia di sicurezza di prima dello scontro. Passo lo stesso?")
+        # F-8 (F-7 M-1): what a «no» does, said in the question only (not in the finding's own
+        # line, which `stato` and a refused write print without a question)
+        self.assertEqual(T.CLASH_KEPT_B_NO,
+                         "Se rispondi no non cambia nulla e la stessa domanda torna al prossimo "
+                         "passaggio: l'unica altra strada è riportare la master a una copia di "
+                         "sicurezza di prima dello scontro.")
+        self.assertNotIn(T.CLASH_KEPT_B_NO, T.finding(clash, N))
+        self.assertEqual(T.question([jump], N).count("Se rispondi no"), 0)
+        self.assertEqual(T.question([clash], N),
+                         T.finding(clash, N) + " " + T.CLASH_KEPT_B_NO + T.QUESTION_TAIL)
 
     def test_counts_of_one_are_singular(self):
         # R69 (2): no "1 giocatori"; every text that carries a count
@@ -929,13 +941,19 @@ class ForgetTextTest(unittest.TestCase):
         n = T.Names("Milan", "Benevento", {}, {88: "Giulio Vinciati", 99: "Mario Rossi"},
                     forgotten={88: (4, 42)})
         f = gate.Finding("user_clubs_deal", gate.STOP, (88, 0x05ED410F, 0x001F4023))
+        # F-8 (texts 132 / 133): «è al {a}» read wrongly with a club name («al Roma»): «nella rosa
+        # di», right for any name
         self.assertEqual(T.finding(f, n),
-                         "Giulio Vinciati è al Milan in un mondo e al Benevento nell'altro, ed è il giocatore "
+                         "Giulio Vinciati è nella rosa di Milan in un mondo e in quella di Benevento "
+                         "nell'altro, ed è il giocatore "
                          "dell'affare n. 4, che hai fatto dimenticare a DualML: forse quell'affare è rimasto "
                          "in un mondo solo, oppure il giocatore è stato spostato nei menu del gioco. Nessuna "
                          "scrittura: chiudi il gioco e ripristina con «Ripristina» (i due slot insieme) una "
                          "copia di sicurezza fatta prima della n. 42: DualML la giudica come prima di "
                          "dimenticare l'affare, e se lo rimette nell'elenco il Registro lo dice.")
+        roma = T.Names("AS Roma", "Wrexham AFC", {}, {88: "Giulio Vinciati"}, forgotten={88: (4, 42)})
+        self.assertTrue(T.finding(f, roma).startswith(
+            "Giulio Vinciati è nella rosa di AS Roma in un mondo e in quella di Wrexham AFC nell'altro"))
         # another player: the text of before
         other = gate.Finding("user_clubs_deal", gate.STOP, (99, 0x05ED410F, 0x001F4023))
         self.assertEqual(T.finding(other, n),
@@ -947,7 +965,8 @@ class ForgetTextTest(unittest.TestCase):
         # R88 (m-a): no copy from before the forget known: no copy named, a way out checked in the game
         n = T.Names("Milan", "Benevento", {}, {88: "Giulio Vinciati"}, forgotten={88: (4, None)})
         self.assertEqual(T.finding(f, n),
-                         "Giulio Vinciati è al Milan in un mondo e al Benevento nell'altro, ed è il giocatore "
+                         "Giulio Vinciati è nella rosa di Milan in un mondo e in quella di Benevento "
+                         "nell'altro, ed è il giocatore "
                          "dell'affare n. 4, che hai fatto dimenticare a DualML: forse quell'affare è rimasto "
                          "in un mondo solo, oppure il giocatore è stato spostato nei menu del gioco. Nessuna "
                          "scrittura: controlla nel gioco in quale squadra è il giocatore nei due mondi; per "
