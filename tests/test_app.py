@@ -1,4 +1,5 @@
 import dataclasses, datetime, json, os, shutil, tempfile, time, tkinter, unittest
+from tkinter import font as tkfont, ttk
 from unittest import mock
 from tests import screenguard     # before dualml.app: no test shows a window (R75 (3))
 from dualml import (advisor, app, appsync, autoswitch, backups, blockmap as bm, config, fileio,
@@ -6559,6 +6560,98 @@ class RegistroTest(unittest.TestCase):
         self.assertEqual((a.log_list.size(), a.log_list.get(0, "end"), a.log_list.get("end")),
                          (0, (), ""))
         self.assertEqual(self.shown(a), [""])
+
+
+class AdviceAreaTest(unittest.TestCase):
+    """F-11 (stage 23, D17): the advice area keeps one height, so the window's requested height
+    and the buttons under it do not move when the advice wraps or changes (stage 23: 573 / 588
+    px offline, 748 / 763 on the game). It holds the longest advice of today (ADVICE_LINES), the
+    warning line and one spare line (F-3's refusal line); a longer text grows it, never cut."""
+    setUp = PassageDoneLineTest.setUp
+    make_panel = SwitchPanelTest.make
+    auto_app = AutoSwitchTest.auto_app
+    write_save = AutoSwitchTest.write_save
+    fake_after = AutoSwitchTest.fake_after
+    fake_cancel = AutoSwitchTest.fake_cancel
+    chain_app = SyncChainTest.chain_app
+    SAVE_DIR = r"C:\Users\Damio\Documents\SPGAME\Football Life\2027\save"
+    TWO_LINES = ("Passaggio a AS Roma: salva nello slot 9. Non avanzare con AS Roma: Cagliari Calcio "
+                 "gioca il 17/01/2027 e quella partita non è ancora nella master.")
+
+    def longest(self):
+        """The longest advice of today with the real pair's names and save folder (F-11 report):
+        the hold of a test pair made in another DualML folder, every difference."""
+        cfg = config.register(config.register(config.default_config("."), "master", 20, "AS Roma"),
+                              "slave", 19, "Wrexham AFC")
+        cfg = dataclasses.replace(cfg, save_dir=self.SAVE_DIR)
+        here = r"D:\Games\SP Football Life 2027\DualML"
+        mark = pair.ProvaMark("seed", D(2027, 12, 31), "seed_stage23_pair_roma_wrexham.py",
+                              here + r"\altrove", self.SAVE_DIR, 20, 19, 1, 2)
+        binding = pair.Binding(self.SAVE_DIR, 20, 19, "f", "g", 1, 2, "AS Roma", "Wrexham AFC")
+        return synctext.prova_hold(("dualml_folder", "save_folder", "slots", "clubs"), mark,
+                                   binding, cfg, here)
+
+    def where(self, a, w):
+        """(x, y) of `w` in the window, summed over its masters (the window is withdrawn)."""
+        x = y = 0
+        while w is not a:
+            x, y = x + w.winfo_x(), y + w.winfo_y()
+            w = w.nametowidget(w.winfo_parent())
+        return x, y
+
+    def layout(self, a, advice, warning=""):
+        a.advice_var.set(advice)
+        a.warning_var.set(warning)
+        a.update_idletasks()
+        return (a.winfo_reqheight(), self.where(a, a.auto_btn), self.where(a, a.always_chk),
+                self.where(a, a.roster_frame))
+
+    def lines(self, a, label):
+        one = ttk.Label(a, text="x", font=label.cget("font"))
+        self.addCleanup(one.destroy)
+        linespace = tkfont.Font(root=a, font=label.cget("font")).metrics("linespace")
+        return 1 + (label.winfo_reqheight() - one.winfo_reqheight()) // linespace
+
+    def warm(self, a):
+        """The withdrawn window places its widgets only at a layout that changes a size (they
+        are all at (0, 0) before): one such change first, a text taller than the area."""
+        self.layout(a, "\n".join("x" * 40))
+
+    def test_the_window_and_the_buttons_keep_their_place(self):
+        a = self.chain_app()
+        self.warm(a)
+        longest = self.longest()
+        a.advice_var.set(longest)
+        self.assertEqual(self.lines(a, a.advice_label), app.ADVICE_LINES)   # 12 lines today
+        base = self.layout(a, app.SAVING_TEXT)
+        for advice, warning in (("Gioca con AS Roma.", ""), (self.TWO_LINES, ""),
+                                (synctext.CHAIN_RUNNING, ""), (longest, ""),
+                                (self.TWO_LINES, "Il prestito di Mario Rossi con diritto di riscatto "
+                                                 "finisce il 31/12/2026: se vuoi esercitarlo, fallo prima."),
+                                # the longest with the spare line taken (F-3's refusal line)
+                                (longest + "\nx", "Il prestito di Mario Rossi finisce il 31/12/2026."),
+                                ("\n".join("x" * (app.ADVICE_LINES + app.ADVICE_SPARE_LINES)), "")):
+            with self.subTest(advice[:30], warning=warning[:20]):
+                self.assertEqual(self.layout(a, advice, warning), base)
+
+    def test_a_longer_text_grows_the_area_and_is_never_cut(self):
+        a = self.chain_app()
+        self.warm(a)
+        base = self.layout(a, app.SAVING_TEXT)
+        extra = 3
+        text = "\n".join("riga %d" % i for i in range(app.ADVICE_LINES + app.ADVICE_SPARE_LINES + extra))
+        got = self.layout(a, text)
+        self.assertEqual(self.lines(a, a.advice_label), app.ADVICE_LINES + app.ADVICE_SPARE_LINES + extra)
+        self.assertEqual(a.advice_var.get(), text)            # the whole text, every line asked for
+        # the window grows by what the texts ask beyond the area (about the extra lines: the
+        # spare line is a label's line, 2 px more than a line of text), the buttons move down
+        linespace = tkfont.Font(root=a, font=a.advice_label.cget("font")).metrics("linespace")
+        asked = a.advice_label.winfo_reqheight() + 2 + a.warning_label.winfo_reqheight() + 2
+        grown = asked - int(a.advice_area.grid_rowconfigure(0)["minsize"])
+        self.assertGreater(grown, (extra - 1) * linespace)
+        self.assertEqual(got[0], base[0] + grown)
+        self.assertEqual(got[1][1], base[1][1] + grown)
+        self.assertEqual(self.layout(a, "Gioca con AS Roma."), base)  # and come back
 
 
 class ScreenGuardTest(unittest.TestCase):

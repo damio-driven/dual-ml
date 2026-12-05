@@ -85,6 +85,13 @@ DASH = "—"
 SAVING_TEXT = "Salvataggio in corso…"
 # F-11 (D23): an advice that names this button tells to press it (off while a chain runs)
 CHAIN_BUTTON = "«Esegui passaggio»"
+# F-11 (stage 23, D17): the advice area holds the longest advice the product gives today,
+# 12 lines of the bold font at wraplength 560 (measured offline from every advice text, with the
+# real pair's names and save folder: the hold of a test pair made in another DualML folder,
+# every difference, 1118 characters; the longest turn-rule advice is 3 lines), plus the warning
+# line and one spare line for F-3's refusal line; a longer text grows the area, never cut
+ADVICE_LINES = 12
+ADVICE_SPARE_LINES = 1
 COPY_FAILED_TEXT = " Copia non riuscita: vedi il Registro."
 READ_ERROR = "errore di lettura"
 NAME_WIDTH = 40   # fixed width of the name column (names up to 40 characters exist)
@@ -428,12 +435,24 @@ class App(tk.Tk):
         bold = tkfont.nametofont("TkDefaultFont", root=self).copy()
         bold.configure(weight="bold")
         self._bold_font = bold   # keep a reference
-        ttk.Label(frame, textvariable=self.advice_var, font=bold, wraplength=560,
-                  justify="left").pack(anchor="w", padx=4, pady=(4, 2))
+        # F-11 (stage 23, D17): the advice and the warning sit in an area of one height (row 0
+        # of `area`, minsize), so the window and the buttons under it do not move when the text
+        # wraps or changes; a text longer than the area grows it (never cut)
+        area = ttk.Frame(frame)
+        area.pack(anchor="w", fill="x", padx=4, pady=(4, 0))
+        area.columnconfigure(0, weight=1)
+        inner = ttk.Frame(area)
+        inner.grid(row=0, column=0, sticky="nw")
+        self.advice_label = ttk.Label(inner, textvariable=self.advice_var, font=bold,
+                                      wraplength=560, justify="left")
+        self.advice_label.pack(anchor="w", pady=(0, 2))
         # Task 14-3: the turn rule's warning (a buy option due) on its own line, under any advice
         self.warning_var = tk.StringVar(value="")
-        ttk.Label(frame, textvariable=self.warning_var, wraplength=560,
-                  justify="left").pack(anchor="w", padx=4, pady=(0, 2))
+        self.warning_label = ttk.Label(inner, textvariable=self.warning_var, wraplength=560,
+                                       justify="left")
+        self.warning_label.pack(anchor="w", pady=(0, 2))
+        area.rowconfigure(0, minsize=self._advice_area_height())
+        self.advice_area = area
         self.recover_btn = ttk.Button(frame, text="Recupera slot", command=self._recover_slot)
         # shown only while the advice is WRONG_SLOT and recovering loses nothing
         # Part 14-4 (OPEN-2): shown only while the pair is held by an unknown restore (R53)
@@ -467,6 +486,21 @@ class App(tk.Tk):
             self.always_chk.pack(anchor="w", pady=(2, 0))
             ttk.Label(self._auto_frame, text=auto_hint(menustate.FOUND), wraplength=560,
                       justify="left").pack(anchor="w", pady=(2, 0))
+
+    def _advice_area_height(self) -> int:
+        """F-11 (D17): the height of the advice area, in pixels of this window's fonts: the
+        advice label holding ADVICE_LINES lines, the warning label one line, and
+        ADVICE_SPARE_LINES more lines (F-3's refusal line, not built yet), each label with
+        its 2 px under it, as packed in `_build_switch_panel`."""
+        def label_height(font, lines: int) -> int:
+            probe = ttk.Label(self, text="\n".join("x" * lines), font=font)
+            try:
+                return probe.winfo_reqheight()
+            finally:
+                probe.destroy()
+        normal = tkfont.nametofont("TkDefaultFont", root=self)
+        return (label_height(self._bold_font, ADVICE_LINES) + 2 + label_height(normal, 1) + 2
+                + ADVICE_SPARE_LINES * (label_height(normal, 1) + 2))
 
     # -- the "coppia di prova" marker (ruling R91) ---------------------------------------
     def _prova_banner(self) -> tuple[str, str]:
