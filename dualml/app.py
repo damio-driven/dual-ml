@@ -820,6 +820,12 @@ class App(tk.Tk):
             # run's last save key: an earlier event proves nothing about this save
             self._run_saved = True
         slot = self._world_of(event.role).slot
+        if self._pair_foreign():
+            # R86 (r-1): a pair held for other settings: the roles of these saves are the held
+            # settings', not the pair's, so nothing is recorded (stato.json, the last good files
+            # and their pins, the dates the advice reads stay the pair's); said in the Registro
+            self._log_held_event(event, slot)
+            return
         old = self.state
         self.state = slots.apply(self.state, event)
         if event.loaded_role is None:
@@ -838,8 +844,6 @@ class App(tk.Tk):
         self._save_state(old)
         self.log("Salvataggio rilevato: %s al %s nello slot %d."
                  % (self._world_of(event.loaded_role).club_name, _fmt_date(event.date), slot))
-        if self._pair_foreign():
-            return              # F-6 (R82 (1)): a pair made for other settings: its photographs stay
         if event.loaded_role == event.role and self.snaps is not None:
             # on the window's thread too: timed (`photo`), read, compressed and written
             t0 = self._now()
@@ -854,6 +858,20 @@ class App(tk.Tk):
                 self.log("Copia del mondo non riuscita: %s" % e)
             finally:
                 self._spent("photo", t0)
+
+    def _log_held_event(self, event: slots.SlotEvent, slot: int) -> None:
+        """The Registro line of a save event while the pair is held (R86 (r-1)), as outside a
+        hold, read from what is known without recording anything."""
+        if event.loaded_role is not None:
+            self.log("Salvataggio rilevato: %s al %s nello slot %d."
+                     % (self._world_of(event.loaded_role).club_name, _fmt_date(event.date), slot))
+            return
+        known = worldstate.content_of(self.state, event.sha256)
+        if known is not None:
+            self.log("Lo slot %d ora contiene %s al %s."
+                     % (slot, self._world_of(known.role).club_name or known.role, _fmt_date(known.date)))
+        else:
+            self.log("Lo slot %d è cambiato: contenuto non rilevato." % slot)
 
     def _recover_slot(self) -> None:
         if self._auto_running():
@@ -1866,13 +1884,14 @@ class App(tk.Tk):
     def _copy_now(self) -> None:
         if self._auto_running():
             return   # the button is disabled too: no slot copy while the run makes the game save
+        if self._pair_foreign():
+            # R86 (2): no copy of the held settings' slots (they are not the pair's, and their
+            # copies would rotate the pair's own away): refused, said in the Registro and shown
+            self.log(synctext.COPY_HELD)
+            messagebox.showwarning("Copia ora", synctext.COPY_HELD)
+            return
         try:
-            if self._pair_foreign():
-                # R84 (S-1): the owner's copy is made, but no rotation while the pair is held:
-                # the pair's own copies stay
-                v = self.store.create("manuale", rotate=False)
-            else:
-                v = self.store.create("manuale")
+            v = self.store.create("manuale")
         except Exception as e:
             self.log("Copia non riuscita: %s" % e)
             return

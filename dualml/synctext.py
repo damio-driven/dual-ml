@@ -196,19 +196,20 @@ def pair_not_saved(e) -> str:
 # F-6 (ruling R82 (2)): dualml.json missing or not valid while the program's folder holds a pair
 # file, its stores or backup copies (`config.Missing`): the window and `syncstep` stop; {again}:
 # AGAIN_START / AGAIN_COMMAND. R84 (m-3): each gives every way out that works (the file of before
-# back, or a fresh start with the pair's files moved away) and none that cannot
+# back, or a fresh start with the pair's files moved away) and none that cannot. R86 (r-2): "o
+# potrebbero esserci" (the stop also comes from a folder that cannot be listed, R84 (m-5))
 CONFIG_MISSING = ("Manca il file delle impostazioni di DualML (dualml.json), ma nella cartella di DualML "
-                  "ci sono una coppia di salvataggi o le sue copie. DualML non parte con le impostazioni "
-                  "di base, perché indicano gli slot 1 e 2, che potrebbero non essere quelli della "
-                  "coppia: non ho toccato nulla. Per continuare la coppia rimetti al suo posto il file "
+                  "ci sono, o potrebbero esserci, una coppia di salvataggi o le sue copie. DualML non "
+                  "parte con le impostazioni di base, perché indicano gli slot 1 e 2, che potrebbero non "
+                  "essere quelli della coppia: non ho toccato nulla. Per continuare la coppia rimetti al suo posto il file "
                   "dualml.json di prima e {again}. Se invece vuoi ricominciare senza questa coppia, sposta "
                   "in un'altra cartella, senza cancellarli, il file coppia.json, gli eventuali file "
                   "coppia.json.rotto, le cartelle sync, predump e snapshots e le cartelle numerate delle "
                   "copie dentro backups, poi {again}: DualML parte con le impostazioni di base e i due "
                   "club vanno registrati di nuovo.")
 CONFIG_SET_ASIDE = ("Il file delle impostazioni di DualML (dualml.json) non era valido ed è stato messo "
-                    "da parte come dualml.json.rotto, ma nella cartella di DualML ci sono una coppia di "
-                    "salvataggi o le sue copie. DualML non parte con le impostazioni di base, perché "
+                    "da parte come dualml.json.rotto, ma nella cartella di DualML ci sono, o potrebbero "
+                    "esserci, una coppia di salvataggi o le sue copie. DualML non parte con le impostazioni di base, perché "
                     "indicano gli slot 1 e 2, che potrebbero non essere quelli della coppia: non ho "
                     "toccato altro. Per continuare la coppia rimetti il file dualml.json di prima e "
                     "{again} (dualml.json.rotto è il file non valido: rinominalo dualml.json solo se lo "
@@ -219,10 +220,11 @@ CONFIG_SET_ASIDE = ("Il file delle impostazioni di DualML (dualml.json) non era 
                     "i due club vanno registrati di nuovo.")
 CONFIG_INVALID = ("Il file delle impostazioni di DualML (dualml.json) non è valido e non sono riuscito a "
                   "metterlo da parte (forse un altro programma lo tiene aperto), ma nella cartella di "
-                  "DualML ci sono una coppia di salvataggi o le sue copie. DualML non parte con le "
-                  "impostazioni di base, perché indicano gli slot 1 e 2, che potrebbero non essere "
-                  "quelli della coppia: non ho toccato nulla. Per continuare la coppia sostituisci "
-                  "dualml.json con il file di prima e {again}. Se invece vuoi ricominciare senza questa "
+                  "DualML ci sono, o potrebbero esserci, una coppia di salvataggi o le sue copie. DualML "
+                  "non parte con le impostazioni di base, perché indicano gli slot 1 e 2, che potrebbero "
+                  "non essere quelli della coppia: non ho toccato nulla. Prima chiudi il programma che "
+                  "tiene aperto dualml.json. Poi, per continuare la coppia, sostituisci dualml.json con "
+                  "il file di prima e {again}. Se invece vuoi ricominciare senza questa "
                   "coppia, sposta in un'altra cartella, senza cancellarli, il file dualml.json, il file "
                   "coppia.json, gli eventuali file coppia.json.rotto, le cartelle sync, predump e "
                   "snapshots e le cartelle numerate delle copie dentro backups, poi {again}: DualML "
@@ -250,16 +252,27 @@ def config_stop(e, again: str) -> str:
 # {was} / {now}, the pieces that differ, joined by ", "
 BINDING_HOLD = ("La coppia di salvataggi è stata fatta per {was}, ma le impostazioni di DualML "
                 "(dualml.json) ora indicano {now}. Finché non coincidono DualML non scrive nel gioco, "
-                "non salva, non ripristina, non fa copie automatiche dei salvataggi e non cambia nulla "
-                "della coppia: non ho toccato niente. Per continuare la coppia rimetti le impostazioni "
+                "non salva, non ripristina, non fa copie dei salvataggi e non cambia nulla della "
+                "coppia: non ho toccato niente. Per continuare la coppia rimetti le impostazioni "
                 "com'erano e riapri DualML.{back} Se invece vuoi chiudere questa coppia di proposito, "
                 "nella finestra di DualML premi «Registra come master» o «Registra come slave» e "
                 "conferma: la coppia finisce e a stagione iniziata non si può far rinascere.")
 # R84 (m-2): a hold of the clubs only, where registering the pair's own club back keeps the pair
 # (`SyncController.registration_question` asks nothing, `set_config` lifts the hold); {clubs}:
-# each BINDING_CLUB_BACK_ONE, joined by " e "
+# each BINDING_CLUB_BACK_ONE, joined by " e "; R86 (r-3): BINDING_CLUB_BACK_REPLACE when another
+# club is registered in that role now (the window then asks «… Sostituire con …?», and yes keeps
+# the pair: `keeps_pair`)
 BINDING_CLUB_BACK = " Oppure registra di nuovo {clubs}: la coppia resta com'è."
 BINDING_CLUB_BACK_ONE = "{club} come {role} (carica lo slot {slot} e premi «Registra come {role}»)"
+BINDING_CLUB_BACK_REPLACE = ("{club} come {role} (carica lo slot {slot}, premi «Registra come {role}» e "
+                             "alla domanda «Sostituire…» rispondi sì)")
+# R86 (2): «Copia ora» pressed while the pair is held for other settings: refused, nothing made
+COPY_HELD = ("Copia non fatta, niente è stato toccato: la coppia di salvataggi è ferma perché le "
+             "impostazioni di DualML non sono quelle per cui è stata fatta, e finché resta ferma DualML "
+             "non fa copie dei salvataggi (gli slot delle impostazioni di adesso non sono quelli della "
+             "coppia). Per continuare la coppia rimetti le impostazioni com'erano e riapri DualML. Se ti "
+             "serve una copia di quei salvataggi, copia i file a mano dalla cartella dei salvataggi del "
+             "gioco.")
 BINDING_FOLDER = "la cartella dei salvataggi {folder}"
 BINDING_SLOTS = "gli slot {m} (master) e {s} (slave)"
 BINDING_CLUBS = "i club {a} (master) e {b} (slave)"
@@ -335,7 +348,8 @@ def _clubs_back(diffs, was, now) -> str:
             continue
         if club is None or club == other.club_token:
             return ""
-        parts.append(BINDING_CLUB_BACK_ONE.format(club=_club_or_none(name, club), role=role, slot=slot))
+        one = BINDING_CLUB_BACK_ONE if mine.club_token is None else BINDING_CLUB_BACK_REPLACE
+        parts.append(one.format(club=_club_or_none(name, club), role=role, slot=slot))
     return BINDING_CLUB_BACK.format(clubs=" e ".join(parts)) if parts else ""
 
 

@@ -437,6 +437,7 @@ class ResolveBackupDirTest(unittest.TestCase):
 
 D = datetime.date
 SHA_M, SHA_S, SHA_X = "a" * 64, "b" * 64, "c" * 64
+SHA_T = "d" * 64
 ROMA = bm.Club(0x001F4023, 125, 35, "AS Roma")
 
 
@@ -5671,21 +5672,97 @@ class BindingWindowTest(unittest.TestCase):
             a.refresh()                                      # stable: a copy would be made now
         self.assertEqual([v.number for v in store.list()], pair_copies)    # no copy, none rotated
         self.assertNotIn("Copia automatica", self.logs(a))
-        # «Copia ora»: the owner's own copy is made, still no copy of the pair rotated away
+        # R86 (2): «Copia ora» is refused with its line and its box: no copy, nothing rotated
         for i in range(backups.KEEP + 2):
             put(1, b"copia manuale %d " % i + b"y" * i)
-            a._copy_now()
-        numbers = [v.number for v in store.list()]
-        self.assertEqual(len(numbers), 3 + backups.KEEP + 2)
-        self.assertTrue(set(pair_copies) <= set(numbers))
+            with mock.patch("tkinter.messagebox.showwarning") as warn:
+                a._copy_now()
+            warn.assert_called_once_with("Copia ora", synctext.COPY_HELD)
+        self.assertEqual([v.number for v in store.list()], pair_copies)
+        self.assertEqual(self.logs(a).count(synctext.COPY_HELD), backups.KEEP + 2)
+        self.assertNotIn("Copia manuale", self.logs(a))
         for n in pair_copies:                                # each still whole on disk
             self.assertEqual(store.foreign(n), (8, 9))
-        # the hold over: the automatic copies come back
+        # the hold over: the automatic copies and «Copia ora» come back
         a.sync.foreign = ""
         put(1, b"carriera dopo")
         a.refresh()
         a.refresh()
-        self.assertIn("Copia automatica n. %d" % (max(numbers) + 1), self.logs(a))
+        self.assertIn("Copia automatica n. %d" % (max(pair_copies) + 1), self.logs(a))
+        put(1, b"carriera dopo, a mano")
+        a._copy_now()
+        self.assertIn("Copia manuale n. %d" % (max(pair_copies) + 2), self.logs(a))
+
+    # -- R86 (r-1): stato.json is not updated by the saves of a hold ------------------------
+    def held_app(self, *older):
+        """The window over a pair held for other settings: AS Roma's last good file (SHA_M, slot 1)
+        and Frosinone's (SHA_S, slot 2) known (after the `older` known files), in `stato.json` too."""
+        state = known(*older, (SHA_M, "master", D(2026, 8, 4)), (SHA_S, "slave", D(2026, 8, 4)))
+        state = worldstate.set_last_good(worldstate.set_last_good(state, "master", SHA_M), "slave", SHA_S)
+        worldstate.save(state, self.state_path)
+        t = FakeTracker({"master": SHA_M, "slave": SHA_S})
+        store = PanelStore()
+        a = self.make(monitor.Status(monitor.NO_GAME), state=state, tracker=t, store=store)
+        a.sync = FakeSync()
+        a.sync.foreign = "fatta per altri slot"
+        a.refresh()
+        return a, t, store, state
+
+    def stato_bytes(self):
+        with open(self.state_path, "rb") as f:
+            return f.read()
+
+    def wrong_slot_after_the_hold(self, a, t):
+        """The hold over; slot 1 then holds an older save of Frosinone (SHA_T): a wrong slot."""
+        a.sync.foreign = ""
+        a.state = worldstate.remember(a.state, SHA_T, "slave", D(2026, 8, 3))
+        t.current = {"master": SHA_T, "slave": SHA_S}
+        a.refresh()
+
+    def test_a_save_in_the_held_settings_slot_keeps_the_pairs_last_good_copy(self):
+        a, t, store, state = self.held_app()
+        before = self.stato_bytes()
+        # the owner's other career with the same club saved into slot 1 during the hold
+        t.queue = [slots.SlotEvent("master", "ML00000000", SHA_X, "master", D(2027, 3, 1))]
+        t.current = {"master": SHA_X, "slave": SHA_S}
+        a.refresh()
+        self.assertIn("Salvataggio rilevato", self.logs(a))
+        self.assertEqual(a.state, state)
+        self.assertEqual(self.stato_bytes(), before)
+        self.assertEqual(store.keep, {backups.slot_filename(1): SHA_M, backups.slot_filename(2): SHA_S})
+        self.wrong_slot_after_the_hold(a, t)
+        self.assertEqual(store.keep, {backups.slot_filename(1): SHA_M, backups.slot_filename(2): SHA_S})
+        self.assertEqual(a.advice_var.get(),
+                         "ATTENZIONE: lo slot 1 contiene Frosinone, non AS Roma. Recupera lo slot 1.")
+        # «Recupera slot» looks for the pair's own last good file of slot 1
+        with mock.patch("tkinter.messagebox.askyesno", return_value=False):
+            a._recover_slot()
+        self.assertEqual(store.asked, [(backups.slot_filename(1), SHA_M)])
+
+    def test_a_save_of_the_held_club_in_the_other_slot_leaves_the_advice_on_the_pairs_slot(self):
+        a, t, store, state = self.held_app()
+        # the other career's AS Roma saved into slot 2 during the hold: no newer AS Roma date
+        # recorded, so the advice after the hold is the pair's own, never «Il salvataggio più
+        # recente di AS Roma (01/03/2027) non è nello slot 1: … caricalo e salvalo nello slot 1»
+        t.queue = [slots.SlotEvent("slave", "ML00000001", SHA_X, "master", D(2027, 3, 1))]
+        a.refresh()
+        self.assertEqual(a.state, state)
+        t.current = {"master": SHA_M, "slave": SHA_S}
+        self.wrong_slot_after_the_hold(a, t)
+        self.assertEqual(a.advice_var.get(),
+                         "ATTENZIONE: lo slot 1 contiene Frosinone, non AS Roma. Recupera lo slot 1.")
+        self.assertNotIn("01/03/2027", a.advice_var.get())
+
+    def test_an_unattributed_change_during_the_hold_is_said_and_not_recorded(self):
+        # slot 1 now holds a file equal to an older AS Roma save (SHA_U): outside a hold it would
+        # become the last good file; during the hold the slot is not the pair's
+        sha_u = "e" * 64
+        a, t, store, state = self.held_app((sha_u, "master", D(2026, 8, 1)))
+        before = self.stato_bytes()
+        t.queue = [slots.SlotEvent("master", "ML00000000", sha_u, None, None)]
+        a.refresh()
+        self.assertIn("Lo slot 1 ora contiene AS Roma al 01/08/2026.", self.logs(a))
+        self.assertEqual((a.state, self.stato_bytes()), (state, before))
 
     # -- R83: the first start writes dualml.json -------------------------------------------
     def start_window(self, patches=()):
