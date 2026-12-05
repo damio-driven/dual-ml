@@ -388,9 +388,9 @@ TEST_PAIR_HELD_SETTINGS_BANNER = ("COPPIA DI PROVA FERMA — DualML non scrive n
                                   "sono nel Registro.")
 # F-8 (m-5): the window could not tell whether this is a test pair (its banner raised): logged
 # once (% the error), the title and banner hidden
-TEST_PAIR_BANNER_FAILED = ("La finestra non riesce a dire se questa è una coppia di prova (%s): il titolo "
-                           "e la striscia della coppia di prova sono nascosti. Per saperlo: python -m "
-                           "dualml.syncstep stato.")
+TEST_PAIR_BANNER_FAILED = ("La finestra non riesce a dire se questa è una coppia di prova: il titolo e la "
+                           "striscia della coppia di prova sono nascosti. Per saperlo: python -m "
+                           "dualml.syncstep stato. Dettaglio tecnico: %s")
 # the hold of a mark made for another DualML folder: {origine} TEST_ORIGIN_*, {mark_dir} the mark's
 # folder, {differenze} one TEST_HERE_* phrase per difference, in order
 TEST_PAIR_HELD_ELSEWHERE = (
@@ -1450,9 +1450,9 @@ def finding(f: gate.Finding, n: Names) -> str:
                 "nella master non è ancora gestito. Nessuna scrittura: per continuare ripristina "
                 "una copia di sicurezza di prima dell'accordo." % (n.player(_at(d, 0)), n.b))
     if c == "slave_arrival":
-        return ("%s è arrivato al %s nella slave: portarlo nella master non è ancora gestito. "
-                "Nessuna scrittura: per continuare ripristina una copia di sicurezza di prima "
-                "dell'acquisto." % (n.player(_at(d, 0)), n.b))
+        return ("Nella slave %s è entrato nella rosa di %s: portarlo nella master non è ancora "
+                "gestito. Nessuna scrittura: per continuare ripristina una copia di sicurezza di "
+                "prima dell'acquisto." % (n.player(_at(d, 0)), n.b))
     if c == "ai_move_jump":                  # (moves,); F-4 (D5): the master passed the slave's date
         # R69 (2): the singular for one move, and the copy is the master's
         moved, undone = (("giocatore", "quella mossa si annulla") if _one(_at(d, 0))

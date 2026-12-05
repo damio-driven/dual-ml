@@ -274,10 +274,13 @@ class TextTest(unittest.TestCase):
                          "mondo della slave): portarlo nella master non è ancora gestito. Nessuna "
                          "scrittura: per continuare ripristina una copia di sicurezza di prima "
                          "dell'accordo.")
+        # F-9 (review of F-8, m-7): «nella rosa di» for any club name, as texts 132 / 133
         self.assertEqual(f("slave_arrival"),
-                         "Giulio Vinciati è arrivato al Benevento nella slave: portarlo nella "
-                         "master non è ancora gestito. Nessuna scrittura: per continuare "
+                         "Nella slave Giulio Vinciati è entrato nella rosa di Benevento: portarlo "
+                         "nella master non è ancora gestito. Nessuna scrittura: per continuare "
                          "ripristina una copia di sicurezza di prima dell'acquisto.")
+        self.assertIn("nella rosa di AS Roma:", T.finding(gate.Finding("slave_arrival", gate.STOP, (88, C_TOK)),
+                                                         T.Names("Milan", "AS Roma", N.clubs, N.players)))
         # F-4 (D5): the master passed the slave's date; the moves may be older; the last
         # copy may hold the same pair (stage 19)
         self.assertEqual(f("ai_move_jump"),
@@ -417,6 +420,11 @@ class TextTest(unittest.TestCase):
         self.assertEqual(T.question([jump], N).count("Se rispondi no"), 0)
         self.assertEqual(T.question([clash], N),
                          T.finding(clash, N) + " " + T.CLASH_KEPT_B_NO + T.QUESTION_TAIL)
+        # F-9 (review of F-8, m-4, mutant K15): with the clash not the last ask, the sentence
+        # still comes once, after every ask
+        self.assertEqual(T.question([clash, jump], N),
+                         T.finding(clash, N) + " " + T.finding(jump, N) + " " + T.CLASH_KEPT_B_NO
+                         + T.QUESTION_TAIL)
 
     def test_counts_of_one_are_singular(self):
         # R69 (2): no "1 giocatori"; every text that carries a count
@@ -1633,10 +1641,11 @@ class ProvaTextsTest(unittest.TestCase):
                          "uno script di prova). Il segno si mette solo alla nascita: una coppia già cominciata "
                          "non può prenderlo. Nessun affare registrato e niente scritto nel gioco. Senza "
                          "--prova-affari il comando funziona come sempre.")
+        # F-9 (review of F-8, m-8): the exception after «Dettaglio tecnico», not inside the sentence
         self.assertEqual(T.TEST_PAIR_BANNER_FAILED % "rotto",
-                         "La finestra non riesce a dire se questa è una coppia di prova (rotto): il titolo e "
-                         "la striscia della coppia di prova sono nascosti. Per saperlo: python -m "
-                         "dualml.syncstep stato.")
+                         "La finestra non riesce a dire se questa è una coppia di prova: il titolo e la "
+                         "striscia della coppia di prova sono nascosti. Per saperlo: python -m "
+                         "dualml.syncstep stato. Dettaglio tecnico: rotto")
         self.assertEqual(T.TEST_BIRTH_FOLDER % self.HERE, r"Cartella di DualML: D:\Games\DualML.")
         self.assertEqual(T.TEST_BIRTH_WARNING % (8, "AS Roma", 9, "Wrexham AFC"),
                          "COPPIA DI PROVA (--coppia-di-prova): questa coppia nasce come coppia di prova e lo "
