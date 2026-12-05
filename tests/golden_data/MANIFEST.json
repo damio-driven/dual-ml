@@ -3806,6 +3806,13 @@
    "kind": "undo",
    "source": "stage-13 report section 1 (AI-move undo, 01/02)",
    "tool": "pqundo.py s18_0201 m17_0201_np_written",
+   "tool_entry": {
+    "club": 3047445,
+    "player": 133191,
+    "entry": 22191,
+    "blocks": ["s13_U1_undo_written"],
+    "note": "carries the old tool's entry: Ciocci (player 133191, slot 22191) in Bologna's squad list (club 0x002E8015) as 0x000056AF, the high word of his record word 0xE6FC56AF lost; written by the spike's pqundo of stage 13 (U1), not by the game, which writes the record word (F-9). Kept, not regenerated (F-10, 05/12/2026): this block is pqundo's own output, the case's subject; the tests compare it with that one entry corrected to the base's word (test_sync_aimoves). Never take it as game-made."
+   },
    "live_before": "s13_U1_undo_pre",
    "written": "s13_U1_undo_written",
    "slave": "s13_s18_0201",
@@ -4123,6 +4130,13 @@
    "kind": "season",
    "source": "stage-13 report section 2.3",
    "tool": "pqssn.py m3_0710_first --timestate",
+   "tool_entry": {
+    "club": 3047445,
+    "player": 133191,
+    "entry": 22191,
+    "blocks": ["s13_m3_0710_first", "s13_T3_pre", "s13_T3_written", "s13_s18_0710_T3_reload"],
+    "note": "carries the old tool's entry: Ciocci (player 133191, slot 22191) in Bologna's squad list (club 0x002E8015) as 0x000056AF, the high word of his record word 0xE6FC56AF lost; written by the spike's pqundo of stage 13 (U1), not by the game, which writes the record word (F-9). Kept, not regenerated (F-10, 05/12/2026): every stage-13 dump from U1 (01/02/2027) to the game's own move of Ciocci on 10/08/2027 (dumps13 0534) holds it, so no block of this case's date is without it; the expected output copies the master's body raw and is right as a copy. A Phase-4 test must not take this entry as game-made nor assert entry = record word on it."
+   },
    "master": "s13_m3_0710_first",
    "live_before": "s13_T3_pre",
    "written": "s13_T3_written",

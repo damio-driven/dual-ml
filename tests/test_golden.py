@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 from dualml import blockmap as bm
+from dualml.sync import clubs, layout
 from tests import golden, syncfake
 
 REQUIRED = [
@@ -226,6 +227,33 @@ class DumpCaseTest(unittest.TestCase):
                 d1 = bm.current_date(golden.load(c["written"]))
                 self.assertEqual((d1 - d0).days, days)
                 self.assertEqual(d1, bm.current_date(golden.load(c["master"])))
+
+    def test_the_blocks_labelled_with_the_old_tools_entry(self):
+        # F-10 (F-9 review m-2): the golden blocks that hold a squad entry a tool wrote, not
+        # the game (Ciocci at Bologna as 0x000056AF after the spike's pqundo of stage 13; the
+        # F-9 review's scan of every golden block found no other). Each case says so in
+        # "tool_entry"; the case's other blocks hold his record word wherever they list him
+        labels = {c["id"]: c["tool_entry"] for c in golden.cases() if "tool_entry" in c}
+        self.assertEqual({cid: t["blocks"] for cid, t in labels.items()}, {
+            "undo_ai_jan_s13": ["s13_U1_undo_written"],
+            "season_t3_s13": ["s13_m3_0710_first", "s13_T3_pre", "s13_T3_written", "s13_s18_0710_T3_reload"]})
+        for cid, t in labels.items():
+            with self.subTest(cid):
+                if not golden.available(cid):
+                    self.skipTest("%s not available" % cid)
+                c = golden.case(cid)
+                self.assertLessEqual(set(t["blocks"]), set(c["sha256"]))
+                self.assertIn("carries the old tool's entry", t["note"])
+                for name in c["sha256"]:
+                    blk = golden.load(name)
+                    words = {p: w for w, p in clubs.squad_words(blk, t["club"])}
+                    record = clubs.record_word(blk, t["entry"] & layout.SQUAD_SLOT_MASK)
+                    if name in t["blocks"]:
+                        self.assertEqual(words.get(t["player"]), t["entry"], name)
+                        self.assertNotEqual(record, t["entry"], name)
+                        self.assertEqual(record & layout.SQUAD_SLOT_MASK, t["entry"], name)
+                    elif t["player"] in words:
+                        self.assertEqual(words[t["player"]], record, name)
 
     def test_slow_decorator_skips_only_with_the_switch(self):
         ran = []
