@@ -1471,6 +1471,127 @@ class MasterSideTest(unittest.TestCase):
                 self.assertEqual(bad, [])
 
 
+def put_record_word(blk: bytearray, slot: int, word: int) -> None:
+    struct.pack_into("<I", blk, L.player_off(slot) + L.PLAYER_SQUAD_WORD_REL, word)
+
+
+def put_entry_word(blk: bytearray, club: int, player: int, word: int) -> None:
+    """The first u32 of `player`'s entry in `club`'s squad list."""
+    i = [p for _, p in clubs.squad_words(blk, club)].index(player)
+    struct.pack_into("<I", blk, clubs.squad_list_off(club) + i * L.SQUAD_ENTRY, word)
+
+
+def entry_word(blk: bytes, club: int, player: int) -> int:
+    [word] = [w for w, p in clubs.squad_words(blk, club) if p == player]
+    return word
+
+
+class DeliveryWordTest(unittest.TestCase):
+    """F-9 (review of F-8, SHOULD-1): the moved player's entry in the receiving club gets
+    the squad word of his record (`clubs.record_word`, high word kept), as the game's own
+    moves write it; his old entry's raw word when the record's word does not name his
+    slot; never the bare slot when either holds his high word."""
+
+    HIGH = 0xE6FC << 16
+
+    def deliver(self, name, record=None, entry=None):
+        master, d, loan = side_case(name)
+        slot, pid, leaves, joins = ((A_SLOT, A_PLAYER, A, B) if name in ("sale_ab", "loan_ab")
+                                    else (B_SLOT, B_PLAYER, B, A))
+        if record is not None:
+            put_record_word(master, slot, record(slot))
+        if entry is not None:
+            put_entry_word(master, leaves, pid, entry(slot))
+        out = deals.master_side(bytes(master), None, A, B, d, loan)
+        return entry_word(out, joins, pid)
+
+    def test_the_record_word_with_its_high_word(self):
+        for name in ("sale_ab", "loan_ab", "sale_ba", "loan_ba"):
+            with self.subTest(name):
+                self.assertEqual(self.deliver(name, record=lambda s: self.HIGH | s,
+                                              entry=lambda s: self.HIGH | s) >> 16, 0xE6FC)
+
+    def test_the_record_word_over_an_old_entry_zeroed(self):
+        # stage 13: the game moved Ciocci with his record's word, not Bologna's zeroed entry
+        for name in ("sale_ab", "sale_ba"):
+            with self.subTest(name):
+                slot = A_SLOT if name == "sale_ab" else B_SLOT
+                self.assertEqual(self.deliver(name, record=lambda s: self.HIGH | s), self.HIGH | slot)
+
+    def test_the_old_entry_when_the_record_word_does_not_name_the_slot(self):
+        for name in ("sale_ab", "sale_ba"):
+            with self.subTest(name):
+                slot = A_SLOT if name == "sale_ab" else B_SLOT
+                self.assertEqual(self.deliver(name, entry=lambda s: self.HIGH | s), self.HIGH | slot)
+                self.assertEqual(self.deliver(name, record=lambda s: self.HIGH | (s + 1),
+                                              entry=lambda s: self.HIGH | s), self.HIGH | slot)
+
+    def test_the_bare_slot_when_neither_holds_a_high_word(self):
+        for name in ("sale_ab", "sale_ba"):
+            with self.subTest(name):
+                slot = A_SLOT if name == "sale_ab" else B_SLOT
+                self.assertEqual(self.deliver(name), slot)
+                self.assertEqual(self.deliver(name, record=lambda s: s), slot)
+
+    def test_a_swap_gives_each_player_his_own_word(self):
+        master, d, loan = side_case("swap")
+        put_record_word(master, A_SLOT, self.HIGH | A_SLOT)
+        put_record_word(master, B_SLOT, (0x1234 << 16) | B_SLOT)
+        out = deals.master_side(bytes(master), None, A, B, d, loan)
+        self.assertEqual(entry_word(out, B, A_PLAYER), self.HIGH | A_SLOT)
+        self.assertEqual(entry_word(out, A, B_PLAYER), (0x1234 << 16) | B_SLOT)
+
+
+class RealDeliveryWordTest(unittest.TestCase):
+    """F-9 (SHOULD-1) on real data read in place: stage 21's master before the undo
+    (`D_m_0128_undo_pre`, AS Roma at 28/01/2027), where Cagliari's Giuseppe Ciocci holds
+    0xE6FC56AF in Cagliari's list and in his record. A sale or a loan of him to AS Roma
+    gives AS Roma's new entry all 32 bits; nothing else differs from the same delivery of
+    a player whose word has no high word."""
+
+    CIOCCI, SLOT = 133191, 22191
+
+    @classmethod
+    def setUpClass(cls):
+        from tests.test_sync_steps import RA, RB, stage21
+        (cls.master,) = stage21("D_m_0128_undo_pre")
+        cls.a, cls.b = RA, RB
+
+    def deal_of(self, kind):
+        kw = dict(rows=NEW_ROWS)
+        if kind == deals.SALE_BA:
+            kw.update(wage=30_000_000, contract_end=D(2029, 6, 30))
+        else:
+            kw.update(loan_end=D(2027, 6, 30))
+        return deal(kind, player=self.CIOCCI, date=blockmap.current_date(self.master), **kw)
+
+    def test_the_new_entry_keeps_the_high_word(self):
+        self.assertEqual(entry_word(self.master, self.b, self.CIOCCI), 0xE6FC56AF)
+        self.assertEqual(clubs.record_word(self.master, self.SLOT), 0xE6FC56AF)
+        for kind in (deals.SALE_BA, deals.LOAN_BA):
+            with self.subTest(kind):
+                out = deals.master_side(self.master, None, self.a, self.b, self.deal_of(kind))
+                self.assertEqual(entry_word(out, self.a, self.CIOCCI), 0xE6FC56AF)
+                # the same delivery with the high word gone, in the record and the entry
+                bare = bytearray(self.master)
+                put_record_word(bare, self.SLOT, self.SLOT)
+                put_entry_word(bare, self.b, self.CIOCCI, self.SLOT)
+                other = deals.master_side(bytes(bare), None, self.a, self.b, self.deal_of(kind))
+                self.assertEqual(entry_word(other, self.a, self.CIOCCI), self.SLOT)
+                i = [p for _, p in clubs.squad_words(out, self.a)].index(self.CIOCCI)
+                at = clubs.squad_list_off(self.a) + i * L.SQUAD_ENTRY
+                rec = L.player_off(self.SLOT) + L.PLAYER_SQUAD_WORD_REL
+                self.assertEqual(syncfake.diff_ranges(bytes(out), bytes(other)),
+                                 sorted([(rec + 2, rec + 4), (at + 2, at + 4)]))
+
+    def test_an_old_entry_zeroed_still_gives_the_record_word(self):
+        # as stage 13's spike undo left Ciocci's entry at Bologna, and the game then moved him
+        zeroed = bytearray(self.master)
+        put_entry_word(zeroed, self.b, self.CIOCCI, self.SLOT)
+        out = deals.master_side(bytes(zeroed), None, self.a, self.b, self.deal_of(deals.SALE_BA))
+        self.assertEqual(entry_word(out, self.a, self.CIOCCI), 0xE6FC56AF)
+
+
 def clubs_squad(blk, club):
     return clubs.squad(bytes(blk), club)
 

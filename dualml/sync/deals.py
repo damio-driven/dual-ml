@@ -514,6 +514,17 @@ def _slot_at(block: bytes, club: int, player: int) -> int:
     return slot
 
 
+def _arrival_word(block: bytes, m: _Move) -> int:
+    """The squad word the moved player gets in the receiving club's list: his record's
+    (`clubs.record_word`, high word kept), as the game's own moves write it (F-9); when
+    that does not name his slot, the raw word of his entry in the club he leaves."""
+    word = clubs.record_word(block, m.slot)
+    if word is not None:
+        return word
+    return next(w for w, pid in clubs.squad_words(block, m.leaves)
+                if pid == m.player and w & L.SQUAD_SLOT_MASK == m.slot)
+
+
 def _on_loan(block: bytes, slot: int) -> bool:
     """The record shows a running loan: +0x13C not `LOAN_END_NONE` (the recipe's
     `has_loan`) or +0x11A = 1."""
@@ -629,7 +640,8 @@ def master_side(master: bytes, slave: bytes | None, a: int, b: int, deal: Deal,
       +0x117 |= `DEAL_BYTE_SALE`; a loan +0x13C `deal.loan_end`, +0x11A = 1, into B
       +0x117 |= `DEAL_BYTE_LOAN`. His entries moved to the new club's (`club_entries`
       of the receiving club, the deal's players left out, read before any write). The
-      player leaves the old club's squad list for the new one's (lowest free shirt);
+      player leaves the old club's squad list for the new one's (lowest free shirt), with
+      his record's squad word, high word kept (`_arrival_word`, F-9);
       the team sheets of the clubs whose list changed, and A's user formation, are
       remapped. A's user tables: `usertables.remove` (sale into B), `loan_out` (loan
       into B), `add` with `STATUS_BOUGHT` / `STATUS_LOAN_IN` (into A; `template`, or
@@ -676,17 +688,18 @@ def master_side(master: bytes, slave: bytes | None, a: int, b: int, deal: Deal,
     moves = _moves(master, a, b, deal)
     moving = _moving(deal)
     entries = [club_entries(master, m.joins, moving) for m in moves]
+    words = [_arrival_word(master, m) for m in moves]
     if template is None and any(m.rows is not None for m in moves):
         template = usertables.template_of(master, a, moving)
     sheets = {a: (squads.sheet_list_off(master, a), squads.sheet_list_off(master, None)),
               b: (squads.sheet_list_off(master, b),)}
     old = {club: clubs.squad(master, club) for club in (a, b)}
     out = bytearray(master)
-    for m, codes in zip(moves, entries):
+    for m, codes, word in zip(moves, entries, words):
         _write_move(out, m, deal.date, b)
         move_entries(out, m.slot, codes)
         squads.club_remove(out, m.leaves, m.player)
-        squads.club_add(out, m.joins, m.slot, m.player)
+        squads.club_add(out, m.joins, word, m.player)
         if m.joins == b:
             (usertables.remove if m.loan_end is None else usertables.loan_out)(out, m.slot, m.player)
         else:

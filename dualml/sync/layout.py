@@ -10,6 +10,12 @@ PLAYER_STRIDE = 0x17C
 PLAYER_COUNT = 26475
 PLAYER_ID = 0x00                  # u32 player id (proven)
 PLAYER_CLUB_FIELD = 0xFC          # u32 club token (proven)
+# u32 just before P(slot), in the bytes the player owns (player_own_range): his squad
+# word, slot | high word << 16. Every squad entry the game writes is the record word of
+# its slot, and the game's own moves write it in the new club's list, not the old
+# entry's word (measured in dumps, F-9: 0 differences outside the spike's and the
+# product's undo in stages 6, 7, 13, 19, 21; stage 13 Ciocci to Udinese 10/08/2027)
+PLAYER_SQUAD_WORD_REL = -4
 # u8 volatile at load, excused as a whole byte after a reload (sec 6): bits 6-7 per the
 # reference (proven), bits 3-5 seen changing instead after a date jump (175 players).
 # Not the same byte as PLAYER_FLAGS (+0x10C, the transfer / loan / release flags)

@@ -135,6 +135,64 @@ class RealSquadTest(unittest.TestCase):
         self.assertEqual(high, 638)
 
 
+class RecordWordTest(unittest.TestCase):
+    """F-9 (review of F-8, SHOULD-1): the u32 just before a player's record holds his squad
+    word, (slot | high word << 16); every squad entry the game writes is that word."""
+
+    def test_the_word_before_the_record(self):
+        block = syncfake.blank_block()
+        struct.pack_into("<I", block, layout.player_off(22191) + layout.PLAYER_SQUAD_WORD_REL, 0xE6FC56AF)
+        struct.pack_into("<I", block, layout.player_off(7) + layout.PLAYER_SQUAD_WORD_REL, 7)
+        self.assertEqual(layout.PLAYER_SQUAD_WORD_REL, -4)
+        self.assertEqual(clubs.record_word(block, 22191), 0xE6FC56AF)
+        self.assertEqual(clubs.record_word(block, 7), 7)
+
+    def test_none_when_the_word_does_not_name_its_slot(self):
+        block = syncfake.blank_block()
+        struct.pack_into("<I", block, layout.player_off(22191) + layout.PLAYER_SQUAD_WORD_REL, 0xE6FC56AE)
+        self.assertIsNone(clubs.record_word(block, 22191))
+        self.assertIsNone(clubs.record_word(block, 8))            # zero: not slot 8
+        struct.pack_into("<I", block, layout.PLAYERS_OFF - 4, 0xE6FC0000)
+        self.assertEqual(clubs.record_word(block, 0), 0xE6FC0000)  # slot 0: before PLAYERS_OFF
+        struct.pack_into("<I", block, layout.PLAYERS_OFF - 4, 1)
+        self.assertIsNone(clubs.record_word(block, 0))
+        with self.assertRaises(SyncError):
+            clubs.record_word(block, layout.PLAYER_COUNT)
+        with self.assertRaises(SyncError):
+            clubs.record_word(b"\0" * 100, 5)
+
+    def dump(self, folder, name):
+        spike = real_spike_dir()
+        path = spike / folder / (name + ".bin.z") if spike else None
+        if path is None or not path.is_file():
+            self.skipTest("spike dump %s\\%s not available" % (folder, name))
+        return zlib.decompress(path.read_bytes())
+
+    def test_every_squad_entry_of_a_real_world_is_its_record_word(self):
+        # stage 21, the master at 21/01/2027 (20997 entries, 631 with the high word 0xE6FC)
+        block = self.dump("dumps21", "m3_2027-01-21")
+        n = high = 0
+        for token in blockmap.clubs(block):
+            if block[layout.club_off(token) + layout.SQUAD_COUNT_REL] > layout.SQUAD_MAX:
+                continue
+            for word, pid in clubs.squad_words(block, token):
+                self.assertEqual(clubs.record_word(block, word & layout.SQUAD_SLOT_MASK), word,
+                                 "club 0x%X player %d" % (token, pid))
+                n, high = n + 1, high + (word >> 16 != 0)
+        self.assertEqual((n, high), (20997, 631))
+
+    def test_the_games_own_move_writes_the_record_word_not_the_old_entry(self):
+        # stage 13, the master: Ciocci's entry at Bologna was zeroed by the spike's undo
+        # (0x000056AF); the game moved him to Udinese on 10/08/2027 with 0xE6FC56AF
+        bologna, udinese, ciocci, slot = 0x002E8015, 0x002F8026, 133191, 22191
+        before, after = self.dump("dumps13", "0533_20270809_t"), self.dump("dumps13", "0534_20270810_t")
+        self.assertIn((0x56AF, ciocci), clubs.squad_words(before, bologna))
+        self.assertEqual(clubs.record_word(before, slot), 0xE6FC56AF)
+        self.assertNotIn(ciocci, [p for _, p in clubs.squad_words(after, bologna)])
+        self.assertIn((0xE6FC56AF, ciocci), clubs.squad_words(after, udinese))
+        self.assertEqual(clubs.record_word(after, slot), 0xE6FC56AF)
+
+
 class TableTest(unittest.TestCase):
     def test_computed_table_win_draw_away(self):
         table = clubs.computed_table(bytes(table_block()), 0x12)

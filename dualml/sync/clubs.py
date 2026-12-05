@@ -63,6 +63,18 @@ def squad_words(block: bytes, club: int) -> list[tuple[int, int]]:
             for i in range(_count(block, club))]
 
 
+def record_word(block: bytes, slot: int) -> int | None:
+    """The squad word of player `slot`'s record (`L.PLAYER_SQUAD_WORD_REL`): the raw u32,
+    high word included, that the game writes in a squad list for him; None when its low
+    u16 is not `slot`. Slot 0's lies just before `L.PLAYERS_OFF` (read, never copied:
+    `L.player_own_range`). SyncError for a slot outside the records or a short block."""
+    check_size(block)
+    if not 0 <= slot < L.PLAYER_COUNT:
+        raise SyncError("slot %d is outside the player records" % slot)
+    word = struct.unpack_from("<I", block, L.player_off(slot) + L.PLAYER_SQUAD_WORD_REL)[0]
+    return word if word & L.SQUAD_SLOT_MASK == slot else None
+
+
 def squad(block: bytes, club: int) -> list[tuple[int, int]]:
     """(slot, id) of the first `count` squad entries of `club`; the slot is the low
     u16 of the entry's first u32 (`L.SQUAD_SLOT_MASK`)."""
