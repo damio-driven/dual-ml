@@ -1452,7 +1452,7 @@ def finding(f: gate.Finding, n: Names) -> str:
     if c == "slave_arrival":
         return ("Nella slave %s è entrato nella rosa di %s: portarlo nella master non è ancora "
                 "gestito. Nessuna scrittura: per continuare ripristina una copia di sicurezza di "
-                "prima dell'acquisto." % (n.player(_at(d, 0)), n.b))
+                "prima che entrasse nella rosa." % (n.player(_at(d, 0)), n.b))
     if c == "ai_move_jump":                  # (moves,); F-4 (D5): the master passed the slave's date
         # R69 (2): the singular for one move, and the copy is the master's
         moved, undone = (("giocatore", "quella mossa si annulla") if _one(_at(d, 0))

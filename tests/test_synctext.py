@@ -274,11 +274,13 @@ class TextTest(unittest.TestCase):
                          "mondo della slave): portarlo nella master non è ancora gestito. Nessuna "
                          "scrittura: per continuare ripristina una copia di sicurezza di prima "
                          "dell'accordo.")
-        # F-9 (review of F-8, m-7): «nella rosa di» for any club name, as texts 132 / 133
+        # F-9 (review of F-8, m-7): «nella rosa di» for any club name, as texts 132 / 133;
+        # F-10 (F-9 review m-3): the tail true for a purchase, a loan in, a free signing and
+        # a youth promotion alike (it said «di prima dell'acquisto»)
         self.assertEqual(f("slave_arrival"),
                          "Nella slave Giulio Vinciati è entrato nella rosa di Benevento: portarlo "
                          "nella master non è ancora gestito. Nessuna scrittura: per continuare "
-                         "ripristina una copia di sicurezza di prima dell'acquisto.")
+                         "ripristina una copia di sicurezza di prima che entrasse nella rosa.")
         self.assertIn("nella rosa di AS Roma:", T.finding(gate.Finding("slave_arrival", gate.STOP, (88, C_TOK)),
                                                          T.Names("Milan", "AS Roma", N.clubs, N.players)))
         # F-4 (D5): the master passed the slave's date; the moves may be older; the last
