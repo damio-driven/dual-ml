@@ -6,7 +6,10 @@ newest, `backups._create`; KEEP rotation) and the pair file, driven by seeded ra
 actions: record, the master's write, the delivery (gated on the digest and on the master's
 write, as the product), play in the slave, «Ripristina», «Recupera slot» of either slot (step
 0 and the dry run first, as the window). After every restore the pair file is true to the two
-saves, or held `deals_unknown` - never silently false. Pure (`pair` functions only)."""
+saves, or held `deals_unknown` - never silently false. Pure (`pair` functions only).
+
+Ruling R87: `ForgetSim` adds «Dimentica gli affari» (Part 14-4), the owner answering rightly or
+wrongly."""
 import dataclasses
 import random
 import unittest
@@ -157,6 +160,92 @@ class Sim:
          "copy": self.create}[op]()
 
 
+class ForgetSim(Sim):
+    """Ruling R87: the same model with «Dimentica gli affari» (Part 14-4) - the review's
+    `sim_forget.py`. While the pair is held `deals_unknown` the owner answers the forget's question:
+    `honest`, only when every deal of the hold is in both worlds or in neither (as the question
+    asks); else at random, rightly or wrongly. A deal forgotten while it was in one world only is
+    `tainted`: the owner's wrong yes, not the product, left it split. Checked after every restore
+    and every forget (`found`): `strict`, a deal of the pair whose state the saves contradict;
+    `unknown`, a number never forgotten, not in the pair, in a world; `half`, a forgotten number not
+    tainted, not in the pair, in one world only (an allowed action split it); `double`, a master
+    write over a master that already holds the deal, or a delivery to a slave that already holds
+    it (the product acting on a false pair file)."""
+
+    def __init__(self, rng, honest):
+        super().__init__(rng)
+        self.honest = honest
+        self.forgotten, self.tainted = set(), set()
+        self.found = []
+        self.forgets = self.wrong = self.refused_after = 0
+
+    def report(self, kind, detail):
+        self.found.append((kind, detail, list(self.log[-14:])))
+
+    def master_write(self):
+        new = [d for d in self.p.deals if d.state == "new"]
+        if new and not self.p.blocked and min(d.number for d in new) in self.files.master:
+            self.report("double", "master write of %d over a master holding it" % min(d.number for d in new))
+        super().master_write()
+
+    def deliver(self):
+        written = [d for d in self.p.deals if d.state == "master_written"]
+        if (written and not self.p.blocked and self.p.b_digest == self.files.digest()
+                and all(d.number in self.files.master for d in written)):
+            again = [d.number for d in written if d.number in self.files.slave]
+            if again:
+                self.report("double", "delivery of %s to a slave holding it" % again)
+        super().deliver()
+
+    def restore(self, role=None):
+        before = len(self.log)
+        super().restore(role)
+        if (role is not None and self.forgotten and len(self.log) > before
+                and self.log[-1].endswith(("refused", "dry run raises"))):
+            self.refused_after += 1
+
+    def check(self, c, role):
+        if self.p.blocked:
+            return
+        said = {d.number: ("done" if d.state in ("done", "ended", "exercised") else d.state)
+                for d in self.p.deals if d.state != "new"}
+        for n in sorted(self.files.master | self.files.slave | set(said)):
+            m, s = n in self.files.master, n in self.files.slave
+            truth = "done" if m and s else "master_written" if m else "slave_only" if s else None
+            if n in said:
+                if said[n] != truth:
+                    self.report("strict", "after %s %s: deal %d said %s, saves %s" % (c, role, n, said[n], truth))
+            elif truth is not None and n not in self.forgotten:
+                self.report("unknown", "after %s %s: deal %d not in the pair, saves %s" % (c, role, n, truth))
+            elif truth not in (None, "done") and n not in self.tainted:
+                self.report("half", "after %s %s: forgotten %d not in the pair, saves %s" % (c, role, n, truth))
+
+    def forget(self):
+        if self.p.blocked != pair.DEALS_UNKNOWN:
+            return
+        split = {d.number for d in self.p.deals if (d.number in self.files.master) != (d.number in self.files.slave)}
+        if split and (self.honest or self.rng.random() < 0.5):
+            self.log.append("forget declined")
+            return
+        listed = self.listed()
+        numbers = [d.number for d in self.p.deals]
+        self.p = pair.forget_deals(self.p, max(listed, default=None), listed)   # as the controller
+        self.forgotten |= set(numbers)
+        self.tainted |= split
+        self.forgets += 1
+        self.wrong += bool(split)
+        self.log.append("FORGET %s (wrong: %s)" % (numbers, sorted(split)))
+        self.check("forget", None)
+
+    def step(self):
+        op = self.rng.choices(["record", "write", "deliver", "play", "full", "slave", "master", "copy", "forget"],
+                              [3, 3, 3, 2, 3, 1, 1, 1, 3])[0]
+        {"record": self.record, "write": self.master_write, "deliver": self.deliver,
+         "play": self.play_slave, "full": lambda: self.restore(None),
+         "slave": lambda: self.restore("slave"), "master": lambda: self.restore("master"),
+         "copy": self.create, "forget": self.forget}[op]()
+
+
 class RestoreSimulationTest(unittest.TestCase):
     def test_the_pair_file_never_ends_false_to_the_saves(self):
         found = []
@@ -166,6 +255,35 @@ class RestoreSimulationTest(unittest.TestCase):
                 s.step()
             found += [(seed,) + f for f in s.false]
         self.assertEqual(found[:1], [], "%d false pair files; the first's last actions shown" % len(found))
+
+    def forget_runs(self, honest):
+        """R87: the forget simulation (1500 runs of 80 actions, as the review's largest), its
+        findings and its counts."""
+        found, forgets, wrong, refused = [], 0, 0, 0
+        for seed in range(1500):
+            s = ForgetSim(random.Random(seed), honest)
+            for _ in range(80):
+                s.step()
+            found += [(seed,) + f for f in s.found]
+            forgets, wrong, refused = forgets + s.forgets, wrong + s.wrong, refused + s.refused_after
+        return found, forgets, wrong, refused
+
+    def test_a_forget_never_leaves_a_deal_split_by_an_allowed_action(self):
+        # the owner answers as the question asks; 14-4 (d574516): 99 `half` pair files, each first
+        # made by a «Recupera slot» after the forget
+        found, forgets, wrong, refused = self.forget_runs(honest=True)
+        self.assertEqual(found[:1], [], "%d findings; the first's last actions shown" % len(found))
+        self.assertEqual(wrong, 0)
+        self.assertGreater(forgets, 1000)                      # the forget is exercised
+        self.assertGreater(refused, 100)                       # and so is the refusal
+
+    def test_a_wrong_yes_splits_only_what_the_owner_said(self):
+        # the owner answers at random: what a wrong yes left split stays his (`tainted`); nothing
+        # else is false, split or done twice
+        found, forgets, wrong, refused = self.forget_runs(honest=False)
+        self.assertEqual(found[:1], [], "%d findings; the first's last actions shown" % len(found))
+        self.assertGreater(wrong, 100)
+        self.assertGreater(forgets - wrong, 500)
 
 
 if __name__ == "__main__":

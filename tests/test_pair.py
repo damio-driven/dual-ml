@@ -1468,8 +1468,8 @@ class ForgetDealsTests(unittest.TestCase):
         kept = dataclasses.replace(p1, pending=pair.Pending("slave", "loop_slave", "x", 1, 2, None))
         self.assertEqual(pair.forget_deals(kept, 42, listed=listed).pending, kept.pending)
         # the deals are remembered by the newest copy, held: the worlds of that copy are the ones
-        # whose deals are not known
-        self.assertEqual(q.restores, (pair.RestoreMark(42, p1.deals, None, True),))
+        # whose deals are not known; R87: the mark says they were forgotten (`forgot`)
+        self.assertEqual(q.restores, (pair.RestoreMark(42, p1.deals, None, True, p1.deals),))
         # doing it twice: refused, the caller changes nothing
         with self.assertRaises(ValueError):
             pair.forget_deals(q, 42, listed=listed)
@@ -1507,7 +1507,7 @@ class ForgetDealsTests(unittest.TestCase):
         # hold's way out is an older copy, or forgetting again) - pinned as built
         _p0, p1 = self.held()
         q = pair.forget_deals(p1, 40, listed=list(range(6, 41)))
-        self.assertEqual(q.restores, (pair.RestoreMark(40, p1.deals, None, True),))
+        self.assertEqual(q.restores, (pair.RestoreMark(40, p1.deals, None, True, p1.deals),))
         r = pair.after_restore(q, 40, newest=41)
         self.assertEqual((r.deals, r.blocked), (p1.deals, pair.DEALS_UNKNOWN))
         self.assertEqual(pair.after_restore(q, 32, newest=41).blocked, "")
@@ -1521,11 +1521,17 @@ class ForgetDealsTests(unittest.TestCase):
         _p0, p1 = self.held(dl(3, "new"))
         self.assertEqual([m.copy for m in p1.restores], [40])
         q = pair.forget_deals(p1, 40, listed=list(range(6, 41)))
-        self.assertEqual(q.restores, p1.restores)
+        # R87: that mark is not replaced (its deals, digest and held stay), it only learns which
+        # deals were forgotten, so a «Recupera slot» of every copy up to it is refused
+        self.assertEqual(q.restores, (dataclasses.replace(p1.restores[0], forgot=p1.deals),))
         self.assertEqual(pair.after_restore(q, 40, newest=41).deals, _p0.deals)   # R76: as it was
+        for role in pair.ROLES:
+            for version in (40, 32, 12):
+                with self.subTest(role=role, version=version):
+                    self.assertEqual(pair.forget_refusal(q, version, role), (1, 2))
         # a later copy: a mark of its own; marks older than every listed copy go (`prune_marks`)
         q = pair.forget_deals(p1, 45, listed=list(range(41, 46)))
-        self.assertEqual(q.restores, (pair.RestoreMark(45, p1.deals, None, True),))
+        self.assertEqual(q.restores, (pair.RestoreMark(45, p1.deals, None, True, p1.deals),))
 
     def test_forgotten_pair_in_the_file(self):
         _p0, p1 = self.held()
@@ -1536,3 +1542,128 @@ class ForgetDealsTests(unittest.TestCase):
             raw = json.load(f)
         self.assertEqual((raw["deals"], raw["blocked"], raw["next_deal"]), ([], "", 3))
         self.assertEqual([(m["copy"], m["held"], len(m["deals"])) for m in raw["restores"]], [(42, True, 2)])
+
+
+class ForgetRecoverTests(unittest.TestCase):
+    """Ruling R87 (MUST-1): after «Dimentica gli affari», a «Recupera slot» of a copy made up to the
+    forget is refused (`pair.forget_refusal`): DualML no longer knows in which worlds a forgotten deal
+    is, so one slot of such a copy could split it, and the pair would say "no deal". The reviewer's
+    probe: a loan A->B written into the master after copy 2 and delivered after copy 3; an unknown
+    restore holds the pair (safety copy 5); the owner, rightly, answers yes and forgets."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "coppia.json")
+        self.loan = dl(1, "done", "loan_ab", mv=2, sv=3)
+        self.known = pair.Pair(a=3, b=7, born=True, deals=(self.loan,), next_deal=2)
+        self.held = pair.after_restore(self.known, None, 5, listed=[1, 2, 3, 4, 5])
+        self.forgot = pair.forget_deals(self.held, 5, [1, 2, 3, 4, 5])
+
+    def test_the_reviewers_probe(self):
+        self.assertEqual((self.held.blocked, self.forgot.deals, self.forgot.blocked),
+                         (pair.DEALS_UNKNOWN, (), ""))
+        # before the forget: the master's slot alone of copies 1 and 2 was refused (R54)
+        for copy in (1, 2):
+            self.assertEqual(pair.restore_refusal(self.held, copy, "master"), (1,))
+        for role in pair.ROLES:
+            for copy in (1, 2, 3, 4, 5):
+                with self.subTest(role=role, copy=copy):
+                    self.assertEqual(pair.forget_refusal(self.forgot, copy, role), (1,))
+                    with self.assertRaises(ValueError) as e:      # 14-4: deals [], no hold
+                        pair.after_restore(self.forgot, copy, 6, partial=True, role=role)
+                    self.assertIn("restore_refused", str(e.exception))
+            with self.subTest(role=role, copy="not known"):
+                self.assertEqual(pair.forget_refusal(self.forgot, None, role), (1,))
+                with self.assertRaises(ValueError):
+                    pair.after_restore(self.forgot, None, 6, partial=True, role=role)
+            with self.subTest(role=role, copy=6):                # made after the forget
+                self.assertEqual(pair.forget_refusal(self.forgot, 6, role), ())
+                out = pair.after_restore(self.forgot, 6, 7, partial=True, role=role)
+                self.assertEqual((out.deals, out.blocked), ((), ""))
+        # a full restore is not refused for it: it is judged on the forget's mark (R76)
+        for copy in (None, 1, 2, 3, 4, 5, 6):
+            self.assertEqual(pair.forget_refusal(self.forgot, copy, None), ())
+        self.assertEqual(_states(pair.after_restore(self.forgot, 4, 6)), [(1, "done")])
+
+    def test_a_full_restore_across_the_forget_carries_it_on(self):
+        # the simulation's seed 142: «Ripristina» of copy 1 (before the loan's write) drops nothing
+        # (the pair has no deal), but takes the worlds back to before the forget; copy 6, its safety
+        # copy, holds the loan as the forget left it (in both worlds, or in neither): its master or
+        # its slave alone with the other world of now could split it
+        r = pair.after_restore(self.forgot, 1, 6, listed=[1, 2, 3, 4, 5, 6])
+        self.assertEqual((r.deals, r.blocked), ((), ""))
+        self.assertEqual([(m.copy, numbers(dataclasses.replace(r, deals=m.forgot))) for m in r.restores],
+                         [(5, [1]), (6, [1])])
+        for role in pair.ROLES:
+            for copy in (6, 5, 1):
+                with self.subTest(role=role, copy=copy):
+                    self.assertEqual(pair.forget_refusal(r, copy, role), (1,))
+                    with self.assertRaises(ValueError):
+                        pair.after_restore(r, copy, 7, partial=True, role=role)
+        # the stop on the loan's player names the forget's own copy (5), not the mark carrying it on
+        self.assertEqual(pair.forgotten_players(r), {1001: (1, 5)})
+        # «Ripristina» of a copy made after every forget carries nothing (its worlds are the
+        # forget's own timeline): no mark when the deals do not change
+        self.assertEqual(pair.after_restore(self.forgot, 6, 7).restores, self.forgot.restores)
+        # R79 (2): no copy above the last mark (a later restore's, 8): that mark learns the forget
+        q = dataclasses.replace(self.forgot, restores=self.forgot.restores + (pair.RestoreMark(8, ()),))
+        r = pair.after_restore(q, 3, 8, listed=list(range(1, 9)))
+        self.assertEqual([m.copy for m in r.restores], [5, 8])
+        self.assertEqual((r.restores[1].deals, numbers(dataclasses.replace(r, deals=r.restores[1].forgot))),
+                         ((), [1]))
+        self.assertEqual(pair.forget_refusal(r, 7, "slave"), (1,))
+
+    def test_the_refusal_goes_with_the_copies(self):
+        # every copy up to the forget's rotated away: its mark goes, nothing left to refuse
+        q = pair.with_base(self.forgot, S1, 7, listed=[6, 7])
+        self.assertEqual(q.restores, ())
+        for role in pair.ROLES:
+            self.assertEqual(pair.forget_refusal(q, 6, role), ())
+        # the refusal's text names the newest forget's copy, not a later restore's mark (copies
+        # after the forget's may be recovered one slot at a time)
+        later = dataclasses.replace(self.forgot, restores=self.forgot.restores + (pair.RestoreMark(8, ()),))
+        self.assertEqual((pair.last_forget_copy(later), pair.forget_refusal(later, 6, "master")), (5, ()))
+        self.assertIsNone(pair.last_forget_copy(self.known))
+        # a pair without a forget: never
+        self.assertEqual(pair.forget_refusal(self.known, 1, "slave"), ())
+        self.assertEqual(pair.forget_refusal(self.held, 1, "slave"), ())
+
+    def test_forgotten_deals_are_never_deals_again(self):
+        swap = dataclasses.replace(dl(2, "done", "swap", mv=2, sv=3), other_player=2002)
+        held = pair.after_restore(pair.Pair(a=3, b=7, born=True, deals=(self.loan, swap), next_deal=3),
+                                  None, 5, listed=[1, 2, 3, 4, 5])
+        q = pair.forget_deals(held, 5, [1, 2, 3, 4, 5])
+        self.assertEqual(q.deals, ())                          # nothing offered, counted or acted on
+        # only for the texts: the players of the forgotten deals, the deal and the forget's copy
+        self.assertEqual(pair.forgotten_players(q), {1001: (1, 5), 1002: (2, 5), 2002: (2, 5)})
+        # a deal a full restore brought back is a deal again, not a forgotten one
+        back = pair.after_restore(self.forgot, 4, 6)
+        self.assertEqual(numbers(back), [1])
+        self.assertEqual(pair.forgotten_players(back), {})
+        self.assertEqual(pair.forgotten_players(self.known), {})
+
+    def test_the_pair_file(self):
+        pair.save(self.forgot, self.path)
+        self.assertEqual(pair.load_checked(self.path), (self.forgot, False))
+        with open(self.path, encoding="utf-8") as f:
+            raw = json.load(f)
+        mark = raw["restores"][0]
+        # the keys a reader of 14-4 reads are as 14-4 wrote them; `forgot` is one more key
+        self.assertEqual((mark["copy"], mark["held"], mark["b_digest"], [d["number"] for d in mark["deals"]]),
+                         (5, True, None, [1]))
+        self.assertEqual([d["number"] for d in mark["forgot"]], [1])
+        # a pair file of before R87 (no `forgot`): loads as before, a plain mark
+        del mark["forgot"]
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        p = pair.load(self.path)
+        self.assertEqual(p.restores, (pair.RestoreMark(5, (self.loan,), None, True),))
+        self.assertEqual(pair.forget_refusal(p, 3, "slave"), ())
+        # a malformed `forgot` is no pair (as a malformed deal list)
+        for bad in ("x", [{"number": 1}], [dict(raw["restores"][0]["deals"][0], number=9)]):
+            with self.subTest(bad=bad):
+                mark["forgot"] = bad
+                with open(self.path, "w", encoding="utf-8") as f:
+                    json.dump(raw, f)
+                self.assertEqual(pair.peek(self.path), (None, pair.INVALID))

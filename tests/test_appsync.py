@@ -4783,7 +4783,7 @@ class ForgetDealsControllerTest(DealControllerTest):
         self.assertIn("Affare n. 2 dimenticato", lines[1])
         p = self.pair_now()
         self.assertEqual((p.deals, p.blocked, p.blocked_detail, p.next_deal), ((), "", "", 5))
-        self.assertEqual(p.restores, (pair.RestoreMark(15, self.every, None, True),))
+        self.assertEqual(p.restores, (pair.RestoreMark(15, self.every, None, True, self.every),))
         # the hold has ended: the view no longer shows it, the button is no longer offered
         self.assertFalse(c.forget_offered())
         self.assertNotIn("ATTENZIONE: la copia ripristinata", c.view(self.status(), CURRENT).blocked)
@@ -4921,7 +4921,7 @@ class ForgetDealsControllerTest(DealControllerTest):
                 c.forget_deals()
         p = self.pair_now()
         self.assertEqual((p.deals, p.blocked, p.next_deal), ((), "", 5))
-        self.assertEqual(p.restores, (pair.RestoreMark(15, self.every, None, True),))
+        self.assertEqual(p.restores, (pair.RestoreMark(15, self.every, None, True, self.every),))
         again = self.controller()                          # the next start reads it whole
         self.assertEqual((again.broken, again.unsaved, again.pair), (False, "", p))
         self.assertFalse(again.forget_offered())
@@ -4951,6 +4951,34 @@ class ForgetDealsControllerTest(DealControllerTest):
         c.restored(15)
         self.assertEqual((self.pair_now().deals, self.pair_now().blocked), (self.every, pair.DEALS_UNKNOWN))
         self.assertTrue(c.forget_offered())
+
+    def test_recover_slot_after_the_forget_is_refused_before_any_file(self):
+        # R87 (MUST-1, SHOULD-1): every copy up to the forget's (15); the text names the forget
+        c = self.held(backups=RestoreStore(*range(1, 16)))
+        self.assertEqual(c.forget_deals()[0], "ok")
+        before = tree_state(self.dir)
+        for role in pair.ROLES:
+            for version in (15, 14, 12, 2):
+                with self.subTest(role=role, version=version):
+                    # SHOULD-1: copy 15 (the forget's, held) is never offered whole: it holds again
+                    self.assertEqual(c.restore_check(version, role),
+                                     synctext.recover_forgotten_refused(version, (1, 2), 15, version != 15))
+        self.assertEqual(c.restore_check(14, None), "")         # «Ripristina»: judged on the mark
+        self.assertEqual(tree_state(self.dir), before)
+
+    def test_a_stop_on_a_forgotten_deals_player_names_the_forget(self):
+        # R87: the step's `user_clubs_deal` on a player of a forgotten deal does not say he was
+        # moved «nei menu del gioco» as a fact
+        c = self.held(backups=RestoreStore(*range(1, 16)))
+        self.assertEqual(c.forget_deals()[0], "ok")
+        names = c._names(self.master)
+        self.assertEqual(names.forgotten, {self.loan.player: (1, 15), self.sale.player: (2, 15)})
+        stop = gate.Finding("user_clubs_deal", gate.STOP, (self.sale.player, B, A))
+        step = types.SimpleNamespace(verdict=types.SimpleNamespace(kind=gate.STOP, findings=(stop,)))
+        text = appsync._step_stop(step, names)
+        self.assertEqual(text, synctext.finding(stop, names))
+        self.assertIn("dell'affare n. 2, che hai fatto dimenticare a DualML", text)
+        self.assertIn("una copia di sicurezza fatta prima della n. 15", text)
 
 
 if __name__ == "__main__":

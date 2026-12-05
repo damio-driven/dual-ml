@@ -1234,7 +1234,8 @@ class SyncController:
         refuses it. `role`: the world a «Recupera slot» restores ("master" / "slave"),
         None for «Ripristina» (both slots). In order: a pair file not written (F-5); a pair
         made for other settings (F-6, `foreign`); a born pair of before F-6 with a club not
-        registered (R84 (m-4), RESTORE_NOT_BOUND); a restore of the master's slot alone
+        registered (R84 (m-4), RESTORE_NOT_BOUND); a «Recupera slot» of a copy made up to a
+        «Dimentica gli affari» (R87, `pair.forget_refusal`); a restore of the master's slot alone
         across a deal's master write (`pair.restore_refusal`, `RECOVER_DEAL_REFUSED`); a dry run of
         `pair.after_restore` on the pair in memory that raises (an orphan option, a bad
         role): the technical line. Changes nothing."""
@@ -1247,6 +1248,15 @@ class SyncController:
             # R84 (m-4): a pair file of before F-6 does not say its slots until it takes the
             # registered settings: no restore that would move its bases and marks before that
             return synctext.RESTORE_NOT_BOUND
+        refused = pair.forget_refusal(self.pair, version, role)
+        if refused:                         # R87: one slot of a copy made before a forget
+            try:                            # SHOULD-1: never the way back into the hold
+                whole = pair.after_restore(self.pair, version, newest_backup(self.backups)
+                                           ).blocked != pair.DEALS_UNKNOWN
+            except Exception:
+                whole = False
+            return synctext.recover_forgotten_refused(version, refused, pair.last_forget_copy(self.pair),
+                                                      whole)
         refused = pair.restore_refusal(self.pair, version, role)
         if refused:
             return synctext.recover_deal_refused(version, refused)
@@ -1557,8 +1567,9 @@ class SyncController:
         a, b = self.cfg.master, self.cfg.slave
         clubs = {t: c.name for t, c in blockmap.clubs(block).items()} if block is not None else {}
         players = synctext.player_names(block) if block is not None else {}
+        # R87: the players of the deals forgotten, for the text of a stop on one of them
         return synctext.Names(a.club_name or "slot %d" % a.slot, b.club_name or "slot %d" % b.slot,
-                              clubs, players)
+                              clubs, players, pair.forgotten_players(self.pair))
 
     def _base(self) -> bytes | None:
         """The base of the pair, None when the pair has none or its file is gone or

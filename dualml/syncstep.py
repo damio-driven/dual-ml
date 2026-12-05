@@ -359,14 +359,16 @@ def _slot_sha(cfg: config.Config, role: str) -> str | None:
     return h.hexdigest()
 
 
-def _names(cfg: config.Config, *blocks: bytes) -> synctext.Names:
+def _names(cfg: config.Config, *blocks: bytes, p: pair.Pair | None = None) -> synctext.Names:
+    """The names of the clubs and players of `blocks`; with the pair `p` (R87) also the players
+    of its forgotten deals, for the text of a step's stop on one of them."""
     known, players = {}, {}
     for block in blocks:
         known.update({token: club.name for token, club in blockmap.clubs(block).items()})
         players.update(synctext.player_names(block))
     return synctext.Names(cfg.master.club_name or known.get(cfg.master.club_token, ""),
                           cfg.slave.club_name or known.get(cfg.slave.club_token, ""), known,
-                          players)
+                          players, pair.forgotten_players(p) if p is not None else {})
 
 
 def _base(env: Env, p: pair.Pair) -> bytes | None:
@@ -684,7 +686,7 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     photo = _photo(env, other, names, say)
     if photo is None:
         return 1
-    names = _names(env.cfg, live, photo)
+    names = _names(env.cfg, live, photo, p=p)
     say(PHOTO_LINE % (other, _club(names, other), _date(blockmap.current_date(photo))))
     if hold:                                           # the pair is not known: never "not born"
         return 0
@@ -875,7 +877,7 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
     photo = _photo(env, _other(role), names, say)
     if photo is None:
         return 1
-    names = _names(env.cfg, live, photo)
+    names = _names(env.cfg, live, photo, p=p)
     if prova:
         say(PROVA % names.b)
     master, slave = (live, photo) if role == "master" else (photo, live)

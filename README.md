@@ -597,7 +597,10 @@ affare è in un mondo e non nell'altro DualML non lo porta più nell'altro. Usal
 solo se nel gioco ogni affare c'è in tutti e due i mondi o in nessuno dei due;
 altrimenti ripristina un'altra copia. Se più avanti ripristini una copia fatta
 prima di aver dimenticato gli affari, DualML può rimetterli nell'elenco, e il
-Registro lo dice. Da riga di comando è `python -m dualml.syncstep affare
+Registro lo dice. «Recupera slot» di una copia fatta prima di aver dimenticato
+gli affari viene invece rifiutato, perché DualML non sa più in quali mondi ci
+sono: recupera da una copia fatta dopo, oppure ripristina tutta una copia con
+«Ripristina». Da riga di comando è `python -m dualml.syncstep affare
 dimentica`.
 
 Ogni ripristino che toglie o cambia degli affari è ricordato da DualML insieme

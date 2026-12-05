@@ -784,12 +784,13 @@ def warned(code, data=()):
 
 
 # Part 14-4 (N19b): the hold's second way out, «Dimentica gli affari», with what it does not do
-FORGET_ONE = (" Oppure, se nel gioco l'affare c'è in tutti e due i mondi o in nessuno dei due, premi "
-              "«Dimentica gli affari»: DualML lo toglie dall'elenco degli affari, ma non lo annulla nei "
-              "salvataggi.")
-FORGET_MANY = (" Oppure, se nel gioco ogni affare c'è in tutti e due i mondi o in nessuno dei due, premi "
-               "«Dimentica gli affari»: DualML li toglie dall'elenco degli affari, ma non li annulla nei "
-               "salvataggi.")
+# R87 (m-3): first what to check in the game, then what to press
+FORGET_ONE = (" Oppure puoi controllare nel gioco se l'affare c'è in tutti e due i mondi o in nessuno dei "
+              "due; se è così, premi «Dimentica gli affari»: DualML lo toglie dall'elenco degli affari, ma "
+              "non lo annulla nei salvataggi.")
+FORGET_MANY = (" Oppure puoi controllare nel gioco se ogni affare c'è in tutti e due i mondi o in nessuno "
+               "dei due; se è così, premi «Dimentica gli affari»: DualML li toglie dall'elenco degli affari, "
+               "ma non li annulla nei salvataggi.")
 
 
 class ForgetTextTest(unittest.TestCase):
@@ -813,7 +814,8 @@ class ForgetTextTest(unittest.TestCase):
                          "- n. 4 Cessione da Milan a Benevento, Mario Rossi: per DualML era «scritto nella "
                          "master».\n\n"
                          "Se un affare è in un mondo e non nell'altro, DualML non lo porta più nell'altro "
-                         "mondo e i due mondi restano diversi su quel giocatore. Di un prestito DualML non "
+                         "mondo, i due mondi restano diversi su quel giocatore e il prossimo passaggio può "
+                         "fermarsi. Di un prestito DualML non "
                          "segue più la fine e non propone più il riscatto. Rispondi sì solo se nel gioco ogni "
                          "affare c'è in tutti e due i mondi o in nessuno dei due; altrimenti rispondi no e "
                          "ripristina un'altra copia di sicurezza. Se più avanti ripristini una copia fatta "
@@ -827,7 +829,8 @@ class ForgetTextTest(unittest.TestCase):
                          "- n. 4 Cessione da Milan a Benevento, Mario Rossi: per DualML era «scritto nella "
                          "master».\n\n"
                          "Se l'affare è in un mondo e non nell'altro, DualML non lo porta più nell'altro "
-                         "mondo e i due mondi restano diversi su quel giocatore. Rispondi sì solo se nel "
+                         "mondo, i due mondi restano diversi su quel giocatore e il prossimo passaggio può "
+                         "fermarsi. Rispondi sì solo se nel "
                          "gioco l'affare c'è in tutti e due i mondi o in nessuno dei due; altrimenti rispondi "
                          "no e ripristina un'altra copia di sicurezza. Se più avanti ripristini una copia "
                          "fatta prima di adesso, DualML può rimettere l'affare nell'elenco: il Registro lo "
@@ -847,9 +850,11 @@ class ForgetTextTest(unittest.TestCase):
         self.assertIn("giocatore n. 7", T.deal_forgotten(3, "swap", 7, "done", self.NAMES))
 
     def test_the_refusals(self):
+        # R87 (m-2): true also for a pair with deals and no hold
         self.assertEqual(T.FORGET_NOT_HELD,
-                         "Non c'è nessun affare da dimenticare: la coppia non è ferma per un ripristino che "
-                         "non dice quali affari contiene. Niente è cambiato.")
+                         "Non c'è niente da dimenticare con «Dimentica gli affari»: si usa solo mentre la "
+                         "coppia è ferma per un ripristino che non dice quali affari contiene, e ora la coppia "
+                         "non è ferma per questo. Niente è cambiato.")
         self.assertEqual(T.FORGET_NO_LIST.format(again=T.AGAIN_WINDOW),
                          "Affari non dimenticati, niente è cambiato: in questo momento non riesco a leggere "
                          "l'elenco delle copie di sicurezza, che DualML deve conoscere per ricordare quali "
@@ -858,8 +863,63 @@ class ForgetTextTest(unittest.TestCase):
         self.assertEqual(T.forget_not_written(fileio.Busy("C:\\x\\coppia.json"), T.AGAIN_COMMAND),
                          "Affari non dimenticati, niente è cambiato: non riesco a scrivere il file "
                          "coppia.json di DualML (il file coppia.json è aperto in un altro programma). La "
-                         "coppia resta ferma come prima. Chiudi il programma che lo sta usando, se lo "
-                         "conosci, e ripeti il comando.")
+                         "coppia resta ferma come prima. Se un altro programma tiene aperto coppia.json, "
+                         "chiudilo; se il file è di sola lettura, togli la sola lettura. Poi ripeti il "
+                         "comando.")
+        # R87 (m-1): no program assumed - the write may also fail on a read-only file or a full disk
+        self.assertNotIn("Chiudi il programma che lo sta usando",
+                         T.forget_not_written(OSError(28, "No space left on device"), T.AGAIN_WINDOW))
+
+    def test_recover_slot_refused_after_a_forget(self):
+        # R87 (SHOULD-1): it names the forget, not «un ripristino» (true also for a copy made after
+        # the forget that a later «Ripristina» of an older copy left behind), and its whole-copy way
+        # out is never the way back into the hold
+        self.assertEqual(T.recover_forgotten_refused(3, (1,), 5),
+                         "Recupero non eseguito, niente è stato toccato. Per la copia di sicurezza n. 3 "
+                         "DualML non sa più in quali mondi c'è l'affare n. 1, che gli hai fatto dimenticare: "
+                         "recuperare un solo slot da questa copia potrebbe lasciarlo in un mondo e non "
+                         "nell'altro. Per recuperare uno slot usa una copia fatta dopo la n. 5, se c'è; "
+                         "oppure ripristina con «Ripristina» (i due slot insieme) tutta questa copia: DualML "
+                         "la giudica sugli affari che conosceva quando è stata fatta, e se rimette l'affare "
+                         "nell'elenco il Registro lo dice.")
+        # the forget's own copy: a whole restore of it holds again, so an older one is named
+        self.assertEqual(T.recover_forgotten_refused(5, (1, 2), 5, whole=False),
+                         "Recupero non eseguito, niente è stato toccato. Per la copia di sicurezza n. 5 "
+                         "DualML non sa più in quali mondi ci sono gli affari n. 1, 2, che gli hai fatto "
+                         "dimenticare: recuperare un solo slot da questa copia potrebbe lasciarne uno in un "
+                         "mondo e non nell'altro. Per recuperare uno slot usa una copia fatta dopo la n. 5, "
+                         "se c'è; oppure ripristina con «Ripristina» (i due slot insieme) una copia più "
+                         "vecchia di questa (ripristinare tutta questa copia fermerebbe di nuovo la coppia): "
+                         "DualML la giudica sugli affari che conosceva quando è stata fatta, e se rimette "
+                         "qualcuno di quegli affari nell'elenco il Registro lo dice.")
+        # a copy whose number is not known (never from the window): no «n. None»
+        self.assertEqual(T.recover_forgotten_refused(None, (1,), 5),
+                         T.recover_forgotten_refused(3, (1,), 5).replace(
+                             "la copia di sicurezza n. 3", "questa copia di sicurezza"))
+        self.assertNotIn("None", T.recover_forgotten_refused(None, (1,), 5))
+        for text in (T.recover_forgotten_refused(3, (1,), 5), T.recover_forgotten_refused(5, (1, 2), 5)):
+            self.assertNotIn("ripristino che", text)
+
+    def test_user_clubs_deal_of_a_forgotten_deal(self):
+        # R87: a player of a deal the owner made DualML forget: not «nei menu del gioco» as a fact
+        n = T.Names("Milan", "Benevento", {}, {88: "Giulio Vinciati", 99: "Mario Rossi"},
+                    forgotten={88: (4, 42)})
+        f = gate.Finding("user_clubs_deal", gate.STOP, (88, 0x05ED410F, 0x001F4023))
+        self.assertEqual(T.finding(f, n),
+                         "Giulio Vinciati è al Milan in un mondo e al Benevento nell'altro, ed è il giocatore "
+                         "dell'affare n. 4, che hai fatto dimenticare a DualML: forse quell'affare è rimasto "
+                         "in un mondo solo, oppure il giocatore è stato spostato nei menu del gioco. Nessuna "
+                         "scrittura: chiudi il gioco e ripristina con «Ripristina» (i due slot insieme) una "
+                         "copia di sicurezza fatta prima della n. 42: DualML la giudica come prima di "
+                         "dimenticare l'affare, e se lo rimette nell'elenco il Registro lo dice.")
+        # another player: the text of before
+        other = gate.Finding("user_clubs_deal", gate.STOP, (99, 0x05ED410F, 0x001F4023))
+        self.assertEqual(T.finding(other, n),
+                         "Mario Rossi è passato tra Milan e Benevento nei menu del gioco: gli affari tra i "
+                         "due club si fanno dalla finestra di DualML. Nessuna scrittura: ripristina una copia "
+                         "di sicurezza di prima di quel passaggio.")
+        # the names of before (no `forgotten`): the text of before
+        self.assertIn("nei menu del gioco: gli affari", T.finding(f, self.NAMES))
 
     def test_every_text_says_what_it_does_not_do(self):
         n = self.NAMES

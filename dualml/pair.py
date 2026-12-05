@@ -55,11 +55,19 @@ class RestoreMark:
     pair's deals and digest as they were just before it, the state of the timeline that
     copy (and every copy after the previous mark's) belongs to; `held`: the pair then had a
     write pending its check or a stop (its deals were not sure: restoring that copy holds
-    `deals_unknown`)."""
+    `deals_unknown`).
+
+    `forgot` (ruling R87): the deals «Dimentica gli affari» (Part 14-4) took from the pair when
+    this mark's copy was the newest (or no newer copy had been made since): every copy up to
+    `copy` was made before that forget, and DualML no longer knows in which worlds those deals
+    are, so a «Recupera slot» of such a copy is refused (`forget_refusal`). Read only for that
+    refusal and for the texts (`forgotten_players`): never offered, counted or acted on as deals.
+    () for a mark of a restore, and in a pair file of before R87."""
     copy: int
     deals: tuple[Deal, ...] = ()
     b_digest: str | None = None
     held: bool = False
+    forgot: tuple[Deal, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -391,6 +399,43 @@ def timeline_refusal(p: Pair, version: int | None, role: str | None) -> tuple[in
     return tuple(sorted(n for n in set(there) | set(here) if there.get(n) != here.get(n)))
 
 
+def forget_refusal(p: Pair, version: int | None, role: str | None) -> tuple[int, ...]:
+    """Step 0 of the restore rule for a forget (ruling R87, MUST-1; pure): the numbers of the
+    deals forgotten (`RestoreMark.forgot`) by every mark whose copy is at or above `version` -
+    a «Recupera slot» (`role` "master" / "slave") of a copy made up to a «Dimentica gli affari» is
+    refused. After the forget DualML no longer knows whether such a deal is in both worlds or in
+    neither, so one world of that copy with the other of now could split it while the pair says
+    "no deal" (for the master's slot before the deal's write, the case R54 refuses). `version`
+    None (a copy not known): every deal forgotten by a mark kept. Empty for a full restore (it is
+    judged on the mark's timeline, R76) and for a copy made after every forget."""
+    if role not in ROLES:
+        return ()
+    return tuple(d.number for d in _forgot_from(p, version))
+
+
+def last_forget_copy(p: Pair) -> int | None:
+    """The copy of the newest mark that remembers a forget (R87): copies after it may be
+    recovered one slot at a time; None without one."""
+    return max((m.copy for m in p.restores if m.forgot), default=None)
+
+
+def forgotten_players(p: Pair) -> dict[int, tuple[int, int]]:
+    """{player id: (deal number, the copy of its forget's mark)} of the deals forgotten
+    (`RestoreMark.forgot`) and not in the pair now (a full restore may have brought one back),
+    a swap's two players both - only for the texts of a stop on such a player (R87). The oldest
+    mark that names the deal gives the copy (a later one may carry the forget on): the copies made
+    before it were judged on the deal before any forget."""
+    now = {d.number for d in p.deals}
+    out = {}
+    for m in p.restores:
+        for d in m.forgot:
+            if d.number not in now:
+                for player in (d.player, d.other_player):
+                    if player is not None:
+                        out.setdefault(player, (d.number, m.copy))
+    return out
+
+
 def cancel_deal(p: Pair, number: int) -> Pair:
     """`p` without its `new` deal `number` (ruling R43 part 2; pure): the number is
     retired, `next_deal` unchanged. ValueError("cancel_unknown") for no such deal,
@@ -420,17 +465,39 @@ def forget_deals(p: Pair, newest: int | None = None, listed=None) -> Pair:
     is judged on those deals by the versions, as it would have been without the forget (which can
     bring them back, said in the Registro by `restore_report`); `newest` itself (the worlds whose
     deals were not known) holds `DEALS_UNKNOWN` again; a copy made after the forget holds none; a
-    «Recupera slot» of a copy that knew them is refused (`timeline_refusal`). As R79 (2) no mark
+    «Recupera slot» of a copy made up to it is refused (`forget_refusal`, R87). As R79 (2) no mark
     is replaced: none when `newest` is None (no copy) or not above the last mark's copy (every
     copy already belongs to a mark's timeline), or when no deal is left to remember. Marks whose
-    copy is older than every copy in `listed` go (`prune_marks`)."""
+    copy is older than every copy in `listed` go (`prune_marks`).
+
+    Ruling R87 (MUST-1): the mark also says which deals were forgotten (`RestoreMark.forgot`), and
+    a «Recupera slot» of every copy up to it is refused (`forget_refusal`). When no mark is made
+    because `newest` is not above the last mark's copy, that mark is not replaced (its deals,
+    digest and held stay, R79 (2)): it only learns the deals forgotten, as every copy listed is at
+    or below it."""
     if p.blocked != DEALS_UNKNOWN:
         raise ValueError("forget_not_held")
     marks = prune_marks(p.restores, listed)
     last = max((m.copy for m in p.restores), default=None)
     if newest is not None and p.deals and (last is None or newest > last):
-        marks = marks + (RestoreMark(newest, p.deals, None, True),)
+        marks = marks + (RestoreMark(newest, p.deals, None, True, p.deals),)
+    elif newest is not None and p.deals and marks and marks[-1].copy == last:
+        marks = marks[:-1] + (_with_forgot(marks[-1], p.deals),)
     return dataclasses.replace(p, deals=(), blocked="", blocked_detail="", restores=marks)
+
+
+def _with_forgot(mark: RestoreMark, found) -> RestoreMark:
+    """`mark` that also remembers the deals `found` as forgotten (R87), by number (a deal
+    forgotten again: as it is now); its copy, deals, digest and held unchanged (R79 (2))."""
+    renewed = {d.number: d for d in mark.forgot + tuple(found)}
+    return dataclasses.replace(mark, forgot=tuple(renewed[n] for n in sorted(renewed)))
+
+
+def _forgot_from(p: Pair, version: int | None) -> tuple[Deal, ...]:
+    """The deals forgotten (R87) by the marks whose copy is at or above `version` (every mark
+    kept for `version` None), by number - what `forget_refusal` names for that copy."""
+    found = {d.number: d for m in p.restores if version is None or m.copy >= version for d in m.forgot}
+    return tuple(found[n] for n in sorted(found))
 
 
 def after_restore(p: Pair, version: int | None = None, newest: int | None = None,
@@ -500,12 +567,20 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
     last mark's copy (no copy was made on the timeline it closes) records nothing. (3) a
     one-slot restore of a pair held `DEALS_UNKNOWN` keeps the hold. (5) `sure` False (the
     caller could not tell the newest copy: the listing raised and no safety copy was made):
-    the deals are judged as for an unknown copy and no mark is used or made."""
+    the deals are judged as for an unknown copy and no mark is used or made.
+
+    Ruling R87: a one-slot restore of a copy made up to a «Dimentica gli affari» raises ValueError
+    (`forget_refusal`, step 0, the caller's before any file moves). A full restore of such a copy
+    carries the forget on to its own mark (made even when the deals come out as they went in), so
+    the copies made between the forget and that restore stay refused one slot at a time."""
     if role is not None and (role not in ROLES or not partial):
         raise ValueError("role %r of a restore with partial=%r" % (role, partial))
     if version is not None and p.born_version is not None and version <= p.born_version:
         return Pair()
     _check_options(p.deals)
+    if partial and forget_refusal(p, version, role):          # R87: a copy made before a forget
+        raise ValueError("restore_refused: a one-slot restore of copy %s made before forgetting "
+                         "deals %s" % (version, forget_refusal(p, version, role)))
     if restore_refusal(p, version, role):
         raise ValueError("restore_refused: a master-only restore of copy %s across deals %s"
                          % (version, restore_refusal(p, version, role)))
@@ -520,10 +595,17 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
         kept, digest, held = _restored_deals(p, None if not sure else version, partial, role)
     marks = prune_marks(p.restores, listed)
     last = max((m.copy for m in p.restores), default=None)
-    if (sure and newest is not None and tuple(kept) != p.deals
+    # R87: a full restore of a copy made up to a forget takes the worlds back to before it; the
+    # copies made since the forget (up to `newest`) still hold its deals in a state not known, so
+    # the restore's own mark carries the forget on (their «Recupera slot» stays refused), even
+    # when the deals come out as they went in
+    carried = _forgot_from(p, version) if not partial and sure else ()
+    if (sure and newest is not None and (tuple(kept) != p.deals or carried)
             and (last is None or newest > last)):           # R79 (2): never replaced
         marks = marks + (
-            RestoreMark(newest, p.deals, p.b_digest, p.pending is not None or bool(p.blocked)),)
+            RestoreMark(newest, p.deals, p.b_digest, p.pending is not None or bool(p.blocked), carried),)
+    elif carried and newest is not None and marks and marks[-1].copy == last:
+        marks = marks[:-1] + (_with_forgot(marks[-1], carried),)   # R79 (2): it only learns them
     if partial and p.blocked == DEALS_UNKNOWN:               # R79 (3): the hold stays
         held, digest = True, None
     base, bases = None, ()
@@ -700,14 +782,18 @@ def _marks_from(raw, next_deal: int, digests: bool) -> tuple[RestoreMark, ...]:
         if out and copy <= out[-1].copy:
             raise TypeError("restore marks must rise")
         digest = _opt(e, "b_digest", _str)
+        # R87: `forgot` as a deal list; absent (a file of before R87): ()
         out.append(RestoreMark(copy, _deal_list(e.get("deals", []), next_deal),
-                               digest if digests else None, held))
+                               digest if digests else None, held,
+                               _deal_list(e.get("forgot", []), next_deal)))
     return tuple(out)
 
 
 def _mark_to_dict(m: RestoreMark) -> dict:
+    # R87: `forgot` is one more key; a reader of before R87 reads the others by name and
+    # ignores it (the mark is then a plain held mark to it, as 14-4 wrote it)
     return {"copy": m.copy, "deals": [_deal_to_dict(x) for x in m.deals], "b_digest": m.b_digest,
-            "held": m.held}
+            "held": m.held, "forgot": [_deal_to_dict(x) for x in m.forgot]}
 
 
 def _deal_to_dict(x: Deal) -> dict:

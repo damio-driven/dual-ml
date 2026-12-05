@@ -27,6 +27,9 @@ class Names:
     b: str
     clubs: dict[int, str] = field(default_factory=dict)
     players: dict[int, str] = field(default_factory=dict)
+    # R87: {player id: (deal number, copy of the forget's mark)} of the deals «Dimentica gli
+    # affari» took from the pair (`pair.forgotten_players`), for the text of a stop on them
+    forgotten: dict[int, tuple[int, int]] = field(default_factory=dict)
 
     def club(self, token) -> str:
         """The name of a club token, or "club sconosciuto"."""
@@ -597,13 +600,14 @@ def _deals_unknown(data: tuple) -> str:
     return head + "un'altra copia di sicurezza dell'elenco." + forget
 
 
-# Part 14-4 (N19b): the `deals_unknown` hold's second way out (OPEN-2, the owner's decision of 05/12)
-FORGET_WAY_ONE = (" Oppure, se nel gioco l'affare c'è in tutti e due i mondi o in nessuno dei due, premi "
-                  "«Dimentica gli affari»: DualML lo toglie dall'elenco degli affari, ma non lo annulla "
-                  "nei salvataggi.")
-FORGET_WAY_MANY = (" Oppure, se nel gioco ogni affare c'è in tutti e due i mondi o in nessuno dei due, "
-                   "premi «Dimentica gli affari»: DualML li toglie dall'elenco degli affari, ma non li "
-                   "annulla nei salvataggi.")
+# Part 14-4 (N19b): the `deals_unknown` hold's second way out (OPEN-2, the owner's decision of 05/12);
+# R87 (m-3): first what to check in the game, then what to press
+FORGET_WAY_ONE = (" Oppure puoi controllare nel gioco se l'affare c'è in tutti e due i mondi o in nessuno "
+                  "dei due; se è così, premi «Dimentica gli affari»: DualML lo toglie dall'elenco degli "
+                  "affari, ma non lo annulla nei salvataggi.")
+FORGET_WAY_MANY = (" Oppure puoi controllare nel gioco se ogni affare c'è in tutti e due i mondi o in "
+                   "nessuno dei due; se è così, premi «Dimentica gli affari»: DualML li toglie dall'elenco "
+                   "degli affari, ma non li annulla nei salvataggi.")
 
 
 def jump_dates(findings: Sequence[gate.Finding]) -> tuple | None:
@@ -783,6 +787,44 @@ def recover_timeline_refused(version, numbers: Sequence) -> str:
     return RECOVER_TIMELINE_REFUSED_MANY.format(version=version, numbers=_numbers(tuple(numbers)))
 
 
+# «Recupera slot» of a copy made up to a «Dimentica gli affari» refused (R87, SHOULD-1;
+# `pair.forget_refusal`): it names the forget, never «un ripristino» - true also for a copy made
+# after the forget that a later «Ripristina» of an older copy left behind; {copy} the copy, {number(s)},
+# {last} the newest forget's copy (`pair.last_forget_copy`), {whole} the whole-copy way out: this
+# copy, or an older one when a whole restore of this copy would hold the pair again (its own
+# forget's copy, R76) - never the way back into the hold
+RECOVER_FORGOTTEN_REFUSED = ("Recupero non eseguito, niente è stato toccato. Per {copy} DualML non sa più in "
+                             "quali mondi c'è l'affare n. {number}, che gli hai fatto dimenticare: "
+                             "recuperare un solo slot da questa copia potrebbe lasciarlo in un mondo e non "
+                             "nell'altro. Per recuperare uno slot usa una copia fatta dopo la n. {last}, se "
+                             "c'è; oppure ripristina con «Ripristina» (i due slot insieme) {whole}: DualML "
+                             "la giudica sugli affari che conosceva quando è stata fatta, e se rimette "
+                             "l'affare nell'elenco il Registro lo dice.")
+RECOVER_FORGOTTEN_REFUSED_MANY = ("Recupero non eseguito, niente è stato toccato. Per {copy} DualML non sa "
+                                  "più in quali mondi ci sono gli affari n. {numbers}, che gli hai fatto "
+                                  "dimenticare: recuperare un solo slot da questa copia potrebbe lasciarne "
+                                  "uno in un mondo e non nell'altro. Per recuperare uno slot usa una copia "
+                                  "fatta dopo la n. {last}, se c'è; oppure ripristina con «Ripristina» (i "
+                                  "due slot insieme) {whole}: DualML la giudica sugli affari che conosceva "
+                                  "quando è stata fatta, e se rimette qualcuno di quegli affari nell'elenco "
+                                  "il Registro lo dice.")
+RECOVER_FORGOTTEN_WHOLE = "tutta questa copia"
+RECOVER_FORGOTTEN_OLDER = ("una copia più vecchia di questa (ripristinare tutta questa copia fermerebbe di "
+                           "nuovo la coppia)")
+
+
+def recover_forgotten_refused(version, numbers: Sequence, last, whole: bool = True) -> str:
+    """«Recupera slot» of copy `version` (None: not known) made up to a forget (R87):
+    `pair.forget_refusal`'s numbers, `last` the newest forget's copy; `whole` False when a
+    whole restore of this copy would hold the pair again (then an older copy is named)."""
+    copy = "la copia di sicurezza n. %s" % version if version is not None else "questa copia di sicurezza"
+    way = RECOVER_FORGOTTEN_WHOLE if whole else RECOVER_FORGOTTEN_OLDER
+    if len(numbers) == 1:
+        return RECOVER_FORGOTTEN_REFUSED.format(copy=copy, number=numbers[0], last=last, whole=way)
+    return RECOVER_FORGOTTEN_REFUSED_MANY.format(copy=copy, numbers=_numbers(tuple(numbers)), last=last,
+                                                 whole=way)
+
+
 # -- recording a deal, its switch and its Registro lines (Task 14-2) ---------------------
 # plan L616-L618
 DEAL_RECORDED = "Affare registrato: si scrive nella master con «Esegui passaggio», poi passa alla slave."
@@ -958,17 +1000,21 @@ def cancel_refusal(code: str, number) -> str:
 # undo in the saves what a deal already wrote there
 FORGET_DEALS_BUTTON = "Dimentica gli affari"        # shown only during the hold (N38's button)
 FORGET_DEALS_TITLE = "Dimentica gli affari"         # the question's and the refusals' box title
-# refused: the pair is not held by an unknown restore (no stop, another stop, already forgotten)
-FORGET_NOT_HELD = ("Non c'è nessun affare da dimenticare: la coppia non è ferma per un ripristino che "
-                   "non dice quali affari contiene. Niente è cambiato.")
+# refused: the pair is not held by an unknown restore (no stop, another stop, already forgotten);
+# R87 (m-2): true also for a pair that has deals and no hold
+FORGET_NOT_HELD = ("Non c'è niente da dimenticare con «Dimentica gli affari»: si usa solo mentre la coppia "
+                   "è ferma per un ripristino che non dice quali affari contiene, e ora la coppia non è "
+                   "ferma per questo. Niente è cambiato.")
 # refused: the copies cannot be listed now (the forget is remembered by the newest copy); {again}
 FORGET_NO_LIST = ("Affari non dimenticati, niente è cambiato: in questo momento non riesco a leggere "
                   "l'elenco delle copie di sicurezza, che DualML deve conoscere per ricordare quali "
                   "copie contengono ancora questi affari. Aspetta un momento e {again}.")
-# coppia.json could not be written: the hold stays; {detail} plainly (`fileio.plain`), {again}
+# coppia.json could not be written: the hold stays; {detail} plainly (`fileio.plain`), {again};
+# R87 (m-1): no program assumed (as CONFIG_INVALID, 6fd238f): a read-only file or a full disk too
 FORGET_NOT_WRITTEN = ("Affari non dimenticati, niente è cambiato: non riesco a scrivere il file "
-                      "coppia.json di DualML ({detail}). La coppia resta ferma come prima. Chiudi il "
-                      "programma che lo sta usando, se lo conosci, e {again}.")
+                      "coppia.json di DualML ({detail}). La coppia resta ferma come prima. Se un altro "
+                      "programma tiene aperto coppia.json, chiudilo; se il file è di sola lettura, togli "
+                      "la sola lettura. Poi {again}.")
 
 
 def forget_not_written(e: BaseException, again: str) -> str:
@@ -998,8 +1044,10 @@ def forget_question(items, n: Names) -> str:
                 % _numbers(tuple(i[0] for i in items)))
     body = "\n".join("- %s." % _forget_item(*item, n) for item in items)
     loan = any(str(item[1]).startswith(("loan", "option")) for item in items)
-    tail = ("Se %s è in un mondo e non nell'altro, DualML non lo porta più nell'altro mondo e i due "
-            "mondi restano diversi su quel giocatore.%s Rispondi sì solo se nel gioco %s c'è in tutti "
+    # R87 (m-4): what the next passage may do, no more than that (not proven for every kind)
+    tail = ("Se %s è in un mondo e non nell'altro, DualML non lo porta più nell'altro mondo, i due "
+            "mondi restano diversi su quel giocatore e il prossimo passaggio può fermarsi.%s Rispondi "
+            "sì solo se nel gioco %s c'è in tutti "
             "e due i mondi o in nessuno dei due; altrimenti rispondi no e ripristina un'altra copia di "
             "sicurezza. Se più avanti ripristini una copia fatta prima di adesso, DualML può rimettere "
             "%s nell'elenco: il Registro lo dirà."
@@ -1125,6 +1173,27 @@ def market_row_overwritten(club, market, player, n: Names) -> str:
             % (_club_arg(n, club), n.player(market), n.player(player)))
 
 
+# R87: `user_clubs_deal` on a player of a forgotten deal (`Names.forgotten`): the forgotten deal may
+# be in one world only, so «nei menu del gioco» is not said as a fact; {player}, {a}, {b}, {number}
+# (the deal), {copy} (its forget's mark, `pair.forgotten_players`: a whole copy made before it is
+# judged on the deal as before any forget)
+USER_CLUBS_FORGOTTEN = ("{player} è al {a} in un mondo e al {b} nell'altro, ed è il giocatore "
+                        "dell'affare n. {number}, che hai fatto dimenticare a DualML: forse quell'affare "
+                        "è rimasto in un mondo solo, oppure il giocatore è stato spostato nei menu del "
+                        "gioco. Nessuna scrittura: chiudi il gioco e ripristina con «Ripristina» (i due "
+                        "slot insieme) una copia di sicurezza fatta prima della n. {copy}: DualML la "
+                        "giudica come prima di dimenticare l'affare, e se lo rimette nell'elenco il "
+                        "Registro lo dice.")
+
+
+def _forgotten(n: Names, player) -> tuple | None:
+    """(deal number, copy) of `player` in `n.forgotten` (R87), None when he is not there."""
+    try:
+        return getattr(n, "forgotten", {}).get(player)
+    except TypeError:                       # an unhashable id
+        return None
+
+
 def finding(f: gate.Finding, n: Names) -> str:
     """The line of one finding; "" for a finding that is not told."""
     c, d = f.code, f.data
@@ -1198,6 +1267,11 @@ def finding(f: gate.Finding, n: Names) -> str:
         return ("Il foglio di formazione di %s nella master non è stato rimappato per intero "
                 "dopo l'annullamento (ordine della rosa cambiato). Nella master %s è gestito "
                 "dalla IA; l'effetto è ancora da controllare sul gioco." % (n.b, n.b))
+    if c == "user_clubs_deal" and _forgotten(n, _at(d, 0, None)) is not None:
+        # R87: a player of a deal the owner made DualML forget: the deal may be in one world only
+        number, copy = _forgotten(n, _at(d, 0, None))
+        return USER_CLUBS_FORGOTTEN.format(player=n.player(_at(d, 0)), a=n.a, b=n.b, number=number,
+                                           copy=copy)
     if c == "user_clubs_deal":               # m-11: the last copy may hold the same move
         return ("%s è passato tra %s e %s nei menu del gioco: gli affari tra i due club si fanno "
                 "dalla finestra di DualML. Nessuna scrittura: ripristina una copia di sicurezza di "

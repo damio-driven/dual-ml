@@ -2371,7 +2371,7 @@ class DealForgetTest(SyncStepCase):
         self.assertEqual(self.out, [question] + lines)
         p = self.pair_now()
         self.assertEqual((p.deals, p.blocked, p.next_deal), ((), "", 5))
-        self.assertEqual(p.restores, (pair.RestoreMark(15, self.every, None, True),))
+        self.assertEqual(p.restores, (pair.RestoreMark(15, self.every, None, True, self.every),))
         after = tree_state(self.root)
         self.assertEqual({k for k in set(before) | set(after) if before.get(k) != after.get(k)}, {"coppia.json"})
         self.assertEqual(self.log, [])                      # the game was not read
@@ -2381,6 +2381,21 @@ class DealForgetTest(SyncStepCase):
         self.assertEqual(self.run_cmd(self.DIMENTICA), 1)
         self.assertEqual(self.out, [synctext.FORGET_NOT_HELD])
         self.assertEqual(tree_state(self.root), after)
+
+    def test_a_stop_on_a_forgotten_deals_player_names_the_forget(self):
+        # R87: after the forget, `stato` and `esegui` say the step's `user_clubs_deal` on a player
+        # of a forgotten deal with its own text, not «nei menu del gioco» as a fact
+        self.assertEqual(self.run_cmd(["affare", "dimentica", "--si"]), 0)
+        stop = gate.Finding("user_clubs_deal", gate.STOP, (self.sale.player, ts.B, ts.A))
+        fake = steps.Step("none", None, gate.verdict([stop]))
+        for command in (["stato"], ["esegui"]):
+            with self.subTest(command=command):
+                self.out.clear()
+                with mock.patch.object(syncstep, "_step", return_value=fake):
+                    self.run_cmd(command)
+                text = " | ".join(self.out)
+                self.assertIn("dell'affare n. 2, che hai fatto dimenticare a DualML", text)
+                self.assertNotIn("nei menu del gioco: gli affari", text)
 
     def test_affare_dimentica_only_during_the_hold(self):
         for name, fields in (("no stop", dict(blocked="", blocked_detail="")),
