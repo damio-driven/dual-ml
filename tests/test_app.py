@@ -5548,6 +5548,127 @@ class PassageDoneLineTest(unittest.TestCase):
                 self.assertNotIn(autoswitch.MSG_DONE, self.lines(a))
 
 
+class ChainAdviceTest(unittest.TestCase):
+    """F-11 (stage 23, D23): while a chain runs «Esegui passaggio» is off, so an advice that
+    says to press it (the pending write's SYNC_NEEDED, the main menu's PENDING_LOAD, a deal's
+    «premi «Esegui passaggio»») is shown as CHAIN_RUNNING and not logged; the advice the engine
+    and the stages read (`_advice`) is the same. Outside a chain nothing changes."""
+    setUp = PassageDoneLineTest.setUp
+    make_panel = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+    auto_app = AutoSwitchTest.auto_app
+    write_save = AutoSwitchTest.write_save
+    fake_after = AutoSwitchTest.fake_after
+    fake_cancel = AutoSwitchTest.fake_cancel
+    step = AutoSwitchTest.step
+    lines = AutoSwitchTest.lines
+    st = AutoSwitchTest.st
+    chain_app = SyncChainTest.chain_app
+    cstep = SyncChainTest.cstep
+    to_slave = SyncChainTest.to_slave
+    assert_ended = SyncChainTest.assert_ended
+
+    def assert_running_text(self, a):
+        self.assertIsNotNone(a._chain)
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        self.assertEqual(a.advice_var.get(), synctext.CHAIN_RUNNING)
+        self.assertNotIn("«Esegui passaggio»", a.advice_var.get())
+
+    def test_the_write_and_reload_stages_show_the_running_text(self):
+        a = self.chain_app(stages=syncchain.plan("master", "master", True),
+                           writes=[("ok", [])], verifies=[("ok", [synctext.VERIFIED])])
+        a._start_auto()                               # the write: the master's write pending
+        a.refresh()
+        self.assertEqual((a._advice.kind, a._advice.text), (advisor.SYNC, synctext.SYNC_NEEDED))
+        self.assert_running_text(a)
+        self.cstep(a)                                 # the reload run starts
+        self.assertEqual(self.calls[-1], "start_reload")
+        self.assertEqual(a._advice.kind, advisor.SYNC)
+        self.assert_running_text(a)
+        self.assertNotIn("Consiglio: " + synctext.SYNC_NEEDED, self.lines(a))
+        self.assertNotIn("Consiglio: " + synctext.CHAIN_RUNNING, self.lines(a))
+        self.cstep(a)                                 # the run is DONE
+        self.cstep(a, 3.0)                            # the check: the chain ends
+        self.assert_ended(a, autoswitch.DONE)
+        a.refresh()                                   # after the chain: the advice as it is
+        self.assertEqual(a.advice_var.get(), a._advice.text)
+        # logged once, as before: it is the advice logged before the press
+        self.assertEqual(self.lines(a).count("Consiglio: " + a._advice.text), 1)
+
+    def test_the_main_menu_of_the_reload_shows_the_running_text(self):
+        # the real view: in the main menu, the master's write pending, the advice is LOAD with
+        # PENDING_LOAD («caricala e premi «Esegui passaggio»»)
+        real = appsync.SyncController(
+            a_cfg := both_cfg(), pair_path=os.path.join(self.tmp.name, "coppia.json"),
+            written=pair.WrittenStore(os.path.join(self.tmp.name, "sync")), snaps=None,
+            predumps=None, backups=None, mon=None, game=None)
+        real._set_pair(pair.Pair(a=a_cfg.master.club_token, b=a_cfg.slave.club_token, born=True))
+        ticks = [(autoswitch.FOCUS, (), ""), (autoswitch.WAIT_LOADED, (), ""),
+                 (autoswitch.DONE, (), autoswitch.MSG_DONE)]
+        a = self.chain_app(stages=syncchain.plan("master", "master", True), ticks=ticks,
+                           writes=[("ok", [])], verifies=[("ok", [])])
+        fake_view = a.sync.view
+
+        def view(status, current):
+            if a.sync.pending is None:
+                return fake_view(status, current)
+            return real.view(status, current)
+        a.sync.view = view
+
+        def write():
+            real._set_pair(dataclasses.replace(real.pair, pending=pair.Pending(
+                "master", "return_b", "f" * 64, 1, 12, None)))
+        a.sync.on_write = write
+        a._start_auto()
+        self.cstep(a)                                 # the reload run starts
+        a.mon.status = monitor.Status(monitor.NO_ML)
+        self.cstep(a)                                 # in the main menu
+        self.assertEqual(a._advice.kind, advisor.LOAD)
+        self.assertIn(synctext.PENDING_LOAD % "master", a._advice.text)
+        self.assert_running_text(a)
+        self.assertFalse(any(synctext.PENDING_LOAD % "master" in l for l in self.lines(a)))
+
+    def test_a_deal_text_during_the_switch_shows_the_running_text(self):
+        n = synctext.Names("AS Roma", "Frosinone")
+        deal = synctext.reason(giro.Move("slave", "deal_to_slave", False, None, None, data=(3,)), n)
+        self.assertIn("«Esegui passaggio»", deal)
+        S = syncchain.Stage
+        pre = appsync.Preflight((S(syncchain.SWITCH, "slave"), S(syncchain.WRITE, "slave"),
+                                 S(syncchain.RELOAD, "slave"), S(syncchain.VERIFY, "slave")))
+        a = self.chain_app(pre=pre, writes=[("ok", [])], verifies=[("ok", [])])
+        a.sync.views["master"] = advisor.SyncView(world="slave", text=deal)
+        a.refresh()
+        # outside a chain: the advice as today, logged
+        self.assertEqual(a._advice.kind, advisor.LOAD)
+        self.assertTrue(a.advice_var.get().endswith(deal))
+        self.assertEqual(self.lines(a)[-1], "Consiglio: " + a._advice.text)
+        a._start_auto()                               # the switch run starts
+        a.refresh()
+        self.assertEqual(a._advice.kind, advisor.LOAD)
+        self.assertTrue(a._advice.text.endswith(deal))   # the engine's advice is the same
+        self.assert_running_text(a)
+
+    def test_an_advice_without_the_button_is_shown_as_today_mid_chain(self):
+        # mid-chain an advice that does not ask for the button is shown and logged as before
+        S = syncchain.Stage
+        pre = appsync.Preflight((S(syncchain.SWITCH, "slave"),))
+        a = self.chain_app(pre=pre, saved=False)
+        self.assertEqual(a._advice.kind, advisor.SAVE)
+        a._start_auto()
+        a.refresh()
+        self.assertIsNotNone(a._chain)
+        self.assertEqual(a.advice_var.get(), a._advice.text)
+        self.assertNotIn("«Esegui passaggio»", a._advice.text)
+
+    def test_outside_a_chain_sync_needed_is_shown_and_logged(self):
+        a = self.chain_app()
+        a.sync.views["master"] = advisor.SyncView(world="master", text="x", step_needed=True)
+        a.refresh()
+        self.assertIsNone(a._chain)
+        self.assertEqual(a.advice_var.get(), synctext.SYNC_NEEDED)
+        self.assertEqual(self.lines(a)[-1], "Consiglio: " + synctext.SYNC_NEEDED)
+
+
 from tests import test_appsync as tas          # noqa: E402
 
 

@@ -83,6 +83,8 @@ _SLOT_FILE = re.compile(r"ML[0-9A-F]{8}", re.ASCII)   # a slot file of the game 
 STATE_RETRY_TICKS = 30   # ticks between two attempts to write the state file after a failure
 DASH = "—"
 SAVING_TEXT = "Salvataggio in corso…"
+# F-11 (D23): an advice that names this button tells to press it (off while a chain runs)
+CHAIN_BUTTON = "«Esegui passaggio»"
 COPY_FAILED_TEXT = " Copia non riuscita: vedi il Registro."
 READ_ERROR = "errore di lettura"
 NAME_WIDTH = 40   # fixed width of the name column (names up to 40 characters exist)
@@ -892,13 +894,19 @@ class App(tk.Tk):
                 self.notify(advice.kind)
         # a birth left open: the line says how to go on (the advice stays the dates')
         text = (self._birth_hold() if not self._auto_running() else "") or advice.text
-        if text != self._advice_text_logged:
-            self._advice_text_logged = text
-            self.log("Consiglio: %s" % text)
-        shown = text
-        if ((advice.kind == advisor.WAIT_COPY or advisor.WAIT_COPY_PHRASE in advice.text)
-                and getattr(self.watcher, "last_error", None)):
-            shown += COPY_FAILED_TEXT
+        if self._chain is not None and CHAIN_BUTTON in text:
+            # F-11 (stage 23, D23): «Esegui passaggio» is off while the chain runs; an advice
+            # that says to press it is shown as the running text, not logged (`_advice`, which
+            # the engine and the stages read, is unchanged)
+            shown = synctext.CHAIN_RUNNING
+        else:
+            if text != self._advice_text_logged:
+                self._advice_text_logged = text
+                self.log("Consiglio: %s" % text)
+            shown = text
+            if ((advice.kind == advisor.WAIT_COPY or advisor.WAIT_COPY_PHRASE in advice.text)
+                    and getattr(self.watcher, "last_error", None)):
+                shown += COPY_FAILED_TEXT
         self.advice_var.set(shown)
         if advice.kind == advisor.WRONG_SLOT and advice.recover:
             if not self.recover_btn.winfo_manager():

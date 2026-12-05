@@ -88,6 +88,9 @@ VERIFYING = "Controllo il mondo ricaricato…"
 VERIFIED = "Sincronizzazione completata e controllata."
 WRITE_LOST = "La scrittura di prima non era stata salvata: la rifaccio."
 SYNC_NEEDED = "Sincronizzazione necessaria prima di giocare: premi «Esegui passaggio»."
+# F-11 (stage 23, D23; proposed, the owner decides: T4): the advice shown while a chain runs, in
+# place of one that says to press «Esegui passaggio» (the button is off until the chain ends)
+CHAIN_RUNNING = "Passaggio in corso: aspetta la fine, non serve premere niente."
 REGION_MISSING = ("Classifiche del gioco non trovate in memoria: la fotografia di questo mondo "
                   "è senza classifiche.")
 BIRTH_BUTTON = "Fai nascere la coppia"

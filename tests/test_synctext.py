@@ -635,6 +635,9 @@ class TextTest(unittest.TestCase):
         self.assertEqual(T.WRITE_LOST, "La scrittura di prima non era stata salvata: la rifaccio.")
         self.assertEqual(T.SYNC_NEEDED,
                          "Sincronizzazione necessaria prima di giocare: premi «Esegui passaggio».")
+        # F-11 (stage 23, D23; a proposal for the owner, T4): the advice while a chain runs
+        self.assertEqual(T.CHAIN_RUNNING,
+                         "Passaggio in corso: aspetta la fine, non serve premere niente.")
         self.assertEqual(T.BIRTH_BUTTON, "Fai nascere la coppia")
         self.assertEqual(T.birth_hint(1),
                          "Per far nascere la coppia carica la master (slot 1) e premi «Fai "
