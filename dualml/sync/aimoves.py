@@ -160,9 +160,14 @@ def _restore(out: bytearray, source: bytes, slot: int) -> None:
 
 
 def _base_word(base: bytes, club: int, slot: int, player: int) -> int:
-    """The raw first u32 of `player`'s entry in `club`'s squad in `base` (high word
-    included, stage 21 D13), when its slot is `slot`; else the bare slot."""
+    """The squad word an arrival gets back (high word included, stage 21 D13): his
+    record's in `base` (`clubs.record_word`, the word the game writes at a move, F-9) when
+    `base` holds him at `slot`; else the raw first u32 of his entry in `club`'s squad in
+    `base` when its slot is `slot`; else the bare slot."""
     slot &= L.SQUAD_SLOT_MASK
+    word = clubs.record_word(base, slot) if slot < L.PLAYER_COUNT else None
+    if word is not None and clubs.player_id(base, slot) == player:
+        return word
     for word, pid in clubs.squad_words(base, club):
         if pid == player and word & L.SQUAD_SLOT_MASK == slot:
             return word
@@ -175,9 +180,9 @@ def undo(master: bytes, slave: bytes, base: bytes, a: int, b: int,
 
     The master and the slave must be at the same date, else SyncError. Arrivals:
     the move fields of the record from `base`; appended to `club_back`'s squad
-    (`squads.club_add`, lowest free shirt) unless `club_back` is none, with the raw
-    word of his entry in that squad in `base` (high word kept, F-8 / stage 21 D13; the
-    bare slot when the base's squad does not list him at that slot). Departures:
+    (`squads.club_add`, lowest free shirt) unless `club_back` is none, with his
+    record's squad word in `base` (high word kept, F-8 / stage 21 D13, F-9), else the raw
+    word of his entry in that squad in `base`, else the bare slot (`_base_word`). Departures:
     removed from `club_now`'s squad (`squads.club_remove`) unless it is none; the
     move fields from the slave. Then B's squad parts from the slave, and the team
     sheet of every club whose squad changed (B included) remapped from its squad

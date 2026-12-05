@@ -188,6 +188,24 @@ class UndoTest(unittest.TestCase):
         self.assertEqual(clubs.squad_words(out, C), clubs.squad_words(bytes(base), C))
         self.assertEqual(clubs.squad(out, C), [(8, 88)])
 
+    def test_the_bases_record_word_over_a_zeroed_entry(self):
+        # F-9: the game writes the record's squad word at a move (stage 13, Ciocci to
+        # Udinese over Bologna's zeroed entry): so does the undo when the base's entry lost it
+        master, slave, base = ai_world()
+        base = bytearray(base)
+        struct.pack_into("<I", base, layout.player_off(8) + layout.PLAYER_SQUAD_WORD_REL, 0xE6FC0008)
+        for name, entries in (("zeroed entry", [(8, 88)]), ("not listed", [])):
+            with self.subTest(name):
+                syncfake.put_squad(base, C, entries)
+                out, _ = aimoves.undo(bytes(master), bytes(slave), bytes(base), A, B,
+                                      (ARRIVAL_88, DEPARTURE_78))
+                self.assertEqual(clubs.squad_words(out, C), [(0xE6FC0008, 88)])
+        # a record word of another player at that slot is not his
+        syncfake.put_player(base, 8, 99, C)
+        syncfake.put_squad(base, C, [(8, 88)])
+        out, _ = aimoves.undo(bytes(master), bytes(slave), bytes(base), A, B, (ARRIVAL_88, DEPARTURE_78))
+        self.assertEqual(clubs.squad_words(out, C), [(8, 88)])
+
     def test_without_the_bases_entry_the_arrival_gets_the_bare_slot(self):
         # the base's squad of the club does not list him (or lists him at another slot): the
         # bare slot, as before F-8
@@ -612,6 +630,10 @@ class GoldenUndoTest(unittest.TestCase):
         off = clubs.squad_list_off(self.BOLOGNA) + i * layout.SQUAD_ENTRY
         self.assertEqual(struct.unpack_from("<I", zero, off)[0], 0xE6FC56AF)
         struct.pack_into("<I", zero, off, 0x56AF)
+        # F-9: and in his record's squad word, which the undo now prefers
+        rec = layout.player_off(22191) + layout.PLAYER_SQUAD_WORD_REL
+        self.assertEqual(struct.unpack_from("<I", zero, rec)[0], 0xE6FC56AF)
+        struct.pack_into("<I", zero, rec, 0x56AF)
         moves, _ = aimoves.classify(live, slave, bytes(zero), c["a"], c["b"])
         out, _ = aimoves.undo(live, slave, bytes(zero), c["a"], c["b"], moves)
         self.assertEqual([hex(o) for o in ndiff(bytes(out), written)], [])
@@ -669,6 +691,18 @@ class RealUndoHighWordTest(unittest.TestCase):
         self.assertEqual((word, pid), self.entry(self.base)[2:])                  # all 32 bits
         # nothing else changed against the block the product wrote that night
         self.assertEqual([hex(o) for o in ndiff(step.block, self.written)], [hex(off + 2), hex(off + 3)])
+
+    def test_a_base_whose_entry_lost_the_high_word_still_gives_it_back(self):
+        # F-9: a base taken after an undo of before F-8 (or stage 13's spike undo) holds
+        # Ciocci's entry at Bologna as 0x000056AF; his record keeps 0xE6FC56AF, which the
+        # game wrote at its own next move of him: the undo writes that too
+        self.assertEqual(clubs.record_word(self.base, 22191), 0xE6FC56AF)
+        zero = bytearray(self.base)
+        i, off, _, _ = self.entry(self.base)
+        struct.pack_into("<I", zero, off, 0x56AF)
+        step = steps.master_step(self.pre, self.slave, stp.RA, stp.RB, bytes(zero))
+        self.assertEqual((step.recipe, step.verdict.kind), ("return_b", gate.GO))
+        self.assertEqual(self.entry(step.block)[2:], (0xE6FC56AF, self.CIOCCI))
 
 
 if __name__ == "__main__":
