@@ -3,7 +3,7 @@ from unittest import mock
 from tests import screenguard     # before dualml.app: no test shows a window (R75 (3))
 from dualml import (advisor, app, appsync, autoswitch, backups, blockmap as bm, config, fileio,
                     menustate, monitor, pair, slots, syncchain, synctext, worldstate)
-from dualml.sync import deals as deals_mod, giro, proven
+from dualml.sync import deals as deals_mod, gate, giro, proven
 from tests import test_fileio as fio
 
 class StubMonitor:
@@ -3592,6 +3592,30 @@ class SyncChainTest(unittest.TestCase):
             a._start_auto()
         self.assertEqual(self.calls, ["preflight", "preflight", "do_write"])
         self.assertEqual(self.sync.seen, [("do_write", "master", frozenset({"jump"}))])
+
+    def test_the_clash_question_no_starts_nothing(self):
+        # R90 (1), stage 21 D11: the ask before a jump that keeps B's players as the slave has
+        # them, in the click's question with the jump's; no: nothing; yes: both accepted
+        names = synctext.Names("AS Roma", "Frosinone")
+        asks = [gate.Finding("jump", gate.ASK, (3, datetime.date(2027, 2, 1), datetime.date(2027, 2, 4))),
+                gate.Finding("clash_kept_b", gate.ASK, (datetime.date(2027, 2, 1), 620))]
+        question = synctext.question(asks, names)
+        self.assertTrue(question.endswith("Lo scontro diretto del 01/02/2027 è nella master: con la "
+                                          "versione della slave dei giocatori di Frosinone, le loro "
+                                          "presenze di quella partita non arrivano nella slave. Passo "
+                                          "lo stesso?"))
+        pre = appsync.Preflight(syncchain.plan("master", "master", True), question=question,
+                                accepted=frozenset({"jump", "clash_kept_b"}))
+        a = self.chain_app(pre=pre, writes=[("nothing", [])])
+        with mock.patch("tkinter.messagebox.askyesno", return_value=False) as ask:
+            a._start_auto()
+        ask.assert_called_once_with("Passaggio", question)
+        self.assertEqual(self.calls, ["preflight"])
+        self.assertFalse(os.path.exists(self.lock))
+        self.assertFalse(a._auto_running())
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True):
+            a._start_auto()
+        self.assertEqual(self.sync.seen, [("do_write", "master", frozenset({"jump", "clash_kept_b"}))])
 
     def test_not_born_pair_uses_the_old_run(self):
         sync = ChainSync([], None, born=False)

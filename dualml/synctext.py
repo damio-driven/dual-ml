@@ -1200,6 +1200,13 @@ USER_CLUBS_FORGOTTEN_NO_COPY = ("{player} è al {a} in un mondo e al {b} nell'al
                                 "mondi.")
 
 
+# R90 (1), stage 21 D11: the ask before a jump that keeps club B's players as the slave has them
+# while the clash is played in the master only (`steps._clash_in_master`); `question` adds
+# QUESTION_TAIL. {date}: the clash's date; {b}: club B
+CLASH_KEPT_B = ("Lo scontro diretto del {date} è nella master: con la versione della slave dei "
+                "giocatori di {b}, le loro presenze di quella partita non arrivano nella slave.")
+
+
 def _forgotten(n: Names, player) -> tuple | None:
     """(deal number, copy) of `player` in `n.forgotten` (R87), None when he is not there."""
     try:
@@ -1263,6 +1270,8 @@ def finding(f: gate.Finding, n: Names) -> str:
                 "accreditati)." % (_at(d, 0), days, n.b, those))
     if c in ("ai_touched_b", "b_kept"):
         return "Per i giocatori di %s vale la versione della slave." % n.b
+    if c == "clash_kept_b":                  # (date, number); R90 (1), stage 21 D11: an ask
+        return CLASH_KEPT_B.format(date=_date(_at(d, 0, None)), b=n.b)
     if c == "draw_replaced":
         return "Il sorteggio di coppa della master sostituisce quello della slave."
     if c == "ai_undone":

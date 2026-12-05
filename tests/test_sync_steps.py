@@ -695,8 +695,11 @@ class RealSlaveLivesDayTest(unittest.TestCase):
         step = steps.slave_step(master, slave, self.A, self.B, None, self.unz(self.base_path))
         self.assertEqual((step.recipe, step.verdict.kind, step.keep_b), ("loop_slave", gate.ASK, True))
         self.assertIsNotNone(step.block)
+        # R90 (1) (stage 21 D11, latent in stage 19): the clash of 01/02 is played in the master
+        # and B's records are kept from the slave: the ask comes with the jump's
         self.assertEqual(codes(step), [("jump", gate.ASK, (3, D(2027, 2, 1), D(2027, 2, 4))),
-                                       ("jump_losses", gate.NOTE, (3,)), ("b_kept", gate.NOTE, ())])
+                                       ("jump_losses", gate.NOTE, (3,)), ("b_kept", gate.NOTE, ()),
+                                       ("clash_kept_b", gate.ASK, (D(2027, 2, 1), 620))])
 
 
 def noisy(block, edits):
@@ -1468,6 +1471,280 @@ class JumpLoanTest(unittest.TestCase):
         with mock.patch.object(gate, "loans_moved", side_effect=AssertionError("checked")):
             step = self.step(master, slave, None, [loan])
         self.assertEqual(step.verdict.kind, gate.GO)
+
+
+# ---------------------------------------------------------------- F-7 (stage 21, R90 (1))
+
+# stage 21's pair J: AS Roma (master), Cagliari Calcio (slave); its dumps are read in place
+# from the spike folder (`dumps21`), skipped without them (git-ignored data, as stage 19's)
+RA, RB = 0x001F4023, 0x00500016
+CLASH = 620                              # Cagliari - Roma (or Roma - Cagliari) of 01/02/2027
+
+
+def stage21(*names):
+    """The decompressed stage-21 dumps `names` (`dumps21\\<name>.bin.z` of the spike folder);
+    SkipTest when the folder or a file is missing."""
+    import zlib
+    from tests.test_sync_turns import real_spike_dir
+    spike = real_spike_dir()
+    paths = [spike / "dumps21" / (n + ".bin.z") for n in names] if spike else []
+    if not paths or not all(p.is_file() for p in paths):
+        raise unittest.SkipTest("stage-21 dumps not available")
+    return tuple(zlib.decompress(p.read_bytes()) for p in paths)
+
+
+def sheet_list(index):
+    """The squad-index list area of team-sheet entry `index` (`verify.drop_reload_noise`'s)."""
+    start = layout.SHEET_OFF + index * layout.SHEET_STRIDE
+    return start + layout.SHEET_LIST_REL, start + layout.SHEET_STRIDE
+
+
+class NoiseOnlyStepTest(unittest.TestCase):
+    """F-7 (stage 21, D7; ruling R90 (1)): a slave step whose block differs from the live slave
+    only by what `verify.drop_reload_noise` excuses writes nothing (verdict unchanged). The
+    slave here has already received the loop (`slave_go`'s block): the game's load then
+    changes bytes the loop takes from the master again."""
+
+    def setUp(self):
+        master, slave = dated(D(2026, 8, 25), D(2026, 8, 25))
+        with_b_players(master, slave)
+        self.master = bytes(master)
+        self.looped = bytes(transplant.loop_slave(self.master, bytes(slave), A, B).block)
+
+    def step(self, slave):
+        return steps.slave_step(self.master, slave, A, B, overlay.club_digest(slave, B))
+
+    def edited(self, *offsets):
+        out = bytearray(self.looped)
+        for off in offsets:
+            out[off] ^= 0x5A
+        return bytes(out)
+
+    def test_the_looped_slave_itself_gets_nothing(self):
+        self.assertEqual(self.step(self.looped), steps.Step("loop_slave", None, gate.verdict([])))
+
+    def test_one_clubs_sheet_list_or_a_flag_byte_is_noise(self):
+        lo, hi = sheet_list(C & layout.CLUB_INDEX_MASK)
+        flag = layout.player_off(9) + layout.PLAYER_FLAGS_REL        # C's player, not B's
+        for name, slave in (("one sheet list", self.edited(lo, lo + 7, hi - 1)),
+                            ("a flag byte", self.edited(flag)),
+                            ("both", self.edited(lo, flag))):
+            with self.subTest(name):
+                self.assertNotEqual(bytes(transplant.loop_slave(self.master, slave, A, B).block), slave)
+                self.assertEqual(self.step(slave), steps.Step("loop_slave", None, gate.verdict([])))
+
+    def test_two_clubs_sheet_lists_are_written(self):
+        # `drop_reload_noise` excuses at most one entry's list: two are no noise
+        (c_lo, _), (e_lo, _) = sheet_list(C & layout.CLUB_INDEX_MASK), sheet_list(E & layout.CLUB_INDEX_MASK)
+        slave = self.edited(c_lo, e_lo)
+        step = self.step(slave)
+        self.assertEqual((step.recipe, step.verdict), ("loop_slave", gate.verdict([])))
+        self.assertEqual(step.block, bytes(transplant.loop_slave(self.master, slave, A, B).block))
+        self.assertEqual(syncfake.diff_ranges(step.block, slave), [(c_lo, c_lo + 1), (e_lo, e_lo + 1)])
+
+    def test_one_byte_that_is_no_noise_is_written(self):
+        entry = layout.SHEET_OFF + (C & layout.CLUB_INDEX_MASK) * layout.SHEET_STRIDE
+        lo, _ = sheet_list(C & layout.CLUB_INDEX_MASK)
+        for name, off in (("a sheet entry's head", entry + 0x10),
+                          ("a byte of C's player record", layout.player_off(9) + 0x30)):
+            with self.subTest(name):
+                slave = self.edited(off, lo)            # with one sheet list beside it
+                want = bytes(transplant.loop_slave(self.master, slave, A, B).block)
+                self.assertNotEqual(want[off], slave[off])
+                step = self.step(slave)
+                self.assertEqual(step.block, want)
+                self.assertEqual(step.verdict, gate.verdict([]))
+        # F-1 (R65): the time-state stop byte the reload check excuses after a jump is no noise
+        # here (`drop_reload_noise` does not excuse it; a jump is never judged, above)
+        ts = (layout.TIME_STATE_STOP_BYTE_OFF, layout.TIME_STATE_STOP_BYTE_OFF + 1)
+        self.assertEqual(verify.drop_reload_noise([ts]), [ts])
+
+    def test_the_verdict_is_kept(self):
+        # no block, the findings of the step as they were (a note here, then an ask)
+        lo, _ = sheet_list(C & layout.CLUB_INDEX_MASK)
+        slave = self.edited(lo)
+        for finding in (gate.Finding("draw_replaced", gate.NOTE, (5480,)),
+                        gate.Finding("friendly_lost", gate.ASK, (9, D(2026, 9, 1)))):
+            with self.subTest(finding.code):
+                with mock.patch.object(gate, "check_loop", return_value=[finding]):
+                    step = self.step(slave)
+                self.assertEqual(step, steps.Step("loop_slave", None, gate.verdict([finding])))
+
+    def test_a_stop_is_unchanged(self):
+        lo, _ = sheet_list(C & layout.CLUB_INDEX_MASK)
+        slave = self.edited(lo)
+        step = steps.slave_step(self.master, slave, A, B, None)       # no digest: b_not_returned
+        self.assertEqual(step, steps.Step("loop_slave", None, gate.verdict(
+            [gate.Finding("b_not_returned", gate.STOP)])))
+
+    def test_a_jump_is_never_judged(self):
+        # at another date the block's date is no noise: the check is not even run there (a
+        # jump's block of stage 21 differs in 121956 ranges: 0.5 s more per step otherwise)
+        master, slave = dated(D(2026, 8, 13), D(2026, 8, 10))
+        with_b_players(master, slave)
+        with mock.patch.object(verify, "drop_reload_noise", side_effect=AssertionError("judged")):
+            step = steps.slave_step(bytes(master), bytes(slave), A, B, overlay.club_digest(bytes(slave), B))
+        self.assertIsNotNone(step.block)
+        self.assertEqual(step.verdict.kind, gate.ASK)
+
+    def test_a_deal_delivery_is_never_judged_noise(self):
+        # R90 (1): a delivery block is written even if it differed from the live slave only in
+        # noise (here forced: the loop's block made the live slave plus one flag byte)
+        after, slave, d, every = written_pair(deals.SALE_AB)
+        real = transplant.loop_slave(after, slave, A, B)
+        out = bytearray(slave)
+        out[layout.player_off(dl.B_SLOT) + layout.PLAYER_FLAGS_REL] ^= 0x40
+        forced = dataclasses.replace(real, block=out)
+        self.assertEqual(verify.drop_reload_noise(verify.diff_ranges(bytes(out), slave)), [])
+        with mock.patch.object(transplant, "loop_slave", return_value=forced), \
+                mock.patch.object(deals, "slave_side", return_value=[]), \
+                mock.patch.object(gate, "check_loop", return_value=[]), \
+                mock.patch.object(gate, "check_delivered", return_value=[]), \
+                mock.patch.object(verify, "outside_overlay", return_value=[]):
+            step = steps.slave_step(after, slave, A, B, overlay.club_digest(slave, B), None, every)
+        self.assertEqual((step.recipe, step.block, step.verdict), ("loop_slave", bytes(out), gate.verdict([])))
+
+
+class SkippedBaseTest(unittest.TestCase):
+    """F-7: a step that writes nothing leaves the base as it was (no verified write makes a new
+    one). The base and the block not written differ only in reload noise; nothing that reads
+    the base (the classification of the master AI's moves, their undo, the jump's loan check)
+    nor club B's digest (the deals' and the turn's) reads those bytes."""
+
+    def noisy_base(self, base, b):
+        out = bytearray(base)
+        out[layout.POINTER[0]:layout.POINTER[1]] = bytes(x ^ 0xFF for x in out[layout.POINTER[0]:layout.POINTER[1]])
+        for slot in range(layout.PLAYER_COUNT):        # every player's volatile byte
+            out[layout.player_off(slot) + layout.PLAYER_FLAGS_REL] ^= 0xFF
+        lo, hi = sheet_list(b & layout.CLUB_INDEX_MASK)  # B's own sheet list, the one list excused
+        out[lo:hi] = bytes(x ^ 0xFF for x in out[lo:hi])
+        self.assertEqual(verify.drop_reload_noise(verify.diff_ranges(bytes(out), base)), [])
+        return bytes(out)
+
+    def test_the_readers_of_the_base_ignore_the_noise(self):
+        import tests.test_sync_aimoves as aimoves_t
+        master, slave, base = (bytes(x) for x in aimoves_t.ai_world())
+        noisy = self.noisy_base(base, B)
+        moves, stops = aimoves.classify(master, slave, base, A, B)
+        self.assertEqual(len(moves), 2)
+        self.assertEqual(aimoves.classify(master, slave, noisy, A, B), (moves, stops))
+        self.assertEqual(aimoves.undo(master, slave, noisy, A, B, moves), aimoves.undo(master, slave, base, A, B, moves))
+        self.assertEqual(gate.loans_moved(master, noisy, slave, A, B), gate.loans_moved(master, base, slave, A, B))
+        self.assertEqual(overlay.club_digest(noisy, B), overlay.club_digest(base, B))
+        for m in (master, bytes(aimoves.undo(master, slave, base, A, B, moves)[0])):
+            self.assertEqual(steps.master_step(m, slave, A, B, noisy), steps.master_step(m, slave, A, B, base))
+
+    def test_on_stage_21s_pair(self):
+        master, written, reload = stage21("0003_20270103_s", "p1_s_0103_scritto", "p1_s_0103_reload")
+        would = bytes(transplant.loop_slave(master, reload, RA, RB).block)
+        self.assertEqual(verify.drop_reload_noise(verify.diff_ranges(would, written)), [])
+        self.assertEqual(overlay.club_digest(would, RB), overlay.club_digest(reload, RB))
+        self.assertEqual(aimoves.classify(master, reload, written, RA, RB),
+                         aimoves.classify(master, reload, would, RA, RB))
+        self.assertEqual(gate.loans_moved(master, written, reload, RA, RB),
+                         gate.loans_moved(master, would, reload, RA, RB))
+        noisy = self.noisy_base(written, RB)
+        self.assertEqual(aimoves.classify(master, reload, noisy, RA, RB),
+                         aimoves.classify(master, reload, written, RA, RB))
+
+
+class RealNoiseOnlyStepTest(unittest.TestCase):
+    """F-7 on stage 21's pair J at 03/01/2027 (both worlds; Cagliari plays AC Monza that day):
+    after the verified loop of p1 (and before it, and after p2's) the loop would write the same
+    5 ranges / 21 bytes of AC Monza's team-sheet list (entry 32) that every reload puts back:
+    no block now, recipe and verdict as before."""
+
+    def test_the_same_date_loop_writes_nothing(self):
+        master, written, reload, before, reload2 = stage21(
+            "0003_20270103_s", "p1_s_0103_scritto", "p1_s_0103_reload", "0005_20270103_s", "p2_s_0103_reload")
+        for name, slave in (("p1 reload", reload), ("before p1", before), ("p2 reload", reload2)):
+            with self.subTest(name):
+                r = transplant.loop_slave(master, slave, RA, RB)
+                ranges = verify.diff_ranges(bytes(r.block), slave)
+                self.assertEqual((len(ranges), sum(hi - lo for lo, hi in ranges)), (5, 21))
+                lo, hi = sheet_list(32)
+                self.assertTrue(all(lo <= a and b <= hi for a, b in ranges), ranges)
+                self.assertEqual(verify.drop_reload_noise(ranges), [])
+                step = steps.slave_step(master, slave, RA, RB, overlay.club_digest(slave, RB), written)
+                self.assertEqual(step, steps.Step("loop_slave", None, gate.verdict([])))
+
+
+def master_holding_b(master, slave, b):
+    """`master` holding club B's records as the slave has them except the time bytes
+    (`layout.PLAYER_TIME`, `+0x10C` bits 6-7 included): what a same-date return before the
+    clash leaves, then the clash and three days lived in the master."""
+    out = bytearray(master)
+    time = {i for lo, hi in layout.PLAYER_TIME for i in range(lo, hi)}
+    for slot in clubs.club_player_slots(slave, master, b):
+        p = layout.player_off(slot)
+        for i in range(layout.PLAYER_NEXT_REL):
+            if i == 0x10C:
+                out[p + i] = (master[p + i] & 0xC0) | (slave[p + i] & 0x3F)
+            elif i not in time:
+                out[p + i] = slave[p + i]
+    return bytes(out)
+
+
+class ClashKeptBTest(unittest.TestCase):
+    """R90 (1), stage 21 D11: a jump that keeps club B's records from the slave (`keep_b`) while
+    the master's world holds the clash played that the slave holds unplayed (the match
+    `giro._effective_b_match` leaves out) asks first: the clash's appearances of B's players
+    stay in the master only. No merge; a no changes nothing."""
+
+    def test_the_keep_b_jump_across_the_clash_asks(self):
+        master, slave = stage21("m14_2027-02-04", "J_s_0201_jump_pre")
+        jump = [("jump", gate.ASK, (3, D(2027, 2, 1), D(2027, 2, 4))), ("jump_losses", gate.NOTE, (3,))]
+        ask = ("clash_kept_b", gate.ASK, (D(2027, 2, 1), CLASH))
+        # a stale digest (the night's), none, and the slave's own: the slave renewed contracts on
+        # 31/01 that the master never got (+0x108, 10 players), so even the slave's digest keeps B
+        # (`ai_touched_b`): the clash's appearances would be lost the same way
+        for name, digest, touched in (("stale", "stale", []), ("none", None, []),
+                                      ("the slave's", overlay.club_digest(slave, RB),
+                                       [("ai_touched_b", gate.NOTE, (10,))])):
+            with self.subTest(name):
+                step = steps.slave_step(master, slave, RA, RB, digest)
+                self.assertEqual((step.recipe, step.keep_b, step.verdict.kind), ("loop_slave", True, gate.ASK))
+                self.assertIsNotNone(step.block)
+                self.assertEqual(codes(step), touched + jump + [("b_kept", gate.NOTE, ()), ask])
+
+    def test_the_master_holding_the_slaves_b_jumps_without_the_ask(self):
+        master, slave = stage21("m14_2027-02-04", "J_s_0201_jump_pre")
+        held = master_holding_b(master, slave, RB)
+        step = steps.slave_step(held, slave, RA, RB, overlay.club_digest(slave, RB))
+        self.assertEqual((step.recipe, step.keep_b), ("loop_slave", False))
+        self.assertIsNotNone(step.block)
+        self.assertEqual(codes(step), [("jump", gate.ASK, (3, D(2027, 2, 1), D(2027, 2, 4))),
+                                       ("jump_losses", gate.NOTE, (3,))])
+
+    def test_which_match_is_the_clash_in_the_master(self):
+        from dualml.sync import bmatches
+        m14, m13, slave = stage21("m14_2027-02-04", "m13_2027-02-01", "J_s_0201_jump_pre")
+        world = bmatches.master_world(m14, slave, RA, RB)[0]
+        found = steps._clash_in_master(world, slave, RA, RB)
+        self.assertEqual((found.number, found.date, found.played), (CLASH, D(2027, 2, 1), False))
+        # before the clash (the master on 01/02 not played yet): none; the clash of 03/10/2026,
+        # played in both worlds, is never named
+        self.assertIsNone(steps._clash_in_master(bmatches.master_world(m13, slave, RA, RB)[0], slave, RA, RB))
+        # the same number with other clubs in the master's world: not that match
+        other = bytearray(world)
+        off = layout.detail_off(CLASH)
+        home, away = other[off + layout.DETAIL_HOME:off + layout.DETAIL_HOME + 4], \
+            other[off + layout.DETAIL_AWAY:off + layout.DETAIL_AWAY + 4]
+        other[off + layout.DETAIL_HOME:off + layout.DETAIL_HOME + 4] = away
+        other[off + layout.DETAIL_AWAY:off + layout.DETAIL_AWAY + 4] = home
+        self.assertIsNone(steps._clash_in_master(bytes(other), slave, RA, RB))
+
+    def test_a_b_match_against_another_club_is_no_clash(self):
+        master, slave = dated(D(2026, 8, 25), D(2026, 8, 20))
+        loop.play(master, B_MATCH, 1, 1, entry=0x55)          # B - E, played in the master only
+        self.assertIsNone(steps._clash_in_master(bytes(master), bytes(slave), A, B))
+
+    def test_a_keep_b_jump_without_a_clash_does_not_ask(self):
+        master, slave = dated(D(2026, 8, 13), D(2026, 8, 10))
+        with_b_players(master, slave)
+        step = steps.slave_step(bytes(master), bytes(slave), A, B, None)
+        self.assertTrue(step.keep_b)
+        self.assertNotIn("clash_kept_b", [f.code for f in step.verdict.findings])
 
 
 # ---------------------------------------------------------------- golden

@@ -2704,6 +2704,96 @@ class GoldenStaleDigestTest(unittest.TestCase):
                 self.assertEqual(view.blocked, "")
 
 
+class NoiseOnlyControllerTest(unittest.TestCase):
+    """F-7 (stage 21, D7; ruling R90 (1)) in the window: a slave whose loop would write only
+    reload noise needs no passage - the view, the click and the write agree, and nothing of
+    the pair changes (digest, base, pending); R90 (1)'s D11 ask comes with the click's
+    question and is refused by the write until accepted."""
+
+    def ctl(self, a, b, master, slave, b_digest, name_a="AS Roma", name_b="Cagliari Calcio", p=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        c0 = config.register(config.default_config("."), "master", a, name_a)
+        self.cfg = config.register(c0, "slave", b, name_b)
+        self.path = os.path.join(tmp.name, "coppia.json")
+        p = p or pair.Pair(a=a, b=b, born=True, born_on=D(2026, 8, 1), b_digest=b_digest)
+        pair.save(dataclasses.replace(p, binding=pair.binding_of(self.cfg)), self.path)
+        self.snaps = MemSnaps()
+        self.snaps.save("master", master, None, SHA_M)
+        self.log = []
+        self.game = CaptureGame(self.log, slave)
+        self.mon = WriteMonitor(self.game, loaded("slave"))
+        return appsync.SyncController(self.cfg, pair_path=self.path, written=MemWritten(),
+                                      snaps=self.snaps, predumps=MemDumps(),
+                                      backups=FakeBackups(self.log), mon=self.mon, game=self.game)
+
+    def assert_nothing_to_do(self, c, master, slave, a, b):
+        before = c.pair
+        move = giro.next_move(master, slave, a, b, before.b_digest)
+        self.assertEqual(move.world, "slave")
+        view = c.view(loaded("slave"), CURRENT)
+        self.assertEqual(view, advisor.SyncView(world="slave", text=synctext.reason(move, c._names(master)),
+                                                step_needed=False))
+        self.assertEqual(c.preflight(loaded("slave"), CURRENT), appsync.Preflight(()))
+        self.assertEqual(c.do_write(loaded("slave"), frozenset(), CURRENT), ("nothing", []))
+        self.assertEqual(self.game.writes, [])
+        self.assertEqual((c.pair, pair.load(self.path)), (before, before))   # digest, base, no pending
+        self.assertIsNone(c.pair.pending)
+
+    def test_stage_21_at_03_01_needs_no_passage(self):
+        master, reload = stp.stage21("0003_20270103_s", "p1_s_0103_reload")
+        c = self.ctl(stp.RA, stp.RB, master, reload, overlay.club_digest(reload, stp.RB))
+        self.assert_nothing_to_do(c, master, reload, stp.RA, stp.RB)
+        self.assertEqual(c.view(loaded("slave"), CURRENT).text,
+                         "Cagliari Calcio gioca il 03/01/2027: prima la slave.")
+
+    def test_right_after_a_birth_on_a_day_b_plays(self):
+        # the born pair (its check excuses the same noise) on the birth date: the slave's load
+        # rebuilt one other club's team sheet; the first same-date loop writes nothing
+        master, slave = stp.dated(D(2026, 8, 22), D(2026, 8, 22))       # B - E on 22/08
+        stp.with_b_players(master, slave)
+        master = bytes(master)
+        out = bytearray(transplant.loop_slave(master, bytes(slave), A, B).block)
+        lo, _ = stp.sheet_list(stp.C & layout.CLUB_INDEX_MASK)
+        out[lo] ^= 0x5A
+        slave = bytes(out)
+        born, lines = appsync.born_pair(pair.Pair(a=A, b=B), master, slave, A, B, 3, names())
+        self.assertTrue(born.born, lines)
+        self.assertEqual(born.b_digest, overlay.club_digest(slave, B))
+        c = self.ctl(A, B, master, slave, born.b_digest, "AS Roma", "Frosinone", p=born)
+        self.assertEqual(giro.next_move(master, slave, A, B, born.b_digest).reason, "b_match_first")
+        self.assert_nothing_to_do(c, master, slave, A, B)
+
+    def test_the_clash_ask_comes_with_the_question(self):
+        master, slave = stp.stage21("m14_2027-02-04", "J_s_0201_jump_pre")
+        c = self.ctl(stp.RA, stp.RB, master, slave, SHA_OLD)       # the digest of 31/01, stale
+        names = c._names(master)
+        step = steps.slave_step(master, slave, stp.RA, stp.RB, SHA_OLD)
+        asks = [f for f in step.verdict.findings if f.kind == gate.ASK]
+        clash = gate.Finding("clash_kept_b", gate.ASK, (D(2027, 2, 1), stp.CLASH))
+        self.assertEqual([f.code for f in asks], ["jump", "clash_kept_b"])
+        pre = c.preflight(loaded("slave"), CURRENT)
+        self.assertEqual(pre, appsync.Preflight(syncchain.plan("slave", "slave", True),
+                                                question=synctext.question(asks, names),
+                                                accepted=frozenset({"jump", "clash_kept_b"})))
+        self.assertIn("Lo scontro diretto del 01/02/2027 è nella master: con la versione della slave "
+                      "dei giocatori di Cagliari Calcio, le loro presenze di quella partita non "
+                      "arrivano nella slave. Passo lo stesso?", pre.question)
+        # the jump alone accepted: the write refuses with the clash's line, nothing written
+        before = c.pair
+        self.assertEqual(c.do_write(loaded("slave"), frozenset({"jump"}), CURRENT),
+                         ("failed", [synctext.finding(clash, names)]))
+        self.assertEqual((self.game.writes, c.pair), ([], before))
+
+    def test_without_the_clash_no_ask(self):
+        master, slave = stp.stage21("m14_2027-02-04", "J_s_0201_jump_pre")
+        held = stp.master_holding_b(master, slave, stp.RB)
+        c = self.ctl(stp.RA, stp.RB, held, slave, overlay.club_digest(slave, stp.RB))
+        pre = c.preflight(loaded("slave"), CURRENT)
+        self.assertEqual((pre.stop, pre.accepted), ("", frozenset({"jump"})))
+        self.assertNotIn("scontro diretto", pre.question)
+
+
 class ProvenTest(unittest.TestCase):
     def test_every_switch_is_off_and_the_module_imports_nothing(self):
         import ast

@@ -11,7 +11,7 @@ from typing import Sequence
 
 from dualml import blockmap
 from dualml.sync import (SyncError, aimoves, bmatches, clubs, cups, deals, gate, giro, layout as L,
-                         overlay, returnb, transplant, turns, verify)
+                         matches, overlay, returnb, transplant, turns, verify)
 
 NONE, RETURN_B, PLACE_CUP, LOOP_SLAVE = "none", "return_b", "place_cup", "loop_slave"
 DEAL = "deal"            # the master's write of a deal between the two user clubs (Task 13)
@@ -111,6 +111,30 @@ def _jump_only(findings: Sequence[gate.Finding], lived: datetime.date) -> bool:
     `jump_across` of another day included) judges the two input worlds and stays."""
     own = gate.Finding("jump_across", gate.STOP, (lived,))
     return all(f == own or f == gate.TIMESTATE_ERROR for f in findings if f.kind == gate.STOP)
+
+
+def _noise_only(block: bytes, live: bytes) -> bool:
+    """F-7 (stage 21, D7; ruling R90 (1)): `block` differs from `live` only by what the
+    reload check excuses (`verify.drop_reload_noise`: the pointer, byte `+0x113` of any player
+    record, the squad-index list of at most one team sheet). The game's load rebuilds such
+    bytes (the team sheet of club B's opponent of the day, stages 13, 19, 21), so a write of
+    them is due again after every verified reload and its check could never tell it from no
+    write at all. `block == live` is noise only too (nothing to write either way)."""
+    return not verify.drop_reload_noise(verify.diff_ranges(block, live))
+
+
+def _clash_in_master(world: bytes, slave: bytes, a: int, b: int):
+    """R90 (1), stage 21 D11: club B's first match against club A (the slave's order) that the
+    slave holds unplayed while the master's world (`world`, numbered as the slave) holds the
+    record of the same number and clubs played: the clash played in the master and not looped
+    yet, the match `giro._effective_b_match` leaves out. None when there is none."""
+    for d in matches.club_details(slave, b):
+        if d.played or a not in (d.home, d.away):
+            continue
+        w = matches.detail(world, d.number)
+        if w is not None and w.played and (w.home, w.away) == (d.home, d.away):
+            return d
+    return None
 
 
 def _not_in_master(e: deals.NotInMaster, pending_deals: Sequence[deals.Deal]) -> gate.Finding:
@@ -311,7 +335,11 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
     or when the master's AI changed more than the time bytes (design sec 5.1).
     After the loop the two worlds may differ only in the user overlay, plus club
     B's records with `keep_b` (note 9). The loop's block holding a cup hole
-    (`_cup_hole`) is a stop.
+    (`_cup_hole`) is a stop. Ruling R90 (1): with `keep_b`, the master's world holding the
+    clash played that the slave holds unplayed (`_clash_in_master`) is an ask `clash_kept_b`
+    (its date, its number): the clash's appearances of B's players do not reach the slave.
+    F-7 (R90 (1)): at the same date with no deal delivered, a block that differs from the live
+    slave only by reload noise (`_noise_only`) is not returned (no block, verdict unchanged).
     """
     recipe = NONE
     held: list[gate.Finding] = []      # R76 (A-I-3): R40's stops held for the lived day
@@ -406,6 +434,17 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
         if outside:
             findings.append(gate.Finding("outside_overlay", gate.STOP, (len(outside),)))
         findings += _cup_hole(r.block, "slave")
+        if keep_b:
+            # R90 (1), stage 21 D11: B's records kept from the slave while the master's world
+            # holds the clash played: its appearances of B's players stay in the master only
+            clash = _clash_in_master(bmatches.master_world(master, slave, a, b)[0], slave, a, b)
+            if clash is not None:
+                findings.append(gate.Finding("clash_kept_b", gate.ASK, (clash.date, clash.number)))
+        if dm == ds and not written and _noise_only(r.block, slave):
+            # F-7, R90 (1): only reload noise left to write (the same rule as the reload check,
+            # so nothing is skipped that the check could verify): no block, verdict unchanged.
+            # A delivery of deals is always written; a jump's date is never noise
+            return Step(recipe, None, gate.verdict(findings), keep_b=keep_b)
         return _step(recipe, r.block, slave, findings, keep_b=keep_b)
     except deals.NotInMaster as e:
         return _stop(recipe, held + [_not_in_master(e, pending_deals)])

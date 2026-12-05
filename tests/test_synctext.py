@@ -59,6 +59,7 @@ GATE = {
     "slave_lives_day": (gate.NOTE, (D(2027, 1, 31),)),
     "deal_not_in_master": (gate.STOP, (3, 12)),
     "slave_day_first": (gate.NOTE, (D(2026, 12, 31),)),
+    "clash_kept_b": (gate.ASK, (D(2027, 2, 1), 620)),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -384,6 +385,26 @@ class TextTest(unittest.TestCase):
                          "dalla master.")
         self.assertEqual(T.finding(gate.Finding("slave_lives_day", gate.NOTE), N),
                          "Il ? la slave deve passarlo da sola: per ora non porto nulla dalla master.")
+
+    def test_clash_kept_b_text(self):
+        # R90 (1), stage 21 D11: the ask before a jump that keeps B's players as the slave has
+        # them while the clash is played in the master only; alone, then as the question
+        clash = gate.Finding("clash_kept_b", gate.ASK, (D(2027, 2, 1), 620))
+        self.assertEqual(T.finding(clash, N),
+                         "Lo scontro diretto del 01/02/2027 è nella master: con la versione della slave "
+                         "dei giocatori di Benevento, le loro presenze di quella partita non arrivano "
+                         "nella slave.")
+        self.assertEqual(T.finding(gate.Finding("clash_kept_b", gate.ASK), N),
+                         "Lo scontro diretto del ? è nella master: con la versione della slave dei "
+                         "giocatori di Benevento, le loro presenze di quella partita non arrivano nella "
+                         "slave.")
+        jump = gate.Finding("jump", gate.ASK, (3, D(2027, 2, 1), D(2027, 2, 4)))
+        self.assertEqual(T.question([jump, clash], N),
+                         "Benevento salterà 3 giorni (dal 01/02/2027 al 04/02/2027): in quei giorni non "
+                         "si allena, e una trattativa aperta nella slave che scade in quei giorni può "
+                         "andare persa. Lo scontro diretto del 01/02/2027 è nella master: con la "
+                         "versione della slave dei giocatori di Benevento, le loro presenze di quella "
+                         "partita non arrivano nella slave. Passo lo stesso?")
 
     def test_counts_of_one_are_singular(self):
         # R69 (2): no "1 giocatori"; every text that carries a count

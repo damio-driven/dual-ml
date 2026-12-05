@@ -875,6 +875,75 @@ class ProvaTest(SyncStepCase):
                              steps.slave_step(master, slave, A, B, digest))
 
 
+class Stage21Test(SyncStepCase):
+    """F-7 and R90 (1) on stage 21's pair J (AS Roma master, Cagliari Calcio slave; spike dumps
+    read in place, skipped without them): at 03/01/2027 `stato` and `esegui` say there is
+    nothing to write (D7); on the jump of 01/02 the clash's ask is put before the write, and
+    a no writes nothing (D11)."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = dataclasses.replace(self.cfg, master=config.World(MASTER_SLOT, ts.RA, "AS Roma"),
+                                       slave=config.World(SLAVE_SLOT, ts.RB, "Cagliari Calcio"))
+
+    def real_pair(self, b_digest):
+        p = pair.Pair(a=ts.RA, b=ts.RB, born=True, born_on=D(2026, 12, 1), b_digest=b_digest,
+                      binding=pair.binding_of(self.cfg))
+        pair.save(p, self.pair_path)
+        return p
+
+    def names(self, *blocks):
+        clubs = {}
+        for block in blocks:
+            clubs.update({t: c.name for t, c in blockmap.clubs(block).items()})
+        return synctext.Names("AS Roma", "Cagliari Calcio", clubs)
+
+    def test_stato_and_esegui_at_03_01_write_nothing(self):
+        master, reload = ts.stage21("0003_20270103_s", "p1_s_0103_reload")
+        p = self.real_pair(overlay.club_digest(reload, ts.RB))
+        self.env(reload, "slave", master)
+        self.assertEqual(self.run_cmd(["stato"]), 0)
+        move = giro.next_move(master, reload, ts.RA, ts.RB, p.b_digest)
+        self.assertEqual(self.out[-2:], [
+            syncstep.MOVE_LINE % ("slave", "Cagliari Calcio gioca il 03/01/2027: prima la slave."),
+            syncstep.STEP_NOTHING % ("slave", "loop_slave")])
+        self.assertEqual(synctext.reason(move, self.names(reload, master)),
+                         "Cagliari Calcio gioca il 03/01/2027: prima la slave.")
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+        self.assertEqual(self.out, [syncstep.STEP_NOTHING % ("slave", "loop_slave"), syncstep.NOTHING])
+        self.assert_no_write()
+        self.assertEqual(self.pair_now(), p)
+        # acceptance check 10's step (`--prova-passi-6-7`) is the product's here: nothing either
+        self.assertEqual(syncstep.prova_slave_step(master, reload, ts.RA, ts.RB, p.b_digest),
+                         steps.Step("loop_slave", None, gate.verdict([])))
+
+    def test_esegui_asks_before_the_jump_across_the_clash(self):
+        master, slave = ts.stage21("m14_2027-02-04", "J_s_0201_jump_pre")
+        p = self.real_pair("0" * 64)                       # the digest of 31/01, stale
+        step = steps.slave_step(master, slave, ts.RA, ts.RB, p.b_digest)
+        asks = [f for f in step.verdict.findings if f.kind == gate.ASK]
+        self.assertEqual([f.code for f in asks], ["jump", "clash_kept_b"])
+        names = self.names(slave, master)
+        clash = gate.Finding("clash_kept_b", gate.ASK, (D(2027, 2, 1), ts.CLASH))
+        for answers in (["no"], [""], []):
+            with self.subTest(answers=answers):
+                self.out.clear()
+                self.prompts.clear()
+                self.env(slave, "slave", master)
+                self.assertEqual(self.run_cmd(["esegui", "--si"], answers), 1)
+                self.assert_said(syncstep.FINDING_LINE % ("domanda", "clash_kept_b", synctext.finding(clash, names)))
+                self.assert_said(synctext.question(asks, names))
+                self.assertTrue([line for line in self.out if line.endswith(
+                    " Lo scontro diretto del 01/02/2027 è nella master: con la versione della slave "
+                    "dei giocatori di Cagliari Calcio, le loro presenze di quella partita non "
+                    "arrivano nella slave. Passo lo stesso?")])
+                self.assertEqual(self.prompts, [syncstep.ASK_PROMPT])
+                self.assert_said(restoredump.CANCELLED)
+                self.assert_no_write()
+                self.assertEqual(self.pair_now(), p)
+
+
 class TabelleTest(SyncStepCase):
     """Acceptance check T-1: `esegui`, `tabelle --prova-tabelle`, save, reload, `verifica`."""
 
