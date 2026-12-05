@@ -977,6 +977,23 @@ class WriteSideTest(ControllerTest):
                                         announce=lambda: seen.append(4))[0], "failed")
         self.assertEqual(seen, [])
 
+    def test_a_raising_announce_never_stops_a_recorded_write(self):
+        # F-9 (review of F-8, m-2, mutant K4): `announce` raising right before the first byte
+        # (the pending already on disk) is swallowed; the write goes on as without it
+        def boom():
+            raise RuntimeError("la finestra non risponde")
+        c = self.slave_ready()
+        got = c.do_write(self.status(), frozenset(), CURRENT, announce=boom)
+        log, writes = list(self.log), list(self.game.writes)
+        self.assertEqual(got, ("ok", [synctext.safety_done(1, 12)]))
+        self.assertIn("write_ranges", log)
+        self.assertEqual(len(writes), 1)
+        self.assertIsNotNone(pair.load(self.pair_path).pending)       # recorded, left for its check
+        c = self.slave_ready()                                         # the same write, no announce
+        self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT),
+                         ("ok", [synctext.safety_done(2, 12)]))         # the next dump number
+        self.assertEqual((self.log, self.game.writes), (log, writes))
+
     def test_do_write_lines_carry_the_notes(self):
         master, slave = sstep.master_go()
         self.born()

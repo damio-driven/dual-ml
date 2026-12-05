@@ -449,6 +449,26 @@ class StatoTest(SyncStepCase):
                 self.assertEqual(line in self.out, said)
                 self.assertEqual(self.out[-1 - said], syncstep.STEP_NOTHING % ("slave", "loop_slave"))
 
+    def test_stato_keeps_the_notes_beside_the_hidden_stale_stop(self):
+        # F-9 (review of F-8, m-3, mutant K5): only the `b_not_returned` stop is left out on the
+        # slave's turn; a note of the same step is still printed, after the step line
+        master, slave = slave_go()
+        self.set_pair()
+        real = giro.next_move(master, slave, A, B, None)
+        note = gate.Finding("jump_losses", gate.NOTE, (3,))
+        stop = gate.Finding("b_not_returned", gate.STOP)
+        step = steps.Step("loop_slave", None, gate.verdict([note, stop]))
+        names = synctext.Names("A", "B", {t: c.name for t, c in blockmap.clubs(slave).items()})
+        note_line = syncstep.FINDING_LINE % ("nota", "jump_losses", synctext.finding(note, names))
+        stop_line = syncstep.FINDING_LINE % ("stop", "b_not_returned", synctext.finding(stop, names))
+        self.assertTrue(synctext.finding(note, names))
+        self.env(slave, "slave", master)
+        with mock.patch.object(giro, "next_move", return_value=dataclasses.replace(real, world="slave")), \
+                mock.patch.object(syncstep, "_step", return_value=step):
+            self.assertEqual(self.run_cmd(["stato"]), 0)
+        self.assertEqual(self.out[-2:], [syncstep.STEP_NOTHING % ("slave", "loop_slave"), note_line])
+        self.assertNotIn(stop_line, self.out)
+
     def test_stato_names_the_jump_before_b_match(self):
         # F-4 (D6): "prima la slave" with a jump due in the slave says the passage comes first
         master, slave = slave_jump()
