@@ -731,13 +731,41 @@ class GoldenUndoTest(unittest.TestCase):
 
     WANT = {
         "undo_ai_jan_s13": (95, True, (
-            aimoves.AiMove(22191, 133191, "arrival", 0x00500016, 0x002E8015),     # Ciocci, Bologna
-            aimoves.AiMove(1303, 178103, "arrival", 0x00500016, 0x002F8026),      # Vinciati, Udinese
-            aimoves.AiMove(757, 178091, "departure", 0x04244147, 0x00500016))),   # Trepy, Pisa
+            aimoves.AiMove(22191, 133191, "arrival", 0x00500016, 0x002E8015),     # Ciocci, Bologna: transfer in
+            aimoves.AiMove(1303, 178103, "arrival", 0x00500016, 0x002F8026),      # Vinciati, Udinese: LOAN IN
+            aimoves.AiMove(757, 178091, "departure", 0x04244147, 0x00500016))),   # Trepy, Pisa: transfer out
         "undo_ai_jan_s14": (71, False, (
-            aimoves.AiMove(1303, 178103, "arrival", 0x00500016, 0x002F8026),      # Vinciati
-            aimoves.AiMove(817, 182259, "arrival", 0x00500016, 0x001F0018))),     # Bonanno, Fiorentina
+            aimoves.AiMove(1303, 178103, "arrival", 0x00500016, 0x002F8026),      # Vinciati: LOAN IN
+            aimoves.AiMove(817, 182259, "arrival", 0x00500016, 0x001F0018))),     # Bonanno, Fiorentina: LOAN IN
     }
+    # R120: the AI's loans into club B among the undone moves (slot -> loan end in the
+    # master before the undo); every other move of the two cases is a transfer
+    LOANS_IN = {"undo_ai_jan_s13": {1303: D(2027, 6, 30)},
+                "undo_ai_jan_s14": {1303: D(2027, 12, 31), 817: D(2027, 6, 30)}}
+
+    def test_the_loans_in_come_back_from_the_base(self):
+        # R120 (ai-loan-undo-check sec 3): before the undo each loan in is at B with its
+        # owner (+0x130 = the club he goes back to), its end (+0x13C) and bit 0 of +0x11A;
+        # after `master_step` all four fields are the base's (no loan: FF FF 00 00, bit 0
+        # clear); the transfers carry no loan before or after
+        for c in golden.cases("undo"):
+            live, slave, base = (golden.load(c[k]) for k in ("live_before", "slave", "base"))
+            step = steps.master_step(live, slave, c["a"], c["b"], base)
+            self.assertEqual((step.recipe, step.verdict.kind), ("return_b", gate.GO))
+            for mv in self.WANT[c["id"]][2]:
+                with self.subTest(case=c["id"], player=mv.player):
+                    club, owner, end, byte = loan_fields(live, mv.slot)
+                    p = layout.player_off(mv.slot)
+                    if mv.slot in self.LOANS_IN[c["id"]]:
+                        self.assertEqual((club, owner), (c["b"], mv.club_back))
+                        self.assertEqual(blockmap.date_at(live, p + layout.PLAYER_LOAN_END),
+                                         self.LOANS_IN[c["id"]][mv.slot])
+                        self.assertTrue(layout.loan_marked(byte))
+                    else:
+                        self.assertEqual((end, layout.loan_marked(byte)), (layout.LOAN_END_NONE, False))
+                    self.assertEqual(loan_fields(step.block, mv.slot), loan_fields(base, mv.slot))
+                    self.assertEqual(loan_fields(step.block, mv.slot)[2], layout.LOAN_END_NONE)
+                    self.assertFalse(layout.loan_marked(loan_fields(step.block, mv.slot)[3]))
 
     # F-8 (D13): pqundo.py wrote Ciocci's entry at Bologna with the bare slot 0x56AF, the
     # base holds 0xE6FC56AF; the product's undo now writes the base's word: the written
@@ -826,7 +854,9 @@ class RealUndoHighWordTest(unittest.TestCase):
     """F-8 (stage 21, D13): the product's undo of 28/01/2027 on pair J (AS Roma, Cagliari
     Calcio) wrote Ciocci's entry at Bologna as 0x000056AF; the base the slave last received
     (and the slave) hold 0xE6FC56AF. Read in place from the spike folder, skipped without
-    it: the master before the undo, the slave, the base, the block the product wrote."""
+    it: the master before the undo, the slave, the base, the block the product wrote. The
+    same step undoes a LOAN OUT of club B (Sulev, lent to Pisa by the master's AI; R120):
+    `test_the_loan_out_of_b_comes_back_from_the_slave`."""
 
     BOLOGNA, CIOCCI = 0x002E8015, 133191
     BASE = "3ee718062ec026f6563c1d800361b18c48f5c952f011b7df4926753439754059"
@@ -868,6 +898,63 @@ class RealUndoHighWordTest(unittest.TestCase):
         step = steps.master_step(self.pre, self.slave, stp.RA, stp.RB, bytes(zero))
         self.assertEqual((step.recipe, step.verdict.kind), ("return_b", gate.GO))
         self.assertEqual(self.entry(step.block)[2:], (0xE6FC56AF, self.CIOCCI))
+
+    SULEV, SULEV_SLOT, PISA = 178092, 748, 0x04244147
+
+    def test_the_loan_out_of_b_comes_back_from_the_slave(self):
+        # R120: the same step holds a LOAN OUT of club B - the master's AI lent Sulev to Pisa
+        # until 30/06/2027 (owner B at +0x130, bit 0 of +0x11A); undone as a departure, his
+        # loan fields come back as the slave has them (at B, no loan), as the product wrote
+        # them on the game that night
+        self.assertEqual(clubs.player_id(self.pre, self.SULEV_SLOT), self.SULEV)
+        club, owner, end, byte = loan_fields(self.pre, self.SULEV_SLOT)
+        self.assertEqual((club, owner, end, layout.loan_marked(byte)),
+                         (self.PISA, stp.RB, JUNE_30_2027, True))
+        step = steps.master_step(self.pre, self.slave, stp.RA, stp.RB, self.base)
+        self.assertIn(("ai_undone", gate.NOTE, (self.SULEV, aimoves.DEPARTURE, self.PISA, stp.RB)),
+                      codes(step.verdict.findings))
+        got = loan_fields(step.block, self.SULEV_SLOT)
+        self.assertEqual(got, loan_fields(self.slave, self.SULEV_SLOT))
+        self.assertEqual(got, loan_fields(self.written, self.SULEV_SLOT))
+        self.assertEqual(got[:3], (stp.RB, layout.NO_TOKEN, layout.LOAN_END_NONE))
+        self.assertFalse(layout.loan_marked(got[3]))
+
+
+class RealAiLoanUndoTest(unittest.TestCase):
+    """R120 (ai-loan-undo-check sec 2), the 20b pair read in place (AS Roma master, Wrexham
+    slave, both 31/01/2027): the master's AI took two players on loan into club B (Wrexham)
+    until 30/06/2027 - Ajala from West Ham, Agyei from Burnley; base = the slave of 03/01 as
+    the master last received it; `pqundo`'s written block of that night for comparison."""
+    A_TOKEN, B_TOKEN = 0x001F4023, 0x05ED410F
+    # slot, id, owner (the club he goes back to)
+    LOANS = ((8460, 182423, 0x001A410D), (7922, 160177, 0x005E80FC))
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pre, cls.slave, cls.base, cls.written = spike_dumps(
+            "dumps20", "b_M_0131_undo_pre", "b_S_0131", "b_S_0103_synced", "b_M_0131_undo_written")
+
+    def test_the_two_loans_in_are_undone(self):
+        self.assertEqual((blockmap.current_date(self.pre), blockmap.current_date(self.slave)),
+                         (D(2027, 1, 31), D(2027, 1, 31)))
+        step = steps.master_step(self.pre, self.slave, self.A_TOKEN, self.B_TOKEN, self.base)
+        self.assertEqual((step.recipe, step.verdict.kind), ("return_b", gate.GO))
+        self.assertEqual([f for f in codes(step.verdict.findings) if f[0] == "ai_undone"],
+                         [("ai_undone", gate.NOTE, (pid, aimoves.ARRIVAL, self.B_TOKEN, owner))
+                          for _, pid, owner in self.LOANS])
+        for slot, pid, owner in self.LOANS:
+            with self.subTest(player=pid):
+                self.assertEqual(clubs.player_id(self.pre, slot), pid)
+                # before: at B on loan from his owner until 30/06/2027, bit 0 set
+                club, prev, end, byte = loan_fields(self.pre, slot)
+                self.assertEqual((club, prev, end, layout.loan_marked(byte)),
+                                 (self.B_TOKEN, owner, JUNE_30_2027, True))
+                # after: the base's fields - at his owner, no loan, bit 0 clear - as pqundo wrote
+                got = loan_fields(step.block, slot)
+                self.assertEqual(got, loan_fields(self.base, slot))
+                self.assertEqual(got, loan_fields(self.written, slot))
+                self.assertEqual(got[:3], (owner, layout.NO_TOKEN, layout.LOAN_END_NONE))
+                self.assertFalse(layout.loan_marked(got[3]))
 
 
 if __name__ == "__main__":
