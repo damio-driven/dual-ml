@@ -6191,6 +6191,74 @@ class ProvaBannerTest(unittest.TestCase):
         self.assertEqual(tkfont.Font(root=a, font=a.prova_label.cget("font")).actual("weight"), "bold")
 
 
+class RegistroTest(unittest.TestCase):
+    """F-8 (stage 21, D14): the Registro wraps long lines and keeps them whole (it was a
+    Listbox: lines wider than the window were cut). Its Listbox-like reading (`size`, `get`)
+    is kept for the tests; the line's text is as before («HH:MM  testo»)."""
+    LONG = ("Il 31/01/2027 la slave deve passarlo da sola: per ora non porto nulla dalla master. "
+            * 4).strip()
+
+    def make(self):
+        a = app.App(StubMonitor(monitor.Status(monitor.NO_GAME)), StubWatcher(), StubStore(),
+                    config.default_config("."), "unused.json", poll_ms=10**9)
+        self.addCleanup(a.destroy)
+        return a
+
+    def shown(self, a):
+        """The lines of the Registro's text widget, as shown (one per entry)."""
+        return a.log_list.text.get("1.0", "end-1c").split("\n")
+
+    def test_a_long_line_is_kept_whole_and_wrapped(self):
+        a = self.make()
+        self.assertGreater(len(self.LONG), 300)
+        a.log("corta")
+        a.log(self.LONG)
+        a.log("ultima")
+        lines = a.log_list.get(0, "end")
+        self.assertEqual([l.split("  ", 1)[1] for l in lines][-3:], ["corta", self.LONG, "ultima"])
+        self.assertRegex(lines[-2], r"^\d\d:\d\d  Il 31/01/2027")
+        self.assertEqual(self.shown(a)[-3:], list(lines[-3:]))     # the whole line, in the widget
+        self.assertEqual(a.log_list.get("end"), lines[-1])
+        self.assertEqual(a.log_list.text.cget("wrap"), "word")
+
+    def test_read_only_with_a_scrollbar_and_selectable(self):
+        a = self.make()
+        a.log(self.LONG)
+        t = a.log_list.text
+        self.assertEqual(t.cget("state"), "disabled")           # the owner cannot type in it
+        t.insert("end", "x")                                     # ignored while disabled
+        self.assertEqual(self.shown(a)[-1], a.log_list.get("end"))
+        self.assertTrue(t.cget("yscrollcommand"))                # a vertical scrollbar follows it
+        self.assertEqual(str(a.log_list.bar.cget("orient")), "vertical")
+        self.assertTrue(str(a.log_list.bar.cget("command")))
+        # a line can be selected with the mouse (and so copied), as in the Listbox
+        n = a.log_list.size()
+        t.tag_add("sel", "%d.0" % n, "%d.end" % n)
+        self.assertEqual(t.get("sel.first", "sel.last"), a.log_list.get("end"))
+
+    def test_order_trim_and_auto_scroll(self):
+        a = self.make()
+        with mock.patch.object(a.log_list.text, "see") as see:
+            for i in range(app.LOG_MAX + 5):
+                a.log("riga %d" % i)
+        see.assert_called_with("end")
+        self.assertEqual(see.call_count, app.LOG_MAX + 5)
+        self.assertEqual(a.log_list.size(), app.LOG_MAX)
+        lines = [l.split("  ", 1)[1] for l in a.log_list.get(0, "end")]
+        self.assertEqual(lines[0], "riga 5")
+        self.assertEqual(lines[-1], "riga %d" % (app.LOG_MAX + 4))
+        self.assertEqual(self.shown(a), list(a.log_list.get(0, "end")))
+        self.assertEqual(a.log_list.get(0), a.log_list.get(0, "end")[0])
+
+    def test_empty(self):
+        a = self.make()
+        self.assertEqual(a.log_list.size(), len(a.log_list.get(0, "end")))
+        a.log_list.delete(0, "end")
+        self.assertEqual((a.log_list.size(), a.log_list.get(0, "end"), a.log_list.get("end")),
+                         (0, (), ""))
+        self.assertEqual(self.shown(a), [""])
+
+
 class ScreenGuardTest(unittest.TestCase):
     """R75 (3): the window tests never show a window or a real dialog (`tests.screenguard`)."""
 

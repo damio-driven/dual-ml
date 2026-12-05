@@ -186,6 +186,70 @@ def default_notify(kind: str) -> None:
         pass
 
 
+class Registro:
+    """The Registro (F-8, stage 21 D14): a read-only `tk.Text` that wraps long lines at
+    word boundaries, with a vertical scrollbar (it was a Listbox, which cut every line
+    wider than the window). One entry per line, kept in `lines` too; the Listbox calls
+    the window and its tests use are kept: `insert("end", line)`, `delete(first, last)`,
+    `size()`, `get(index)` / `get(first, last)`, `see("end")`. The text stays selectable
+    (and so copyable) while disabled."""
+
+    def __init__(self, parent, height: int):
+        self.frame = ttk.Frame(parent)
+        # the Listbox's font and requested width (Text's defaults are TkFixedFont, 80 columns)
+        self.text = tk.Text(self.frame, height=height, width=20, wrap="word", font="TkDefaultFont",
+                            exportselection=False, state="disabled", takefocus=False)
+        self.bar = ttk.Scrollbar(self.frame, orient="vertical", command=self.text.yview)
+        self.text.configure(yscrollcommand=self.bar.set)
+        self.bar.pack(side="right", fill="y")
+        self.text.pack(side="left", fill="both", expand=True)
+        self.lines: list[str] = []
+
+    def pack(self, **kw) -> None:
+        self.frame.pack(**kw)
+
+    def _index(self, index) -> int:
+        return len(self.lines) - 1 if index == "end" else int(index)
+
+    def _redraw(self) -> None:
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", "\n".join(self.lines))
+        self.text.configure(state="disabled")
+
+    def insert(self, index, line: str) -> None:
+        if index != "end":
+            raise ValueError("the Registro only appends")
+        self.text.configure(state="normal")
+        self.text.insert("end", ("\n" if self.lines else "") + line)
+        self.text.configure(state="disabled")
+        self.lines.append(line)
+
+    def delete(self, first, last=None) -> None:
+        lo = self._index(first)
+        hi = lo if last is None else self._index(last)
+        if lo == hi == 0 and len(self.lines) > 1:   # the oldest line (LOG_MAX): no redraw
+            del self.lines[0]
+            self.text.configure(state="normal")
+            self.text.delete("1.0", "2.0")
+            self.text.configure(state="disabled")
+            return
+        del self.lines[lo:hi + 1]
+        self._redraw()
+
+    def size(self) -> int:
+        return len(self.lines)
+
+    def get(self, first, last=None):
+        if last is None:
+            i = self._index(first)
+            return self.lines[i] if 0 <= i < len(self.lines) else ""
+        return tuple(self.lines[self._index(first):self._index(last) + 1])
+
+    def see(self, index) -> None:
+        self.text.see(index)
+
+
 class App(tk.Tk):
     def __init__(self, mon, watcher, store, cfg, cfg_path, poll_ms: int = 1000, *,
                  tracker=None, state=None, state_path: str | None = None,
@@ -343,7 +407,7 @@ class App(tk.Tk):
 
         lf = ttk.LabelFrame(self, text="Registro")
         lf.pack(fill="x", padx=8, pady=8)
-        self.log_list = tk.Listbox(lf, height=5, exportselection=False)
+        self.log_list = Registro(lf, height=5)        # F-8 (D14): long lines wrap, kept whole
         self.log_list.pack(fill="x", padx=4, pady=4)
         self._set_buttons(False)
 
