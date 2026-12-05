@@ -6567,8 +6567,9 @@ class RegistroTest(unittest.TestCase):
 class AdviceAreaTest(unittest.TestCase):
     """F-11 (stage 23, D17): the advice area keeps one height, so the window's requested height
     and the buttons under it do not move when the advice wraps or changes (stage 23: 573 / 588
-    px offline, 748 / 763 on the game). It holds the longest advice of today (ADVICE_LINES), the
-    warning line and one spare line (F-3's refusal line); a longer text grows it, never cut."""
+    px offline, 748 / 763 on the game). It holds the longest advice of the turn rule
+    (ADVICE_LINES), the warning line and one spare line (F-3's refusal line); a longer text (a
+    stop, a hold: up to 12 lines) grows it, never cut (ruling R116: deliberate)."""
     setUp = PassageDoneLineTest.setUp
     make_panel = SwitchPanelTest.make
     auto_app = AutoSwitchTest.auto_app
@@ -6580,9 +6581,20 @@ class AdviceAreaTest(unittest.TestCase):
     TWO_LINES = ("Passaggio a AS Roma: salva nello slot 9. Non avanzare con AS Roma: Cagliari Calcio "
                  "gioca il 17/01/2027 e quella partita non è ancora nella master.")
 
-    def longest(self):
+    def longest_turn(self):
+        """The longest advice of the turn rule with the real pair's names (F-11 report): the LOAD
+        advice + a B match told with the slave's jump + the slave_day_first note."""
+        n = synctext.Names("AS Roma", "Wrexham AFC")
+        day = D(2027, 12, 31)
+        reason = synctext.reason(giro.Move("slave", "b_match_first", False, day, None), n,
+                                 jump=(day, day))
+        note = synctext.finding(gate.Finding("slave_day_first", gate.NOTE, (day,)), n)
+        return ("Passaggio: torna al menu principale e carica lo slot 19 (Wrexham AFC). "
+                + reason + " " + note)
+
+    def longest_hold(self):
         """The longest advice of today with the real pair's names and save folder (F-11 report):
-        the hold of a test pair made in another DualML folder, every difference."""
+        the hold of a test pair made in another DualML folder, every difference (12 lines)."""
         cfg = config.register(config.register(config.default_config("."), "master", 20, "AS Roma"),
                               "slave", 19, "Wrexham AFC")
         cfg = dataclasses.replace(cfg, save_dir=self.SAVE_DIR)
@@ -6622,10 +6634,10 @@ class AdviceAreaTest(unittest.TestCase):
     def test_the_window_and_the_buttons_keep_their_place(self):
         a = self.chain_app()
         self.warm(a)
-        longest = self.longest()
+        longest = self.longest_turn()
         a.advice_var.set(longest)
-        self.assertEqual(self.lines(a, a.advice_label), app.ADVICE_LINES)   # 12 lines today
-        base = self.layout(a, app.SAVING_TEXT)
+        self.assertEqual(self.lines(a, a.advice_label), app.ADVICE_LINES)   # 3 lines today
+        base = self.layout(a, app.SAVING_TEXT)                 # the shortest advice, 1 line
         for advice, warning in (("Gioca con AS Roma.", ""), (self.TWO_LINES, ""),
                                 (synctext.CHAIN_RUNNING, ""), (longest, ""),
                                 (self.TWO_LINES, "Il prestito di Mario Rossi con diritto di riscatto "
@@ -6654,6 +6666,23 @@ class AdviceAreaTest(unittest.TestCase):
         self.assertEqual(got[0], base[0] + grown)
         self.assertEqual(got[1][1], base[1][1] + grown)
         self.assertEqual(self.layout(a, "Gioca con AS Roma."), base)  # and come back
+
+    def test_a_hold_grows_the_area_and_is_whole(self):
+        # R116: a hold (12 lines today) is longer than the area on purpose: it grows the area,
+        # the buttons move down, every line is asked for; the turn's advice puts them back
+        a = self.chain_app()
+        self.warm(a)
+        base = self.layout(a, self.longest_turn())
+        hold = self.longest_hold()
+        got = self.layout(a, hold)
+        self.assertEqual(self.lines(a, a.advice_label), 12)
+        self.assertEqual(a.advice_var.get(), hold)
+        asked = a.advice_label.winfo_reqheight() + 2 + a.warning_label.winfo_reqheight() + 2
+        grown = asked - int(a.advice_area.grid_rowconfigure(0)["minsize"])
+        self.assertGreater(grown, 0)
+        self.assertEqual((got[0], got[1][1], got[2][1]), (base[0] + grown, base[1][1] + grown,
+                                                          base[2][1] + grown))
+        self.assertEqual(self.layout(a, self.longest_turn()), base)
 
 
 class TopLabelsTest(unittest.TestCase):

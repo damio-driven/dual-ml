@@ -85,12 +85,15 @@ DASH = "—"
 SAVING_TEXT = "Salvataggio in corso…"
 # F-11 (D23): an advice that names this button tells to press it (off while a chain runs)
 CHAIN_BUTTON = "«Esegui passaggio»"
-# F-11 (stage 23, D17): the advice area holds the longest advice the product gives today,
-# 12 lines of the bold font at wraplength 560 (measured offline from every advice text, with the
-# real pair's names and save folder: the hold of a test pair made in another DualML folder,
-# every difference, 1118 characters; the longest turn-rule advice is 3 lines), plus the warning
-# line and one spare line for F-3's refusal line; a longer text grows the area, never cut
-ADVICE_LINES = 12
+# F-11 (stage 23, D17; ruling R116): the advice area holds the longest advice of the turn rule,
+# 3 lines of the bold font at wraplength 560 (measured offline over every advice text with the
+# real pair's names: «Passaggio: torna al menu principale e carica lo slot …» + a B match with a
+# jump + the slave_day_first note), plus the warning line and one spare line for F-3's refusal
+# line. Deliberate: a longer text - a stop or a hold (up to 12 lines today: a test pair's hold
+# made in another DualML folder) - grows the area and moves the buttons down, never cut. Holds
+# are rare states and «Esegui passaggio» is off in them; the turn's advice is the everyday one,
+# and an area of 12 lines would make the window too tall for the owner's screen
+ADVICE_LINES = 3
 ADVICE_SPARE_LINES = 1
 COPY_FAILED_TEXT = " Copia non riuscita: vedi il Registro."
 READ_ERROR = "errore di lettura"
