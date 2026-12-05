@@ -823,6 +823,30 @@ class HighWordKeyTest(unittest.TestCase):
                     U.set_status(blk, *self.P, L.STATUS_LEFT)
                 self.assertEqual(U.short_kinds(bytes(blk), CLUB)[38], "unknown")
 
+    def test_the_slot_range_guard_at_the_last_slot(self):
+        # F-10 review m-1 (mutant B8, `slot <= PLAYER_COUNT`): a key's low u16 is a player's
+        # slot only below PLAYER_COUNT. The last slot keyed with its record word is his; a
+        # key with a high word whose low u16 is PLAYER_COUNT (0x676B) or past it names no
+        # player: "unknown", no row of anyone, and no record word is read for it (that read
+        # raises). A bare key past the last slot is "unknown" too, as before F-10
+        last = L.PLAYER_COUNT - 1
+        blk = world()
+        syncfake.put_player(blk, last, 70001, OTHER)
+        put_word(blk, last, HW | last)
+        keys = {10: (HW | last, 70001), 11: (HW | L.PLAYER_COUNT, 70002),
+                12: (HW | (L.PLAYER_COUNT + 1), 70003), 13: (L.PLAYER_COUNT, 70004)}
+        self.assertEqual(keys[11][0], 0x5A5A676B)
+        for k, key in keys.items():
+            put_row(blk, SHORT, k, key, b"\x30")
+            put_row(blk, SPELLS, k, key, b"\x5A")
+        self.assertEqual(U.short_kinds(bytes(blk), CLUB)[10:14], ["market", "unknown", "unknown", "unknown"])
+        self.assertEqual(U.rows_of(bytes(blk), last, 70001), [t[0] for t in L.USER_TABLES if t[0] in (SHORT, SPELLS)])
+        for slot, pid in ((L.PLAYER_COUNT, 70002), (L.PLAYER_COUNT + 1, 70003), (last, 70002), (last, 70003)):
+            with self.subTest(slot=slot, pid=pid):
+                self.assertEqual(U.rows_of(bytes(blk), slot, pid), [])
+        self.assertEqual(U.rows_of(bytes(blk), *TPL), [t[0] for t in L.USER_TABLES if t[0] != COPY1])
+        self.assertEqual(U.short_place(bytes(blk), CLUB), ("free", 38))
+
     def test_remove_with_rows_keyed_with_the_record_word(self):
         blk = self.world()
         U.remove(blk, *self.P)
