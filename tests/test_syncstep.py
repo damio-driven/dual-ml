@@ -160,6 +160,12 @@ class SyncStepCase(unittest.TestCase):
                         save_sha or sha(self.slot_bytes[role]))
 
     def set_pair(self, **fields):
+        if getattr(self, "MARKED", False):        # before the binding default: seeded_prova_pair binds
+            p = pair.seeded_prova_pair(self.cfg, os.path.dirname(os.path.abspath(self.pair_path)),
+                                       "test_fixture.py", D(2026, 12, 5),
+                                       a=A, b=B, born=True, born_on=D(2026, 8, 1), **fields)
+            pair.save(p, self.pair_path)
+            return p
         # F-6: a pair file as the code writes it now, bound to the test's settings (a file of
         # before F-6, without it, is `BindingStepTest`'s)
         fields.setdefault("binding", pair.binding_of(self.cfg))
@@ -2019,7 +2025,8 @@ class DealUsageTest(SyncStepCase):
         self.assertEqual(syncstep.USAGE, (
             "Uso: python -m dualml.syncstep stato | esegui [--si] [--prova-passi-6-7] "
             "[--prova-affari [--conferma-slot N]] | "
-            "verifica | fotografa | nascita [--si] | tabelle [--si] [--prova-tabelle] | misura [--volte N] | "
+            "verifica | fotografa | nascita [--si] [--coppia-di-prova [--conferma-slot N]] | "
+            "tabelle [--si] [--prova-tabelle] | misura [--volte N] | "
             "affare cessione GIOCATORE --costo N --ingaggio N --anni N [--si] [--prova-affari "
             "[--conferma-slot N]] | "
             "affare scambio GIOCATORE_A GIOCATORE_B --costo N --ingaggio N --anni N --ingaggio-altro N "
@@ -2064,6 +2071,8 @@ class DealUsageTest(SyncStepCase):
 
 
 class DealCommandTest(SyncStepCase):
+    MARKED = True                          # a test pair: --prova-affari passes the gate
+
     def setUp(self):
         super().setUp()
         self.deal_env()
@@ -2329,6 +2338,7 @@ class DealCommandTest(SyncStepCase):
 class DealMutexTest(SyncStepCase):
     """R27: `affare` (every sub-command) and `riscatto` take the mutex and refuse a held or
     unreadable pair file first."""
+    MARKED = True                          # a test pair: --prova-affari passes the gate
     COMMANDS = (SALE + ["--si", "--prova-affari", "--conferma-slot", "3"], ["riscatto", "1", "--si"], ["affare", "annulla", "1", "--si"])
 
     def setUp(self):
@@ -2569,6 +2579,8 @@ class DealForgetTest(SyncStepCase):
 
 
 class DealEseguiTest(SyncStepCase):
+    MARKED = True                          # a test pair: --prova-affari passes the gate
+
     def ready(self, deal, owner=None, kinds=None):
         self.master, self.slave = map(bytes, ts.deal_pair(owner))
         every = deal if isinstance(deal, tuple) else (deal,)
@@ -2787,6 +2799,7 @@ class DealVerificaTest(SyncStepCase):
 
 class DealFixRoundTest(SyncStepCase):
     """R74 (1) and (3) in `syncstep`."""
+    MARKED = True                          # a test pair: --prova-affari passes the gate
 
     def test_esegui_stops_plainly_when_club_a_has_no_place(self):
         master, slave = map(bytes, ts.deal_pair())
@@ -2834,6 +2847,7 @@ class DealFixRoundTest(SyncStepCase):
 class ProvaAffariOtherStepsTest(SyncStepCase):
     """`--prova-affari` on a step that is not the master's deal write: no question, no
     warning (re-review of f6d0aa3)."""
+    MARKED = True                          # a test pair: --prova-affari passes the gate
 
     def runs_as_without_the_flag(self):
         self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-affari"]), 0)
@@ -3095,3 +3109,429 @@ class BindingStepTest(SyncStepCase):
             self.assertEqual(syncstep.main(["stato"]), 1)
         mon.assert_not_called()                       # nothing started on the default slots
         self.assertEqual(out, [synctext.CONFIG_MISSING.format(again=synctext.AGAIN_COMMAND)])
+
+
+# ---------------------------------------------------------------- the "coppia di prova" marker
+
+PROVA_FLAGS = ["--si", "--prova-affari", "--conferma-slot", "3"]
+SWAP = ["affare", "scambio", str(AP), str(BP), "--costo", "-37500", "--ingaggio", "25000", "--anni", "1",
+        "--ingaggio-altro", "25000", "--anni-altro", "2"]
+LOAN = ["affare", "prestito", str(AP), "--costo", "12500", "--mesi", "6"]
+
+
+class ProvaCaseMixin:
+    """Helpers of the marker's tests (no test of its own)."""
+
+    def here(self):
+        return os.path.dirname(os.path.abspath(self.pair_path))
+
+    def seeded(self, pair_dir=None, cfg=None, **fields):
+        """A pair as a seed script writes it, for DualML's folder `pair_dir` (default: this one)."""
+        base = dict(a=A, b=B, born=True, born_on=D(2026, 8, 1))
+        base.update(fields)
+        return pair.seeded_prova_pair(cfg or self.cfg, pair_dir or self.here(), "seed_prova.py",
+                                      D(2026, 12, 5), **base)
+
+    def file_bytes(self):
+        with open(self.pair_path, "rb") as f:
+            return f.read()
+
+
+class ProvaGateTest(ProvaCaseMixin, SyncStepCase):
+    """B1, B3, B12: `--prova-affari` only on a test pair; the gate before the game is read."""
+    deal_env = DealCommandTest.deal_env
+
+    def refused_unmarked(self, argv):
+        before = pair_t.folder_state(self.root)
+        self.log.clear()
+        self.out.clear()
+        self.prompts.clear()
+        self.assertEqual(self.run_cmd(argv, ["3"]), 1)
+        self.assertEqual(self.out, [synctext.TEST_NOT_MARKED])
+        self.assertEqual(self.prompts, [])                  # no slot asked
+        self.assertEqual(self.log, [])                      # no poll, no game read
+        self.assert_no_write()
+        self.assertFalse(prova_said(self.out))
+        self.assertEqual(pair_t.folder_state(self.root), before)
+
+    def test_b1_prova_affari_refused_on_an_unmarked_pair(self):
+        cases = {
+            "esegui, the master's deal write": (
+                lambda: self.deal_env(deals_=(ts.a_deal(deals.SALE_AB, "new"),)), ["esegui"] + PROVA_FLAGS),
+            "affare cessione": (lambda: self.deal_env(), SALE + PROVA_FLAGS),
+            "affare scambio": (lambda: self.deal_env(), SWAP + PROVA_FLAGS),
+            "affare prestito": (lambda: self.deal_env(), LOAN + PROVA_FLAGS),
+            "riscatto": (lambda: self.deal_env("b", (dl.loan_with_option(deals.LOAN_BA),)),
+                         ["riscatto", "1"] + PROVA_FLAGS),
+        }
+        for name, (ready, argv) in cases.items():
+            with self.subTest(name):
+                ready()
+                self.refused_unmarked(argv)
+        with self.subTest("esegui, a master step that is no deal"):
+            master, slave = master_go()
+            self.set_pair()
+            self.env(master, "master", slave)
+            self.refused_unmarked(["esegui", "--si", "--prova-affari"])
+        with self.subTest("esegui, a slave delivery"):
+            after, slave, _d, every = ts.written_pair(deals.SALE_AB)
+            self.set_pair(b_digest=overlay.club_digest(slave, B), deals=tuple(every), next_deal=2)
+            self.env(slave, "slave", after)
+            self.refused_unmarked(["esegui", "--si", "--prova-affari"])
+
+    def test_b3_the_gate_comes_before_not_born(self):
+        master, slave = slave_go()
+        self.env(slave, "slave", master)
+        self.refused_unmarked(["esegui", "--si", "--prova-affari"])        # no pair at all
+        # a test pair not born yet: the gate lets it through, NOT_BORN as before
+        pair.save(self.seeded(born=False, born_on=None, birth_stage="slave_done"), self.pair_path)
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-affari"]), 1)
+        self.assertEqual(self.out, [syncstep.NOT_BORN])         # no new line on a valid test pair
+
+    def test_b2_the_gate_checks_the_place_again(self):
+        # defensive: a held pair never reaches it, but a direct call still refuses a mark
+        # that does not fit, and lets a valid one and a run without a gated flag through
+        self.env(slave_go()[1], "slave")
+        gated = frozenset({syncstep.PROVA_AFFARI_FLAG})
+        elsewhere = self.seeded(pair_dir=os.path.join(self.root, "altra"))
+        self.assertFalse(syncstep._gate_ok(elsewhere, gated, self.e, self.out.append))
+        self.assertEqual(self.out, [synctext.TEST_NOT_MARKED])
+        self.out.clear()
+        self.assertTrue(syncstep._gate_ok(self.seeded(), gated, self.e, self.out.append))
+        self.assertTrue(syncstep._gate_ok(pair.Pair(), frozenset({"--si"}), self.e, self.out.append))
+        self.assertEqual(self.out, [])
+
+    def test_b12_each_later_gate_is_one_line(self):
+        self.assertEqual(syncstep._GATED, frozenset({syncstep.PROVA_AFFARI_FLAG}))
+        master, slave = slave_go()
+        self.set_pair(b_digest=overlay.club_digest(slave, B))
+        for flag, argv in ((syncstep.PROVA_TABELLE_FLAG, ["tabelle", "--si", "--prova-tabelle"]),
+                           (syncstep.PROVA_FLAG, ["esegui", "--si", "--prova-passi-6-7"])):
+            with self.subTest(flag):
+                # with the real gate: as today
+                self.env(slave, "slave", master)
+                self.out.clear()
+                self.run_cmd(argv)
+                self.assertNotIn(synctext.TEST_NOT_MARKED, self.out)
+                # P3: the flag put into _GATED is the whole change
+                self.env(slave, "slave", master)
+                with mock.patch.object(syncstep, "_GATED", syncstep._GATED | {flag}):
+                    self.refused_unmarked(argv)
+
+
+class ProvaHoldStepTest(ProvaCaseMixin, SyncStepCase):
+    """B2, B10, B11: a mark that does not fit the place where it is read holds the pair in
+    every command (F-6's hold); `stato` shows the mark; an unmarked pair is never held by it."""
+    WRITERS = PairHoldTest.WRITERS + (
+        ["nascita", "--coppia-di-prova", "--si"], ["affare", "annulla", "1", "--si"], ["riscatto", "1", "--si"],
+        SALE + PROVA_FLAGS, ["affare", "dimentica", "--si"], ["esegui"] + PROVA_FLAGS)
+
+    def setUp(self):
+        super().setUp()
+        self.master, self.slave = slave_go()
+        self.env(self.slave, "slave", self.master)
+
+    def test_b2_a_pair_file_made_for_another_dualml_folder_holds_every_command(self):
+        p = self.seeded(pair_dir=os.path.join(self.root, "altra"), b_digest=overlay.club_digest(self.slave, B))
+        pair.save(p, self.pair_path)
+        text = synctext.prova_hold(("dualml_folder",), p.prova_mark, p.binding, self.cfg, self.here())
+        for argv in self.WRITERS:
+            with self.subTest(argv=argv):
+                PairHoldTest.refused(self, text, argv)
+
+    def test_b2_a_pair_file_made_for_other_slots_holds_every_command(self):
+        nine = dataclasses.replace(self.cfg, slave=dataclasses.replace(self.cfg.slave, slot=9))
+        p = self.seeded(cfg=nine, b_digest=overlay.club_digest(self.slave, B))
+        pair.save(p, self.pair_path)
+        text = synctext.prova_hold(("slots",), p.prova_mark, p.binding, self.cfg, self.here())
+        for argv in self.WRITERS:
+            with self.subTest(argv=argv):
+                PairHoldTest.refused(self, text, argv)
+
+    def test_b10_stato_shows_the_mark_or_its_hold(self):
+        for seed in (False, True):
+            with self.subTest(seed=seed):
+                p = self.seeded(b_digest=overlay.club_digest(self.slave, B))
+                if not seed:
+                    p = dataclasses.replace(p, prova_mark=dataclasses.replace(p.prova_mark, origin="birth", seed=""))
+                pair.save(p, self.pair_path)
+                line = synctext.prova_pair_text(p.prova_mark, p.binding)
+                self.env(self.slave, "slave", self.master)
+                self.out.clear()
+                self.assertEqual(self.run_cmd(["stato"]), 0)
+                self.assertEqual(self.out[:2], [line, syncstep.IN_GAME % ("slave", "B", "25/08/2026")])
+                self.assertEqual(self.out.count(line), 1)
+                # no world loaded: the line still comes first
+                self.env(self.slave, "slave", statuses=[monitor.Status(monitor.NO_GAME)])
+                self.out.clear()
+                self.assertEqual(self.run_cmd(["stato"]), 1)
+                self.assertEqual(self.out, [line, syncstep.NO_WORLD % monitor.NO_GAME])
+        # held: the hold text first, nothing of the pair
+        p = self.seeded(pair_dir=os.path.join(self.root, "altra"))
+        pair.save(p, self.pair_path)
+        before = pair_t.folder_state(self.root)
+        self.env(self.slave, "slave", self.master)
+        self.out.clear()
+        self.assertEqual(self.run_cmd(["stato"]), 0)
+        self.assertEqual(self.out, [
+            synctext.prova_hold(("dualml_folder",), p.prova_mark, p.binding, self.cfg, self.here()),
+            syncstep.IN_GAME % ("slave", "B", "25/08/2026"), syncstep.PHOTO_LINE % ("master", "A", "25/08/2026")])
+        self.assertEqual(pair_t.folder_state(self.root), before)
+        # unmarked: nothing new
+        self.set_pair(b_digest=overlay.club_digest(self.slave, B))
+        self.out.clear()
+        self.run_cmd(["stato"])
+        self.assertEqual(self.out[0], syncstep.IN_GAME % ("slave", "B", "25/08/2026"))
+        self.assertFalse(any("COPPIA DI PROVA" in line for line in self.out))
+
+    def test_b11_an_unmarked_pair_in_another_folder_runs_as_today(self):
+        other = os.path.join(self.root, "altra")
+        os.makedirs(other)
+        born = self.set_pair(b_digest=overlay.club_digest(self.slave, B))
+        os.replace(self.pair_path, os.path.join(other, "coppia.json"))
+        self.pair_path = os.path.join(other, "coppia.json")
+        self.env(self.slave, "slave", self.master)
+        with mock.patch.object(synctext, "prova_hold",
+                               side_effect=AssertionError("the mark hold on an unmarked pair")):
+            self.assertEqual(syncstep._load(self.e, self.out.append), born)
+            self.assertEqual(syncstep._peek(self.e), (born, ""))
+            self.assertEqual(self.run_cmd(["esegui", "--si"]), 0)
+        self.assertEqual(len(self.game.writes), 1)
+        self.assertIsNone(self.pair_now().prova_mark)
+
+
+class ProvaBirthStepTest(ProvaCaseMixin, SyncStepCase):
+    """B4-B9: `nascita --coppia-di-prova` marks an empty pair at its first save, after the folder
+    line, the warning and the master's slot number; nothing else ever marks."""
+
+    def setUp(self):
+        super().setUp()
+        master, slave = birth_t.pair()
+        self.master, self.slave = bytes(master), bytes(slave)
+        self.dumps = predump.PreDumpStore(os.path.join(self.root, "predump"))
+        self.noise = [layout.POINTER[0] + 2, layout.player_off(5) + layout.PLAYER_FLAGS_REL]
+
+    def birth_mark(self, on=None):
+        return pair.ProvaMark("birth", on or datetime.date.fromtimestamp(NOW), "", self.here(),
+                              os.path.abspath(self.save_dir), MASTER_SLOT, SLAVE_SLOT, A, B)
+
+    def warning(self):
+        return synctext.TEST_BIRTH_WARNING % (MASTER_SLOT, "A", SLAVE_SLOT, "B")
+
+    def slave_birth(self, argv, answers):
+        self.env(self.slave, "slave", self.master, predumps=self.dumps)
+        return self.run_cmd(argv, answers)
+
+    def assert_no_write(self):
+        # the birth's predumps are a real store (as `NascitaTest`'s)
+        self.assertEqual((self.game.writes, self.backups.created, self.dumps.list()), ([], [], []))
+
+    def assert_no_pair_file(self):
+        self.assertFalse(os.path.exists(self.pair_path))
+        self.assert_no_write()
+
+    def test_b4_the_folder_line_the_warning_then_the_slot(self):
+        self.assertEqual(self.slave_birth(["nascita", "--coppia-di-prova"], ["3", "sincronizza"]), 0)
+        self.assertEqual(self.prompts, [syncstep.PROVA_SLOT_PROMPT, syncstep.PROMPT])
+        want = bytes(transplant.birth_slave(self.master, self.slave, A, B))
+        n = verify.diff_ranges(self.slave, want)
+        step = syncstep.STEP_LINE % ("slave", "birth_slave", len(n), sum(hi - lo for lo, hi in n))
+        folder = synctext.TEST_BIRTH_FOLDER % self.here()
+        self.assertEqual(self.out, [step, folder, self.warning(), synctext.safety_done(1, VERSION),
+                                    syncstep.SAVE_NOW % SLAVE_SLOT])
+        p = self.pair_now()
+        self.assertEqual(p.prova_mark, self.birth_mark())
+        self.assertEqual(p.pending.recipe, "birth_slave")
+        self.assertEqual(p.binding, pair.binding_of(self.cfg))
+        self.assertEqual(self.game.memory[BASE], want)
+
+    def test_b4_si_never_skips_the_slot_and_conferma_slot_gives_it(self):
+        self.assertEqual(self.slave_birth(["nascita", "--coppia-di-prova", "--si"], ["3"]), 0)
+        self.assertEqual(self.prompts, [syncstep.PROVA_SLOT_PROMPT])
+        self.assertEqual(self.pair_now().prova_mark, self.birth_mark())
+        os.remove(self.pair_path)
+        self.prompts.clear()
+        self.out.clear()
+        self.assertEqual(self.slave_birth(["nascita", "--coppia-di-prova", "--si", "--conferma-slot", "3"], []), 0)
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.pair_now().prova_mark, self.birth_mark())
+
+    def test_b4_the_birth_with_nothing_to_write_carries_the_mark(self):
+        born = bytes(transplant.birth_slave(self.master, self.slave, A, B))
+        self.env(born, "slave", self.master, predumps=self.dumps)
+        self.assertEqual(self.run_cmd(["nascita", "--coppia-di-prova", "--conferma-slot", "3"]), 0)
+        self.assertIn(syncstep.NOTHING, self.out)
+        p = self.pair_now()
+        self.assertEqual((p.birth_stage, p.prova_mark), ("slave_done", self.birth_mark()))
+        self.assertEqual(self.game.writes, [])
+
+    def test_b5_a_wrong_slot_or_no_answer_writes_nothing(self):
+        for answers in (["4"], ["tre"], []):
+            with self.subTest(answers=answers):
+                self.out.clear()
+                self.assertEqual(self.slave_birth(["nascita", "--coppia-di-prova", "--si"], answers), 1)
+                self.assertEqual(self.out[-1], syncstep.PROVA_SLOT_WRONG % MASTER_SLOT)
+                self.assert_no_pair_file()
+        self.out.clear()
+        self.assertEqual(self.slave_birth(["nascita", "--coppia-di-prova", "--si", "--conferma-slot", "8"], []), 1)
+        self.assertEqual(self.out[-1], syncstep.PROVA_SLOT_WRONG % MASTER_SLOT)
+        self.assert_no_pair_file()
+
+    def test_b5_a_cancel_or_a_refusal_before_the_record_leaves_no_mark(self):
+        self.assertEqual(self.slave_birth(["nascita", "--coppia-di-prova"], ["3", "no"]), 1)
+        self.assertEqual(self.out[-1], restoredump.CANCELLED)
+        self.assert_no_pair_file()
+        self.out.clear()
+        self.env(self.slave, "slave", self.master, predumps=self.dumps,
+                 menus=[menustate.MenuState(False, None, None)])
+        self.assertEqual(self.run_cmd(["nascita", "--coppia-di-prova", "--si", "--conferma-slot", "3"]), 1)
+        self.assertEqual(self.out[-1], synctext.write_refusal("menu"))
+        self.assert_no_pair_file()
+
+    def test_b5_a_failed_write_keeps_the_mark_on_the_blocked_pair(self):
+        self.env(self.slave, "slave", self.master, predumps=self.dumps, write_ok=False)
+        self.assertEqual(self.run_cmd(["nascita", "--coppia-di-prova", "--si", "--conferma-slot", "3"]), 1)
+        p = self.pair_now()
+        self.assertEqual((p.blocked, p.prova_mark), ("write_failed", self.birth_mark()))
+
+    def test_b6_a_birth_already_begun_is_never_marked(self):
+        b = pair.binding_of(self.cfg)
+        states = {"slave_done": pair.Pair(a=A, b=B, birth_stage="slave_done", binding=b),
+                  "pending": pair.Pair(pending=pair.Pending("slave", "birth_slave", "x" * 64, 1, 12, None),
+                                       born_version=12, binding=b),
+                  "born": pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1), binding=b),
+                  "blocked": pair.Pair(blocked="write_failed", blocked_detail=appsync.encode_detail((8,)),
+                                       binding=b),
+                  "only born_version": pair.Pair(born_version=12, binding=b)}
+        for name, p in states.items():
+            with self.subTest(name):
+                pair.save(p, self.pair_path)
+                before = self.file_bytes()
+                self.env(self.slave, "slave", self.master, predumps=self.dumps)
+                self.log.clear()
+                self.out.clear()
+                self.assertEqual(self.run_cmd(["nascita", "--coppia-di-prova", "--si", "--conferma-slot", "3"]), 1)
+                self.assertEqual(self.out, [synctext.TEST_BIRTH_LATE])
+                self.assertEqual((self.file_bytes(), self.log), (before, []))
+                self.assert_no_write()
+
+    def test_b6_the_existing_refusals_come_first_and_leave_no_file(self):
+        flags = ["nascita", "--coppia-di-prova", "--si", "--conferma-slot", "3"]
+        # the holds of the pair file
+        with open(self.pair_path + ".rotto", "w", encoding="utf-8") as f:
+            f.write("{rotto")
+        self.env(self.slave, "slave", self.master, predumps=self.dumps)
+        self.assertEqual(self.run_cmd(flags), 1)
+        self.assertEqual(self.out, [synctext.PAIR_BROKEN])
+        os.remove(self.pair_path + ".rotto")
+        nine = dataclasses.replace(self.cfg, slave=dataclasses.replace(self.cfg.slave, slot=9))
+        pair.save(pair.Pair(a=A, b=B, born=True, binding=pair.binding_of(nine)), self.pair_path)
+        self.out.clear()
+        self.assertEqual(self.run_cmd(flags), 1)
+        self.assertEqual(self.out, [synctext.binding_hold(("slots",), pair.binding_of(nine), self.cfg)])
+        os.remove(self.pair_path)
+        # the master first; a world not registered; a refusal of the birth check
+        self.out.clear()
+        self.env(self.master, "master", self.slave, predumps=self.dumps)
+        self.assertEqual(self.run_cmd(flags), 1)
+        self.assertEqual(self.out[-1], syncstep.NASCITA_SLAVE_FIRST % SLAVE_SLOT)
+        self.assert_no_pair_file()
+        unreg = dataclasses.replace(self.cfg, slave=config.World(SLAVE_SLOT))
+        self.cfg = unreg
+        self.out.clear()
+        self.env(self.slave, "slave", self.master, predumps=self.dumps)
+        self.assertEqual(self.run_cmd(flags), 1)
+        self.assertEqual(self.out[-1], syncstep.NO_WORLD % syncstep.UNREGISTERED)
+        self.assert_no_pair_file()
+        self.cfg = dataclasses.replace(unreg, slave=config.World(SLAVE_SLOT, B, "B"))
+        slave = bytearray(self.slave)
+        syncfake.set_date(slave, D(2026, 8, 2))
+        self.out.clear()
+        self.env(bytes(slave), "slave", self.master, predumps=self.dumps)
+        self.assertEqual(self.run_cmd(flags), 1)
+        self.assertTrue(self.out)
+        self.assertNotIn(synctext.TEST_BIRTH_FOLDER % self.here(), self.out)
+        self.assert_no_pair_file()
+
+    def test_b7_the_birth_goes_on_marked_without_a_new_question(self):
+        self.assertEqual(self.slave_birth(["nascita", "--coppia-di-prova", "--si", "--conferma-slot", "3"], []), 0)
+        mark = self.birth_mark()
+        want = bytes(transplant.birth_slave(self.master, self.slave, A, B))
+        reloaded = ts.noisy(want, self.noise)
+        self.save_in_game("slave")
+        self.env(reloaded, "slave", predumps=self.dumps)
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        self.assertEqual((self.pair_now().birth_stage, self.pair_now().prova_mark), ("slave_done", mark))
+        line = synctext.prova_pair_text(mark, pair.binding_of(self.cfg))
+        # the master without the flag: the mark said once, no slot question, kept
+        self.photograph("master", self.master)
+        self.out.clear()
+        self.prompts.clear()
+        self.env(self.master, "master", predumps=self.dumps)
+        self.assertEqual(self.run_cmd(["nascita", "--si"]), 0)
+        self.assertEqual((self.out.count(line), self.out[0], self.prompts), (1, line, []))
+        self.assertEqual(self.pair_now().prova_mark, mark)
+        want_m = bytes(transplant.birth_master(self.master, reloaded, A, B))
+        self.save_in_game("master")
+        self.out.clear()
+        self.env(ts.noisy(want_m, self.noise), "master", predumps=self.dumps)
+        self.assertEqual(self.run_cmd(["verifica"]), 0)
+        p = self.pair_now()
+        self.assertEqual((p.born, p.prova_mark), (True, mark))
+
+    def test_b7_the_flag_on_a_marked_pair_changes_nothing(self):
+        mark = self.birth_mark(on=D(2026, 12, 1))
+        b = pair.binding_of(self.cfg)
+        # m4: the "lost" birth left the binding and the mark only; the birth goes on
+        pair.save(pair.Pair(binding=b, prova_mark=mark), self.pair_path)
+        self.assertEqual(self.slave_birth(["nascita", "--coppia-di-prova", "--si"], []), 0)
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.out[0], synctext.prova_pair_text(mark, b))
+        self.assertNotIn(self.warning(), self.out)
+        p = self.pair_now()
+        self.assertEqual((p.prova_mark, p.pending.recipe), (mark, "birth_slave"))
+        # the master's step of a marked slave_done pair, with the flag: no question either
+        pair.save(pair.Pair(a=A, b=B, birth_stage="slave_done", binding=b, prova_mark=mark), self.pair_path)
+        self.photograph("master", self.master)
+        self.photograph("slave", bytes(transplant.birth_slave(self.master, self.slave, A, B)))
+        self.prompts.clear()
+        self.out.clear()
+        self.env(self.master, "master", predumps=self.dumps)
+        self.assertEqual(self.run_cmd(["nascita", "--coppia-di-prova", "--si"]), 0)
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.pair_now().prova_mark, mark)
+
+    def test_b8_without_the_flag_no_mark(self):
+        self.assertEqual(self.slave_birth(["nascita", "--si"], []), 0)
+        with open(self.pair_path, encoding="utf-8") as f:
+            import json
+            raw = json.load(f)
+        self.assertIn("test_pair", raw)
+        self.assertIsNone(raw["test_pair"])
+        self.assertFalse(any(line.startswith("Cartella di DualML") for line in self.out))
+
+    def test_b9_parse(self):
+        self.assertEqual(syncstep._parse(["nascita", "--coppia-di-prova", "--conferma-slot", "3"]),
+                         ("nascita", frozenset({"--coppia-di-prova", "--conferma-slot=3"})))
+        self.assertEqual(syncstep._parse(["nascita", "--si", "--coppia-di-prova"]),
+                         ("nascita", frozenset({"--si", "--coppia-di-prova"})))
+        self.assertEqual(syncstep._parse(["esegui", "--prova-affari", "--conferma-slot", "4"]),
+                         ("esegui", frozenset({"--prova-affari", "--conferma-slot=4"})))
+        self.assertEqual(syncstep.TEST_BIRTH_FLAG, "--coppia-di-prova")
+        self.assertIn("nascita [--si] [--coppia-di-prova [--conferma-slot N]]", syncstep.USAGE)
+        self.env(self.slave, "slave")
+        for argv in (["nascita", "--conferma-slot", "3"], ["esegui", "--coppia-di-prova"],
+                     SALE + ["--coppia-di-prova"], ["riscatto", "1", "--coppia-di-prova"],
+                     ["nascita", "--coppia-di-prova", "--coppia-di-prova"],
+                     ["nascita", "--coppia-di-prova", "--conferma-slot", "3", "--conferma-slot", "3"],
+                     ["nascita", "--coppia-di-prova", "--conferma-slot"],
+                     ["nascita", "--coppia-di-prova", "--conferma-slot", "x"],
+                     ["nascita", "--prova-affari"], ["esegui", "--conferma-slot", "3"],
+                     ["tabelle", "--coppia-di-prova"], ["stato", "--coppia-di-prova"]):
+            with self.subTest(argv=argv):
+                self.out.clear()
+                self.assertEqual(self.run_cmd(argv), 2)
+                self.assertEqual(self.out, [syncstep.USAGE])
+        self.assertEqual(self.log, [])
+        self.assertFalse(os.path.exists(self.pair_path))

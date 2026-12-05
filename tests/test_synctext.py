@@ -1229,7 +1229,7 @@ class DealRecordingTextTest(unittest.TestCase):
         self.assertEqual(T.NOT_PROVEN_DEAL,
                          "Questa funzione è stata provata sul gioco solo con gli strumenti di prova, mai "
                          "con DualML: resta spenta finché l'accettazione non la riprova. Per la prova di "
-                         "accettazione: --prova-affari.")
+                         "accettazione, solo su una coppia di prova: --prova-affari.")
         self.assertEqual(T.DEAL_NEEDS_MASTER.format(slot=3),
                          "Gli affari tra i due club si registrano con la master caricata: carica lo slot 3.")
 
@@ -1567,6 +1567,171 @@ class BindingTextsTest(unittest.TestCase):
         for text in texts:
             self.assertNotIn("Dimentica gli affari", text)
             self.assertNotIn("0x", text)                    # names, never a club's token
+
+
+class ProvaTextsTest(unittest.TestCase):
+    """The "coppia di prova" marker (owner's decision of 05/12, R91): every new text verbatim,
+    filled (E1); the settings hold never says «altrove» (MUST A)."""
+
+    MARK_DIR = r"D:\Games\DualML\.worktrees\accettazione-3"
+    SAVE = r"C:\Users\x\Documents\SPGAME\Football Life\2027\save"
+    HERE = r"D:\Games\DualML"
+
+    def mark(self, origin="birth", seed="", **over):
+        d = dict(origin=origin, marked_on=D(2026, 12, 5), seed=seed, pair_dir=self.MARK_DIR,
+                 save_dir=self.SAVE, master_slot=17, slave_slot=18, master_club=0x001F4023,
+                 slave_club=0x05ED410F)
+        d.update(over)
+        return types.SimpleNamespace(**d)
+
+    BINDING = types.SimpleNamespace(save_dir=SAVE, master_slot=17, slave_slot=18, master_file="ML00000010",
+                                    slave_file="ML00000011", master_club=0x001F4023, slave_club=0x05ED410F,
+                                    master_name="AS Roma", slave_name="Wrexham AFC")
+
+    def now(self, **over):
+        world = lambda slot, token, name: types.SimpleNamespace(slot=slot, club_token=token, club_name=name)
+        d = dict(save_dir=self.SAVE, master=world(17, 0x001F4023, "AS Roma"),
+                 slave=world(18, 0x05ED410F, "Wrexham AFC"))
+        d.update(over)
+        return types.SimpleNamespace(**d)
+
+    def test_fixed_texts(self):
+        self.assertEqual(T.TEST_PAIR_TITLE, "Dual Master League — COPPIA DI PROVA")
+        self.assertEqual(T.TEST_PAIR_SUFFIX, " — COPPIA DI PROVA")
+        self.assertEqual(T.TEST_PAIR_HELD_ELSEWHERE_BANNER,
+                         "COPPIA DI PROVA FATTA ALTROVE — DualML è fermo e non scrive nulla: il motivo e cosa "
+                         "fare sono nel Registro.")
+        self.assertEqual(T.TEST_PAIR_HELD_SETTINGS_BANNER,
+                         "COPPIA DI PROVA FERMA — le impostazioni di adesso non sono quelle con cui è nata: "
+                         "DualML non scrive nulla; il motivo e cosa fare sono nel Registro.")
+        self.assertEqual(T.TEST_NOT_MARKED,
+                         "Questa coppia non è una coppia di prova: --prova-affari vale solo su una coppia di "
+                         "prova (nata con python -m dualml.syncstep nascita --coppia-di-prova, o scritta da "
+                         "uno script di prova). Il segno si mette solo alla nascita: una coppia già cominciata "
+                         "non può prenderlo. Nessuna registrazione e nessuna scrittura.")
+        self.assertEqual(T.TEST_BIRTH_FOLDER % self.HERE, r"Cartella di DualML: D:\Games\DualML.")
+        self.assertEqual(T.TEST_BIRTH_WARNING % (8, "AS Roma", 9, "Wrexham AFC"),
+                         "COPPIA DI PROVA (--coppia-di-prova): questa coppia nasce come coppia di prova e lo "
+                         "resta finché esiste. Una coppia di prova ha poteri di prova: con --prova-affari si "
+                         "possono registrare e scrivere nei salvataggi affari tra i due club anche quando la "
+                         "loro funzione è ancora spenta nella finestra, cioè non ancora provata con DualML "
+                         "(solo le funzioni già provate sul gioco con gli strumenti di prova). Mai sulla tua "
+                         "carriera vera: qui la master è lo slot 8 (AS Roma), la slave lo slot 9 (Wrexham AFC).")
+        self.assertEqual(T.TEST_BIRTH_LATE,
+                         "La nascita di questa coppia è già cominciata senza il segno «coppia di prova»: il "
+                         "segno si mette solo al primo passo della nascita, mai dopo. Nessuna scrittura: la "
+                         "coppia resta com'è, non di prova. Una coppia di prova nasce da capo, con "
+                         "--coppia-di-prova, dove non c'è ancora nessuna coppia.")
+
+    def test_prova_pair_text(self):
+        self.assertEqual(T.prova_pair_text(self.mark(), self.BINDING),
+                         "COPPIA DI PROVA — non è la carriera vera. Nata da riga di comando il 05/12/2026 "
+                         r"nella cartella di DualML D:\Games\DualML\.worktrees\accettazione-3, per gli slot "
+                         "17 (AS Roma) e 18 (Wrexham AFC).")
+        self.assertEqual(T.prova_pair_text(self.mark("seed", "seedpair_f3.py"), self.BINDING),
+                         "COPPIA DI PROVA — non è la carriera vera. Scritta dallo script di prova "
+                         "seedpair_f3.py il 05/12/2026 nella cartella di DualML "
+                         r"D:\Games\DualML\.worktrees\accettazione-3, per gli slot 17 (AS Roma) e 18 "
+                         "(Wrexham AFC).")
+        # no binding: the clubs are not known by name
+        self.assertTrue(T.prova_pair_text(self.mark(), None).endswith(
+            "per gli slot 17 (club sconosciuto) e 18 (club sconosciuto)."))
+
+    ELSEWHERE_TAIL = (". Finché è così DualML non scrive nulla e non tocca niente. Se è una prova spostata "
+                      "qui da un'altra cartella: chiudi DualML, sposta questo coppia.json fuori da questa "
+                      "cartella (non rinominarlo coppia.json.rotto: anche così la coppia resta ferma) e fai "
+                      "nascere o scrivi di nuovo la coppia di prova qui. Se invece questa è la cartella della "
+                      "tua carriera vera, questo file non è quello della tua coppia: chiudi DualML e rimetti "
+                      "qui il coppia.json della tua coppia, se ne hai una copia (DualML non ne tiene). Senza "
+                      "una copia la tua coppia non si può rimettere: una coppia nuova nasce solo da due "
+                      "carriere al giorno zero.")
+    ELSEWHERE_HEAD = ("ATTENZIONE: questo coppia.json è il file di una COPPIA DI PROVA fatta altrove: {origine} "
+                      r"il 05/12/2026 per la cartella di DualML D:\Games\DualML\.worktrees\accettazione-3, gli "
+                      "slot 17 (AS Roma) e 18 (Wrexham AFC). Qui ")
+
+    def test_prova_hold_elsewhere(self):
+        head = self.ELSEWHERE_HEAD.format(origine="nata da riga di comando")
+        self.assertEqual(T.prova_hold(("dualml_folder",), self.mark(), self.BINDING, self.now(), self.HERE),
+                         head + r"la cartella di DualML è D:\Games\DualML" + self.ELSEWHERE_TAIL)
+        seed = self.ELSEWHERE_HEAD.format(origine="scritta dallo script di prova seedpair_f3.py")
+        self.assertEqual(T.prova_hold(("dualml_folder",), self.mark("seed", "seedpair_f3.py"), self.BINDING,
+                                      self.now(), self.HERE),
+                         seed + r"la cartella di DualML è D:\Games\DualML" + self.ELSEWHERE_TAIL)
+        world = lambda slot, token, name: types.SimpleNamespace(slot=slot, club_token=token, club_name=name)
+        other = self.now(save_dir=r"E:\altri\save", master=world(3, 0x0000AAAA, "Inter"),
+                         slave=world(9, None, ""))
+        every = ("no_binding", "dualml_folder", "save_folder", "slots", "clubs")
+        self.assertEqual(T.prova_hold(every, self.mark(), None, other, self.HERE),
+                         self.ELSEWHERE_HEAD.format(origine="nata da riga di comando")
+                         .replace("17 (AS Roma) e 18 (Wrexham AFC)", "17 (club sconosciuto) e 18 (club sconosciuto)")
+                         + "il file non dice per quali impostazioni è stato fatto, la cartella di DualML è "
+                         r"D:\Games\DualML, la cartella dei salvataggi è E:\altri\save, gli slot registrati "
+                         "sono 3 e 9 e i club registrati sono Inter e nessun club registrato"
+                         + self.ELSEWHERE_TAIL)
+        # each extra code alone, in its place
+        for code, phrase in (("save_folder", r"la cartella dei salvataggi è E:\altri\save"),
+                             ("slots", "gli slot registrati sono 3 e 9"),
+                             ("clubs", "i club registrati sono Inter e nessun club registrato")):
+            with self.subTest(code):
+                self.assertEqual(T.prova_hold(("dualml_folder", code), self.mark(), self.BINDING, other,
+                                              self.HERE),
+                                 head + r"la cartella di DualML è D:\Games\DualML e " + phrase
+                                 + self.ELSEWHERE_TAIL)
+        # no folder given (fail closed): not known
+        self.assertIn("Qui la cartella di DualML è ?.",
+                      T.prova_hold(("dualml_folder",), self.mark(), self.BINDING, self.now(), None))
+
+    def test_prova_hold_settings_is_f6s_own_text_under_a_prefix(self):
+        prefix = "Questa è una COPPIA DI PROVA (nata da riga di comando il 05/12/2026). "
+        world = lambda slot, token, name: types.SimpleNamespace(slot=slot, club_token=token, club_name=name)
+        cases = {"save_folder": (self.now(save_dir=r"E:\altri\save"), ("folder",)),
+                 "slots": (self.now(slave=world(9, 0x05ED410F, "Wrexham AFC")), ("slots",)),
+                 "clubs": (self.now(master=world(17, None, "")), ("clubs",))}
+        for code, (now, f6) in cases.items():
+            with self.subTest(code):
+                got = T.prova_hold((code,), self.mark(), self.BINDING, now, self.MARK_DIR)
+                self.assertEqual(got, prefix + T.binding_hold(f6, self.BINDING, now))
+                self.assertNotIn("altrove", got)
+                self.assertNotIn("sposta questo coppia.json", got)
+        # a hold of the clubs only: F-6's way back (register the pair's club again) is there
+        got = T.prova_hold(("clubs",), self.mark(), self.BINDING, self.now(master=world(17, None, "")),
+                           self.MARK_DIR)
+        self.assertIn(" Oppure registra di nuovo AS Roma come master (carica lo slot 17 e premi «Registra come "
+                      "master»): la coppia resta com'è.", got)
+        self.assertEqual(got, prefix + "La coppia di salvataggi è stata fatta per i club AS Roma (master) e "
+                         "Wrexham AFC (slave), ma le impostazioni di DualML (dualml.json) ora indicano i club "
+                         "nessun club registrato (master) e Wrexham AFC (slave). Finché non coincidono DualML "
+                         "non scrive nel gioco, non salva, non ripristina, non fa copie dei salvataggi e non "
+                         "cambia nulla della coppia: non ho toccato niente. Per continuare la coppia rimetti le "
+                         "impostazioni com'erano e riapri DualML. Oppure registra di nuovo AS Roma come master "
+                         "(carica lo slot 17 e premi «Registra come master»): la coppia resta com'è. Se invece "
+                         "vuoi chiudere questa coppia di proposito, nella finestra di DualML premi «Registra "
+                         "come master» o «Registra come slave» e conferma: la coppia finisce e a stagione "
+                         "iniziata non si può far rinascere.")
+        # several codes, a seed's mark, the pair's clubs named by the mark's values without a name
+        seed = T.prova_hold(("save_folder", "slots"), self.mark("seed", "s.py"), self.BINDING,
+                            self.now(save_dir=r"E:\altri\save", slave=world(9, 0x05ED410F, "Wrexham AFC")),
+                            self.MARK_DIR)
+        self.assertTrue(seed.startswith("Questa è una COPPIA DI PROVA (scritta dallo script di prova s.py il "
+                                        "05/12/2026). La coppia di salvataggi è stata fatta per la cartella "
+                                        r"dei salvataggi C:\Users\x\Documents\SPGAME\Football Life\2027\save, "
+                                        "gli slot 17 (master) e 18 (slave), ma "))
+
+    def test_prova_hold_settings_without_binding(self):
+        want = ("ATTENZIONE: questo coppia.json porta il segno «coppia di prova» ma non dice per quali "
+                "impostazioni è stato fatto: è stato cambiato a mano, non da DualML. Finché è così DualML non "
+                "scrive nel gioco, non salva, non ripristina, non fa copie dei salvataggi e non cambia nulla "
+                "della coppia: non ho toccato niente. Per continuare rimetti il coppia.json com'era, se ne hai "
+                "una copia (DualML non ne tiene). Se invece vuoi chiudere questa coppia di proposito, nella "
+                "finestra di DualML registra altri club: DualML chiede conferma.")
+        world = lambda slot, token, name: types.SimpleNamespace(slot=slot, club_token=token, club_name=name)
+        for diffs, now in ((("no_binding",), self.now()),
+                           (("no_binding", "slots"), self.now(slave=world(9, 0x05ED410F, "Wrexham AFC")))):
+            with self.subTest(diffs=diffs):
+                got = T.prova_hold(diffs, self.mark(), None, now, self.MARK_DIR)
+                self.assertEqual(got, want)
+                self.assertNotIn("altrove", got)
+                self.assertNotIn("sposta questo coppia.json", got)
 
 
 if __name__ == "__main__":

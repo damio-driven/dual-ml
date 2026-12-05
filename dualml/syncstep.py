@@ -4,7 +4,7 @@
     python -m dualml.syncstep esegui [--si] [--prova-passi-6-7]
     python -m dualml.syncstep verifica
     python -m dualml.syncstep fotografa
-    python -m dualml.syncstep nascita [--si]
+    python -m dualml.syncstep nascita [--si] [--coppia-di-prova [--conferma-slot N]]
     python -m dualml.syncstep tabelle [--si] --prova-tabelle
 
 The instrument of the real-game acceptance checks, as safe as the window: the
@@ -30,7 +30,12 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
             region's, as at every photograph: without a region, the line saying so).
 `nascita`   the birth of a pair of day-zero careers, the slave first, then the
             master (each photographed after a load and a save); the same
-            confirmation, write, pending and `verifica` as `esegui`.
+            confirmation, write, pending and `verifica` as `esegui`. With
+            `--coppia-di-prova` on an empty pair the pair is born a test pair
+            (`pair.mark_prova`, ruling R91): DualML's folder said, the warning, and
+            the master's slot number asked (or `--conferma-slot N`; `--si` never
+            skips it) before the first save. Only a test pair whose mark fits takes
+            `--prova-affari` (`_GATED`, `_gate_ok`).
 `tabelle`   the master's tables copied into the slave right after `esegui`
             wrote its transplant, before the save and reload (acceptance check
             T-1): the copy rule on the master's region photograph and the live
@@ -63,6 +68,7 @@ that hold the mutex then refuse, `stato` and `misura` show what they can without
 a pair. A file that cannot be read now is never set aside.
 """
 import dataclasses
+import datetime
 import hashlib
 import os
 import statistics
@@ -85,7 +91,8 @@ PAIR_PATH = os.path.join(APP_DIR, "coppia.json")
 # Italian lines of this command line only (the sync's own texts live in synctext).
 USAGE = ("Uso: python -m dualml.syncstep stato | esegui [--si] [--prova-passi-6-7] "
          "[--prova-affari [--conferma-slot N]] "
-         "| verifica | fotografa | nascita [--si] | tabelle [--si] [--prova-tabelle] | misura [--volte N] "
+         "| verifica | fotografa | nascita [--si] [--coppia-di-prova [--conferma-slot N]] "
+         "| tabelle [--si] [--prova-tabelle] | misura [--volte N] "
          "| affare cessione GIOCATORE --costo N --ingaggio N --anni N [--si] [--prova-affari "
          "[--conferma-slot N]] "
          "| affare scambio GIOCATORE_A GIOCATORE_B --costo N --ingaggio N --anni N --ingaggio-altro N "
@@ -173,10 +180,19 @@ YES_FLAG = "--si"
 PROVA_FLAG = "--prova-passi-6-7"
 PROVA_TABELLE_FLAG = "--prova-tabelle"
 PROVA_AFFARI_FLAG = "--prova-affari"
-SLOT_OPTION = "--conferma-slot"           # R74 (7): the master's slot, only with --prova-affari
+TEST_BIRTH_FLAG = "--coppia-di-prova"     # ruling R91: `nascita` of a test pair
+# R74 (7): the master's slot, only with --prova-affari (`esegui`, `affare`, `riscatto`) or with
+# --coppia-di-prova (`nascita`)
+SLOT_OPTION = "--conferma-slot"
 _COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG, PROVA_AFFARI_FLAG), "verifica": (),
-             "fotografa": (), "nascita": (YES_FLAG,), "tabelle": (YES_FLAG, PROVA_TABELLE_FLAG),
-             "misura": ()}
+             "fotografa": (), "nascita": (YES_FLAG, TEST_BIRTH_FLAG),
+             "tabelle": (YES_FLAG, PROVA_TABELLE_FLAG), "misura": ()}
+# the command that takes `--conferma-slot N`, and the flag it needs
+_SLOT_NEEDS = {"esegui": PROVA_AFFARI_FLAG, "nascita": TEST_BIRTH_FLAG}
+# ruling R91: the test flags that run only on a test pair whose mark fits (`_gate_ok`). P3 (the
+# owner's question): adding PROVA_FLAG or PROVA_TABELLE_FLAG here is the whole change - `_esegui`
+# and `_tabelle` already call the gate
+_GATED = frozenset({PROVA_AFFARI_FLAG})
 VOLTE_FLAG = "--volte"
 MISURA_DEFAULT = 20
 
@@ -314,16 +330,16 @@ def _parse(argv) -> tuple[str, frozenset[str]] | None:
                 and int(flags[1]) >= 1:
             return "misura", frozenset({"%s=%d" % (VOLTE_FLAG, int(flags[1]))})
         return None
-    if args[0] == "esegui" and SLOT_OPTION in flags:    # R74 (7): `--conferma-slot N`
+    if args[0] in _SLOT_NEEDS and SLOT_OPTION in flags:    # R74 (7), R91: `--conferma-slot N`
         i = flags.index(SLOT_OPTION)
-        if (i + 1 >= len(flags) or not _digits(flags[i + 1]) or PROVA_AFFARI_FLAG not in flags
+        if (i + 1 >= len(flags) or not _digits(flags[i + 1]) or _SLOT_NEEDS[args[0]] not in flags
                 or flags.count(SLOT_OPTION) != 1):
             return None
         value = "%s=%d" % (SLOT_OPTION, int(flags[i + 1]))
         flags = flags[:i] + flags[i + 2:]
-        if len(set(flags)) != len(flags) or any(f not in _COMMANDS["esegui"] for f in flags):
+        if len(set(flags)) != len(flags) or any(f not in _COMMANDS[args[0]] for f in flags):
             return None
-        return "esegui", frozenset(flags) | {value}
+        return args[0], frozenset(flags) | {value}
     if len(set(flags)) != len(flags) or any(f not in _COMMANDS[args[0]] for f in flags):
         return None
     return args[0], frozenset(flags)
@@ -418,7 +434,7 @@ def _load(env: Env, say) -> pair.Pair | None:
     if hold:
         say(hold)
         return None
-    p, adopted, hold = appsync.bind_check(p, env.cfg)
+    p, adopted, hold = appsync.bind_check(p, env.cfg, _pair_dir(env))
     if hold:
         say(hold)
         return None
@@ -438,8 +454,25 @@ def _peek(env: Env) -> tuple[pair.Pair | None, str]:
     hold = _hold_text(state, detail)
     if hold or p is None:
         return p, hold
-    p, _adopted, hold = appsync.bind_check(p, env.cfg)
+    p, _adopted, hold = appsync.bind_check(p, env.cfg, _pair_dir(env))
     return (None, hold) if hold else (p, "")
+
+
+def _pair_dir(env: Env) -> str:
+    """DualML's own folder as a test pair's mark records it (ruling R91): the folder of
+    coppia.json."""
+    return os.path.dirname(os.path.abspath(env.pair_path))
+
+
+def _gate_ok(p: pair.Pair, flags, env: Env, say) -> bool:
+    """Ruling R91: a flag of `_GATED` runs only on a test pair whose mark fits this place
+    (`pair.is_prova_pair`; a held pair never gets here, `_load` holds it); else TEST_NOT_MARKED
+    is said and False returned, before anything is read from the game, asked or written. True
+    when no gated flag is given."""
+    if not _GATED & set(flags) or pair.is_prova_pair(p, env.cfg, _pair_dir(env)):
+        return True
+    say(synctext.TEST_NOT_MARKED)
+    return False
 
 
 def _blocked_text(p: pair.Pair, names: synctext.Names) -> str:
@@ -676,6 +709,8 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     p, hold = _peek(env)
     if hold:
         say(hold)
+    elif p is not None and p.prova_mark is not None:   # R91: a test pair whose mark fits
+        say(synctext.prova_pair_text(p.prova_mark, p.binding))
     world = _loaded(env, say)
     if world is None:
         return 1
@@ -857,6 +892,8 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
     p = _load(env, say)
     if p is None:
         return 1
+    if not _gate_ok(p, flags, env, say):               # R91: a test flag on a test pair only
+        return 1
     if not _born(p, env.cfg):
         say(NOT_BORN)
         return 1
@@ -974,8 +1011,8 @@ def _deal_step_allowed(p: pair.Pair, step: steps.Step, names: synctext.Names, pr
 def _prova_confirmed(env: Env, flags, names: synctext.Names, warning: str, say, ask) -> bool:
     """R74 (7): with `--prova-affari` the run goes on only when the master's registered slot
     number is given - `--conferma-slot N`, else typed at the question (`--si` never skips
-    it); the warning (`PROVA_AFFARI_RECORD` / `_WRITE`) names both slots and clubs first.
-    False (said) otherwise."""
+    it); the warning (`PROVA_AFFARI_RECORD` / `_WRITE`, or R91's `synctext.TEST_BIRTH_WARNING` at
+    `nascita --coppia-di-prova`) names both slots and clubs first. False (said) otherwise."""
     slot = env.cfg.master.slot
     say(warning % (slot, names.a, env.cfg.slave.slot, names.b))
     given = _value(flags, SLOT_OPTION)
@@ -1073,10 +1110,24 @@ def _nascita(env: Env, flags, say, ask, clock) -> int:
     then `transplant.birth_slave` on the master's photograph), then, once its
     check bound the pair, the master (its photograph, taken after a load and a
     save, must still be the live block except reload noise; then
-    `transplant.birth_master` on the born slave's photograph)."""
+    `transplant.birth_master` on the born slave's photograph).
+
+    Ruling R91, `--coppia-di-prova`: on an empty pair this run marks it a test pair, after every
+    refusal and the step's lines, before anything is saved (DualML's folder said, then
+    `_prova_confirmed` with TEST_BIRTH_WARNING; `pair.mark_prova`); on a pair already begun and not
+    marked, TEST_BIRTH_LATE; on a marked pair (its mark fits, else `_load` held it) nothing more.
+    A marked pair's line is said once at every step of its birth, with the flag or without."""
     p = _load(env, say)
     if p is None:
         return 1
+    marking = False
+    if TEST_BIRTH_FLAG in flags and p.prova_mark is None:
+        if p != pair.Pair():                           # begun: the mark only at the first step
+            say(synctext.TEST_BIRTH_LATE)
+            return 1
+        marking = True
+    if p.prova_mark is not None:
+        say(synctext.prova_pair_text(p.prova_mark, p.binding))
     if p.born:
         say(synctext.BIRTH_ALREADY)
         return 1
@@ -1127,6 +1178,11 @@ def _nascita(env: Env, flags, say, ask, clock) -> int:
     step = steps.Step(recipe, None if block == live else block, gate.verdict([]))
     for line in _step_lines(role, live, step, names):
         say(line)
+    if marking:                                        # the slave's step of an empty pair only
+        say(synctext.TEST_BIRTH_FOLDER % _pair_dir(env))
+        if not _prova_confirmed(env, flags, names, synctext.TEST_BIRTH_WARNING, say, ask):
+            return 1
+        p = pair.mark_prova(p, "birth", datetime.date.fromtimestamp(clock()), _pair_dir(env))
 
     def nothing() -> int:
         return _birth_nothing(env, p, role, live, photo, names, say)
@@ -1228,6 +1284,8 @@ def _tabelle(env: Env, flags, say, ask, clock) -> int:
         return 1
     p = _load(env, say)
     if p is None:
+        return 1
+    if not _gate_ok(p, flags, env, say):               # R91 (P3: PROVA_TABELLE_FLAG in _GATED)
         return 1
     if not _born(p, env.cfg):
         say(NOT_BORN)
@@ -1466,13 +1524,16 @@ def _fotografa(env: Env, flags, say, ask, clock) -> int:
     return 0
 
 
-def _deal_pair(env: Env, say, any_stop: bool = True) -> pair.Pair | None:
-    """The pair for a deal command: born and bound to the two clubs (`NOT_BORN`), not held
+def _deal_pair(env: Env, say, any_stop: bool = True, flags=frozenset()) -> pair.Pair | None:
+    """The pair for a deal command: a test flag of `flags` only on a test pair (R91, `_gate_ok`),
+    born and bound to the two clubs (`NOT_BORN`), not held
     by an unknown restore (R53: the `deals_unknown` text) and, with `any_stop` (recording a
     deal or an exercise), not stopped at all: the stop's own text, as the window (m-5: never
     «prima «Esegui passaggio»», which only shows the stop again); None (said) otherwise."""
     p = _load(env, say)
     if p is None:
+        return None
+    if not _gate_ok(p, flags, env, say):
         return None
     if not _born(p, env.cfg):
         say(NOT_BORN)
@@ -1569,7 +1630,7 @@ def _affare(env: Env, flags, say, ask, clock) -> int:
     if _sub(flags) == "dimentica":
         return _dimentica(env, flags, say, ask)
     prova = PROVA_AFFARI_FLAG in flags
-    p = _deal_pair(env, say)
+    p = _deal_pair(env, say, flags=flags)
     if p is None:
         return 1
     worlds = _deal_worlds(env, say)
@@ -1595,7 +1656,7 @@ def _riscatto(env: Env, flags, say, ask, clock) -> int:
     """`riscatto <n>`: the exercise of the buy option of the `done` loan `n`, recorded as
     the window's «Esercita il riscatto» (`appsync.option_refusals`, R51)."""
     prova = PROVA_AFFARI_FLAG in flags
-    p = _deal_pair(env, say)
+    p = _deal_pair(env, say, flags=flags)
     if p is None:
         return 1
     worlds = _deal_worlds(env, say)

@@ -278,6 +278,13 @@ class App(tk.Tk):
         adopted = getattr(self.sync, "adopted", "") if self.sync is not None else ""
         if isinstance(adopted, str) and adopted:
             self.log(adopted)            # F-6: an old pair file took the settings (R82 (5))
+        # the "coppia di prova" marker (ruling R91): the title, the banner, and the test pair's
+        # line logged once now (a held one: its hold is the notice above)
+        self._prova_kind = ""
+        try:
+            self._show_prova(at_start=True)
+        except Exception:
+            self._hide_prova()
         if self.tracker is not None:
             self._pin_backups()
         self._tick()   # first refresh now, then every poll_ms
@@ -300,6 +307,14 @@ class App(tk.Tk):
                                     command=lambda: self._register_world("slave"))
         self.master_btn.pack(side="left", padx=(0, 6))
         self.slave_btn.pack(side="left")
+        # the "coppia di prova" banner (ruling R91), shown only for a test pair: its own bold
+        # font (`_bold_font` exists only with the switch panel)
+        self._prova_font = tkfont.nametofont("TkDefaultFont", root=self).copy()
+        self._prova_font.configure(weight="bold")
+        self.prova_label = tk.Label(top, text="", font=self._prova_font, wraplength=560,
+                                    justify="left", anchor="w", padx=6, pady=4)
+        self.prova_label.grid(row=3, column=0, columnspan=4, sticky="we", pady=(6, 0))
+        self.prova_label.grid_remove()
 
         if self.tracker is not None:
             self._build_switch_panel()
@@ -382,6 +397,50 @@ class App(tk.Tk):
             self.always_chk.pack(anchor="w", pady=(2, 0))
             ttk.Label(self._auto_frame, text=auto_hint(menustate.FOUND), wraplength=560,
                       justify="left").pack(anchor="w", pady=(2, 0))
+
+    # -- the "coppia di prova" marker (ruling R91) ---------------------------------------
+    def _prova_banner(self) -> tuple[str, str]:
+        """The controller's `prova_banner`: ("valid" | "held", its text), ("", "") without a
+        controller, without that answer or with an answer of another shape. May raise."""
+        ask = getattr(self.sync, "prova_banner", None) if self.sync is not None else None
+        if not callable(ask):
+            return "", ""
+        kind, text = ask()
+        if kind not in ("valid", "held") or not isinstance(text, str) or not text:
+            return "", ""
+        return kind, text
+
+    def _show_prova(self, at_start: bool = False) -> None:
+        """The title (TEST_PAIR_TITLE for a valid test pair) and the banner: white on dark red
+        for a valid test pair, black on orange for a held one, none otherwise. Registro: a valid
+        test pair's line at the start; the controller's hold when the banner turns "held" after
+        the start (a hold begun by a registration), once. May raise (the caller hides it)."""
+        kind, text = self._prova_banner()
+        if at_start and kind == "valid":
+            self.log(text)
+        elif not at_start and kind == "held" and self._prova_kind != "held":
+            hold = getattr(self.sync, "hold", "")
+            if isinstance(hold, str) and hold:
+                self.log(hold)
+        self._prova_kind = kind
+        self._set_title(synctext.TEST_PAIR_TITLE if kind == "valid" else "Dual Master League")
+        if not kind:
+            self.prova_label.grid_remove()
+            return
+        bg, fg = ("#8B0000", "white") if kind == "valid" else ("#FFA500", "black")
+        if (self.prova_label.cget("text"), str(self.prova_label.cget("bg")), str(self.prova_label.cget("fg"))) \
+                != (text, bg, fg):
+            self.prova_label.configure(text=text, bg=bg, fg=fg)
+        self.prova_label.grid()
+
+    def _hide_prova(self) -> None:
+        self._prova_kind = ""
+        self._set_title("Dual Master League")
+        self.prova_label.grid_remove()
+
+    def _set_title(self, title: str) -> None:
+        if self.title() != title:
+            self.title(title)
 
     # -- helpers ---------------------------------------------------------
     def log(self, text: str) -> None:
@@ -502,6 +561,10 @@ class App(tk.Tk):
             if str(e) != self._poll_error_shown:
                 self._poll_error_shown = str(e)
                 self.log("Errore di lettura del gioco: %s" % e)
+        try:
+            self._show_prova()           # R91: a test pair's title and banner
+        except Exception:
+            self._hide_prova()
         try:
             # R84 (S-1): while the pair is held for other settings no automatic copy is made,
             # so no rotation takes the pair's own copies away (the hold text says so)
@@ -2216,7 +2279,13 @@ class DealWindow:
     def __init__(self, app: "App"):
         self.app = app
         self.top = tk.Toplevel(app)
-        self.top.title(synctext.DEAL_WINDOW_TITLE)
+        title = synctext.DEAL_WINDOW_TITLE
+        try:
+            if app._prova_banner()[0] == "valid":     # R91: a test pair's deals
+                title += synctext.TEST_PAIR_SUFFIX
+        except Exception:
+            pass
+        self.top.title(title)
         self.top.protocol("WM_DELETE_WINDOW", self.close)
         self._key = None                  # what the form area was computed on
         self._job = None                  # the pending check of the form

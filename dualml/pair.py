@@ -2,6 +2,7 @@
 the store of the last written block awaiting verification."""
 import dataclasses
 import datetime
+import glob
 import hashlib
 import json
 import os
@@ -100,6 +101,29 @@ def _same_dir(a: str, b: str) -> bool:
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
+PROVA_ORIGINS = ("birth", "seed")
+
+
+@dataclasses.dataclass(frozen=True)
+class ProvaMark:
+    """The "coppia di prova" mark (the owner's decision of 05/12; ruling R91): this pair is a test
+    pair, never the owner's career. `origin`: "birth" (`syncstep nascita --coppia-di-prova`,
+    `mark_prova`) or "seed" (a test session's seed script, `seeded_prova_pair`); `marked_on`: the
+    PC's date then; `seed`: the seed script's file name ("" for a birth); `pair_dir`: DualML's own
+    folder, the folder of coppia.json when marked (absolute); the save folder, the two slots and
+    the two clubs as the pair's binding held them when marked. A mark that does not fit the place
+    where it is read holds the pair (`prova_differences`, `appsync.bind_check`)."""
+    origin: str
+    marked_on: datetime.date
+    seed: str
+    pair_dir: str
+    save_dir: str
+    master_slot: int
+    slave_slot: int
+    master_club: int
+    slave_club: int
+
+
 @dataclasses.dataclass(frozen=True)
 class Pair:
     a: int | None = None
@@ -142,6 +166,114 @@ class Pair:
     # a file of before F-6 not adopted yet. Not compared: two pairs that say the same about
     # the worlds are equal; the binding is checked against the settings on its own
     binding: Binding | None = dataclasses.field(default=None, compare=False)
+    # the "coppia di prova" mark (`ProvaMark`; None: not a test pair, every file of before the
+    # marker). Set once: at the first save of a birth from `nascita --coppia-di-prova`
+    # (`mark_prova`), or by a test session's seed script (`seeded_prova_pair`). Tied to the place
+    # it was made for (`prova_differences`), kept by every product path, and gone only with the
+    # pair (`forget`, a restore to before the birth). Compared: a marked pair is never empty
+    prova_mark: ProvaMark | None = None
+
+
+def prova_differences(p: Pair, cfg, pair_dir: str | None) -> tuple[str, ...]:
+    """What differs between the mark of `p` and the place it is read in (ruling R91): DualML's
+    folder `pair_dir` (the folder of the coppia.json just read; None: not known) and the settings
+    `cfg`, in this order: "no_binding" (the pair has no binding), "dualml_folder", "save_folder"
+    (both folders compared as Windows does), "slots", "clubs" (the settings' tokens). () for a pair
+    with no mark, whatever else is true: an unmarked pair never meets the mark's hold."""
+    m = p.prova_mark
+    if m is None:
+        return ()
+    out = []
+    if p.binding is None:
+        out.append("no_binding")
+    if pair_dir is None or not _same_dir(m.pair_dir, pair_dir):
+        out.append("dualml_folder")
+    if not _same_dir(m.save_dir, cfg.save_dir):
+        out.append("save_folder")
+    if (m.master_slot, m.slave_slot) != (cfg.master.slot, cfg.slave.slot):
+        out.append("slots")
+    if (m.master_club, m.slave_club) != (cfg.master.club_token, cfg.slave.club_token):
+        out.append("clubs")
+    return tuple(out)
+
+
+def is_prova_pair(p: Pair, cfg, pair_dir: str | None) -> bool:
+    """A test pair whose mark fits the place it is read in: the only test that grants anything
+    (`syncstep`'s gate of `--prova-affari`)."""
+    return p.prova_mark is not None and not prova_differences(p, cfg, pair_dir)
+
+
+def _check_prova_args(origin: str, on, pair_dir: str, seed: str) -> None:
+    """ValueError unless `origin` is one of PROVA_ORIGINS, `seed` a plain file name exactly for
+    "seed" ("" for "birth"), `on` a date and `pair_dir` an absolute folder."""
+    if origin not in PROVA_ORIGINS:
+        raise ValueError("prova_origin: %r" % (origin,))
+    if not isinstance(seed, str) or bool(seed) != (origin == "seed"):
+        raise ValueError("prova_seed: %r for %s" % (seed, origin))
+    if any(sep and sep in seed for sep in (os.sep, os.altsep, "/", "\\")):
+        raise ValueError("prova_seed: %r is not a file name" % (seed,))
+    if type(on) is not datetime.date:
+        raise ValueError("prova_date: %r" % (on,))
+    if not isinstance(pair_dir, str) or not os.path.isabs(pair_dir):
+        raise ValueError("prova_folder: %r is not absolute" % (pair_dir,))
+
+
+def _prova_mark_of(origin: str, on: datetime.date, seed: str, pair_dir: str, b: Binding) -> ProvaMark:
+    return ProvaMark(origin, on, seed, os.path.abspath(pair_dir), b.save_dir, b.master_slot,
+                     b.slave_slot, b.master_club, b.slave_club)
+
+
+def mark_prova(p: Pair, origin: str, on: datetime.date, pair_dir: str, seed: str = "") -> Pair:
+    """`p` with the mark of a test pair (pure): only an empty pair (ValueError("prova_not_empty")),
+    bound to two clubs (ValueError("prova_no_binding")); the mark takes DualML's folder `pair_dir`
+    and the binding's save folder, slots and clubs. Its one product caller is `syncstep`'s
+    `nascita --coppia-di-prova`, at the first step of a birth."""
+    if p != Pair():
+        raise ValueError("prova_not_empty")
+    b = p.binding
+    if b is None or b.master_club is None or b.slave_club is None:
+        raise ValueError("prova_no_binding")
+    _check_prova_args(origin, on, pair_dir, seed)
+    return dataclasses.replace(p, prova_mark=_prova_mark_of(origin, on, seed, pair_dir, b))
+
+
+def seeded_prova_pair(cfg, pair_dir: str, seed: str, on: datetime.date, **fields) -> Pair:
+    """For a test session's seed script only (no product module calls it): the pair of `fields`,
+    bound to the settings `cfg` and marked as written by the seed script `seed` (a file name) on
+    `on` for DualML's folder `pair_dir` (absolute; take it from the imported package's
+    `restoredump.APP_DIR`). Pure. ValueError when `fields` names `binding`, `prova_mark` or no
+    field of `Pair`, a club of `cfg` is not registered, `fields`' "a" or "b" is not the club
+    registered in its role, `seed` is empty or holds a folder, or `pair_dir` is not absolute."""
+    names = {f.name for f in dataclasses.fields(Pair)}
+    wrong = sorted(k for k in fields if k in ("binding", "prova_mark") or k not in names)
+    if wrong:
+        raise ValueError("seeded_fields: %s" % ", ".join(wrong))
+    a, b = cfg.master.club_token, cfg.slave.club_token
+    if a is None or b is None:
+        raise ValueError("seeded_unregistered")
+    if ("a" in fields and fields["a"] != a) or ("b" in fields and fields["b"] != b):
+        raise ValueError("seeded_clubs")
+    if not seed:
+        raise ValueError("prova_seed: empty")
+    _check_prova_args("seed", on, pair_dir, seed)
+    binding = binding_of(cfg)
+    return Pair(**fields, binding=binding, prova_mark=_prova_mark_of("seed", on, seed, pair_dir, binding))
+
+
+def save_seeded(p: Pair, path: str) -> None:
+    """For a test session's seed script only (no product module calls it): `p` (made by
+    `seeded_prova_pair`) written to `path`, which must be coppia.json in the mark's own DualML
+    folder. ValueError unless `p` carries a seed's mark and a binding and `path`'s folder is the
+    mark's; FileExistsError when `path` or any `path`.rotto* is there (a pair, or a hold, already
+    in that folder). Nothing is written then."""
+    m = p.prova_mark
+    if m is None or m.origin != "seed" or p.binding is None:
+        raise ValueError("save_seeded: not a seed's test pair")
+    if not _same_dir(os.path.dirname(os.path.abspath(path)), m.pair_dir):
+        raise ValueError("save_seeded: %s is not in DualML's folder %s" % (path, m.pair_dir))
+    if os.path.exists(path) or glob.glob(glob.escape(path + ".rotto") + "*"):
+        raise FileExistsError(path)
+    save(p, path)
 
 
 def binding_differences(p: Pair, cfg) -> tuple[str, ...]:
@@ -651,7 +783,7 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
     out = Pair(a=p.a, b=p.b, born=p.born, born_on=p.born_on,
                birth_stage=p.birth_stage if p.born else "", born_version=p.born_version,
                base_sha256=base, bases=bases, deals=tuple(kept), next_deal=p.next_deal, b_digest=digest,
-               restores=marks, binding=p.binding)
+               restores=marks, binding=p.binding, prova_mark=p.prova_mark)
     if not held:
         return out
     if partial and p.blocked == DEALS_UNKNOWN:               # R79 (3): the same hold
@@ -894,7 +1026,42 @@ def _pair_from_dict(d) -> Pair:
                 bases=_bases_from(d.get("bases")), deals=deals, next_deal=next_deal,
                 restores=_marks_from(d.get("restores"), next_deal,
                                      d.get("digest_unit") == DIGEST_UNIT),
-                binding=_binding_from(d.get("binding")))
+                binding=_binding_from(d.get("binding")),
+                prova_mark=_prova_mark_from(d.get("test_pair")))
+
+
+def _prova_mark_from(raw) -> ProvaMark | None:
+    """The "coppia di prova" mark of a pair file (key "test_pair"): absent or null (an unmarked
+    pair, every file of before the marker) None; else an object with every field of `ProvaMark`:
+    `origin` in PROVA_ORIGINS, `marked_on` YYYY-MM-DD, `seed` a string not empty exactly for
+    "seed", the two folders strings, slots ints of at least 1, clubs ints; anything else raises
+    (the file becomes .rotto). A mark with no binding loads: it is held (`prova_differences`)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise TypeError("test_pair must be an object")
+    origin, seed = raw["origin"], raw["seed"]
+    if not (_str(origin) and origin in PROVA_ORIGINS):
+        raise TypeError("bad test_pair origin")
+    if not (_str(seed) and bool(seed) == (origin == "seed")):
+        raise TypeError("bad test_pair seed")
+    for key in ("pair_dir", "save_dir"):
+        if not _str(raw[key]):
+            raise TypeError("bad test_pair folder")
+    for key in ("master_slot", "slave_slot"):
+        if not (_is_int(raw[key]) and raw[key] >= 1):
+            raise TypeError("bad test_pair slot")
+    for key in ("master_club", "slave_club"):
+        if not _is_int(raw[key]):
+            raise TypeError("bad test_pair club")
+    return ProvaMark(origin, _iso_date(raw["marked_on"]), seed, raw["pair_dir"], raw["save_dir"],
+                     raw["master_slot"], raw["slave_slot"], raw["master_club"], raw["slave_club"])
+
+
+def _prova_mark_to_dict(m: ProvaMark | None) -> dict | None:
+    if m is None:
+        return None
+    return dict(dataclasses.asdict(m), marked_on=m.marked_on.isoformat())
 
 
 # The states of a pair file (`peek`, `load_state`).
@@ -1016,6 +1183,9 @@ def save(p: Pair, path: str) -> None:
         "restores": [_mark_to_dict(m) for m in p.restores],
         # F-6 (R82): an object the loaders of before F-6 ignore (they read keys by name)
         "binding": None if p.binding is None else dataclasses.asdict(p.binding),
+        # the "coppia di prova" mark: null, or an object (`marked_on` in ISO). A loader of before
+        # the marker ignores the key, and its next save drops it (procedure rule R-1)
+        "test_pair": _prova_mark_to_dict(p.prova_mark),
     }
     # F-5: the replace retried; `fileio.Busy` when another program still holds the file
     fileio.write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2), prefix=".dualml-")

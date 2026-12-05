@@ -1719,3 +1719,316 @@ class ForgetRecoverTests(unittest.TestCase):
                 with open(self.path, "w", encoding="utf-8") as f:
                     json.dump(raw, f)
                 self.assertEqual(pair.peek(self.path), (None, pair.INVALID))
+
+
+ROMA_T, WREX_T = 0x001F4023, 0x05ED410F
+MARKED_ON = datetime.date(2026, 12, 5)
+
+
+class ProvaMarkTests(unittest.TestCase):
+    """The "coppia di prova" marker (owner's decision of 05/12, R91): the mark a pair born with
+    `nascita --coppia-di-prova` or written by a seed script carries, tied to DualML's folder, the
+    save folder, the slots and the clubs it was made for (A1-A11 of the design)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.abspath(tmp.name)
+        self.path = os.path.join(self.dir, "coppia.json")
+        from dualml import config
+        self.config = config
+        c = config.default_config(self.dir)
+        c = config.register(c, "master", ROMA_T, "AS Roma")
+        self.cfg = config.register(c, "slave", WREX_T, "Wrexham AFC")
+        self.binding = pair.binding_of(self.cfg)
+
+    def mark(self, origin="birth", seed="", **over):
+        b = self.binding
+        fields = dict(origin=origin, marked_on=MARKED_ON, seed=seed, pair_dir=self.dir,
+                      save_dir=b.save_dir, master_slot=b.master_slot, slave_slot=b.slave_slot,
+                      master_club=b.master_club, slave_club=b.slave_club)
+        fields.update(over)
+        return pair.ProvaMark(**fields)
+
+    def marked(self, mark=None, **fields):
+        fields.setdefault("binding", self.binding)
+        return pair.Pair(prova_mark=mark or self.mark(), **fields)
+
+    def raw(self):
+        with open(self.path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def write_raw(self, raw):
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+
+    def mark_json(self, **over):
+        d = {"origin": "birth", "marked_on": "2026-12-05", "seed": "", "pair_dir": self.dir,
+             "save_dir": self.binding.save_dir, "master_slot": 1, "slave_slot": 2,
+             "master_club": ROMA_T, "slave_club": WREX_T}
+        d.update(over)
+        return d
+
+    # -- A1, A2, A3, A4: the pair file ---------------------------------------------------
+    def test_a1_round_trip_under_the_key_test_pair(self):
+        self.assertEqual(pair.PROVA_ORIGINS, ("birth", "seed"))
+        for mark in (self.mark(), self.mark("seed", "seed_f3.py")):
+            with self.subTest(origin=mark.origin):
+                p = dataclasses.replace(_full(), binding=self.binding, prova_mark=mark)
+                pair.save(p, self.path)
+                self.assertEqual(self.raw()["test_pair"], {
+                    "origin": mark.origin, "marked_on": "2026-12-05", "seed": mark.seed,
+                    "pair_dir": self.dir, "save_dir": self.binding.save_dir, "master_slot": 1,
+                    "slave_slot": 2, "master_club": ROMA_T, "slave_club": WREX_T})
+                got, state = pair.peek(self.path)
+                self.assertEqual(state, pair.OK)
+                self.assertEqual(got.prova_mark, mark)
+                self.assertEqual(got, p)
+                for f in dataclasses.fields(pair.ProvaMark):
+                    self.assertEqual(getattr(got.prova_mark, f.name), getattr(mark, f.name))
+
+    def test_a2_absent_or_null_is_no_mark(self):
+        pair.save(_full(), self.path)
+        self.assertIsNone(self.raw()["test_pair"])                 # an unmarked pair: null
+        self.assertIsNone(pair.load(self.path).prova_mark)
+        raw = self.raw()
+        del raw["test_pair"]                                       # a file of before the marker
+        self.write_raw(raw)
+        got, state = pair.peek(self.path)
+        self.assertEqual((state, got.prova_mark), (pair.OK, None))
+
+    def test_a3_a_malformed_mark_is_no_pair(self):
+        cases = {"bad origin": self.mark_json(origin="window"),
+                 "seed empty for seed": self.mark_json(origin="seed", seed=""),
+                 "seed set for birth": self.mark_json(seed="x.py"),
+                 "bad date": self.mark_json(marked_on="05/12/2026"),
+                 "slot 0": self.mark_json(slave_slot=0),
+                 "slot not int": self.mark_json(master_slot="1"),
+                 "null club": self.mark_json(master_club=None),
+                 "pair_dir not text": self.mark_json(pair_dir=3),
+                 "non-object": [1, 2]}
+        for key in self.mark_json():
+            missing = self.mark_json()
+            del missing[key]
+            cases["missing " + key] = missing
+        for name, bad in cases.items():
+            with self.subTest(name):
+                pair.save(dataclasses.replace(_full(), binding=self.binding), self.path)
+                raw = self.raw()
+                raw["test_pair"] = bad
+                self.write_raw(raw)
+                self.assertEqual(pair.peek(self.path), (None, pair.INVALID))
+                got, state, _detail, _reset = pair.load_state(self.path)
+                self.assertEqual((got, state), (pair.Pair(), pair.HELD))
+                self.assertTrue(os.path.exists(self.path + ".rotto"))
+                os.remove(self.path + ".rotto")
+
+    def test_a4_a_mark_with_no_binding_loads_and_is_held(self):
+        pair.save(_full(), self.path)                              # binding null
+        raw = self.raw()
+        raw["test_pair"] = self.mark_json()
+        self.write_raw(raw)
+        got, state = pair.peek(self.path)
+        self.assertEqual(state, pair.OK)                           # not .rotto (P5, revision 2)
+        self.assertIsNone(got.binding)
+        self.assertEqual(got.prova_mark, self.mark())
+        self.assertEqual(pair.prova_differences(got, self.cfg, self.dir), ("no_binding",))
+        self.assertFalse(pair.is_prova_pair(got, self.cfg, self.dir))
+        raw["binding"] = None
+        raw.pop("binding")                                         # absent, as before F-6
+        self.write_raw(raw)
+        got, state = pair.peek(self.path)
+        self.assertEqual(state, pair.OK)
+        self.assertEqual(pair.prova_differences(got, self.cfg, self.dir), ("no_binding",))
+
+    # -- A5: the place check ---------------------------------------------------------
+    def test_a5_an_unmarked_pair_has_no_difference_ever(self):
+        other = dataclasses.replace(self.cfg, save_dir=os.path.join(self.dir, "altrove"),
+                                    slave=self.config.World(9))
+        for p in (pair.Pair(), _full(), dataclasses.replace(_full(), binding=self.binding)):
+            for cfg in (self.cfg, other):
+                for pair_dir in (self.dir, os.path.join(self.dir, "altra"), None):
+                    with self.subTest(p=p.born, cfg=cfg.save_dir, pair_dir=pair_dir):
+                        self.assertEqual(pair.prova_differences(p, cfg, pair_dir), ())
+                        self.assertFalse(pair.is_prova_pair(p, cfg, pair_dir))
+
+    def test_a5_each_code_alone_and_their_order(self):
+        p = self.marked()
+        self.assertEqual(pair.prova_differences(p, self.cfg, self.dir), ())
+        self.assertTrue(pair.is_prova_pair(p, self.cfg, self.dir))
+        other_save = dataclasses.replace(self.cfg, save_dir=os.path.join(self.dir, "altrove"))
+        other_slots = dataclasses.replace(self.cfg, slave=dataclasses.replace(self.cfg.slave, slot=9))
+        other_clubs = self.config.register(self.cfg, "master", 0x0000AAAA, "Inter")
+        unreg = dataclasses.replace(self.cfg, slave=self.config.World(2))
+        cases = (("dualml_folder", p, self.cfg, os.path.join(self.dir, "altra")),
+                 ("save_folder", p, other_save, self.dir),
+                 ("slots", p, other_slots, self.dir),
+                 ("clubs", p, other_clubs, self.dir),
+                 ("clubs", p, unreg, self.dir),
+                 ("no_binding", dataclasses.replace(p, binding=None), self.cfg, self.dir))
+        for code, q, cfg, pair_dir in cases:
+            with self.subTest(code):
+                self.assertEqual(pair.prova_differences(q, cfg, pair_dir), (code,))
+                self.assertFalse(pair.is_prova_pair(q, cfg, pair_dir))
+        every = dataclasses.replace(other_slots, save_dir=os.path.join(self.dir, "altrove"),
+                                    master=self.config.World(1, 0x0000AAAA, "Inter"))
+        self.assertEqual(pair.prova_differences(dataclasses.replace(p, binding=None), every,
+                                                os.path.join(self.dir, "altra")),
+                         ("no_binding", "dualml_folder", "save_folder", "slots", "clubs"))
+
+    def test_a5_no_folder_given_is_a_difference(self):
+        self.assertEqual(pair.prova_differences(self.marked(), self.cfg, None), ("dualml_folder",))
+        self.assertFalse(pair.is_prova_pair(self.marked(), self.cfg, None))
+
+    def test_a5_folders_compared_as_windows_does(self):
+        # SHOULD C: DualML's folder and the save folder alike (letter case, a trailing
+        # separator, "/" for "\"): the same folder
+        p = self.marked()
+        variants = (self.dir.upper(), self.dir + os.sep, self.dir.replace("\\", "/"))
+        for v in variants:
+            with self.subTest(dualml=v):
+                self.assertEqual(pair.prova_differences(p, self.cfg, v), ())
+        save = self.binding.save_dir
+        for v in (save.upper(), save + os.sep, save.replace("\\", "/")):
+            with self.subTest(save=v):
+                self.assertEqual(pair.prova_differences(p, dataclasses.replace(self.cfg, save_dir=v),
+                                                        self.dir), ())
+
+    # -- A6: mark_prova ------------------------------------------------------------------
+    def test_a6_mark_prova_refuses_a_pair_that_is_not_empty(self):
+        empty = pair.Pair(binding=self.binding)
+        not_empty = {"pending": pair.Pending("slave", "birth_slave", "x", 1, 2, None),
+                     "born_version": 4, "birth_stage": "slave_done", "a": ROMA_T, "born": True,
+                     "blocked": "write_failed", "deals": (dl(1, "new"),),
+                     "prova_mark": self.mark()}
+        for field, value in not_empty.items():
+            with self.subTest(field):
+                with self.assertRaises(ValueError) as e:
+                    pair.mark_prova(dataclasses.replace(empty, **{field: value}), "birth", MARKED_ON,
+                                    self.dir)
+                self.assertEqual(str(e.exception), "prova_not_empty")
+
+    def test_a6_mark_prova_refuses_a_binding_missing_or_bad_arguments(self):
+        for name, b in (("no binding", None),
+                        ("a club missing", dataclasses.replace(self.binding, slave_club=None))):
+            with self.subTest(name):
+                with self.assertRaises(ValueError) as e:
+                    pair.mark_prova(pair.Pair(binding=b), "birth", MARKED_ON, self.dir)
+                self.assertEqual(str(e.exception), "prova_no_binding")
+        empty = pair.Pair(binding=self.binding)
+        for name, args, kw in (("bad origin", ("window", MARKED_ON, self.dir), {}),
+                               ("relative folder", ("birth", MARKED_ON, "relativa"), {}),
+                               ("seed for birth", ("birth", MARKED_ON, self.dir), {"seed": "x.py"}),
+                               ("no seed for seed", ("seed", MARKED_ON, self.dir), {}),
+                               ("not a date", ("birth", "2026-12-05", self.dir), {})):
+            with self.subTest(name):
+                with self.assertRaises(ValueError):
+                    pair.mark_prova(empty, *args, **kw)
+
+    def test_a6_mark_prova_fills_from_the_binding_and_the_folder(self):
+        empty = pair.Pair(binding=self.binding)
+        got = pair.mark_prova(empty, "birth", MARKED_ON, self.dir)
+        self.assertEqual(got.prova_mark, self.mark())
+        self.assertEqual(got.binding, self.binding)
+        self.assertEqual(dataclasses.replace(got, prova_mark=None), empty)
+        self.assertIsNone(empty.prova_mark)                        # the input is not changed
+
+    # -- A7, A8, A9: kept by every product path ----------------------------------------------
+    def test_a7_restores_keep_the_mark(self):
+        mark = self.mark()
+        p = self.marked(mark, a=3, b=7, born=True, born_version=5, bases=((10, "a" * 64),))
+        self.assertEqual(pair.after_restore(p, 12, 13).prova_mark, mark)                       # full
+        self.assertEqual(pair.after_restore(p, 12, 13, partial=True, role="slave").prova_mark, mark)
+        self.assertEqual(pair.after_restore(p, None, 13).prova_mark, mark)                     # unknown
+        held = self.marked(mark, a=3, b=7, born=True, born_version=5, bases=((10, "a" * 64),),
+                           deals=(dl(1, "master_written", mv=11, digest=DIG[1]),), next_deal=2)
+        out = pair.after_restore(held, None, 13)
+        self.assertEqual((out.blocked, out.prova_mark), (pair.DEALS_UNKNOWN, mark))           # held
+        out = pair.after_restore(held, 12, 13, sure=False)
+        self.assertEqual(out.prova_mark, mark)
+        # a copy made before the birth: the pair goes, its mark with it
+        self.assertEqual(pair.after_restore(p, 5, 13), pair.Pair())
+        self.assertIsNone(pair.forget(p).prova_mark)
+
+    def test_a8_deals_and_bases_keep_the_mark(self):
+        mark = self.mark()
+        p = self.marked(mark, a=3, b=7, born=True, born_version=5, deals=(dl(1, "new"),), next_deal=2)
+        self.assertEqual(pair.cancel_deal(p, 1).prova_mark, mark)
+        self.assertEqual(pair.with_base(p, "b" * 64, 14, [12, 13, 14]).prova_mark, mark)
+        self.assertEqual(pair.with_base(p, "b" * 64, None).prova_mark, mark)
+        held = pair.after_restore(self.marked(mark, a=3, b=7, born=True, born_version=5,
+                                              deals=(dl(1, "master_written", mv=11, digest=DIG[1]),),
+                                              next_deal=2), None, 13)
+        self.assertEqual(pair.forget_deals(held, 13, [12, 13]).prova_mark, mark)
+
+    def test_a9_a_marked_pair_is_never_empty(self):
+        self.assertNotEqual(pair.Pair(prova_mark=self.mark()), pair.Pair())
+        self.assertNotEqual(pair.Pair(binding=self.binding, prova_mark=self.mark()), pair.Pair())
+        self.assertNotEqual(self.marked(), self.marked(self.mark("seed", "s.py")))
+
+    # -- A10, A11: the seed scripts' two functions ----------------------------------------------
+    def seeded(self, **kw):
+        args = dict(cfg=self.cfg, pair_dir=self.dir, seed="seed_f3.py", on=MARKED_ON)
+        fields = dict(a=ROMA_T, b=WREX_T, born=True, born_on=datetime.date(2026, 8, 1))
+        fields.update(kw.pop("fields", {}))
+        args.update(kw)
+        return pair.seeded_prova_pair(args.pop("cfg"), args.pop("pair_dir"), args.pop("seed"),
+                                      args.pop("on"), **fields)
+
+    def test_a10_seeded_prova_pair_refusals(self):
+        unreg = dataclasses.replace(self.cfg, slave=self.config.World(2))
+        cases = {"binding passed": dict(fields={"binding": self.binding}),
+                 "prova_mark passed": dict(fields={"prova_mark": self.mark()}),
+                 "not a field": dict(fields={"colour": "red"}),
+                 "a club not registered": dict(cfg=unreg),
+                 "a differs": dict(fields={"a": 0x0000AAAA}),
+                 "b differs": dict(fields={"b": ROMA_T}),
+                 "seed empty": dict(seed=""),
+                 "seed with a backslash": dict(seed="drivers\\seed.py"),
+                 "seed with a slash": dict(seed="drivers/seed.py"),
+                 "relative folder": dict(pair_dir="relativa"),
+                 "not a date": dict(on="2026-12-05")}
+        for name, kw in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(ValueError):
+                    self.seeded(**kw)
+
+    def test_a10_seeded_prova_pair_good_case(self):
+        p = self.seeded()
+        self.assertEqual(p.binding, self.binding)
+        self.assertEqual(p.prova_mark, self.mark("seed", "seed_f3.py"))
+        self.assertEqual((p.a, p.b, p.born, p.born_on), (ROMA_T, WREX_T, True, datetime.date(2026, 8, 1)))
+        self.assertTrue(pair.is_prova_pair(p, self.cfg, self.dir))
+
+    def test_a11_save_seeded_refusals_write_nothing(self):
+        good = self.seeded()
+        other = os.path.join(self.dir, "altra")
+        os.makedirs(other)
+        cases = {"unmarked": (dataclasses.replace(good, prova_mark=None), self.path, ValueError),
+                 "a birth mark": (dataclasses.replace(good, prova_mark=self.mark()), self.path, ValueError),
+                 "no binding": (dataclasses.replace(good, binding=None), self.path, ValueError),
+                 "another folder": (good, os.path.join(other, "coppia.json"), ValueError)}
+        for name, (p, path, error) in cases.items():
+            with self.subTest(name):
+                before = folder_state(self.dir), folder_state(other)
+                with self.assertRaises(error):
+                    pair.save_seeded(p, path)
+                self.assertEqual((folder_state(self.dir), folder_state(other)), before)
+        for name, there in (("coppia.json", self.path), (".rotto", self.path + ".rotto"),
+                            (".rotto.3", self.path + ".rotto.3")):
+            with self.subTest(name):
+                with open(there, "w", encoding="utf-8") as f:
+                    f.write("{}")
+                before = folder_state(self.dir)
+                with self.assertRaises(FileExistsError):
+                    pair.save_seeded(good, self.path)
+                self.assertEqual(folder_state(self.dir), before)
+                os.remove(there)
+
+    def test_a11_save_seeded_good_case(self):
+        p = self.seeded()
+        pair.save_seeded(p, self.path)
+        got, state = pair.peek(self.path)
+        self.assertEqual((state, got), (pair.OK, p))
+        self.assertEqual(got.binding, self.binding)
+        self.assertTrue(pair.is_prova_pair(got, self.cfg, self.dir))

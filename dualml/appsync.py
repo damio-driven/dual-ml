@@ -162,9 +162,13 @@ def _registered(cfg: config.Config) -> bool:
     return cfg.master.club_token is not None and cfg.slave.club_token is not None
 
 
-def bind_check(p: pair.Pair, cfg: config.Config) -> tuple[pair.Pair, str, str]:
+def bind_check(p: pair.Pair, cfg: config.Config, pair_dir: str | None = None) -> tuple[pair.Pair, str, str]:
     """F-6 (ruling R82 (1), (5)): (the pair, the line of its adoption, the text of its hold)
     for the pair `p` loaded under the settings `cfg`, for the window and `syncstep` alike.
+    First (ruling R91): a test pair whose mark does not fit the place it is read in - DualML's
+    folder `pair_dir` (the folder of the coppia.json read; None: not known, a marked pair then
+    holds), the save folder, the slots, the clubs, or a mark with no binding - is held
+    (`synctext.prova_hold`), nothing adopted; a pair with no mark never meets this step.
     An empty pair: bound in memory to the settings when both clubs are registered (the first
     save of a new pair carries them), no line, no hold. A pair with its binding: the hold of
     any difference (`pair.binding_differences`), else nothing. A pair file of before F-6 (no
@@ -172,6 +176,9 @@ def bind_check(p: pair.Pair, cfg: config.Config) -> tuple[pair.Pair, str, str]:
     nothing is adopted); a pair of other clubs than the registered ones, the hold, nothing
     adopted; else the pair takes the settings once: the binding and its line (the caller
     saves it). Never an adoption under settings that differ from the pair's clubs."""
+    diffs = pair.prova_differences(p, cfg, pair_dir)
+    if diffs:
+        return p, "", synctext.prova_hold(diffs, p.prova_mark, p.binding, cfg, pair_dir)
     if p == pair.Pair():
         return dataclasses.replace(p, binding=pair.binding_of(cfg) if _registered(cfg) else None), "", ""
     if p.binding is not None:
@@ -1078,7 +1085,7 @@ class SyncController:
         readable (the pair is not known)."""
         if self.unreadable or (self.broken and not self.foreign):
             return []
-        p, adopted, hold = bind_check(self.pair, self.cfg)
+        p, adopted, hold = bind_check(self.pair, self.cfg, self._pair_dir())
         held, self.foreign = self.foreign, hold
         if hold:
             self.broken, self.hold, self.notice = True, hold, hold
@@ -1093,6 +1100,29 @@ class SyncController:
         except Exception as e:
             return [adopted, self.unsaved or synctext.pair_not_saved(e)]
         return [adopted]
+
+    def _pair_dir(self) -> str:
+        """DualML's own folder as the pair file's mark records it (ruling R91): the folder of
+        coppia.json."""
+        return os.path.dirname(os.path.abspath(self.pair_path))
+
+    def prova_banner(self) -> tuple[str, str]:
+        """The "coppia di prova" marker as the window shows it (memory only, nothing read):
+        ("valid", `synctext.prova_pair_text`) for a test pair whose mark fits; ("held", the banner)
+        for a marked pair held for other settings (`foreign`, an F-6-only hold included):
+        TEST_PAIR_HELD_ELSEWHERE_BANNER when its mark was made for another DualML folder, else
+        TEST_PAIR_HELD_SETTINGS_BANNER (the full text is the hold's, in the Registro); ("", "")
+        for a pair not marked or not known (set aside, not readable)."""
+        if self.unreadable or (self.broken and not self.foreign):
+            return "", ""
+        mark = self.pair.prova_mark
+        if mark is None:
+            return "", ""
+        if self.foreign:
+            elsewhere = "dualml_folder" in pair.prova_differences(self.pair, self.cfg, self._pair_dir())
+            return "held", (synctext.TEST_PAIR_HELD_ELSEWHERE_BANNER if elsewhere
+                            else synctext.TEST_PAIR_HELD_SETTINGS_BANNER)
+        return "valid", synctext.prova_pair_text(mark, self.pair.binding)
 
     def _bound(self, p: pair.Pair) -> pair.Pair:
         """`p` with the settings' binding when it has none and holds something (a pair
@@ -1308,7 +1338,8 @@ class SyncController:
                             birth_stage=old.birth_stage if old.born else "",
                             born_version=old.born_version, deals=old.deals, next_deal=old.next_deal,
                             restores=old.restores, blocked=pair.DEALS_UNKNOWN,
-                            blocked_detail=encode_detail(numbers, version), binding=old.binding)
+                            blocked_detail=encode_detail(numbers, version), binding=old.binding,
+                            prova_mark=old.prova_mark)
             lines = [synctext.blocked(pair.DEALS_UNKNOWN, names, numbers, version)]
         self._set_pair(new)
         lines += self._clear_broken()          # after the save: a crash between keeps the hold

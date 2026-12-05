@@ -6052,6 +6052,128 @@ class ForgetButtonTest(unittest.TestCase):
         self.assertEqual(again.forget_deals(), ("failed", [synctext.FORGET_NOT_HELD]))
 
 
+class ProvaSync(FakeSync):
+    """A controller whose pair is (or is not) a test pair: `prova_banner` as set by the test."""
+    def __init__(self, kind="", text="", hold=""):
+        super().__init__()
+        self.kind, self.text = kind, text
+        self.hold = self.notice = self.foreign = hold
+
+    def prova_banner(self):
+        return self.kind, self.text
+
+
+class ProvaDealSync(DealSync):
+    def __init__(self, kind):
+        super().__init__()
+        self.kind = kind
+
+    def prova_banner(self):
+        return self.kind, "COPPIA DI PROVA — prova"
+
+
+class ProvaBannerTest(unittest.TestCase):
+    """D1-D8 of the marker design: the window shows a test pair (title, banner, Registro)."""
+    setUp = SwitchPanelTest.setUp
+    make = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+    deal_app = DealWindowTest.deal_app
+    opened = DealWindowTest.opened
+    TEXT = ("COPPIA DI PROVA — non è la carriera vera. Nata da riga di comando il 05/12/2026 nella "
+            "cartella di DualML D:\\x, per gli slot 3 (AS Roma) e 8 (Frosinone).")
+    HOLD = "ATTENZIONE: questo coppia.json è il file di una COPPIA DI PROVA fatta altrove (prova)."
+
+    def app_with(self, sync, **kw):
+        a = self.make(monitor.Status(monitor.NO_GAME), sync=sync, **kw)
+        a.refresh()
+        return a
+
+    def shown(self, a):
+        return bool(a.prova_label.grid_info())
+
+    def test_d1_a_valid_test_pair_title_red_banner_and_registro(self):
+        a = self.app_with(ProvaSync("valid", self.TEXT))
+        self.assertEqual(a.title(), synctext.TEST_PAIR_TITLE)
+        self.assertTrue(self.shown(a))
+        self.assertEqual((a.prova_label.cget("text"), str(a.prova_label.cget("bg")).upper(),
+                          str(a.prova_label.cget("fg"))), (self.TEXT, "#8B0000", "white"))
+        a.refresh()
+        self.assertEqual(self.logs(a).count(self.TEXT), 1)          # logged once, at the start
+        self.assertEqual(int(a.prova_label.grid_info()["columnspan"]), 4)
+
+    def test_d2_a_held_test_pair_orange_banner_plain_title(self):
+        for banner in (synctext.TEST_PAIR_HELD_ELSEWHERE_BANNER, synctext.TEST_PAIR_HELD_SETTINGS_BANNER):
+            with self.subTest(banner=banner):
+                a = self.app_with(ProvaSync("held", banner, hold=self.HOLD))
+                a.refresh()
+                self.assertEqual(a.title(), "Dual Master League")
+                self.assertTrue(self.shown(a))
+                self.assertEqual((a.prova_label.cget("text"), str(a.prova_label.cget("bg")).upper(),
+                                  str(a.prova_label.cget("fg"))), (banner, "#FFA500", "black"))
+                self.assertEqual(self.logs(a).count(self.HOLD), 1)  # the start's notice, never twice
+
+    def test_d2_a_hold_begun_after_the_start_is_logged_once(self):
+        sync = ProvaSync("valid", self.TEXT)
+        a = self.app_with(sync)
+        self.assertNotIn(self.HOLD, self.logs(a))
+        sync.kind, sync.text, sync.hold = "held", synctext.TEST_PAIR_HELD_SETTINGS_BANNER, self.HOLD
+        a.refresh()
+        a.refresh()
+        self.assertEqual(self.logs(a).count(self.HOLD), 1)
+        self.assertEqual((a.title(), a.prova_label.cget("text")),
+                         ("Dual Master League", synctext.TEST_PAIR_HELD_SETTINGS_BANNER))
+
+    def test_d3_no_banner_for_an_unmarked_pair(self):
+        for sync in (ProvaSync(), FakeSync()):
+            with self.subTest(sync=type(sync).__name__):
+                a = self.app_with(sync)
+                self.assertFalse(self.shown(a))
+                self.assertEqual(a.title(), "Dual Master League")
+                self.assertNotIn("COPPIA DI PROVA", self.logs(a))
+
+    def test_d4_the_banner_goes_and_the_title_comes_back(self):
+        sync = ProvaSync("valid", self.TEXT)
+        a = self.app_with(sync)
+        sync.kind, sync.text = "", ""
+        a.refresh()
+        self.assertFalse(self.shown(a))
+        self.assertEqual(a.title(), "Dual Master League")
+        sync.kind, sync.text = "valid", self.TEXT
+        a.refresh()
+        self.assertTrue(self.shown(a))
+        self.assertEqual(a.title(), synctext.TEST_PAIR_TITLE)
+
+    def test_d5_the_deal_window_title(self):
+        no_real_box(self)
+        for kind, title in (("valid", synctext.DEAL_WINDOW_TITLE + synctext.TEST_PAIR_SUFFIX),
+                            ("held", synctext.DEAL_WINDOW_TITLE), ("", synctext.DEAL_WINDOW_TITLE)):
+            with self.subTest(kind=kind):
+                _a, w = self.opened(ProvaDealSync(kind))
+                self.assertEqual(w.top.title(), title)
+        _a, w = self.opened(DealSync())
+        self.assertEqual(w.top.title(), synctext.DEAL_WINDOW_TITLE)
+
+    def test_d7_a_banner_that_raises_or_no_controller_never_stops_the_refresh(self):
+        class Raising(FakeSync):
+            def prova_banner(self):
+                raise RuntimeError("rotto")
+        for sync in (Raising(), None):
+            with self.subTest(sync=sync):
+                a = self.app_with(sync)
+                polls = a._polls
+                a.refresh()
+                self.assertEqual(a._polls, polls + 1)              # the rest of the refresh ran
+                self.assertFalse(self.shown(a))
+                self.assertEqual(a.title(), "Dual Master League")
+
+    def test_d8_the_banner_without_a_tracker_has_its_own_bold_font(self):
+        from tkinter import font as tkfont
+        a = self.app_with(ProvaSync("valid", self.TEXT), with_tracker=False)
+        self.assertFalse(hasattr(a, "_bold_font"))
+        self.assertTrue(self.shown(a))
+        self.assertEqual(tkfont.Font(root=a, font=a.prova_label.cget("font")).actual("weight"), "bold")
+
+
 class ScreenGuardTest(unittest.TestCase):
     """R75 (3): the window tests never show a window or a real dialog (`tests.screenguard`)."""
 

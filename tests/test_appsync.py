@@ -5075,5 +5075,359 @@ class ForgetDealsControllerTest(DealControllerTest):
         self.assertIn("una copia di sicurezza fatta prima della n. 15", text)
 
 
+# -- the "coppia di prova" marker (owner's decision of 05/12, R91) --------------------------
+
+MARKED_ON = D(2026, 12, 5)
+
+
+class ProvaCase(unittest.TestCase):
+    """A pair file in a folder of its own (DualML's folder: `self.dir`) under `cfg()`."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.abspath(tmp.name)
+        self.pair_path = os.path.join(self.dir, "coppia.json")
+        self.other_dir = os.path.join(self.dir, "altra")
+        os.makedirs(self.other_dir)
+
+    def mark(self, origin="birth", seed="", **over):
+        b = pair.binding_of(cfg())
+        fields = dict(origin=origin, marked_on=MARKED_ON, seed=seed, pair_dir=self.dir,
+                      save_dir=b.save_dir, master_slot=b.master_slot, slave_slot=b.slave_slot,
+                      master_club=b.master_club, slave_club=b.slave_club)
+        fields.update(over)
+        return pair.ProvaMark(**fields)
+
+    def save(self, mark=None, **fields):
+        """A born pair of the two clubs bound to `cfg()`, marked `mark` (default the birth mark)."""
+        fields.setdefault("binding", pair.binding_of(cfg()))
+        base = dict(a=A, b=B, born=True, born_on=D(2026, 8, 1))
+        base.update(fields)
+        p = pair.Pair(prova_mark=mark or self.mark(), **base)
+        pair.save(p, self.pair_path)
+        return p
+
+    def controller(self, c=None, backups=None):
+        return appsync.SyncController(c or cfg(), pair_path=self.pair_path,
+                                      written=pair.WrittenStore(os.path.join(self.dir, "sync")),
+                                      snaps=FakeSnaps(), predumps=object(),
+                                      backups=backups or NoCopies(), mon=FakeMonitor(), game=object())
+
+    def read(self):
+        with open(self.pair_path, "rb") as f:
+            return f.read()
+
+    def hold(self, diffs, p, c=None, pair_dir=None):
+        return synctext.prova_hold(diffs, p.prova_mark, p.binding, c or cfg(), pair_dir or self.dir)
+
+
+SLOT_9 = dataclasses.replace(cfg(), slave=dataclasses.replace(cfg().slave, slot=9))
+INTER_CFG = config.register(cfg(), "master", 0x0000AAAA, "Inter")
+
+
+class ProvaMarkControllerTest(ProvaCase):
+    """C1-C8 of the marker design: the window's controller keeps the mark, never adds it, holds
+    a mark that does not fit where it is read (F-6's `foreign`), and shows it (`prova_banner`)."""
+
+    # -- C1, C2, C6: kept by the restores and the forget of deals, gone with the pair ----------
+    def test_c1_restores_keep_the_mark(self):
+        p = self.save()
+        c = self.controller()
+        c.restored(12)
+        self.assertEqual((c.pair.prova_mark, pair.load(self.pair_path).prova_mark), (p.prova_mark,) * 2)
+        # the fallback (after_restore raised over deals): the pair held, its mark kept
+        p = self.save(deals=(stp.a_deal(deals_mod.SALE_AB, "master_written", master_version=11),),
+                      next_deal=2)
+        c = self.controller()
+        with mock.patch.object(pair, "after_restore", side_effect=ValueError("rotto")):
+            c.restored(12)
+        got = pair.load(self.pair_path)
+        self.assertEqual((got.blocked, got.prova_mark), (pair.DEALS_UNKNOWN, p.prova_mark))
+
+    def test_c2_forget_ends_the_mark_with_the_pair(self):
+        self.save()
+        c = self.controller()
+        c.forget()
+        self.assertEqual(pair.load(self.pair_path), pair.Pair())
+        self.assertIsNone(pair.load(self.pair_path).prova_mark)
+        self.assertEqual(c.prova_banner(), ("", ""))
+
+    def test_c6_forget_deals_keeps_the_mark(self):
+        deal = stp.a_deal(deals_mod.SALE_AB, "master_written", master_version=11)
+        p = self.save(deals=(deal,), next_deal=2, blocked=pair.DEALS_UNKNOWN,
+                      blocked_detail=appsync.encode_detail((1,), None))
+        c = self.controller(backups=Listed(*range(1, 16)))
+        self.assertEqual(c.forget_deals()[0], "ok")
+        got = pair.load(self.pair_path)
+        self.assertEqual((got.deals, got.blocked, got.prova_mark), ((), "", p.prova_mark))
+
+    # -- C4: the banner ---------------------------------------------------------------------
+    def test_c4_banner_valid_for_a_birth_and_a_seed(self):
+        for mark in (self.mark(), self.mark("seed", "seed_f3.py")):
+            with self.subTest(origin=mark.origin):
+                p = self.save(mark)
+                c = self.controller()
+                self.assertEqual(c.foreign, "")
+                self.assertEqual(c.prova_banner(), ("valid", synctext.prova_pair_text(mark, p.binding)))
+
+    def test_c4_no_banner_for_an_unmarked_set_aside_or_unreadable_pair(self):
+        pair.save(pair.Pair(a=A, b=B, born=True, binding=pair.binding_of(cfg())), self.pair_path)
+        self.assertEqual(self.controller().prova_banner(), ("", ""))
+        self.save()
+        with pair_t.unreadable(self.pair_path):
+            c = self.controller()
+        self.assertTrue(c.unreadable)
+        self.assertEqual(c.prova_banner(), ("", ""))
+        with open(self.pair_path + ".rotto", "w", encoding="utf-8") as f:
+            f.write("{rotto")
+        c = self.controller()
+        self.assertTrue(c.broken)
+        self.assertEqual(c.prova_banner(), ("", ""))
+
+    def test_c4_banner_held_elsewhere_and_held_for_the_settings(self):
+        elsewhere = self.save(self.mark(pair_dir=self.other_dir))
+        c = self.controller()
+        self.assertEqual(c.foreign, self.hold(("dualml_folder",), elsewhere))
+        self.assertEqual(c.prova_banner(), ("held", synctext.TEST_PAIR_HELD_ELSEWHERE_BANNER))
+        other_save = dataclasses.replace(cfg(), save_dir=os.path.join(self.dir, "altri salvataggi"))
+        unreg = dataclasses.replace(cfg(), slave=config.World(cfg().slave.slot))
+        for name, c_now, code in (("slots", SLOT_9, "slots"), ("clubs", INTER_CFG, "clubs"),
+                                  ("not registered", unreg, "clubs"),
+                                  ("save folder", other_save, "save_folder")):
+            with self.subTest(name):
+                p = self.save()
+                c = self.controller(c_now)
+                self.assertEqual(c.foreign, self.hold((code,), p, c_now))
+                self.assertEqual(c.prova_banner(), ("held", synctext.TEST_PAIR_HELD_SETTINGS_BANNER))
+        p = self.save(binding=None)                               # no binding: changed by hand
+        c = self.controller()
+        self.assertEqual(c.foreign, self.hold(("no_binding",), p))
+        self.assertEqual(c.prova_banner(), ("held", synctext.TEST_PAIR_HELD_SETTINGS_BANNER))
+
+    def test_c4_banner_held_for_a_marked_pair_held_by_f6_only(self):
+        # m-c: the mark fits the settings, the binding was edited by hand: F-6's own hold
+        self.save()
+        bind_file(self.pair_path, **SLAVE_9)
+        c = self.controller()
+        self.assertEqual(c.foreign, synctext.binding_hold(("slots",), was_binding(**SLAVE_9), cfg()))
+        self.assertEqual(c.prova_banner(), ("held", synctext.TEST_PAIR_HELD_SETTINGS_BANNER))
+
+    def test_c4_no_banner_after_a_restore_before_the_birth(self):
+        self.save(born_version=5)
+        c = self.controller()
+        self.assertEqual(c.prova_banner()[0], "valid")
+        c.restored(5)
+        self.assertEqual((c.pair, c.prova_banner()), (pair.Pair(), ("", "")))
+
+    # -- C5: the mark hold is F-6's `foreign` ---------------------------------------------------
+    def test_c5_a_mark_that_does_not_fit_holds_and_changes_nothing(self):
+        other_save = dataclasses.replace(cfg(), save_dir=os.path.join(self.dir, "altri salvataggi"))
+        cases = (("slots", None, SLOT_9, ("slots",)), ("save folder", None, other_save, ("save_folder",)),
+                 ("clubs", None, INTER_CFG, ("clubs",)),
+                 ("DualML folder", self.mark(pair_dir=self.other_dir), cfg(), ("dualml_folder",)))
+        for name, mark, c_now, diffs in cases:
+            with self.subTest(name):
+                p = self.save(mark)
+                before = self.read()
+                c = self.controller(c_now)
+                text = self.hold(diffs, p, c_now)
+                self.assertEqual((c.foreign, c.hold, c.notice, c.broken), (text, text, text, True))
+                self.assertEqual(c.view(NO_GAME, CURRENT), advisor.SyncView(blocked=text))
+                self.assertEqual(c.restore_check(12), text)
+                self.assertEqual(self.read(), before)               # the mark stays on disk
+
+    def test_c5_the_settings_put_back_end_the_hold(self):
+        p = self.save()
+        c = self.controller(SLOT_9)
+        self.assertEqual(c.foreign, self.hold(("slots",), p, SLOT_9))
+        self.assertEqual(c.set_config(cfg()), [])
+        self.assertEqual((c.foreign, c.hold, c.broken), ("", "", False))
+        self.assertEqual(c.prova_banner()[0], "valid")
+
+    def test_c5_a_marked_pair_with_nothing_else_is_held_never_bound_again(self):
+        # m4: the "lost" birth leaves the binding and the mark only; compare=True keeps it a pair
+        b = pair.binding_of(cfg())
+        p = pair.Pair(binding=b, prova_mark=self.mark())
+        pair.save(p, self.pair_path)
+        got, adopted, hold = appsync.bind_check(p, SLOT_9, self.dir)
+        self.assertEqual((got.binding, adopted, hold), (b, "", self.hold(("slots",), p, SLOT_9)))
+        c = self.controller(SLOT_9)
+        self.assertEqual((c.foreign, c.pair.binding), (self.hold(("slots",), p, SLOT_9), b))
+        # in its own place: valid, still bound to the marking settings; registering another club
+        # asks to end it (it is a pair)
+        c = self.controller()
+        self.assertEqual((c.foreign, c.pair, c.pair.binding), ("", p, b))
+        self.assertEqual(c.prova_banner()[0], "valid")
+        self.assertTrue(c.registration_question("master", 0x0000AAAA, "Inter"))
+
+    def test_c5_the_mark_check_comes_before_the_adoption(self):
+        p = pair.Pair(a=A, b=B, born=True, prova_mark=self.mark())    # a mark and no binding
+        pair.save(p, self.pair_path)
+        before = self.read()
+        self.assertEqual(appsync.bind_check(p, cfg(), self.dir), (p, "", self.hold(("no_binding",), p)))
+        c = self.controller()
+        self.assertEqual((c.foreign, c.adopted), (self.hold(("no_binding",), p), ""))
+        self.assertIsNone(c.pair.binding)
+        self.assertEqual(self.read(), before)                        # never adopted
+
+    def test_c5_the_controller_passes_its_folder(self):
+        self.assertEqual(self.controller()._pair_dir(), self.dir)
+        self.save()
+        with mock.patch.object(appsync, "bind_check", wraps=appsync.bind_check) as bind:
+            self.controller()
+        self.assertEqual(bind.call_args.args[2:] + tuple(bind.call_args.kwargs.values()), (self.dir,))
+
+    # -- C7: the unmarked guarantee -------------------------------------------------------
+    def test_c7_an_unmarked_pair_never_meets_the_mark_hold(self):
+        b = pair.binding_of(cfg())
+        held = dict(blocked=pair.DEALS_UNKNOWN, blocked_detail=appsync.encode_detail((1,), None),
+                    deals=(stp.a_deal(deals_mod.SALE_AB, "master_written", master_version=11),), next_deal=2)
+        states = {"empty": pair.Pair(),
+                  "mid-birth": pair.Pair(a=A, b=B, birth_stage="slave_done", born_version=4, binding=b),
+                  "born": pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1), binding=b),
+                  "deals_unknown": pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1), binding=b, **held),
+                  "before F-6": pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1)),
+                  "F-6 foreign": pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1),
+                                           binding=was_binding(**SLAVE_9))}
+        for name, p in states.items():
+            for pair_dir in (self.dir, self.other_dir, None):
+                with self.subTest(name, pair_dir=pair_dir):
+                    self.assertEqual(pair.prova_differences(p, cfg(), pair_dir), ())
+                    want = appsync.bind_check(p, cfg())                   # F-6 as before
+                    with mock.patch.object(synctext, "prova_hold",
+                                           side_effect=AssertionError("the mark hold on an unmarked pair")):
+                        self.assertEqual(appsync.bind_check(p, cfg(), pair_dir), want)
+                        pair.save(p, self.pair_path)
+                        c = self.controller()
+                        self.assertEqual(c.foreign, want[2])
+                        self.assertEqual(c.prova_banner(), ("", ""))
+                        self.assertNotIn("COPPIA DI PROVA", c.notice)
+        self.assertEqual(appsync.bind_check(states["F-6 foreign"], cfg(), None)[2],
+                         synctext.binding_hold(("slots",), was_binding(**SLAVE_9), cfg()))
+
+    # -- C8: during the mark hold nothing moves ---------------------------------------------
+    def test_c8_restores_birth_and_tables_refused_during_the_mark_hold(self):
+        p = self.save(self.mark(pair_dir=self.other_dir))
+        before = self.read()
+        c = self.controller()
+        text = self.hold(("dualml_folder",), p)
+        self.assertEqual(c.restore_check(12), text)
+        self.assertEqual(c.restore_check(12, "slave"), text)
+        with self.assertRaises(OSError):
+            c.restored(12)
+        self.assertEqual(c.birth_preflight(loaded("master"), CURRENT).stop, text)
+        with mock.patch.object(proven, "TABLE_COPY", True):
+            self.assertEqual(c.do_tables(loaded("slave"), CURRENT), ("failed", [text]))
+        self.assertEqual(self.read(), before)
+
+
+class ProvaBirthWindowTest(ProvaCase):
+    """C3: the window's birth never marks; a birth begun marked on the command line keeps it."""
+
+    def setUp(self):
+        super().setUp()
+        self.master, self.slave = day_zero()
+        self.log = []
+        self.snaps = snapshots.SnapshotStore(os.path.join(self.dir, "snapshots"))
+        self.predumps = predump.PreDumpStore(os.path.join(self.dir, "predump"))
+        self.backups = FakeBackups(self.log)
+        self.written = pair.WrittenStore(os.path.join(self.dir, "sync"))
+
+    def ctl(self, p, role, block):
+        pair.save(p, self.pair_path)
+        self.game = FakeGame(self.log, block)
+        self.mon = WriteMonitor(self.game, loaded(role, blockmap.current_date(block)))
+        return appsync.SyncController(cfg(), pair_path=self.pair_path, written=self.written,
+                                      snaps=self.snaps, predumps=self.predumps, backups=self.backups,
+                                      mon=self.mon, game=self.game)
+
+    def raw(self):
+        with open(self.pair_path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_c3_the_window_birth_saves_no_mark(self):
+        self.snaps.save("master", self.master, blockmap.current_date(self.master), CURRENT["master"])
+        c = self.ctl(pair.Pair(), "slave", self.slave)
+        self.assertEqual(c.do_write(self.mon.status, frozenset(), CURRENT)[0], "ok")
+        raw = self.raw()
+        self.assertIsNotNone(raw["pending"])
+        self.assertIn("test_pair", raw)
+        self.assertIsNone(raw["test_pair"])
+        # the slave already at its birth block (`_birth_nothing`): no mark either
+        born = bytes(transplant.birth_slave(self.master, self.slave, A, B))
+        os.remove(self.pair_path)
+        c = self.ctl(pair.Pair(), "slave", born)
+        self.assertEqual(c.do_write(self.mon.status, frozenset(), CURRENT), ("nothing", []))
+        raw = self.raw()
+        self.assertEqual((raw["birth_stage"], raw["test_pair"]), ("slave_done", None))
+
+    def test_c3_a_marked_birth_keeps_its_mark_in_the_window(self):
+        want = bytes(transplant.birth_slave(self.master, self.slave, A, B))
+        sha_w = self.written.save(want)
+        mark = self.mark()
+        p = pair.Pair(pending=pair.Pending("slave", "birth_slave", sha_w, 1, 12, None, slot_sha256=SHA_S),
+                      born_version=12, binding=pair.binding_of(cfg()), prova_mark=mark)
+        c = self.ctl(p, "slave", stp.noisy(want, NOISE))
+        self.assertEqual(c.prova_banner()[0], "valid")
+        self.assertEqual(c.do_verify(self.mon.status, saved("slave")), ("ok", [synctext.VERIFIED]))
+        got = pair.load(self.pair_path)
+        self.assertEqual((got.birth_stage, got.pending, got.prova_mark), ("slave_done", None, mark))
+
+
+class ProvaStructureTest(unittest.TestCase):
+    """F1, F2 of the marker design: an AST scan of `dualml/`."""
+
+    @staticmethod
+    def calls(paths, name):
+        import ast
+        out = []
+        for path in paths:
+            path = pathlib.Path(path)
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    f = node.func
+                    called = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+                    if called == name:
+                        out.append((path.name, node))
+        return out
+
+    @staticmethod
+    def without_mark(found):
+        """(file, line) of every `Pair(` call with arguments that does not pass `prova_mark=`
+        by name (a `**` call counts as not passing it)."""
+        return sorted((name, node.lineno) for name, node in found
+                      if (node.args or node.keywords)
+                      and not any(k.arg == "prova_mark" for k in node.keywords))
+
+    def test_f1_every_pair_built_with_arguments_names_the_mark(self):
+        import tempfile as tf
+        with tf.TemporaryDirectory() as tmp:            # RED: the scan finds what it must
+            path = pathlib.Path(tmp, "caller.py")
+            path.write_text("pair.Pair()\n"
+                            "pair.Pair(a=1, prova_mark=None)\n"
+                            "Pair(a=1, b=2)\n"
+                            "Pair(**fields)\n"
+                            "Pair(**fields, prova_mark=m)\n", encoding="utf-8")
+            self.assertEqual(self.without_mark(self.calls([path], "Pair")), [("caller.py", 3), ("caller.py", 4)])
+        root = pathlib.Path(appsync.__file__).parent
+        paths = sorted(root.rglob("*.py"))
+        self.assertEqual(self.without_mark(self.calls(paths, "Pair")), [])
+        self.assertGreaterEqual(len([1 for _n, node in self.calls(paths, "Pair") if node.keywords]), 4)
+
+    def test_f2_who_calls_what(self):
+        root = pathlib.Path(appsync.__file__).parent
+        paths = sorted(root.rglob("*.py"))
+        where = lambda name: sorted({n for n, _node in self.calls(paths, name)})
+        self.assertEqual(where("mark_prova"), ["syncstep.py"])
+        self.assertEqual(where("ProvaMark"), ["pair.py"])
+        self.assertEqual(where("seeded_prova_pair"), [])
+        self.assertEqual(where("save_seeded"), [])
+        for name in ("mark_prova", "seeded_prova_pair", "save_seeded", "ProvaMark"):
+            for module in ("app.py", "appsync.py"):
+                self.assertNotIn(name, (root / module).read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

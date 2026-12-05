@@ -442,6 +442,24 @@ caricata. La `verifica` della master controlla anche la coppia nata.
 Prima chiudi la finestra di DualML: con la finestra aperta i comandi della riga
 di comando, tranne `stato`, si rifiutano.
 
+Coppia di prova (solo per le prove di accettazione, mai sulla tua carriera
+vera). Una coppia può nascere "di prova" solo dalla riga di comando e solo al
+primo passo della nascita, dove non c'è ancora nessuna coppia:
+`python -m dualml.syncstep nascita --coppia-di-prova` con la slave caricata.
+DualML dice la sua cartella, avvisa che cosa vuol dire e chiede il numero dello
+slot della master (anche con `--si`; oppure `--conferma-slot N`). Anche uno
+script di prova delle sessioni di test può scriverla. La nascita dalla finestra
+non fa mai una coppia di prova, e una coppia già cominciata non lo può più
+diventare. Una coppia di prova si riconosce: la finestra ha il titolo «Dual
+Master League — COPPIA DI PROVA», una fascia rossa sotto i pulsanti e una riga
+nel Registro; `python -m dualml.syncstep stato` lo scrive per primo. Solo su una
+coppia di prova funziona `--prova-affari`; su ogni altra coppia è rifiutato. Il
+file coppia.json di una coppia di prova vale solo nella cartella di DualML, con
+gli slot, i club e la cartella dei salvataggi per cui è nato: copiato in
+un'altra cartella, o con impostazioni diverse, la coppia resta ferma (fascia
+arancione) e il Registro dice perché e cosa fare. Una versione di DualML più
+vecchia di questa non conosce il segno e lo perde al primo salvataggio.
+
 ## Coppia sincronizzata
 
 Quando la coppia è nata (la master con il tuo club e la slave con il club B

@@ -368,6 +368,134 @@ def binding_adopted(b) -> str:
                                   b=_club_or_none(b.slave_name, b.slave_club))
 
 
+# The "coppia di prova" marker (the owner's decision of 05/12; ruling R91). The line of a test
+# pair whose mark fits (the window's banner and Registro, `syncstep stato` and `nascita`, the seed
+# scripts): {date} dd/mm/yyyy, {dir} DualML's folder of the mark, {m} / {s} the slots, {a} / {b}
+# the clubs; {seed} the seed script's file name
+TEST_PAIR_LINE_BIRTH = ("COPPIA DI PROVA — non è la carriera vera. Nata da riga di comando il {date} nella "
+                        "cartella di DualML {dir}, per gli slot {m} ({a}) e {s} ({b}).")
+TEST_PAIR_LINE_SEED = ("COPPIA DI PROVA — non è la carriera vera. Scritta dallo script di prova {seed} il "
+                       "{date} nella cartella di DualML {dir}, per gli slot {m} ({a}) e {s} ({b}).")
+TEST_PAIR_TITLE = "Dual Master League — COPPIA DI PROVA"       # the window's title
+TEST_PAIR_SUFFIX = " — COPPIA DI PROVA"                         # after the deal window's title
+# the window's banner while a test pair is held (the full text is the hold, in the Registro):
+# made for another DualML folder, or held in its own folder (other settings, no binding, or F-6)
+TEST_PAIR_HELD_ELSEWHERE_BANNER = ("COPPIA DI PROVA FATTA ALTROVE — DualML è fermo e non scrive nulla: il "
+                                   "motivo e cosa fare sono nel Registro.")
+TEST_PAIR_HELD_SETTINGS_BANNER = ("COPPIA DI PROVA FERMA — le impostazioni di adesso non sono quelle con "
+                                  "cui è nata: DualML non scrive nulla; il motivo e cosa fare sono nel "
+                                  "Registro.")
+# the hold of a mark made for another DualML folder: {origine} TEST_ORIGIN_*, {mark_dir} the mark's
+# folder, {differenze} one TEST_HERE_* phrase per difference, in order
+TEST_PAIR_HELD_ELSEWHERE = (
+    "ATTENZIONE: questo coppia.json è il file di una COPPIA DI PROVA fatta altrove: {origine} il {date} "
+    "per la cartella di DualML {mark_dir}, gli slot {m} ({a}) e {s} ({b}). Qui {differenze}. Finché è così "
+    "DualML non scrive nulla e non tocca niente. Se è una prova spostata qui da un'altra cartella: chiudi "
+    "DualML, sposta questo coppia.json fuori da questa cartella (non rinominarlo coppia.json.rotto: anche "
+    "così la coppia resta ferma) e fai nascere o scrivi di nuovo la coppia di prova qui. Se invece questa è "
+    "la cartella della tua carriera vera, questo file non è quello della tua coppia: chiudi DualML e "
+    "rimetti qui il coppia.json della tua coppia, se ne hai una copia (DualML non ne tiene). Senza una "
+    "copia la tua coppia non si può rimettere: una coppia nuova nasce solo da due carriere al giorno zero.")
+TEST_ORIGIN_BIRTH = "nata da riga di comando"
+TEST_ORIGIN_SEED = "scritta dallo script di prova {seed}"
+TEST_HERE = {"no_binding": "il file non dice per quali impostazioni è stato fatto",
+             "dualml_folder": "la cartella di DualML è {here}",
+             "save_folder": "la cartella dei salvataggi è {save_dir}",
+             "slots": "gli slot registrati sono {m} e {s}",
+             "clubs": "i club registrati sono {a} e {b}"}
+# the hold in its own DualML folder: F-6's own text (`binding_hold`) under this prefix, or (no
+# binding) TEST_PAIR_NO_BINDING; never «altrove», never the way out of a file made elsewhere
+TEST_PAIR_HELD_PREFIX = "Questa è una COPPIA DI PROVA ({origine} il {date})."
+TEST_PAIR_NO_BINDING = (
+    "ATTENZIONE: questo coppia.json porta il segno «coppia di prova» ma non dice per quali impostazioni "
+    "è stato fatto: è stato cambiato a mano, non da DualML. Finché è così DualML non scrive nel gioco, non "
+    "salva, non ripristina, non fa copie dei salvataggi e non cambia nulla della coppia: non ho toccato "
+    "niente. Per continuare rimetti il coppia.json com'era, se ne hai una copia (DualML non ne tiene). Se "
+    "invece vuoi chiudere questa coppia di proposito, nella finestra di DualML registra altri club: DualML "
+    "chiede conferma.")
+# syncstep: --prova-affari on a pair that is not a valid test pair
+TEST_NOT_MARKED = ("Questa coppia non è una coppia di prova: --prova-affari vale solo su una coppia di prova "
+                   "(nata con python -m dualml.syncstep nascita --coppia-di-prova, o scritta da uno script "
+                   "di prova). Il segno si mette solo alla nascita: una coppia già cominciata non può "
+                   "prenderlo. Nessuna registrazione e nessuna scrittura.")
+# syncstep nascita --coppia-di-prova: DualML's folder (% the folder), then the warning (% master
+# slot, A, slave slot, B) before the master's slot number is asked
+TEST_BIRTH_FOLDER = "Cartella di DualML: %s."
+TEST_BIRTH_WARNING = ("COPPIA DI PROVA (--coppia-di-prova): questa coppia nasce come coppia di prova e lo "
+                      "resta finché esiste. Una coppia di prova ha poteri di prova: con --prova-affari si "
+                      "possono registrare e scrivere nei salvataggi affari tra i due club anche quando la "
+                      "loro funzione è ancora spenta nella finestra, cioè non ancora provata con DualML "
+                      "(solo le funzioni già provate sul gioco con gli strumenti di prova). Mai sulla tua "
+                      "carriera vera: qui la master è lo slot %d (%s), la slave lo slot %d (%s).")
+TEST_BIRTH_LATE = ("La nascita di questa coppia è già cominciata senza il segno «coppia di prova»: il segno "
+                   "si mette solo al primo passo della nascita, mai dopo. Nessuna scrittura: la coppia resta "
+                   "com'è, non di prova. Una coppia di prova nasce da capo, con --coppia-di-prova, dove non "
+                   "c'è ancora nessuna coppia.")
+
+
+def _prova_clubs(mark, binding) -> tuple[str, str]:
+    """The names of the mark's two clubs: the binding's names when it has them."""
+    names = (binding.master_name, binding.slave_name) if binding is not None else ("", "")
+    return _club_or_none(names[0], mark.master_club), _club_or_none(names[1], mark.slave_club)
+
+
+def _prova_origin(mark) -> str:
+    return TEST_ORIGIN_SEED.format(seed=mark.seed) if mark.origin == "seed" else TEST_ORIGIN_BIRTH
+
+
+def prova_pair_text(mark, binding) -> str:
+    """TEST_PAIR_LINE_BIRTH / _SEED for the mark `mark` (a `pair.ProvaMark`) of a pair whose
+    binding is `binding` (a `pair.Binding`, None: the clubs are not known by name)."""
+    a, b = _prova_clubs(mark, binding)
+    line = TEST_PAIR_LINE_SEED if mark.origin == "seed" else TEST_PAIR_LINE_BIRTH
+    return line.format(seed=mark.seed, date=_date(mark.marked_on), dir=mark.pair_dir,
+                       m=mark.master_slot, s=mark.slave_slot, a=a, b=b)
+
+
+def _joined(parts: list[str]) -> str:
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " e " + parts[-1]
+
+
+def prova_hold(diffs, mark, binding, now, pair_dir) -> str:
+    """The text of the hold of a test pair whose mark does not fit the place it is read in
+    (`pair.prova_differences` `diffs`; `mark` and `binding` the pair's, `now` the settings, a
+    `config.Config`, `pair_dir` DualML's folder, None: not known). Made for another DualML folder
+    ("dualml_folder" in `diffs`): TEST_PAIR_HELD_ELSEWHERE, one phrase per difference. Else (the
+    same folder): with no binding TEST_PAIR_NO_BINDING, otherwise TEST_PAIR_HELD_PREFIX followed by
+    F-6's own `binding_hold` for the mark's save folder, slots and clubs."""
+    origin, date = _prova_origin(mark), _date(mark.marked_on)
+    if "dualml_folder" in diffs:
+        a, b = _prova_clubs(mark, binding)
+        values = dict(here=pair_dir if pair_dir is not None else UNKNOWN, save_dir=now.save_dir,
+                      m=now.master.slot, s=now.slave.slot,
+                      a=_club_or_none(now.master.club_name, now.master.club_token),
+                      b=_club_or_none(now.slave.club_name, now.slave.club_token))
+        here = _joined([TEST_HERE[d].format(**values) for d in TEST_HERE if d in diffs])
+        return TEST_PAIR_HELD_ELSEWHERE.format(origine=origin, date=date, mark_dir=mark.pair_dir,
+                                               m=mark.master_slot, s=mark.slave_slot, a=a, b=b,
+                                               differenze=here)
+    if "no_binding" in diffs or binding is None:
+        return TEST_PAIR_NO_BINDING
+    codes = tuple({"save_folder": "folder", "slots": "slots", "clubs": "clubs"}[d]
+                  for d in diffs if d in ("save_folder", "slots", "clubs"))
+    was = _ProvaWas(mark.save_dir, mark.master_slot, mark.slave_slot, mark.master_club, mark.slave_club,
+                    binding.master_name, binding.slave_name)
+    return TEST_PAIR_HELD_PREFIX.format(origine=origin, date=date) + " " + binding_hold(codes, was, now)
+
+
+@dataclass(frozen=True)
+class _ProvaWas:
+    """What a test pair was made for, as `binding_hold` reads a binding: the mark's save folder,
+    slots and clubs, the binding's names."""
+    save_dir: str
+    master_slot: int
+    slave_slot: int
+    master_club: int
+    slave_club: int
+    master_name: str
+    slave_name: str
+
+
 def register_ends_pair(a: str, m, b: str, s, c: str, role: str) -> str:
     return REGISTER_ENDS_PAIR.format(a=a, m=m, b=b, s=s, c=c, role=role)
 
@@ -846,7 +974,7 @@ NOT_PROBED = ("Questa funzione non è mai stata fatta sul gioco: non ancora prov
 # N21 (ruling R44): `syncstep` without --prova-affari, a function not yet in `proven.DEAL_KINDS`
 NOT_PROVEN_DEAL = ("Questa funzione è stata provata sul gioco solo con gli strumenti di prova, mai "
                    "con DualML: resta spenta finché l'accettazione non la riprova. Per la prova di "
-                   "accettazione: --prova-affari.")
+                   "accettazione, solo su una coppia di prova: --prova-affari.")
 # a deal command with the slave (or nothing) loaded: the deals are recorded on the live master
 DEAL_NEEDS_MASTER = "Gli affari tra i due club si registrano con la master caricata: carica lo slot {slot}."
 
