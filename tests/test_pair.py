@@ -1300,7 +1300,8 @@ class RestoreMarkTests(unittest.TestCase):
         r = pair.after_restore(p0, 11, None, sure=False)
         self.assertEqual((_states(r), r.blocked, r.restores), ([(1, "done")], "deals_unknown", ()))
         r = pair.after_restore(p1, 15, None, sure=False)                 # no mark used either
-        self.assertEqual((r.deals, r.blocked), ((), ""))
+        # R88 (R79 (5) changed): a copy of a mark's timeline holds that mark's deals (before: none)
+        self.assertEqual((r.deals, r.blocked), (p0.deals, "deals_unknown"))
         self.assertEqual(pair.after_restore(born(), 11, None, sure=False).blocked, "")
 
     def test_a_new_deal_brought_back_is_registered_again(self):
@@ -1603,6 +1604,10 @@ class ForgetRecoverTests(unittest.TestCase):
                         pair.after_restore(r, copy, 7, partial=True, role=role)
         # the stop on the loan's player names the forget's own copy (5), not the mark carrying it on
         self.assertEqual(pair.forgotten_players(r), {1001: (1, 5)})
+        # R88 (m-a): once copy 5 and its mark have rotated away only the carrying mark (6) is left:
+        # the copies before it were made after the forget, so no copy is named
+        gone = pair.with_base(r, S1, 7, listed=[6, 7])
+        self.assertEqual(([m.copy for m in gone.restores], pair.forgotten_players(gone)), ([6], {1001: (1, None)}))
         # «Ripristina» of a copy made after every forget carries nothing (its worlds are the
         # forget's own timeline): no mark when the deals do not change
         self.assertEqual(pair.after_restore(self.forgot, 6, 7).restores, self.forgot.restores)
@@ -1613,6 +1618,53 @@ class ForgetRecoverTests(unittest.TestCase):
         self.assertEqual((r.restores[1].deals, numbers(dataclasses.replace(r, deals=r.restores[1].forgot))),
                          ((), [1]))
         self.assertEqual(pair.forget_refusal(r, 7, "slave"), (1,))
+
+    def test_a_restore_with_the_newest_copy_not_known_holds(self):
+        # R88 (SHOULD-2; R79 (5) changed): the listing raised and no safety copy was made, so no mark
+        # can be used: «Ripristina» of a copy made before the forget holds the forgotten loan
+        # (f86d51e: no deal and no hold, while the master may hold the loan's write alone)
+        for copy in (1, 3, 5, None):
+            with self.subTest(copy=copy):
+                r = pair.after_restore(self.forgot, copy, None, listed=None, sure=False)
+                self.assertEqual((numbers(r), r.blocked, r.b_digest), ([1], pair.DEALS_UNKNOWN, None))
+                self.assertEqual(json.loads(r.blocked_detail), {"data": [1], "version": copy})
+        # a copy made after every forget and every mark: as before, no deal, no hold
+        r = pair.after_restore(self.forgot, 6, None, listed=None, sure=False)
+        self.assertEqual((r.deals, r.blocked), ((), ""))
+        # with R76's restore marks only (no forget): a copy of a mark's timeline holds that mark's
+        # deals (f86d51e: none) - copy 15 is the safety copy of a restore of 11 that dropped the loan
+        loan = dl(1, "done", "loan_ab", mv=12, sv=13, digest=DIG[1])
+        dropped = pair.after_restore(born(loan, bases=((9, S1), (13, S2))), 11, newest=15)
+        self.assertEqual((dropped.deals, [m.copy for m in dropped.restores]), ((), [15]))
+        for copy in (14, 15):
+            with self.subTest(copy=copy):
+                r = pair.after_restore(dropped, copy, None, listed=None, sure=False)
+                self.assertEqual((r.deals, r.blocked), ((loan,), pair.DEALS_UNKNOWN))
+        r = pair.after_restore(dropped, 16, None, listed=None, sure=False)
+        self.assertEqual((r.deals, r.blocked), ((), ""))
+        # the hold is the R53 hold: «Dimentica gli affari» ends it, a known copy is judged again
+        self.assertEqual(pair.forget_deals(pair.after_restore(dropped, 14, None, sure=False), 16,
+                                           list(range(9, 17))).blocked, "")
+        back = pair.after_restore(pair.after_restore(dropped, 14, None, sure=False), 15, 16)   # its mark's copy
+        self.assertEqual((back.deals, back.blocked), ((loan,), ""))
+
+    def test_the_same_mark_learns_a_second_forget(self):
+        # R79 (2) twice on one mark: what it already remembered stays (review's mutant N12)
+        sale = dl(2, "done", "sale_ab", mv=30, sv=31)
+        p = pair.Pair(a=3, b=7, born=True, deals=(sale,), next_deal=3, blocked=pair.DEALS_UNKNOWN,
+                      blocked_detail='{"data": [2], "version": null}',
+                      restores=(pair.RestoreMark(40, (), None, False, (self.loan,)),))
+        q = pair.forget_deals(p, 40, list(range(30, 41)))
+        self.assertEqual(q.restores, (pair.RestoreMark(40, (), None, False, (self.loan, sale)),))
+        self.assertEqual(pair.forget_refusal(q, 35, "slave"), (1, 2))
+
+    def test_a_hold_never_names_an_orphan_option(self):
+        # R88: a mark's option whose loan was only registered goes (R55), and with nothing more
+        # than the deals left there is no hold of its own
+        odd = pair.RestoreMark(5, (dl(1, "new", "loan_ab"), dl(2, "done", "option", of_deal=1)))
+        p = pair.Pair(a=3, b=7, born=True, next_deal=3, restores=(odd,))
+        r = pair.after_restore(p, 3, None, listed=None, sure=False)
+        self.assertEqual((r.deals, r.blocked), ((), ""))
 
     def test_the_refusal_goes_with_the_copies(self):
         # every copy up to the forget's rotated away: its mark goes, nothing left to refuse

@@ -28,8 +28,9 @@ class Names:
     clubs: dict[int, str] = field(default_factory=dict)
     players: dict[int, str] = field(default_factory=dict)
     # R87: {player id: (deal number, copy of the forget's mark)} of the deals «Dimentica gli
-    # affari» took from the pair (`pair.forgotten_players`), for the text of a stop on them
-    forgotten: dict[int, tuple[int, int]] = field(default_factory=dict)
+    # affari» took from the pair (`pair.forgotten_players`; copy None: none from before the forget,
+# R88), for the text of a stop on them
+    forgotten: dict[int, tuple[int, int | None]] = field(default_factory=dict)
 
     def club(self, token) -> str:
         """The name of a club token, or "club sconosciuto"."""
@@ -797,17 +798,19 @@ RECOVER_FORGOTTEN_REFUSED = ("Recupero non eseguito, niente è stato toccato. Pe
                              "quali mondi c'è l'affare n. {number}, che gli hai fatto dimenticare: "
                              "recuperare un solo slot da questa copia potrebbe lasciarlo in un mondo e non "
                              "nell'altro. Per recuperare uno slot usa una copia fatta dopo la n. {last}, se "
-                             "c'è; oppure ripristina con «Ripristina» (i due slot insieme) {whole}: DualML "
-                             "la giudica sugli affari che conosceva quando è stata fatta, e se rimette "
-                             "l'affare nell'elenco il Registro lo dice.")
+                             "c'è; oppure ripristina con «Ripristina» (i due slot insieme) {whole}: così "
+                             "torna a quella copia anche l'altro slot, e quello che hai giocato dopo in quel "
+                             "mondo si perde. DualML giudica quella copia sugli affari che conosceva quando "
+                             "è stata fatta, e se rimette l'affare nell'elenco il Registro lo dice.")
 RECOVER_FORGOTTEN_REFUSED_MANY = ("Recupero non eseguito, niente è stato toccato. Per {copy} DualML non sa "
                                   "più in quali mondi ci sono gli affari n. {numbers}, che gli hai fatto "
                                   "dimenticare: recuperare un solo slot da questa copia potrebbe lasciarne "
                                   "uno in un mondo e non nell'altro. Per recuperare uno slot usa una copia "
                                   "fatta dopo la n. {last}, se c'è; oppure ripristina con «Ripristina» (i "
-                                  "due slot insieme) {whole}: DualML la giudica sugli affari che conosceva "
-                                  "quando è stata fatta, e se rimette qualcuno di quegli affari nell'elenco "
-                                  "il Registro lo dice.")
+                                  "due slot insieme) {whole}: così torna a quella copia anche l'altro slot, "
+                                  "e quello che hai giocato dopo in quel mondo si perde. DualML giudica "
+                                  "quella copia sugli affari che conosceva quando è stata fatta, e se rimette "
+                                  "qualcuno di quegli affari nell'elenco il Registro lo dice.")
 RECOVER_FORGOTTEN_WHOLE = "tutta questa copia"
 RECOVER_FORGOTTEN_OLDER = ("una copia più vecchia di questa (ripristinare tutta questa copia fermerebbe di "
                            "nuovo la coppia)")
@@ -1184,6 +1187,17 @@ USER_CLUBS_FORGOTTEN = ("{player} è al {a} in un mondo e al {b} nell'altro, ed 
                         "slot insieme) una copia di sicurezza fatta prima della n. {copy}: DualML la "
                         "giudica come prima di dimenticare l'affare, e se lo rimette nell'elenco il "
                         "Registro lo dice.")
+# R88 (m-a): the same with no copy known from before the forget (the forget's own mark has rotated
+# away; a copy before a mark that only carries the forget on was made after it and does not judge
+# the deal): no copy named, only a way out the owner can check in the game
+USER_CLUBS_FORGOTTEN_NO_COPY = ("{player} è al {a} in un mondo e al {b} nell'altro, ed è il giocatore "
+                                "dell'affare n. {number}, che hai fatto dimenticare a DualML: forse "
+                                "quell'affare è rimasto in un mondo solo, oppure il giocatore è stato "
+                                "spostato nei menu del gioco. Nessuna scrittura: controlla nel gioco in "
+                                "quale squadra è il giocatore nei due mondi; per andare avanti chiudi il "
+                                "gioco e ripristina con «Ripristina» (i due slot insieme) una copia di "
+                                "sicurezza in cui il giocatore è nella stessa squadra in tutti e due i "
+                                "mondi.")
 
 
 def _forgotten(n: Names, player) -> tuple | None:
@@ -1270,8 +1284,8 @@ def finding(f: gate.Finding, n: Names) -> str:
     if c == "user_clubs_deal" and _forgotten(n, _at(d, 0, None)) is not None:
         # R87: a player of a deal the owner made DualML forget: the deal may be in one world only
         number, copy = _forgotten(n, _at(d, 0, None))
-        return USER_CLUBS_FORGOTTEN.format(player=n.player(_at(d, 0)), a=n.a, b=n.b, number=number,
-                                           copy=copy)
+        text = USER_CLUBS_FORGOTTEN if copy is not None else USER_CLUBS_FORGOTTEN_NO_COPY   # R88 (m-a)
+        return text.format(player=n.player(_at(d, 0)), a=n.a, b=n.b, number=number, copy=copy)
     if c == "user_clubs_deal":               # m-11: the last copy may hold the same move
         return ("%s è passato tra %s e %s nei menu del gioco: gli affari tra i due club si fanno "
                 "dalla finestra di DualML. Nessuna scrittura: ripristina una copia di sicurezza di "

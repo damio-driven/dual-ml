@@ -4964,6 +4964,10 @@ class ForgetDealsControllerTest(DealControllerTest):
                     self.assertEqual(c.restore_check(version, role),
                                      synctext.recover_forgotten_refused(version, (1, 2), 15, version != 15))
         self.assertEqual(c.restore_check(14, None), "")         # «Ripristina»: judged on the mark
+        # R88 (m-c, the review's N17): a dry run of the whole restore that raises never offers it
+        with mock.patch.object(pair, "after_restore", side_effect=ValueError("boom")):
+            self.assertEqual(c.restore_check(14, "slave"),
+                             synctext.recover_forgotten_refused(14, (1, 2), 15, False))
         self.assertEqual(tree_state(self.dir), before)
 
     def test_a_stop_on_a_forgotten_deals_player_names_the_forget(self):

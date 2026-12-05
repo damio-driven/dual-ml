@@ -419,20 +419,23 @@ def last_forget_copy(p: Pair) -> int | None:
     return max((m.copy for m in p.restores if m.forgot), default=None)
 
 
-def forgotten_players(p: Pair) -> dict[int, tuple[int, int]]:
-    """{player id: (deal number, the copy of its forget's mark)} of the deals forgotten
-    (`RestoreMark.forgot`) and not in the pair now (a full restore may have brought one back),
-    a swap's two players both - only for the texts of a stop on such a player (R87). The oldest
-    mark that names the deal gives the copy (a later one may carry the forget on): the copies made
-    before it were judged on the deal before any forget."""
+def forgotten_players(p: Pair) -> dict[int, tuple[int, int | None]]:
+    """{player id: (deal number, a copy or None)} of the deals forgotten (`RestoreMark.forgot`)
+    and not in the pair now (a full restore may have brought one back), a swap's two players
+    both - only for the texts of a stop on such a player (R87). The copy is that of the oldest
+    mark naming the deal, and only when that mark holds the deal among its own `deals` (the
+    forget's mark, R88 m-a): the copies made before it are judged on the deal as before any forget.
+    A mark that only carries the forget on (its own deals without it: the forget's mark has rotated
+    away) gives None - the copies before it were made after the forget and do not judge the deal."""
     now = {d.number for d in p.deals}
     out = {}
     for m in p.restores:
+        own = {x.number for x in m.deals}
         for d in m.forgot:
             if d.number not in now:
                 for player in (d.player, d.other_player):
                     if player is not None:
-                        out.setdefault(player, (d.number, m.copy))
+                        out.setdefault(player, (d.number, m.copy if d.number in own else None))
     return out
 
 
@@ -491,6 +494,27 @@ def _with_forgot(mark: RestoreMark, found) -> RestoreMark:
     forgotten again: as it is now); its copy, deals, digest and held unchanged (R79 (2))."""
     renewed = {d.number: d for d in mark.forgot + tuple(found)}
     return dataclasses.replace(mark, forgot=tuple(renewed[n] for n in sorted(renewed)))
+
+
+def _unsure_deals(p: Pair, version: int | None, kept, held: bool) -> tuple[tuple[Deal, ...], bool]:
+    """Ruling R88 (SHOULD-2; R79 (5) changed): (deals, held) after a full restore of copy `version`
+    whose newest copy is not known (`sure` False). No mark is used or made then, so the copy cannot
+    be judged on the timeline it belongs to: when that copy is on a mark's timeline (`_mark_of`)
+    or below a forget (`_forgot_from`; `version` None: every deal forgotten), the deals `kept`, the
+    mark's deals past `new` and the forgotten ones, by number (`kept` first), hold `DEALS_UNKNOWN`.
+    An option whose loan is not among them goes (R55: never an orphan option in the file).
+    Otherwise `kept` and `held` as given."""
+    timeline = _mark_of(p, version)
+    found = {d.number: d for d in (timeline.deals if timeline is not None else ()) if d.state != "new"}
+    for d in _forgot_from(p, version):
+        found.setdefault(d.number, d)
+    found.update({d.number: d for d in kept})
+    deals = [found[n] for n in sorted(found)]
+    present = {d.number for d in deals}
+    deals = [d for d in deals if not (d.kind == DEAL_OPTION and d.of_deal not in present)]
+    if not {d.number for d in deals} - {d.number for d in kept}:
+        return tuple(kept), held                     # nothing more than the deals left
+    return tuple(deals), True
 
 
 def _forgot_from(p: Pair, version: int | None) -> tuple[Deal, ...]:
@@ -569,6 +593,11 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
     caller could not tell the newest copy: the listing raised and no safety copy was made):
     the deals are judged as for an unknown copy and no mark is used or made.
 
+    Ruling R88 (changes R79 (5)): such a full restore of a copy on a mark's timeline, or after a
+    forget, cannot tell which deals its worlds hold either: it holds `DEALS_UNKNOWN` on the deals
+    left, that mark's deals past `new` and the deals forgotten at or above the copy (every one for
+    `version` None), by number (`_unsure_deals`); never "no deal".
+
     Ruling R87: a one-slot restore of a copy made up to a «Dimentica gli affari» raises ValueError
     (`forget_refusal`, step 0, the caller's before any file moves). A full restore of such a copy
     carries the forget on to its own mark (made even when the deals come out as they went in), so
@@ -593,6 +622,8 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
         _check_options(kept)
     else:
         kept, digest, held = _restored_deals(p, None if not sure else version, partial, role)
+    if not partial and not sure:                             # R88: R79 (5) changed
+        kept, held = _unsure_deals(p, version, kept, held)
     marks = prune_marks(p.restores, listed)
     last = max((m.copy for m in p.restores), default=None)
     # R87: a full restore of a copy made up to a forget takes the worlds back to before it; the

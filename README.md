@@ -599,9 +599,12 @@ altrimenti ripristina un'altra copia. Se più avanti ripristini una copia fatta
 prima di aver dimenticato gli affari, DualML può rimetterli nell'elenco, e il
 Registro lo dice. «Recupera slot» di una copia fatta prima di aver dimenticato
 gli affari viene invece rifiutato, perché DualML non sa più in quali mondi ci
-sono: recupera da una copia fatta dopo, oppure ripristina tutta una copia con
-«Ripristina». Da riga di comando è `python -m dualml.syncstep affare
-dimentica`.
+sono; lo stesso vale per le copie fatte dopo, fino a quando ripristini con
+«Ripristina» una copia di prima di aver dimenticato gli affari. Il messaggio
+dice da quale copia in poi si può recuperare un solo slot. Altrimenti
+ripristina tutta una copia con «Ripristina»: torna a quella copia anche l'altro
+slot, e quello che hai giocato dopo in quel mondo si perde. Da riga di comando
+è `python -m dualml.syncstep affare dimentica`.
 
 Ogni ripristino che toglie o cambia degli affari è ricordato da DualML insieme
 alla sua copia «prima del ripristino»: se ripristini con «Ripristina» proprio

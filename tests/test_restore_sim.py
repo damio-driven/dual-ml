@@ -170,14 +170,19 @@ class ForgetSim(Sim):
     `unknown`, a number never forgotten, not in the pair, in a world; `half`, a forgotten number not
     tainted, not in the pair, in one world only (an allowed action split it); `double`, a master
     write over a master that already holds the deal, or a delivery to a slave that already holds
-    it (the product acting on a false pair file)."""
+    it (the product acting on a false pair file).
 
-    def __init__(self, rng, honest):
+    Ruling R88: `unsure` adds the full restore of R79 (5) - the copy listing raised and no safety
+    copy was made, so the newest copy is not known (the window's case: only when the files equal
+    the newest copy) - the review's `sim_forget2.py`; `forgets` False: the owner never forgets
+    (R79 (5) with R76's restore marks only)."""
+
+    def __init__(self, rng, honest, unsure=False, forgets=True):
         super().__init__(rng)
-        self.honest = honest
+        self.honest, self.unsure, self.forgetting = honest, unsure, forgets
         self.forgotten, self.tainted = set(), set()
         self.found = []
-        self.forgets = self.wrong = self.refused_after = 0
+        self.forgets = self.wrong = self.refused_after = self.unsures = 0
 
     def report(self, kind, detail):
         self.found.append((kind, detail, list(self.log[-14:])))
@@ -204,6 +209,22 @@ class ForgetSim(Sim):
                 and self.log[-1].endswith(("refused", "dry run raises"))):
             self.refused_after += 1
 
+    def restore_unsure(self):
+        if not self.copies or self.copies[self.newest()].key() != self.files.key():
+            return                                   # a safety copy would be made: the newest is known
+        c = self.rng.choice(self.listed())
+        try:
+            pair.after_restore(self.p, c, self.newest(), listed=self.listed())     # the dry run
+        except ValueError:
+            return
+        src = self.copies[c]
+        self.files = World(src.master, src.slave, src.sday)
+        self.p = pair.after_restore(self.p, c, None, listed=None, sure=False)
+        self.unsures += 1
+        self.log.append("UNSURE restore %s -> %s %r" % (c, [(d.number, d.state) for d in self.p.deals],
+                                                        self.p.blocked))
+        self.check(c, "unsure")
+
     def check(self, c, role):
         if self.p.blocked:
             return
@@ -221,7 +242,7 @@ class ForgetSim(Sim):
                 self.report("half", "after %s %s: forgotten %d not in the pair, saves %s" % (c, role, n, truth))
 
     def forget(self):
-        if self.p.blocked != pair.DEALS_UNKNOWN:
+        if self.p.blocked != pair.DEALS_UNKNOWN or not self.forgetting:
             return
         split = {d.number for d in self.p.deals if (d.number in self.files.master) != (d.number in self.files.slave)}
         if split and (self.honest or self.rng.random() < 0.5):
@@ -238,12 +259,13 @@ class ForgetSim(Sim):
         self.check("forget", None)
 
     def step(self):
-        op = self.rng.choices(["record", "write", "deliver", "play", "full", "slave", "master", "copy", "forget"],
-                              [3, 3, 3, 2, 3, 1, 1, 1, 3])[0]
+        # the R79 (5) restore last, weight 0 unless `unsure`: the runs without it draw as before
+        op = self.rng.choices(["record", "write", "deliver", "play", "full", "slave", "master", "copy", "forget",
+                               "unsure"], [3, 3, 3, 2, 3, 1, 1, 1, 3, 2 if self.unsure else 0])[0]
         {"record": self.record, "write": self.master_write, "deliver": self.deliver,
          "play": self.play_slave, "full": lambda: self.restore(None),
          "slave": lambda: self.restore("slave"), "master": lambda: self.restore("master"),
-         "copy": self.create, "forget": self.forget}[op]()
+         "copy": self.create, "forget": self.forget, "unsure": self.restore_unsure}[op]()
 
 
 class RestoreSimulationTest(unittest.TestCase):
@@ -256,12 +278,12 @@ class RestoreSimulationTest(unittest.TestCase):
             found += [(seed,) + f for f in s.false]
         self.assertEqual(found[:1], [], "%d false pair files; the first's last actions shown" % len(found))
 
-    def forget_runs(self, honest):
+    def forget_runs(self, honest, **kw):
         """R87: the forget simulation (1500 runs of 80 actions, as the review's largest), its
-        findings and its counts."""
+        findings and its counts; `kw` to `ForgetSim` (R88)."""
         found, forgets, wrong, refused = [], 0, 0, 0
         for seed in range(1500):
-            s = ForgetSim(random.Random(seed), honest)
+            s = ForgetSim(random.Random(seed), honest, **kw)
             for _ in range(80):
                 s.step()
             found += [(seed,) + f for f in s.found]
@@ -284,6 +306,36 @@ class RestoreSimulationTest(unittest.TestCase):
         self.assertEqual(found[:1], [], "%d findings; the first's last actions shown" % len(found))
         self.assertGreater(wrong, 100)
         self.assertGreater(forgets - wrong, 500)
+
+    def unsure_runs(self, **kw):
+        """R88: `forget_runs` with the R79 (5) restore; its findings by kind, the restores counted."""
+        found, unsures = [], 0
+        for seed in range(1500):
+            s = ForgetSim(random.Random(seed), unsure=True, **kw)
+            for _ in range(80):
+                s.step()
+            found += [(seed,) + f for f in s.found]
+            unsures += s.unsures
+        return found, unsures
+
+    def test_a_restore_with_the_newest_copy_not_known_holds_rather_than_forget_a_deal(self):
+        # R88 (SHOULD-2): after a forget, a full restore whose newest copy is not known never leaves
+        # a deal split (`half`) or a deal of the worlds missing from the pair with no hold
+        # (`unknown`); f86d51e: honest 232 half / 561 unknown in the review's runs
+        for honest in (True, False):
+            with self.subTest(honest=honest):
+                found, unsures = self.unsure_runs(honest=honest)
+                bad = [f for f in found if f[1] in ("half", "unknown", "double")]
+                self.assertEqual(bad[:1], [], "%d findings; the first's last actions shown" % len(bad))
+                self.assertGreater(unsures, 1000)
+
+    def test_a_restore_with_the_newest_copy_not_known_without_a_forget(self):
+        # R88: the same restores with R76's restore marks only (no forget): no deal of the worlds
+        # missing from the pair with no hold; f86d51e: 467 in the review's runs
+        found, unsures = self.unsure_runs(honest=True, forgets=False)
+        bad = [f for f in found if f[1] in ("half", "unknown", "double")]
+        self.assertEqual(bad[:1], [], "%d findings; the first's last actions shown" % len(bad))
+        self.assertGreater(unsures, 1000)
 
 
 if __name__ == "__main__":
