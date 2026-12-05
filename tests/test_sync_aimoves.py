@@ -474,8 +474,9 @@ class LoanEndsTest(unittest.TestCase):
         later[p + layout.PLAYER_LOAN_FLAG] = later_byte
         return bytes(master), bytes(slave)
 
-    # F-12 (R120 S1): the AI's listing bits next to the loan mark: on loan and listed (3, 5,
-    # 7) in the earlier world; back home and listed by the owner that day (2, 4, 6) in the later
+    # F-12 (R120 S1): the list bits next to the loan mark: on loan and listed (3, 5, 7) in the
+    # earlier world; back home and listed (2, 4, 6: a loan cut short, or the owner listing him
+    # after the return - common, F-12 review S-1) in the later
     MARKS = ((3, 0), (5, 0), (7, 0), (1, 2), (1, 4), (7, 6))
 
     def test_the_loan_mark_is_bit_0_of_the_loan_byte(self):
@@ -588,6 +589,24 @@ class RealLoanMarkTest(unittest.TestCase):
                 self.assertFalse(layout.loan_marked(byte))
                 self.assertFalse(deals.on_loan(self.x, club, pid))
 
+    def test_free_agents_with_an_old_loan_date_are_no_loan(self):
+        # F-12 review m-1 (R125): two game-made records hold a past date at +0x13C with no
+        # club and no owner (0xFFFFFFFF) and +0x11A 0: not marked, no loan for the gate (its
+        # owner is neither user club), in no squad R40 reads
+        for folder, name, slot, pid, end in (("dumps17", "0223_20270827_t", 20864, 166366, D(2025, 10, 27)),
+                                             ("dumps19", "0059_20270121_t", 16308, 148501, D(2023, 12, 30))):
+            with self.subTest(player=pid):
+                blk = spike_dumps(folder, name)[0]
+                p = layout.player_off(slot)
+                self.assertEqual(clubs.player_id(blk, slot), pid)
+                self.assertEqual(loan_fields(blk, slot)[0:2], (layout.NO_TOKEN, layout.NO_TOKEN))
+                self.assertEqual(loan_fields(blk, slot)[3], 0)
+                self.assertEqual(blockmap.date_at(blk, p + layout.PLAYER_LOAN_END), end)
+                self.assertFalse(layout.loan_marked(blk[p + layout.PLAYER_LOAN_FLAG]))
+                user = blockmap.user_club_token(blk)
+                self.assertIsNone(gate._loan_owner(blk, slot, user, self.OWNER))
+                self.assertFalse([s for c in (user, self.OWNER) for s, _ in clubs.squad(blk, c) if s == slot])
+
     def ends(self, b, master_later=False):
         master, slave = (self.y, self.x) if master_later else (self.x, self.y)
         return aimoves.loan_ends(master, slave, self.A_TOKEN, b)
@@ -678,6 +697,43 @@ class RealLoanEndsTest(unittest.TestCase):
             step = steps.master_step(master, slave, a, b, base)
             self.assertEqual((step.block, codes(step.verdict.findings)),
                              (None, [("slave_day_first", gate.NOTE, (END_DAY,))]))
+
+    OLD_FINDINGS = ((147211, 0x0422013B, 0x001F4023), (166143, 0x0422013B, 0x001F4023),
+                    (41011, 0x0422013B, 0x001F4023), (184019, 0x0422013B, 0x001F4023),
+                    (112461, 0x0422013B, 0x001F4023), (139830, 0x001F4023, 0x0422013B),
+                    (179091, 0x001F4023, 0x0422013B), (160615, 0x001F4023, 0x0422013B))
+
+    def test_master_later_with_mannini_listed_after_his_return(self):
+        # F-12 review S-2 (R125): the one stored real pair whose result F-12 changes. The
+        # master on 03/01/2027 holds Mannini back at Benevento with +0x11A 6 (his owner listed
+        # him after the return: bit 0 clear, not 0); the slaves of 27/12 and 31/12 hold his
+        # loan to 31/12/2026 with 1. The bit-0 mark reads that as R40's loan end: stop
+        # `loan_end_jump`; the old mark (ended only with 0) did not, and `classify` stopped
+        # `user_clubs_deal` x8 (Mannini and seven others; R40's stop now comes first and hides
+        # them). Both stop, no block, with or without a base; the slave's step stops
+        # `master_played_b` with either mark
+        a, b = self.A_TOKEN, self.B_TOKEN
+        master = self.dumps("0000_20270103_t")[0]
+        p = layout.player_off(9827)
+        self.assertEqual((clubs.player_id(master, 9827), clubs.player_club(master, 9827),
+                          master[p + layout.PLAYER_LOAN_FLAG]), (self.MANNINI, b, 6))
+        for name in ("0160_20261227_t", "0166_20261231_s"):
+            slave = self.dumps(name)[0]
+            self.assertEqual((slave[p + layout.PLAYER_LOAN_FLAG],
+                              blockmap.date_at(slave, p + layout.PLAYER_LOAN_END)), (1, END_DAY))
+            for mark in (True, False):
+                want = ([("loan_end_jump", gate.STOP, (self.MANNINI, END_DAY))] if mark else
+                        [("user_clubs_deal", gate.STOP, data) for data in self.OLD_FINDINGS])
+                with mock.patch.object(layout, "LOAN_MARK_BIT0", mark):
+                    for base in (None, slave):
+                        with self.subTest(slave=name, bit0=mark, base=base is not None):
+                            step = steps.master_step(master, slave, a, b, base)
+                            self.assertEqual((step.recipe, step.block, step.verdict.kind),
+                                             ("none", None, gate.STOP))
+                            self.assertEqual(codes(step.verdict.findings), want)
+                    step = steps.slave_step(master, slave, a, b, overlay.club_digest(slave, b), slave)
+                    self.assertEqual((step.block, [f[0] for f in codes(step.verdict.findings)]),
+                                     (None, ["master_played_b"]))
 
     def test_master_later_the_masters_step_waits_for_the_slaves_day(self):
         # R77, the real stage-18 pair: master 01/01, slave 31/12, Mannini's loan ending on

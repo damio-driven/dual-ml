@@ -1122,6 +1122,26 @@ class MasterSideTest(unittest.TestCase):
                 self.assertEqual(out[p + L.PLAYER_LOAN_FLAG], 0)
                 self.assertEqual(rec_date(out, slot, L.PLAYER_LOAN_END), bytes.fromhex("FFFF0000"))
 
+    def test_the_loan_byte_written_is_whole(self):
+        # F-12 review m-3 (R125): a loan writes +0x11A exactly 1, as the game's loan start does
+        # (11,921 of 12,045 starts, dumps), whatever list bits the player held (6: on the
+        # transfer and loan lists, as 74 % of players the day before a start); an option writes
+        # exactly 0 over a loan that holds 3, 5 or 7 (on loan and listed by his borrower)
+        for name, slot in (("loan_ab", A_SLOT), ("loan_ba", B_SLOT)):
+            for held in (2, 4, 6):
+                with self.subTest(name, held=held):
+                    master, d, loan = side_case(name)
+                    master[L.player_off(slot) + L.PLAYER_LOAN_FLAG] = held
+                    out = deals.master_side(bytes(master), None, A, B, d, loan)
+                    self.assertEqual(out[L.player_off(slot) + L.PLAYER_LOAN_FLAG], 1)
+        for name, slot in (("option_a", A_SLOT), ("option_b", B_SLOT)):
+            for held in (3, 5, 7):
+                with self.subTest(name, held=held):
+                    master, d, loan = side_case(name)
+                    master[L.player_off(slot) + L.PLAYER_LOAN_FLAG] = held
+                    out = deals.master_side(bytes(master), None, A, B, d, loan)
+                    self.assertEqual(out[L.player_off(slot) + L.PLAYER_LOAN_FLAG], 0)
+
     def test_terms_raise_until_they_have_a_recipe(self):
         for name in SIDES:
             master, d, loan = side_case(name)
@@ -2832,9 +2852,10 @@ class LoanStateTest(unittest.TestCase):
                 self.assertEqual(deals.loan_state(m, bytes(other), loan), "not_ended")
 
     def test_loan_state_ended_by_bit_0(self):
-        # F-12 (R120 S1): back at the owner, no loan end, +0x11A 2 / 4 / 6 (listed by the
-        # club that took him back: 10 of 9,504 game returns, dumps) is ended; bit 0 still
-        # set (1, 3) is not. With `layout.LOAN_MARK_BIT0` False only 0 is ended, as before
+        # F-12 (R120 S1): back at the owner, no loan end, +0x11A 2 / 4 / 6 is ended - not rare
+        # (F-12 review S-1: a loan cut short leaves 2 / 4 / 6 in 1,402 of 1,481, and the owner
+        # may list him after the return: Mannini 6 on 03/01, dumps18); bit 0 still set (1, 3)
+        # is not. With `layout.LOAN_MARK_BIT0` False only 0 is ended, as before
         after = D(2027, 1, 1)
         for owner, kind in (("a", deals.LOAN_AB), ("b", deals.LOAN_BA)):
             m, s = loan_worlds(owner, after, after, "ms")

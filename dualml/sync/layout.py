@@ -36,14 +36,20 @@ PLAYER_CONTRACT_END = 0x108
 # appearances (PLAYER_TIME_MASKS). Not the same byte as PLAYER_FLAGS_REL (+0x113, volatile)
 PLAYER_FLAGS = 0x10C
 PLAYER_LOAN_FLAG = 0x11A          # u8, 1 = on loan; the contracts screen reads it (proven, sec 2.1; stage 8 sec 4)
-# F-12 (R120 S1): "on loan" is bit 0 of PLAYER_LOAN_FLAG (`loan_marked`); bits 1-2 are the
-# AI's transfer (0x02) and loan (0x04) lists, bit 3 seen only off loan. Measured (16 dump
-# folders, 1,959,150 records): all 12,920 records with a loan end hold 1, 3, 5 or 7 with
-# their owner at +0x130 (1,314 hold 3, 5 or 7); off loan bit 0 is clear in every game-made
-# record (one exception, stage 8's Morucci, the spike's option recipe); of 9,504 game loan
-# returns 9,494 leave 0 and 10 leave 2 or 4 (the club that took him back listed him that
-# day), never bit 0. False puts back the test before F-12: on loan only with 1, ended only
-# with 0 (`loan_cleared`)
+# F-12 (R120 S1): "on loan" is bit 0 of PLAYER_LOAN_FLAG (`loan_marked`). Measured (16 dump
+# folders, 1,959,150 records): all 12,920 records with a loan end and an owner at +0x130
+# hold 1, 3, 5 or 7 (1,314 hold 3, 5 or 7); off loan bit 0 is clear in every game-made record
+# (one exception, stage 8's Morucci, the spike's option recipe). A game loan return never
+# leaves bit 0, but often leaves other bits (F-12 review S-1, R125; 4,793 same-world dump
+# pairs): on the loan's end date 3,565 of 3,568 returns leave 0; a loan cut short leaves 2, 4
+# or 6 in 1,402 of 1,481 distinct loans (mostly 6); and the owner lists players after a return
+# at its usual rate (off loan bit 1 ~25 %, bit 2 ~18 %; stage 18's Mannini holds 6 on 03/01).
+# Bit 2 = the loan list (set the day before 83 % of 12,045 loan starts, against ~18 %); bit 1
+# unknown from the data (sync-reference: the transfer list, stage 5 screens); bit 3 only off
+# loan. The product reads bits 1-3 only in `gate._LOAN_FIELDS`' whole-byte equality, and
+# writes them only by whole-byte copies (`MOVE_FIELDS`, `return_b`); a deal writes the byte
+# whole (1 at a loan, 0 at an option). False puts back the test before F-12: on loan only
+# with 1, ended only with 0 (`loan_cleared`)
 LOAN_MARK_BIT0 = True
 # u8 that the spike's deal writes or-ed with 0x40 (sale) and 0x41 (loan out): measured
 # (stage 8, tools\dlwrite.py), meaning unknown; written only as the once-run recipe

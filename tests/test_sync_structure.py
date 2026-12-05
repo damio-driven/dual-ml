@@ -142,10 +142,11 @@ class LayoutTest(unittest.TestCase):
                          (blockmap._CLUBS_OFF, blockmap._CLUB_STRIDE, blockmap._CLUB_NAME_OFF))
 
     def test_the_loan_mark_is_bit_0_of_the_loan_byte(self):
-        # F-12 (R120 S1): +0x11A bit 0 = on loan, bits 1-3 the AI's listings (dumps: 12,920
-        # loans hold 1, 3, 5 or 7; not one game-made record off loan has bit 0; a returned
-        # loan holds 0, or 2 / 4 when the owner listed him that day). LOAN_MARK_BIT0 False
-        # puts back the old test: on loan only with 1, ended only with 0
+        # F-12 (R120 S1): +0x11A bit 0 = on loan (dumps: 12,920 loans hold 1, 3, 5 or 7; not
+        # one game-made record off loan has bit 0). A returned loan never holds bit 0 but often
+        # other bits (F-12 review S-1: a loan cut short leaves 2 / 4 / 6 in 1,402 of 1,481, and
+        # the owner may list him after the return). LOAN_MARK_BIT0 False puts back the old
+        # test: on loan only with 1, ended only with 0
         from unittest import mock
         self.assertTrue(L.LOAN_MARK_BIT0)
         for value in range(256):
