@@ -6369,7 +6369,9 @@ class ProvaBannerTest(unittest.TestCase):
                           str(a.prova_label.cget("fg"))), (self.TEXT, "#8B0000", "white"))
         a.refresh()
         self.assertEqual(self.logs(a).count(self.TEXT), 1)          # logged once, at the start
-        self.assertEqual(int(a.prova_label.grid_info()["columnspan"]), 4)
+        # F-11 (stage 23, D19): the top panel has a fifth column (4, weighted) that takes the extra
+        # width; the banner spans all five, at its natural width (TopLabelsTest)
+        self.assertEqual(int(a.prova_label.grid_info()["columnspan"]), 5)
 
     def test_d2_a_held_test_pair_orange_banner_plain_title(self):
         for banner in (synctext.TEST_PAIR_HELD_ELSEWHERE_BANNER, synctext.TEST_PAIR_HELD_SETTINGS_BANNER):
@@ -6652,6 +6654,71 @@ class AdviceAreaTest(unittest.TestCase):
         self.assertEqual(got[0], base[0] + grown)
         self.assertEqual(got[1][1], base[1][1] + grown)
         self.assertEqual(self.layout(a, "Gioca con AS Roma."), base)  # and come back
+
+
+class TopLabelsTest(unittest.TestCase):
+    """F-11 (stage 23, D19): the «Stato», «Mondo» and «Data» values never shrink and «Data:»
+    never moves when the game loads or leaves a world (stage 23 offline: «Stato» 171 / 125 px,
+    «Data:» at x 126 / 177 / 195): a widget that shrinks or moves uncovers a strip of the frame
+    that kept the old pixels on the screen until repainted. The pixels themselves need a live
+    window; here the widths and places that cause them."""
+    setUp = PassageDoneLineTest.setUp
+    make_panel = SwitchPanelTest.make
+    auto_app = AutoSwitchTest.auto_app
+    write_save = AutoSwitchTest.write_save
+    fake_after = AutoSwitchTest.fake_after
+    fake_cancel = AutoSwitchTest.fake_cancel
+    chain_app = SyncChainTest.chain_app
+    where = AdviceAreaTest.where
+    STATES = (monitor.NO_GAME, monitor.NO_ACCESS, monitor.NO_LIST, monitor.NO_ML,
+              monitor.BAD_LAYOUT, monitor.LOADED, app.READ_ERROR)
+
+    def top(self, a, state, world, date):
+        a.status_var.set(state)
+        a.world_var.set(world)
+        a.date_var.set(date)
+        a.update_idletasks()
+        return (a.status_label.winfo_width(), a.world_label.winfo_width(),
+                a.date_label.winfo_width(), self.where(a, a.date_caption))
+
+    def test_the_values_keep_their_width_and_data_its_place(self):
+        a = self.chain_app()
+        names = (a.cfg.master.club_name, a.cfg.slave.club_name)
+        self.assertEqual(names, ("AS Roma", "Frosinone"))
+        for banner in (False, True):              # the test pair's banner, as at stage 23
+            if banner:
+                a.prova_label.configure(text=synctext.TEST_PAIR_HELD_SETTINGS_BANNER * 2)
+                a.prova_label.grid()
+            self.top(a, "x" * 200, "y" * 200, "z" * 50)       # one layout that changes a size
+            base = self.top(a, monitor.NO_ML, app.DASH, app.DASH)
+            for state in self.STATES:
+                for world in (app.DASH, "AS Roma (master)", "Frosinone (slave)"):
+                    for date in (app.DASH, "17/01/2027"):
+                        with self.subTest(state, world=world, date=date, banner=banner):
+                            self.assertEqual(self.top(a, state, world, date), base)
+        # the banner neither widens the «Mondo» column nor moves «Data:»
+        a.prova_label.grid_remove()
+        self.top(a, "x" * 200, "y" * 200, "z" * 50)
+        self.assertEqual(self.top(a, monitor.NO_ML, app.DASH, app.DASH)[1:], base[1:])
+
+    def test_the_world_column_follows_the_registered_names(self):
+        a = self.chain_app()
+        a.cfg = config.register(a.cfg, "slave", 2, "Borussia Mönchengladbach")
+        a.refresh()
+        self.top(a, "x" * 200, "y" * 200, "z" * 50)
+        base = self.top(a, monitor.LOADED, "Borussia Mönchengladbach (slave)", "17/01/2027")
+        self.assertEqual(self.top(a, monitor.NO_ML, app.DASH, app.DASH), base)
+        self.assertEqual(self.top(a, monitor.LOADED, "AS Roma (master)", "17/01/2027"), base)
+
+    def test_a_longer_world_text_grows_and_is_never_cut(self):
+        # a world not registered may have a longer name: its line grows («Data:» moves right)
+        a = self.chain_app()
+        self.top(a, "x" * 200, "y" * 200, "z" * 50)
+        base = self.top(a, monitor.LOADED, "AS Roma (master)", "17/01/2027")
+        long = "Società Sportiva Dilettantistica Esempio Lungo (non registrato)"
+        got = self.top(a, monitor.LOADED, long, "17/01/2027")
+        self.assertGreater(got[3][0], base[3][0])
+        self.assertGreaterEqual(a.world_label.winfo_width(), a.world_label.winfo_reqwidth())
 
 
 class ScreenGuardTest(unittest.TestCase):

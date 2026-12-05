@@ -370,14 +370,26 @@ class App(tk.Tk):
     def _build(self) -> None:
         top = ttk.Frame(self, padding=8)
         top.pack(fill="x")
+        # F-11 (stage 23, D19): the three values never shrink and «Data:» never moves at a load
+        # (a widget that shrinks or moves left old pixels on the screen): «Stato» and «Data» fill
+        # to the right edge (column 4 takes the frame's extra width, and the status line's), the
+        # «Mondo» column is as wide as its widest line of the pair (`_fit_world_column`)
+        top.columnconfigure(4, weight=1)
         ttk.Label(top, text="Stato:").grid(row=0, column=0, sticky="w")
-        ttk.Label(top, textvariable=self.status_var).grid(row=0, column=1, columnspan=3, sticky="w")
+        self.status_label = ttk.Label(top, textvariable=self.status_var, anchor="w")
+        self.status_label.grid(row=0, column=1, columnspan=4, sticky="we")
         ttk.Label(top, text="Mondo:").grid(row=1, column=0, sticky="w")
-        ttk.Label(top, textvariable=self.world_var).grid(row=1, column=1, sticky="w", padx=(0, 24))
-        ttk.Label(top, text="Data:").grid(row=1, column=2, sticky="w")
-        ttk.Label(top, textvariable=self.date_var).grid(row=1, column=3, sticky="w")
+        self.world_label = ttk.Label(top, textvariable=self.world_var, anchor="w")
+        self.world_label.grid(row=1, column=1, sticky="we", padx=(0, 24))
+        self.date_caption = ttk.Label(top, text="Data:")
+        self.date_caption.grid(row=1, column=2, sticky="w")
+        self.date_label = ttk.Label(top, textvariable=self.date_var, anchor="w")
+        self.date_label.grid(row=1, column=3, columnspan=2, sticky="we")
+        self._top = top
+        self._world_names: tuple | None = None
+        self._fit_world_column()
         bar = ttk.Frame(top)
-        bar.grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        bar.grid(row=2, column=0, columnspan=5, sticky="w", pady=(6, 0))     # F-11 (D19): to column 4
         self.master_btn = ttk.Button(bar, text="Registra come master",
                                      command=lambda: self._register_world("master"))
         self.slave_btn = ttk.Button(bar, text="Registra come slave",
@@ -390,7 +402,9 @@ class App(tk.Tk):
         self._prova_font.configure(weight="bold")
         self.prova_label = tk.Label(top, text="", font=self._prova_font, wraplength=560,
                                     justify="left", anchor="w", padx=6, pady=4)
-        self.prova_label.grid(row=3, column=0, columnspan=4, sticky="we", pady=(6, 0))
+        # F-11 (D19): spans to column 4 and keeps its natural width (as with "we" over 0-3, which
+        # it alone widened), so it never widens the «Mondo» column and «Data:» stays put
+        self.prova_label.grid(row=3, column=0, columnspan=5, sticky="w", pady=(6, 0))
         self.prova_label.grid_remove()
 
         if self.tracker is not None:
@@ -581,6 +595,26 @@ class App(tk.Tk):
         self._show_roster(())
         self._set_buttons(False)
 
+    def _fit_world_column(self) -> None:
+        """F-11 (stage 23, D19): the «Mondo» column (1) as wide as the widest of «—» and the
+        lines of the two registered worlds, so its value never shrinks and «Data:» never moves
+        between them; set again when a registration changes a name. A longer line (a world not
+        registered) widens it, never cut."""
+        names = (self.cfg.master.club_name, self.cfg.slave.club_name)
+        if names == self._world_names:
+            return
+        self._world_names = names
+        texts = [DASH] + ["%s (%s)" % (name, role)
+                          for name, role in zip(names, config.ROLES) if name]
+        widths = []
+        for text in texts:
+            probe = ttk.Label(self._top, text=text)
+            try:
+                widths.append(probe.winfo_reqwidth())
+            finally:
+                probe.destroy()
+        self._top.columnconfigure(1, minsize=max(widths) + 24)     # the value's padx (0, 24)
+
     def _show_roster(self, roster) -> None:
         rows = tuple("%s %s" % (_fit(p.name, NAME_WIDTH), _fmt_date(p.contract_end))
                      for p in roster)
@@ -652,6 +686,7 @@ class App(tk.Tk):
             self._spent("refresh", t0)
 
     def _refresh(self) -> None:
+        self._fit_world_column()             # F-11 (D19): after a registration changed a name
         try:
             t0 = self._now()
             try:
