@@ -174,6 +174,32 @@ class UndoTest(unittest.TestCase):
         self.assertEqual(shirt, 1)                                     # lowest free
         self.assertEqual((bytes(master), bytes(slave)), (m0, s0))
 
+    def test_an_arrival_gets_back_the_bases_raw_squad_word(self):
+        # F-8 (stage 21, D13): the entry's first u32 has a high word (seen non-zero for 638
+        # entries, meaning unknown): the undo writes the base's word, not the bare slot
+        word = 0xE6FC0008                                     # slot 8, high word 0xE6FC
+        master, slave, base = ai_world()
+        base = bytearray(base)
+        for block in (slave, base):
+            syncfake.put_squad(block, C, [(word, 88)])
+        syncfake.put_squad(master, B, [(5, 77), (word, 88)])
+        out, _ = aimoves.undo(bytes(master), bytes(slave), bytes(base), A, B, (ARRIVAL_88, DEPARTURE_78))
+        self.assertEqual(clubs.squad_words(out, C), [(word, 88)])
+        self.assertEqual(clubs.squad_words(out, C), clubs.squad_words(bytes(base), C))
+        self.assertEqual(clubs.squad(out, C), [(8, 88)])
+
+    def test_without_the_bases_entry_the_arrival_gets_the_bare_slot(self):
+        # the base's squad of the club does not list him (or lists him at another slot): the
+        # bare slot, as before F-8
+        for name, entries in (("not listed", []), ("another slot", [(0xE6FC0009, 88)])):
+            with self.subTest(name):
+                master, slave, base = ai_world()
+                base = bytearray(base)
+                syncfake.put_squad(base, C, entries)
+                out, _ = aimoves.undo(bytes(master), bytes(slave), bytes(base), A, B,
+                                      (ARRIVAL_88, DEPARTURE_78))
+                self.assertEqual(clubs.squad_words(out, C), [(8, 88)])
+
     def test_undo_needs_the_same_date(self):
         master, slave, base = ai_world(D(2026, 8, 20), SAME)
         with self.assertRaisesRegex(SyncError, "same date"):
@@ -533,10 +559,34 @@ class GoldenUndoTest(unittest.TestCase):
             aimoves.AiMove(817, 182259, "arrival", 0x00500016, 0x001F0018))),     # Bonanno, Fiorentina
     }
 
+    # F-8 (D13): pqundo.py wrote Ciocci's entry at Bologna with the bare slot 0x56AF, the
+    # base holds 0xE6FC56AF; the product's undo now writes the base's word: the written
+    # block with that one high word put back (the only entry of the two cases whose high
+    # word is not 0)
+    BOLOGNA, CIOCCI = 0x002E8015, 133191
+
+    @classmethod
+    def written_with_the_bases_word(cls, case_id: str, written: bytes, base: bytes
+                                    ) -> tuple[bytes, list[int]]:
+        """(`written` with Ciocci's entry at Bologna holding the base's raw word, the two
+        offsets of that high word) when the case undoes Ciocci's arrival and the base's word
+        has a high word; else (`written`, [])."""
+        if cls.CIOCCI not in [m.player for m in cls.WANT[case_id][2] if m.kind == aimoves.ARRIVAL]:
+            return written, []
+        word = next(w for w, p in clubs.squad_words(base, cls.BOLOGNA) if p == cls.CIOCCI)
+        if word >> 16 == 0:
+            return written, []
+        i = [p for _, p in clubs.squad_words(written, cls.BOLOGNA)].index(cls.CIOCCI)
+        off = clubs.squad_list_off(cls.BOLOGNA) + i * layout.SQUAD_ENTRY
+        out = bytearray(written)
+        struct.pack_into("<I", out, off, word)
+        return bytes(out), [off + 2, off + 3]
+
     def test_manifest_holds_the_two_cases(self):
         self.assertEqual([c["id"] for c in golden.cases("undo")], list(self.WANT))
 
     def test_undo_gives_the_written_block(self):
+        # byte for byte, but for the one non-zero high word (s13, above)
         for c in golden.cases("undo"):
             with self.subTest(case=c["id"]):
                 live, written, slave, base = (golden.load(c[k]) for k in
@@ -545,9 +595,26 @@ class GoldenUndoTest(unittest.TestCase):
                 moves, stops = aimoves.classify(live, slave, base, c["a"], c["b"])
                 self.assertEqual((moves, stops), (want, ()))
                 out, got_partial = aimoves.undo(live, slave, base, c["a"], c["b"], moves)
-                self.assertEqual([hex(o) for o in ndiff(bytes(out), written)], [])
+                fixed, high = self.written_with_the_bases_word(c["id"], written, base)
+                self.assertEqual(len(high), 2 if c["id"] == "undo_ai_jan_s13" else 0)
+                self.assertEqual([hex(o) for o in ndiff(bytes(out), fixed)], [])
+                self.assertEqual([hex(o) for o in ndiff(bytes(out), written)], [hex(o) for o in high])
                 self.assertEqual(len(ndiff(live, written)), count)
                 self.assertEqual(got_partial, partial)
+
+    def test_with_zero_high_words_the_undo_writes_what_it_wrote_before(self):
+        # F-8: the s13 base with Ciocci's high word made 0 gives pqundo's written block, byte
+        # for byte (s14 has no such word: the test above already compares it whole)
+        c = golden.case("undo_ai_jan_s13")
+        live, written, slave, base = (golden.load(c[k]) for k in ("live_before", "written", "slave", "base"))
+        zero = bytearray(base)
+        i = [p for _, p in clubs.squad_words(base, self.BOLOGNA)].index(self.CIOCCI)
+        off = clubs.squad_list_off(self.BOLOGNA) + i * layout.SQUAD_ENTRY
+        self.assertEqual(struct.unpack_from("<I", zero, off)[0], 0xE6FC56AF)
+        struct.pack_into("<I", zero, off, 0x56AF)
+        moves, _ = aimoves.classify(live, slave, bytes(zero), c["a"], c["b"])
+        out, _ = aimoves.undo(live, slave, bytes(zero), c["a"], c["b"], moves)
+        self.assertEqual([hex(o) for o in ndiff(bytes(out), written)], [])
 
     def test_master_step_is_the_undo_then_the_product_unit(self):
         # stage-13 order: the undo, then the club-B return unit, nothing else
@@ -555,7 +622,7 @@ class GoldenUndoTest(unittest.TestCase):
         live, written, slave, base = (golden.load(c[k]) for k in ("live_before", "written", "slave", "base"))
         a, b = c["a"], c["b"]
         step = steps.master_step(live, slave, a, b, base)
-        want = bytearray(written)
+        want = bytearray(self.written_with_the_bases_word(c["id"], written, base)[0])
         overlay.keep_club_players(want, slave, written, b)
         self.assertEqual([hex(o) for o in ndiff(step.block, bytes(want))], [])
         found = codes(step.verdict.findings)
@@ -566,6 +633,42 @@ class GoldenUndoTest(unittest.TestCase):
         self.assertEqual(step.verdict.kind, gate.GO)
         self.assertEqual(step.b_digest, overlay.club_digest(slave, b))
         self.assertEqual(blockmap.current_date(step.block), blockmap.current_date(slave))
+
+
+class RealUndoHighWordTest(unittest.TestCase):
+    """F-8 (stage 21, D13): the product's undo of 28/01/2027 on pair J (AS Roma, Cagliari
+    Calcio) wrote Ciocci's entry at Bologna as 0x000056AF; the base the slave last received
+    (and the slave) hold 0xE6FC56AF. Read in place from the spike folder, skipped without
+    it: the master before the undo, the slave, the base, the block the product wrote."""
+
+    BOLOGNA, CIOCCI = 0x002E8015, 133191
+    BASE = "3ee718062ec026f6563c1d800361b18c48f5c952f011b7df4926753439754059"
+
+    @classmethod
+    def setUpClass(cls):
+        from dualml import pair
+        pre, slave, written = stp.stage21("D_m_0128_undo_pre", "s4_2027-01-28", "D_m_0128_undo_scritto")
+        from tests.test_sync_turns import real_spike_dir
+        base = pair.BaseStore(str(real_spike_dir() / "stage21" / "app_J" / "sync")).load(cls.BASE)
+        if base is None:
+            raise unittest.SkipTest("stage-21 base not available")
+        cls.pre, cls.slave, cls.written, cls.base = pre, slave, written, base
+
+    def entry(self, block):
+        """(index, absolute offset, raw first u32, id) of Ciocci's entry at Bologna."""
+        words = clubs.squad_words(block, self.BOLOGNA)
+        i = [p for _, p in words].index(self.CIOCCI)
+        return i, clubs.squad_list_off(self.BOLOGNA) + i * layout.SQUAD_ENTRY, words[i][0], words[i][1]
+
+    def test_after_the_undo_the_entry_is_the_bases(self):
+        self.assertEqual(self.entry(self.base)[2:], (0xE6FC56AF, self.CIOCCI))
+        self.assertEqual(self.entry(self.written)[2:], (0x56AF, self.CIOCCI))     # stage 21's write
+        step = steps.master_step(self.pre, self.slave, stp.RA, stp.RB, self.base)
+        self.assertEqual((step.recipe, step.verdict.kind), ("return_b", gate.GO))
+        _, off, word, pid = self.entry(step.block)
+        self.assertEqual((word, pid), self.entry(self.base)[2:])                  # all 32 bits
+        # nothing else changed against the block the product wrote that night
+        self.assertEqual([hex(o) for o in ndiff(step.block, self.written)], [hex(off + 2), hex(off + 3)])
 
 
 if __name__ == "__main__":

@@ -159,13 +159,25 @@ def _restore(out: bytearray, source: bytes, slot: int) -> None:
         out[p + lo:p + hi] = source[p + lo:p + hi]
 
 
+def _base_word(base: bytes, club: int, slot: int, player: int) -> int:
+    """The raw first u32 of `player`'s entry in `club`'s squad in `base` (high word
+    included, stage 21 D13), when its slot is `slot`; else the bare slot."""
+    slot &= L.SQUAD_SLOT_MASK
+    for word, pid in clubs.squad_words(base, club):
+        if pid == player and word & L.SQUAD_SLOT_MASK == slot:
+            return word
+    return slot
+
+
 def undo(master: bytes, slave: bytes, base: bytes, a: int, b: int,
          moves: tuple[AiMove, ...]) -> tuple[bytearray, bool]:
     """(the master's block with `moves` undone, `b_sheet_partial`) (sec 4.h, tools/pqundo.py).
 
     The master and the slave must be at the same date, else SyncError. Arrivals:
     the move fields of the record from `base`; appended to `club_back`'s squad
-    (`squads.club_add`, lowest free shirt) unless `club_back` is none. Departures:
+    (`squads.club_add`, lowest free shirt) unless `club_back` is none, with the raw
+    word of his entry in that squad in `base` (high word kept, F-8 / stage 21 D13; the
+    bare slot when the base's squad does not list him at that slot). Departures:
     removed from `club_now`'s squad (`squads.club_remove`) unless it is none; the
     move fields from the slave. Then B's squad parts from the slave, and the team
     sheet of every club whose squad changed (B included) remapped from its squad
@@ -196,7 +208,8 @@ def undo(master: bytes, slave: bytes, base: bytes, a: int, b: int,
             _restore(out, base, mv.slot)
             if mv.club_back != L.NO_TOKEN:
                 touched.setdefault(mv.club_back, clubs.squad(master, mv.club_back))
-                squads.club_add(out, mv.club_back, mv.slot & L.SQUAD_SLOT_MASK, mv.player)
+                squads.club_add(out, mv.club_back,
+                                _base_word(base, mv.club_back, mv.slot, mv.player), mv.player)
         elif mv.kind == DEPARTURE:
             if mv.club_now != L.NO_TOKEN:
                 touched.setdefault(mv.club_now, clubs.squad(master, mv.club_now))
