@@ -137,7 +137,9 @@ class RealSquadTest(unittest.TestCase):
 
 class RecordWordTest(unittest.TestCase):
     """F-9 (review of F-8, SHOULD-1): the u32 just before a player's record holds his squad
-    word, (slot | high word << 16); every squad entry the game writes is that word."""
+    word, (slot | high word << 16); every squad entry the game writes is that word. The
+    high word is one value per career: 0xE6FC (Ciocci's, below) in the Roma career of
+    stages 1-19, 21, 22, 0xE656 in stage 20's; no code assumes a value."""
 
     def test_the_word_before_the_record(self):
         block = syncfake.blank_block()
@@ -169,7 +171,7 @@ class RecordWordTest(unittest.TestCase):
         return zlib.decompress(path.read_bytes())
 
     def test_every_squad_entry_of_a_real_world_is_its_record_word(self):
-        # stage 21, the master at 21/01/2027 (20997 entries, 631 with the high word 0xE6FC)
+        # stage 21, the master at 21/01/2027 (20997 entries, 631 with that career's high word 0xE6FC)
         block = self.dump("dumps21", "m3_2027-01-21")
         n = high = 0
         for token in blockmap.clubs(block):

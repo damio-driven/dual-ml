@@ -1526,7 +1526,7 @@ class DeliveryWordTest(unittest.TestCase):
     moves write it; his old entry's raw word when the record's word does not name his
     slot; never the bare slot when either holds his high word."""
 
-    HIGH = 0xE6FC << 16
+    HIGH = 0x5A5A << 16               # made up: the high word is one value per career, none assumed
 
     def deliver(self, name, record=None, entry=None):
         master, d, loan = side_case(name)
@@ -1543,7 +1543,7 @@ class DeliveryWordTest(unittest.TestCase):
         for name in ("sale_ab", "loan_ab", "sale_ba", "loan_ba"):
             with self.subTest(name):
                 self.assertEqual(self.deliver(name, record=lambda s: self.HIGH | s,
-                                              entry=lambda s: self.HIGH | s) >> 16, 0xE6FC)
+                                              entry=lambda s: self.HIGH | s) >> 16, self.HIGH >> 16)
 
     def test_the_record_word_over_an_old_entry_zeroed(self):
         # stage 13: the game moved Ciocci with his record's word, not Bologna's zeroed entry

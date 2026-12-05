@@ -14,7 +14,11 @@ PLAYER_CLUB_FIELD = 0xFC          # u32 club token (proven)
 # word, slot | high word << 16. Every squad entry the game writes is the record word of
 # its slot, and the game's own moves write it in the new club's list, not the old
 # entry's word (measured in dumps, F-9: 0 differences outside the spike's and the
-# product's undo in stages 6, 7, 13, 19, 21; stage 13 Ciocci to Udinese 10/08/2027)
+# product's undo in stages 6, 7, 13, 19, 21; stage 13 Ciocci to Udinese 10/08/2027).
+# The high word is one value per career, on slots 19392-26474 only, 0 elsewhere: 0xE6FC
+# in the Roma career of stages 1-19, 21, 22, 0xE656 in stage 20's, 0xE6E3 in stage 7's
+# career E; never seen changing through play, a save or a load (F-9 review). No code
+# names a value. The game keys the player's user-table rows with this word too (F-10)
 PLAYER_SQUAD_WORD_REL = -4
 # u8 volatile at load, excused as a whole byte after a reload (sec 6): bits 6-7 per the
 # reference (proven), bits 3-5 seen changing instead after a date jump (175 players).

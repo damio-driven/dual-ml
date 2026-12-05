@@ -177,7 +177,9 @@ class UndoTest(unittest.TestCase):
     def test_an_arrival_gets_back_the_bases_raw_squad_word(self):
         # F-8 (stage 21, D13): the entry's first u32 has a high word (seen non-zero for 638
         # entries, meaning unknown): the undo writes the base's word, not the bare slot
-        word = 0xE6FC0008                                     # slot 8, high word 0xE6FC
+        # slot 8 with a made-up high word: the high word is one value per career (0xE6FC
+        # in the Roma career of stages 1-19, 0xE656 in stage 20's): no value is assumed
+        word = 0x5A5A0008
         master, slave, base = ai_world()
         base = bytearray(base)
         for block in (slave, base):
@@ -193,13 +195,13 @@ class UndoTest(unittest.TestCase):
         # Udinese over Bologna's zeroed entry): so does the undo when the base's entry lost it
         master, slave, base = ai_world()
         base = bytearray(base)
-        struct.pack_into("<I", base, layout.player_off(8) + layout.PLAYER_SQUAD_WORD_REL, 0xE6FC0008)
+        struct.pack_into("<I", base, layout.player_off(8) + layout.PLAYER_SQUAD_WORD_REL, 0x5A5A0008)  # made up
         for name, entries in (("zeroed entry", [(8, 88)]), ("not listed", [])):
             with self.subTest(name):
                 syncfake.put_squad(base, C, entries)
                 out, _ = aimoves.undo(bytes(master), bytes(slave), bytes(base), A, B,
                                       (ARRIVAL_88, DEPARTURE_78))
-                self.assertEqual(clubs.squad_words(out, C), [(0xE6FC0008, 88)])
+                self.assertEqual(clubs.squad_words(out, C), [(0x5A5A0008, 88)])
         # a record word of another player at that slot is not his
         syncfake.put_player(base, 8, 99, C)
         syncfake.put_squad(base, C, [(8, 88)])
@@ -209,7 +211,7 @@ class UndoTest(unittest.TestCase):
     def test_without_the_bases_entry_the_arrival_gets_the_bare_slot(self):
         # the base's squad of the club does not list him (or lists him at another slot): the
         # bare slot, as before F-8
-        for name, entries in (("not listed", []), ("another slot", [(0xE6FC0009, 88)])):
+        for name, entries in (("not listed", []), ("another slot", [(0x5A5A0009, 88)])):
             with self.subTest(name):
                 master, slave, base = ai_world()
                 base = bytearray(base)
@@ -630,7 +632,10 @@ class GoldenUndoTest(unittest.TestCase):
         off = clubs.squad_list_off(self.BOLOGNA) + i * layout.SQUAD_ENTRY
         self.assertEqual(struct.unpack_from("<I", zero, off)[0], 0xE6FC56AF)
         struct.pack_into("<I", zero, off, 0x56AF)
-        # F-9: and in his record's squad word, which the undo now prefers
+        # F-9: and in his record's squad word, which the undo now prefers. So this test runs
+        # the undo's record path (the base's record word, 0x56AF here), not the entry path:
+        # the fallback to the base's entry is pinned by the synthetic
+        # test_an_arrival_gets_back_the_bases_raw_squad_word (F-9 review m-4)
         rec = layout.player_off(22191) + layout.PLAYER_SQUAD_WORD_REL
         self.assertEqual(struct.unpack_from("<I", zero, rec)[0], 0xE6FC56AF)
         struct.pack_into("<I", zero, rec, 0x56AF)
