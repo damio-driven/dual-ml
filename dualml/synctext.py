@@ -218,12 +218,15 @@ CONFIG_SET_ASIDE = ("Il file delle impostazioni di DualML (dualml.json) non era 
                     "coppia.json.rotto, le cartelle sync, predump e snapshots e le cartelle numerate "
                     "delle copie dentro backups, poi {again}: DualML parte con le impostazioni di base e "
                     "i due club vanno registrati di nuovo.")
+# m-a (F-6 re-check): the rename can fail for other reasons than a program holding the file
 CONFIG_INVALID = ("Il file delle impostazioni di DualML (dualml.json) non è valido e non sono riuscito a "
-                  "metterlo da parte (forse un altro programma lo tiene aperto), ma nella cartella di "
+                  "metterlo da parte (forse un altro programma lo tiene aperto, o il file è di sola "
+                  "lettura, o in quella cartella non si può scrivere), ma nella cartella di "
                   "DualML ci sono, o potrebbero esserci, una coppia di salvataggi o le sue copie. DualML "
                   "non parte con le impostazioni di base, perché indicano gli slot 1 e 2, che potrebbero "
-                  "non essere quelli della coppia: non ho toccato nulla. Prima chiudi il programma che "
-                  "tiene aperto dualml.json. Poi, per continuare la coppia, sostituisci dualml.json con "
+                  "non essere quelli della coppia: non ho toccato nulla. Se un altro programma tiene "
+                  "aperto dualml.json, prima chiudilo; se il file è di sola lettura, togli la sola "
+                  "lettura. Poi, per continuare la coppia, sostituisci dualml.json con "
                   "il file di prima e {again}. Se invece vuoi ricominciare senza questa "
                   "coppia, sposta in un'altra cartella, senza cancellarli, il file dualml.json, il file "
                   "coppia.json, gli eventuali file coppia.json.rotto, le cartelle sync, predump e "
@@ -266,13 +269,14 @@ BINDING_CLUB_BACK = " Oppure registra di nuovo {clubs}: la coppia resta com'è."
 BINDING_CLUB_BACK_ONE = "{club} come {role} (carica lo slot {slot} e premi «Registra come {role}»)"
 BINDING_CLUB_BACK_REPLACE = ("{club} come {role} (carica lo slot {slot}, premi «Registra come {role}» e "
                              "alla domanda «Sostituire…» rispondi sì)")
-# R86 (2): «Copia ora» pressed while the pair is held for other settings: refused, nothing made
+# R86 (2): «Copia ora» pressed while the pair is held for other settings: refused, nothing made.
+# m-b (F-6 re-check): the parenthesis true in every hold (one of the clubs only keeps the slots)
 COPY_HELD = ("Copia non fatta, niente è stato toccato: la coppia di salvataggi è ferma perché le "
              "impostazioni di DualML non sono quelle per cui è stata fatta, e finché resta ferma DualML "
-             "non fa copie dei salvataggi (gli slot delle impostazioni di adesso non sono quelli della "
-             "coppia). Per continuare la coppia rimetti le impostazioni com'erano e riapri DualML. Se ti "
-             "serve una copia di quei salvataggi, copia i file a mano dalla cartella dei salvataggi del "
-             "gioco.")
+             "non fa copie dei salvataggi (con le impostazioni di adesso DualML non può sapere se quei "
+             "salvataggi sono quelli della coppia). Per continuare la coppia rimetti le impostazioni "
+             "com'erano e riapri DualML. Se ti serve una copia di quei salvataggi, copia i file a mano "
+             "dalla cartella dei salvataggi del gioco.")
 BINDING_FOLDER = "la cartella dei salvataggi {folder}"
 BINDING_SLOTS = "gli slot {m} (master) e {s} (slave)"
 BINDING_CLUBS = "i club {a} (master) e {b} (slave)"

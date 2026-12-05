@@ -1297,13 +1297,17 @@ class BindingTextsTest(unittest.TestCase):
         self.assertEqual(T.config_stop(types.SimpleNamespace(invalid=False, set_aside=True), T.AGAIN_START),
                          T.CONFIG_SET_ASIDE.format(again=T.AGAIN_START))
         kept = types.SimpleNamespace(invalid=True, set_aside=False)
+        # m-a (F-6 re-check): the rename may fail for other reasons than a program holding the
+        # file; nothing is said as a fact that is only a guess
         self.assertEqual(T.config_stop(kept, T.AGAIN_START),
                          "Il file delle impostazioni di DualML (dualml.json) non è valido e non sono riuscito "
-                         "a metterlo da parte (forse un altro programma lo tiene aperto), ma nella cartella "
+                         "a metterlo da parte (forse un altro programma lo tiene aperto, o il file è di sola "
+                         "lettura, o in quella cartella non si può scrivere), ma nella cartella "
                          "di DualML ci sono, o potrebbero esserci, una coppia di salvataggi o le sue copie. DualML "
                          "non parte con le impostazioni di base, perché indicano gli slot 1 e 2, che "
-                         "potrebbero non essere quelli della coppia: non ho toccato nulla. Prima chiudi il "
-                         "programma che tiene aperto dualml.json. Poi, per continuare la coppia, sostituisci "
+                         "potrebbero non essere quelli della coppia: non ho toccato nulla. Se un altro "
+                         "programma tiene aperto dualml.json, prima chiudilo; se il file è di sola lettura, "
+                         "togli la sola lettura. Poi, per continuare la coppia, sostituisci "
                          "dualml.json con il file di prima e riapri DualML. Se invece vuoi ricominciare senza "
                          "questa coppia, sposta in un'altra cartella, senza cancellarli, il file dualml.json, "
                          "il file coppia.json, gli eventuali file coppia.json.rotto, le cartelle sync, "
@@ -1323,12 +1327,14 @@ class BindingTextsTest(unittest.TestCase):
                       T.config_not_written(fileio.Busy("dualml.json")))
 
     def test_copy_held(self):
-        # R86 (2): «Copia ora» pressed while the pair is held for other settings
+        # R86 (2): «Copia ora» pressed while the pair is held for other settings. m-b (F-6
+        # re-check): true in every hold - a hold of the clubs only keeps the same slots
         self.assertEqual(T.COPY_HELD,
                          "Copia non fatta, niente è stato toccato: la coppia di salvataggi è ferma perché "
                          "le impostazioni di DualML non sono quelle per cui è stata fatta, e finché resta "
-                         "ferma DualML non fa copie dei salvataggi (gli slot delle impostazioni di adesso "
-                         "non sono quelli della coppia). Per continuare la coppia rimetti le impostazioni "
+                         "ferma DualML non fa copie dei salvataggi (con le impostazioni di adesso DualML "
+                         "non può sapere se quei salvataggi sono quelli della coppia). Per continuare la "
+                         "coppia rimetti le impostazioni "
                          "com'erano e riapri DualML. Se ti serve una copia di quei salvataggi, copia i file "
                          "a mano dalla cartella dei salvataggi del gioco.")
 
