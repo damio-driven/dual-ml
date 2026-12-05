@@ -2,6 +2,7 @@ import datetime
 import hashlib
 import os
 import unittest
+import zlib
 from unittest import mock
 
 from dualml import blockmap as bm
@@ -232,28 +233,47 @@ class DumpCaseTest(unittest.TestCase):
         # F-10 (F-9 review m-2): the golden blocks that hold a squad entry a tool wrote, not
         # the game (Ciocci at Bologna as 0x000056AF after the spike's pqundo of stage 13; the
         # F-9 review's scan of every golden block found no other). Each case says so in
-        # "tool_entry"; the case's other blocks hold his record word wherever they list him
+        # "tool_entry"; every other golden block holds no such entry (F-10 review m-2, below)
         labels = {c["id"]: c["tool_entry"] for c in golden.cases() if "tool_entry" in c}
         self.assertEqual({cid: t["blocks"] for cid, t in labels.items()}, {
             "undo_ai_jan_s13": ["s13_U1_undo_written"],
             "season_t3_s13": ["s13_m3_0710_first", "s13_T3_pre", "s13_T3_written", "s13_s18_0710_T3_reload"]})
+        labelled = {}
         for cid, t in labels.items():
-            with self.subTest(cid):
-                if not golden.available(cid):
-                    self.skipTest("%s not available" % cid)
-                c = golden.case(cid)
-                self.assertLessEqual(set(t["blocks"]), set(c["sha256"]))
-                self.assertIn("carries the old tool's entry", t["note"])
-                for name in c["sha256"]:
-                    blk = golden.load(name)
-                    words = {p: w for w, p in clubs.squad_words(blk, t["club"])}
-                    record = clubs.record_word(blk, t["entry"] & layout.SQUAD_SLOT_MASK)
-                    if name in t["blocks"]:
-                        self.assertEqual(words.get(t["player"]), t["entry"], name)
-                        self.assertNotEqual(record, t["entry"], name)
-                        self.assertEqual(record & layout.SQUAD_SLOT_MASK, t["entry"], name)
-                    elif t["player"] in words:
-                        self.assertEqual(words[t["player"]], record, name)
+            c = golden.case(cid)
+            self.assertLessEqual(set(t["blocks"]), set(c["sha256"]), cid)
+            self.assertIn("carries the old tool's entry", t["note"])
+            for name in t["blocks"]:
+                labelled[name] = {(t["club"], t["player"], t["entry"])}
+        # a case that lists a labelled block labels it
+        for c in golden.cases():
+            for name in set(c.get("sha256", ())) & set(labelled):
+                self.assertIn(name, c.get("tool_entry", {}).get("blocks", ()), c["id"])
+        # F-10 review m-2: every golden block on disk, in a case or not, is read. A squad
+        # entry the game would not write (its u32 is not the record word of its slot, or
+        # its slot is past the last record) is a tool-made entry: a block carries one only
+        # where it is labelled, exactly that one; a block not labelled carries none
+        files = sorted(golden.DATA.glob("*.bin.z"))
+        if not files:
+            self.skipTest("no golden block on this checkout")
+        regions = {n for c in golden.cases("region") for n in c["sha256"]}
+        for path in files:
+            name = path.name[:-len(".bin.z")]
+            with self.subTest(name):
+                blk = zlib.decompress(path.read_bytes())    # not golden.load: its cache is left alone
+                if len(blk) != bm.SIZE:
+                    self.assertIn(name, regions)            # a tables-region file: no squad list
+                    continue
+                carried = set()
+                for club in bm.clubs(blk):
+                    for word, player in clubs.squad_words(blk, club):
+                        slot = word & layout.SQUAD_SLOT_MASK
+                        if slot >= layout.PLAYER_COUNT or clubs.record_word(blk, slot) != word:
+                            carried.add((club, player, word))
+                self.assertEqual(carried, labelled.get(name, set()))
+                for club, player, entry in carried:
+                    # his record word names that slot: it differs from the entry only in the high half
+                    self.assertIsNotNone(clubs.record_word(blk, entry & layout.SQUAD_SLOT_MASK), name)
 
     def test_slow_decorator_skips_only_with_the_switch(self):
         ran = []
