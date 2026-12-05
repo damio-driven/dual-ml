@@ -3683,12 +3683,14 @@ class SyncChainTest(unittest.TestCase):
         self.assertEqual(self.sync.seen[1][2], {"master": SHA_M, "slave": SHA_S})
         self.assert_ended(a, autoswitch.DONE)
         self.assertEqual(self.sender.focused, 3)
-        # nothing more than the lines of the stages
+        # nothing more than the lines of the stages; F-11 (stage 23, D16): «Passaggio automatico
+        # completato.» once, as the passage's last line after the check, no longer after each
+        # run of the engine inside the chain (it came three times here, mid-passage)
         self.assertEqual(self.chain_lines(a), [
-            synctext.WRITING, "dump 1", synctext.RELOADING, autoswitch.MSG_DONE,
-            synctext.VERIFYING, "controllata 1", app.AUTO_STARTED_LOAD, autoswitch.MSG_DONE,
-            synctext.WRITING, "dump 2", synctext.RELOADING, autoswitch.MSG_DONE,
-            synctext.VERIFYING, "controllata 2"])
+            synctext.WRITING, "dump 1", synctext.RELOADING,
+            synctext.VERIFYING, "controllata 1", app.AUTO_STARTED_LOAD,
+            synctext.WRITING, "dump 2", synctext.RELOADING,
+            synctext.VERIFYING, "controllata 2", autoswitch.MSG_DONE])
         self.assertEqual(self.st(a.restore_btn), "normal")
 
     def test_chain_with_tables_runs_do_tables_before_the_reload(self):
@@ -3708,10 +3710,12 @@ class SyncChainTest(unittest.TestCase):
                          [("do_write", "slave"), ("do_tables", "slave"), ("do_verify", "slave")])
         self.assertEqual(self.sync.seen[1][2], {"master": SHA_M, "slave": SHA_S})
         self.assert_ended(a, autoswitch.DONE)
+        # F-11 (D16): the end line once, last, after the check (it came after the switch run
+        # and after the reload run)
         self.assertEqual(self.chain_lines(a), [
-            app.AUTO_STARTED_LOAD_SAVE, autoswitch.MSG_DONE, synctext.WRITING, "dump 2",
-            synctext.WRITING_TABLES, "classifiche copiate", synctext.RELOADING, autoswitch.MSG_DONE,
-            synctext.VERIFYING, "controllata 2"])
+            app.AUTO_STARTED_LOAD_SAVE, synctext.WRITING, "dump 2",
+            synctext.WRITING_TABLES, "classifiche copiate", synctext.RELOADING,
+            synctext.VERIFYING, "controllata 2", autoswitch.MSG_DONE])
         # nothing to copy: the reload and the check still run
         a = self.chain_app(pre=pre, writes=[("ok", [])], verifies=[("ok", [])])
         self.sync.tables = [("nothing", [])]
@@ -4255,7 +4259,10 @@ class BirthChainTest(unittest.TestCase):
             ("start_reload", "slave", True), ("start_reload", "slave", True),
             ("start", "slave", advisor.LOAD, False, True, True), ("start_reload", "master", True)])
         self.assert_ended(a, autoswitch.DONE)
-        self.assertEqual(self.chain_lines(a)[-1], synctext.BIRTH_DONE)
+        # F-11 (stage 23, D16): «Passaggio automatico completato.» once, after the birth's own
+        # last line (it came after each of the six runs, the last before the master's check)
+        self.assertEqual(self.chain_lines(a)[-2:], [synctext.BIRTH_DONE, autoswitch.MSG_DONE])
+        self.assertEqual(self.chain_lines(a).count(autoswitch.MSG_DONE), 1)
         self.assertEqual(self.chain_lines(a).count(synctext.RELOADING), 4)
         self.assertEqual(self.st(a.restore_btn), "normal")
         # the first settle answers "again": one more settle of the master
@@ -5398,8 +5405,11 @@ class DealChainRegistroTest(unittest.TestCase):
                 break
             self.cstep(a, 3.0)
         self.assert_ended(a, autoswitch.DONE)
-        self.assertEqual(self.chain_lines(a), [synctext.WRITING, "dump 1", synctext.RELOADING, autoswitch.MSG_DONE,
-                                               synctext.VERIFYING, written, synctext.VERIFIED])
+        # F-11 (D16): «Passaggio automatico completato.» last, after the check's lines (it came
+        # after the reload run, before «Controllo il mondo ricaricato…»)
+        self.assertEqual(self.chain_lines(a), [synctext.WRITING, "dump 1", synctext.RELOADING,
+                                               synctext.VERIFYING, written, synctext.VERIFIED,
+                                               autoswitch.MSG_DONE])
         # the second press: the switch, then the slave
         pre = appsync.Preflight((S(syncchain.SWITCH, "slave"), S(syncchain.WRITE, "slave"),
                                  S(syncchain.RELOAD, "slave"), S(syncchain.VERIFY, "slave")))
@@ -5412,9 +5422,130 @@ class DealChainRegistroTest(unittest.TestCase):
                 break
             self.cstep(a, 3.0)
         self.assert_ended(a, autoswitch.DONE)
-        self.assertEqual(self.chain_lines(a), [app.AUTO_STARTED_LOAD_SAVE, autoswitch.MSG_DONE, synctext.WRITING,
+        # F-11 (D16): once, last (it came twice: after the switch run and after the reload run)
+        self.assertEqual(self.chain_lines(a), [app.AUTO_STARTED_LOAD_SAVE, synctext.WRITING,
                                                "dump 2", market_b, received, synctext.RELOADING,
-                                               autoswitch.MSG_DONE, synctext.VERIFYING, done, synctext.VERIFIED])
+                                               synctext.VERIFYING, done, synctext.VERIFIED,
+                                               autoswitch.MSG_DONE])
+
+
+class PassageDoneLineTest(unittest.TestCase):
+    """F-11 (stage 23, D16): «Passaggio automatico completato.» is said once per passage, as
+    its last line, after the check of the reloaded world; never on a passage that failed, was
+    stopped half-way or refused. A run outside a chain (a pair not born) still says it."""
+    def setUp(self):
+        SwitchPanelTest.setUp(self)
+        no_real_box(self)
+
+    make_panel = SwitchPanelTest.make
+    logs = SwitchPanelTest.logs
+    auto_app = AutoSwitchTest.auto_app
+    write_save = AutoSwitchTest.write_save
+    fake_after = AutoSwitchTest.fake_after
+    fake_cancel = AutoSwitchTest.fake_cancel
+    step = AutoSwitchTest.step
+    lines = AutoSwitchTest.lines
+    st = AutoSwitchTest.st
+    chain_app = SyncChainTest.chain_app
+    cstep = SyncChainTest.cstep
+    chain_lines = SyncChainTest.chain_lines
+    to_slave = SyncChainTest.to_slave
+    assert_ended = SyncChainTest.assert_ended
+    S = syncchain.Stage
+    WRITE_PASSAGE = (S(syncchain.SWITCH, "slave"), S(syncchain.WRITE, "slave"),
+                     S(syncchain.RELOAD, "slave"), S(syncchain.VERIFY, "slave"))
+
+    def run_out(self, a, slave=True):
+        a._start_auto()
+        if slave:
+            self.to_slave(a)
+        for _ in range(12):
+            if a._chain is None:
+                break
+            self.cstep(a, 3.0)
+
+    def test_a_write_passage_says_it_once_last_after_the_check(self):
+        a = self.chain_app(pre=appsync.Preflight(self.WRITE_PASSAGE), writes=[("ok", ["dump 2"])],
+                           verifies=[("ok", [synctext.VERIFIED])])
+        self.run_out(a)
+        self.assert_ended(a, autoswitch.DONE)
+        got = self.chain_lines(a)
+        self.assertEqual(got.count(autoswitch.MSG_DONE), 1)
+        self.assertEqual(got[-1], autoswitch.MSG_DONE)
+        self.assertEqual(got[-2], synctext.VERIFIED)
+        self.assertLess(got.index(synctext.VERIFYING), got.index(autoswitch.MSG_DONE))
+        # «Scrivo nel gioco…» keeps its place: after the switch, right before the write's lines
+        self.assertEqual(got[:3], [app.AUTO_STARTED_LOAD_SAVE, synctext.WRITING, "dump 2"])
+        # the whole Registro, the advice lines included, says it once
+        self.assertEqual(self.lines(a).count(autoswitch.MSG_DONE), 1)
+
+    def test_a_switch_only_passage_says_it_once_last(self):
+        # a switch alone, and a switch whose write finds nothing to write (the reload and the
+        # check are skipped): the passage is complete, the line comes once at its end
+        for stages, writes in (((self.S(syncchain.SWITCH, "slave"),), []),
+                               (self.WRITE_PASSAGE, [("nothing", ["niente da scrivere"])])):
+            with self.subTest(len(stages)):
+                a = self.chain_app(pre=appsync.Preflight(stages), writes=writes)
+                self.run_out(a)
+                self.assert_ended(a, autoswitch.DONE)
+                got = self.chain_lines(a)
+                self.assertEqual(got.count(autoswitch.MSG_DONE), 1)
+                self.assertEqual(got[-1], autoswitch.MSG_DONE)
+                self.assertNotIn(synctext.WRITING, got)
+
+    def test_a_run_outside_a_chain_still_says_it(self):
+        sync = ChainSync([], None, born=False)
+        a = self.chain_app(sync=sync, saved=False)
+        a._start_auto()
+        self.assertIsNone(a._chain)
+        while self.jobs:
+            self.step(a)
+        self.assertFalse(a._auto_running())
+        self.assertEqual(self.sounds[-1], autoswitch.DONE)
+        self.assertEqual(self.lines(a).count(autoswitch.MSG_DONE), 1)
+
+    def test_a_failed_passage_never_says_it(self):
+        fail_reload = [(autoswitch.FOCUS, (), ""), (autoswitch.FAILED, (), autoswitch.MSG_LOAD_TIMEOUT)]
+        cases = {
+            # the check of the reloaded world failed: its own lines stay, no end line
+            "check": dict(writes=[("ok", ["dump 2"])], verifies=[("failed", [FAIL_TEXT])]),
+            # the reload run failed after a switch run that went well
+            "reload": dict(writes=[("ok", ["dump 2"])], verifies=[], ticks=RUN + fail_reload),
+            # the write refused
+            "write": dict(writes=[("failed", ["Il gioco è cambiato: non scrivo nulla."])]),
+        }
+        for name, kw in cases.items():
+            with self.subTest(name):
+                a = self.chain_app(pre=appsync.Preflight(self.WRITE_PASSAGE), **kw)
+                self.run_out(a)
+                self.assert_ended(a, autoswitch.FAILED)
+                self.assertNotIn(autoswitch.MSG_DONE, self.lines(a))
+        # the failure lines of today stay: the engine's own stop line, the check's lines
+        a = self.chain_app(pre=appsync.Preflight(self.WRITE_PASSAGE), **cases["reload"])
+        self.run_out(a)
+        self.assertEqual(self.chain_lines(a), [app.AUTO_STARTED_LOAD_SAVE, synctext.WRITING, "dump 2",
+                                               synctext.RELOADING, autoswitch.MSG_LOAD_TIMEOUT])
+
+    def test_a_passage_stopped_half_way_never_says_it(self):
+        # «Ferma» after the switch run ended, before the write: the stop line only
+        a = self.chain_app(pre=appsync.Preflight(self.WRITE_PASSAGE), writes=[("ok", [])])
+        a._start_auto()
+        self.to_slave(a)
+        self.cstep(a)                                 # the switch run is DONE in the slave
+        self.assertTrue(a._auto_running())
+        self.assertEqual(self.calls, ["preflight", "start"])
+        a._stop_auto()
+        self.assert_ended(a, autoswitch.FAILED)
+        self.assertEqual(self.chain_lines(a), [app.AUTO_STARTED_LOAD_SAVE, app.AUTO_STOPPED])
+
+    def test_a_refused_passage_never_says_it(self):
+        for pre in (appsync.Preflight((), stop="ATTENZIONE: fermo."), appsync.Preflight(())):
+            with self.subTest(bool(pre.stop)):
+                a = self.chain_app(pre=pre)
+                with mock.patch("tkinter.messagebox.showwarning"):
+                    a._start_auto()
+                self.assertIsNone(a._chain)
+                self.assertNotIn(autoswitch.MSG_DONE, self.lines(a))
 
 
 from tests import test_appsync as tas          # noqa: E402

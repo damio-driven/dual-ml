@@ -295,7 +295,8 @@ class App(tk.Tk):
         self._chain_birth = False       # the chain is the birth of the pair (Task 14)
         self._settle_reloaded = False   # the current SETTLE's reload run is done: its check is due
         self._chain_settled: set[str] = set()   # worlds settled by this chain, not written since
-        self.birth_btn = None           # «Fai nascere la coppia»: only with a sync controller
+        self._chain_ran = False         # F-11 (D16): a run of the engine ended DONE in this chain
+        self.birth_btn = None          # «Fai nascere la coppia»: only with a sync controller
         # Task 14-3: «Affare tra i due club» (only with a sync controller) and its window
         self.deal_btn = None
         self.deal_win = None             # the DealWindow while it is open
@@ -1667,6 +1668,7 @@ class App(tk.Tk):
             return
         self._chain = syncchain.Chain(pre.stages)
         self._chain_birth = birth
+        self._chain_ran = False
         self._settle_reloaded = False
         self._chain_settled = set()
         self._chain_accepted = frozenset(pre.accepted)
@@ -1902,10 +1904,17 @@ class App(tk.Tk):
 
     def _finish_chain(self, sound: bool = True) -> None:
         """The chain is over: auto.lock removed, the stray-save check, one
-        sound (done only when every stage went well)."""
+        sound (done only when every stage went well). F-11 (D16): a passage in which the
+        engine ran and whose every stage went well ends with «Passaggio automatico
+        completato.», once, after the lines of its last stage (the check of the reloaded
+        world); a failed, stopped or refused one never says it, nor one in which the
+        engine never ran (a write that found nothing to write: no line, as before)."""
         chain, self._chain = self._chain, None
         if chain is None:
             return
+        ran, self._chain_ran = self._chain_ran, False
+        if ran and chain.finished() and not chain.failed():
+            self.log(autoswitch.MSG_DONE)
         self._chain_accepted = frozenset()
         self._chain_birth = self._settle_reloaded = False
         self._chain_settled = set()
@@ -1971,7 +1980,11 @@ class App(tk.Tk):
                     self._key_ok = bool(self.sender.press(key))
                     if not self._key_ok:
                         break
-                if t.message:
+                # F-11 (stage 23, D16): inside a chain the end of one run is not the end of
+                # the passage: its «completato» is said once by _finish_chain, last
+                if self._chain is not None and t.message == autoswitch.MSG_DONE:
+                    self._chain_ran = True
+                elif t.message:
                     self.log(t.message)
             if self.switcher.running():
                 self._update_auto_buttons()
