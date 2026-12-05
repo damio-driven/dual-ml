@@ -1811,6 +1811,11 @@ class ProvaMarkTests(unittest.TestCase):
                  "pair_dir empty": self.mark_json(pair_dir=""),
                  "pair_dir relative": self.mark_json(pair_dir="dualml_here"),
                  "pair_dir dot": self.mark_json(pair_dir="."),
+                 # F-9 (review of F-8, m-6): the save folder too (the product writes it absolute:
+                 # `bind` and `mark_prova`)
+                 "save_dir empty": self.mark_json(save_dir=""),
+                 "save_dir relative": self.mark_json(save_dir="save"),
+                 "save_dir dot": self.mark_json(save_dir="."),
                  "non-object": [1, 2]}
         for key in self.mark_json():
             missing = self.mark_json()
