@@ -5539,6 +5539,41 @@ class PassageDoneLineTest(unittest.TestCase):
         self.assert_ended(a, autoswitch.FAILED)
         self.assertEqual(self.chain_lines(a), [app.AUTO_STARTED_LOAD_SAVE, app.AUTO_STOPPED])
 
+    def test_a_second_passage_with_no_run_after_one_with_a_run_says_nothing(self):
+        # F-11 review m-1: the note of a run is the chain's own (reset at each chain's start
+        # and end): a passage with a run, then on the same window a write that finds nothing
+        a = self.chain_app(pre=appsync.Preflight(self.WRITE_PASSAGE),
+                           writes=[("ok", []), ("nothing", [])], verifies=[("ok", [synctext.VERIFIED])])
+        self.run_out(a)
+        self.assert_ended(a, autoswitch.DONE)
+        self.assertEqual(self.lines(a).count(autoswitch.MSG_DONE), 1)
+        a.sync.pre = appsync.Preflight(syncchain.plan("slave", "slave", True))
+        self.assertEqual(self.jobs, [])
+        for _ in range(3):                            # past the quiet time after the run
+            self.now += 3.0
+            a.refresh()
+        a._start_auto()
+        self.assertEqual(self.calls[-2:], ["preflight", "do_write"])
+        self.assertIsNone(a._chain)
+        self.assertEqual(self.sounds[-1], autoswitch.DONE)
+        self.assertEqual(self.lines(a).count(autoswitch.MSG_DONE), 1)
+
+    def test_the_end_line_comes_before_a_stray_save_note(self):
+        # F-11 review m-1: a save of the game in a slot outside the pair, made after the last
+        # reading: the passage did complete, then the warning follows
+        a = self.chain_app(pre=appsync.Preflight(self.WRITE_PASSAGE), writes=[("ok", [])],
+                           verifies=[("ok", [synctext.VERIFIED])])
+        verify = a.sync.do_verify
+
+        def do_verify(status, current):
+            self.write_save("ML00000002", b"y" * 12)  # slot 3, outside the pair
+            return verify(status, current)
+        a.sync.do_verify = do_verify
+        self.run_out(a)
+        self.assert_ended(a, autoswitch.DONE)
+        self.assertEqual(self.chain_lines(a)[-3:], [synctext.VERIFIED, autoswitch.MSG_DONE,
+                                                    app.AUTO_STRAY_NOTE % 3])
+
     def test_a_refused_passage_never_says_it(self):
         for pre in (appsync.Preflight((), stop="ATTENZIONE: fermo."), appsync.Preflight(())):
             with self.subTest(bool(pre.stop)):
