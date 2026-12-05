@@ -6276,6 +6276,30 @@ class RegistroTest(unittest.TestCase):
         self.assertEqual(self.shown(a), list(a.log_list.get(0, "end")))
         self.assertEqual(a.log_list.get(0), a.log_list.get(0, "end")[0])
 
+    def test_an_entry_with_a_line_break_is_trimmed_whole(self):
+        # F-9 (review of F-8, m-1): a birth refused for two reasons logs one entry on two
+        # rows (`appsync` joins them with "\n"); the trim at LOG_MAX drops that whole entry,
+        # so the widget keeps exactly the stored lines, in order
+        a = self.make()
+        a.log("prima ragione\nseconda ragione")
+        a.log("dopo")
+        self.assertEqual(self.shown(a)[-3:], a.log_list.get(0, "end")[0].split("\n") + [a.log_list.get("end")])
+        for i in range(app.LOG_MAX + 2):
+            a.log("riga %d" % i)
+        self.assertEqual(a.log_list.size(), app.LOG_MAX)
+        lines = [l.split("  ", 1)[1] for l in a.log_list.get(0, "end")]
+        self.assertEqual((lines[0], lines[-1]), ("riga 2", "riga %d" % (app.LOG_MAX + 1)))
+        self.assertEqual(self.shown(a), list(a.log_list.get(0, "end")))
+        # an entry with breaks inside the kept window, then trimmed when it is the oldest
+        a.log("uno\ndue\ntre")
+        self.assertEqual(a.log_list.text.get("1.0", "end-1c"), "\n".join(a.log_list.get(0, "end")))
+        for i in range(app.LOG_MAX - 1):
+            a.log("ancora %d" % i)
+        self.assertEqual(a.log_list.get(0).split("  ", 1)[1], "uno\ndue\ntre")
+        a.log("l'ultima")
+        self.assertEqual(a.log_list.get(0).split("  ", 1)[1], "ancora 0")
+        self.assertEqual(a.log_list.text.get("1.0", "end-1c"), "\n".join(a.log_list.get(0, "end")))
+
     def test_empty(self):
         a = self.make()
         self.assertEqual(a.log_list.size(), len(a.log_list.get(0, "end")))

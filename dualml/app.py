@@ -189,7 +189,8 @@ def default_notify(kind: str) -> None:
 class Registro:
     """The Registro (F-8, stage 21 D14): a read-only `tk.Text` that wraps long lines at
     word boundaries, with a vertical scrollbar (it was a Listbox, which cut every line
-    wider than the window). One entry per line, kept in `lines` too; the Listbox calls
+    wider than the window). One entry per line (an entry's own line breaks kept, and
+    trimmed with it), kept in `lines` too; the Listbox calls
     the window and its tests use are kept: `insert("end", line)`, `delete(first, last)`,
     `size()`, `get(index)` / `get(first, last)`, `see("end")`. The text stays selectable
     (and so copyable) while disabled."""
@@ -229,9 +230,10 @@ class Registro:
         lo = self._index(first)
         hi = lo if last is None else self._index(last)
         if lo == hi == 0 and len(self.lines) > 1:   # the oldest line (LOG_MAX): no redraw
+            rows = self.lines[0].count("\n") + 1     # an entry may hold line breaks (F-9)
             del self.lines[0]
             self.text.configure(state="normal")
-            self.text.delete("1.0", "2.0")
+            self.text.delete("1.0", "%d.0" % (rows + 1))
             self.text.configure(state="disabled")
             return
         del self.lines[lo:hi + 1]
