@@ -2298,7 +2298,7 @@ Dumps only (`dumps12`, `dumps13`, `dumps14`); nothing written on the game. Repor
 - Entries are appended when a competition ends: Coppa Italia on 17/05, EL on 23/05, the league on the first day after the last matchday (24/05/2027, both worlds of pair 13). Unchanged at 28/06 and by the season change (01/07: the record stays as it was, no new season record seen yet).
 - The stage-14 writes (table block, stat slot, match records) did not touch it, which matches "Risultati e rosa" still showing "Serie A TIM 20°"; that the screen and the 28/06 evaluation read this byte is inferred, not seen.
 - **Club-spell record at `0x17B5794`**: u32 streak counters, u16 + u16 counters, u32 club token (`0x17B579C`), date4 start, date4 end (`ffff0000` = open; set to 30/06 when the coach changed club), u32 matches, u16 wins, u16 losses (inferred). On the sacking (28/06) the game sets bit 7 of byte `0x17B579B` (seen in both sacked slaves, pair 12 and pair 13, and in both stage-14 sackings).
-- Searched and not found: a stored board objective or trust gauge (no tail field keyed by the league's directory id or competition besides this record).
+- Searched and not found: a stored board objective or trust gauge (no tail field keyed by the league's directory id or competition besides this record). [Note 06/12/2026: the season objectives ARE in the save, in a table of 100 records from `0x1818414` (type = record index, state, dates; never the target place), found and read in the dumps on 06/12; see `docs/sync-reference.md` §5 "Season objectives table" and §9.17. No board "trust gauge" was found.]
 
 
 ## Sync exploration — session B, fifth run: the season record on the live slave; the write not run (02/12/2026)
