@@ -60,6 +60,16 @@ GATE = {
     "deal_not_in_master": (gate.STOP, (3, 12)),
     "slave_day_first": (gate.NOTE, (D(2026, 12, 31),)),
     "clash_kept_b": (gate.ASK, (D(2027, 2, 1), 620)),
+    # F-3 (design sec 2.3)
+    "clash_on_lived_day": (gate.STOP, (D(2027, 1, 31),)),
+    "clash_leg_lived_day": (gate.STOP, (D(2027, 1, 29), D(2027, 1, 31))),
+    "clash_leg_b_match": (gate.STOP, (D(2027, 3, 14), (6073,), D(2027, 3, 17))),
+    "clash_leg_loan_end": (gate.STOP, (D(2027, 3, 14), D(2027, 3, 16), 88)),
+    "clash_leg_passed": (gate.STOP, (D(2027, 3, 14), D(2027, 3, 18))),
+    "clash_ai_moves": (gate.STOP, (2, D(2027, 3, 14))),
+    "ai_moves_meet": (gate.NOTE, (2, D(2027, 2, 4))),
+    "result_not_in_master": (gate.STOP, (3684,)),
+    "deadline_jump": (gate.STOP, (D(2027, 1, 31), D(2027, 2, 1))),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -149,22 +159,27 @@ class TextTest(unittest.TestCase):
                          "Tocca alla master: avanza con Milan.")
         self.assertEqual(T.reason(move("master_catches_up"), N),
                          "Tocca alla master: avanza con Milan. Benevento gioca il 19/09/2026.")
+        # text 158 (R137 (3)): no «gioca il», the match may be played already in the slave
         self.assertEqual(
             T.reason(move("master_catches_up", may=False, data=(D(2026, 9, 23),)), N),
-            "Non avanzare con Milan: Benevento gioca il 23/09/2026 e quella partita non è "
-            "ancora nella master.")
+            "Non avanzare con Milan: la partita di Benevento del 23/09/2026 non è ancora nella "
+            "master.")
         self.assertEqual(
             T.reason(move("clash", stop=D(2026, 9, 19)), N),
             "Scontro diretto il 19/09/2026: si gioca nella master. Avanza con Milan fino a "
             "quel giorno.")
-        self.assertEqual(T.reason(move("clash", stop=D(2026, 9, 26)), N),
-                         "Scontro diretto oggi: giocalo nella master.")
+        self.assertEqual(T.reason(move("clash", stop=D(2026, 9, 26)), N),       # F-3: reworded
+                         "Scontro diretto oggi: giocalo nella master. Dopo la partita il gioco va "
+                         "avanti da solo fino alla prossima fermata di Milan: lì premi «Esegui "
+                         "passaggio», che porta Benevento a quella data con il risultato.")
         self.assertEqual(
             T.reason(move("align_before_clash", "slave", False), N),
             "Scontro diretto il 19/09/2026: prima porto Benevento a quella data. Nella slave "
             "non giocare: torna subito alla master.")
-        self.assertEqual(T.reason(move("return_before_clash", may=False), N),
-                         "Scontro diretto oggi: prima porto nella master la rosa di Benevento.")
+        self.assertEqual(T.reason(move("return_before_clash", may=False), N),    # F-3: reworded
+                         "Scontro diretto oggi: prima premi «Esegui passaggio», che porta nella "
+                         "master la rosa di Benevento con le tue ultime modifiche. Non giocare la "
+                         "partita prima del passaggio.")
         self.assertEqual(
             T.reason(move("boundary", "slave", data=(D(2026, 8, 31),)), N),
             "Il 31/08/2026 la slave deve passarlo da sola: avanza con Benevento fino al "
@@ -256,9 +271,10 @@ class TextTest(unittest.TestCase):
             return T.finding(gate.Finding(code, kind, data), N)
         self.assertEqual(f("ai_undone"), "Annullata una mossa della IA della master: Giulio "
                                          "Vinciati torna a Torino.")
-        self.assertEqual(f("ai_moves_waiting"),
+        self.assertEqual(f("ai_moves_waiting"),                                  # F-3: reworded
                          "La IA della master ha spostato 3 giocatori di Benevento: si rimettono a "
-                         "posto solo con la master alla stessa data della slave (01/02/2027).")
+                         "posto con i due mondi fermi nello stesso giorno: la master non deve "
+                         "superare il 01/02/2027.")
         self.assertEqual(f("ai_sheet_partial"),
                          "Il foglio di formazione di Benevento nella master non è stato rimappato "
                          "per intero dopo l'annullamento (ordine della rosa cambiato). Nella "
@@ -440,7 +456,8 @@ class TextTest(unittest.TestCase):
                          "slave.")
         self.assertEqual(one("ai_moves_waiting", (1, D(2027, 2, 1))),
                          "La IA della master ha spostato 1 giocatore di Benevento: si rimette a "
-                         "posto solo con la master alla stessa data della slave (01/02/2027).")
+                         "posto con i due mondi fermi nello stesso giorno: la master non deve "
+                         "superare il 01/02/2027.")
         self.assertEqual(one("outside_overlay", (1,)),
                          "Dopo il trapianto i due mondi differirebbero in 1 punto imprevisto: "
                          "nessuna scrittura.")
@@ -837,6 +854,154 @@ FORGET_ONE = (" Oppure puoi controllare nel gioco se l'affare c'è in tutti e du
 FORGET_MANY = (" Oppure puoi controllare nel gioco se ogni affare c'è in tutti e due i mondi o in nessuno "
                "dei due; se è così, premi «Dimentica gli affari»: DualML li toglie dall'elenco degli affari, "
                "ma non li annulla nei salvataggi.")
+
+
+
+class F3TextTest(unittest.TestCase):
+    """F-3 (design sec 2.3; brief Part 4): the texts of the turn rule while the master must wait,
+    after a clash, the early warnings, the ask of [Q2-A]."""
+    U, S1, DM = D(2027, 3, 14), D(2027, 3, 18), D(2027, 3, 18)
+
+    def test_permanent_stops_never_offer_a_restore(self):
+        for code in T.PERMANENT_STOPS:
+            with self.subTest(code=code):
+                kind, data = GATE[code]
+                for text in (T.blocked(code, N, data), T.finding(gate.Finding(code, kind, data), N)):
+                    self.assertIn("Ripristinare una copia non serve", text)
+                    self.assertNotRegex(text, "[Rr]ipristina([^a-z]|$)")
+                    self.assertIn("Con il programma questa coppia non va oltre questo scontro.", text)
+                    self.assertTrue(text.endswith("Nessuna scrittura."))
+
+    def test_the_stop_texts(self):
+        self.assertEqual(T.blocked("clash_on_lived_day", N, (D(2027, 1, 31),)),
+                         "Lo scontro diretto del 31/01/2027 è stato giocato nella master proprio il "
+                         "31/01/2027, un giorno che la slave deve passare da sola: la slave non può "
+                         "passarlo senza giocare la sua copia dello scontro, e non può saltarlo." + T.PERMANENT_TAIL)
+        self.assertEqual(T.blocked("clash_leg_b_match", N, GATE["clash_leg_b_match"][1]),
+                         "Dopo lo scontro diretto del 14/03/2027 il gioco della master è andato "
+                         "avanti da solo e ha simulato la partita di Benevento del 17/03/2027 (n. "
+                         "6073)." + T.PERMANENT_TAIL)
+        passed = T.blocked("clash_leg_passed", N, GATE["clash_leg_passed"][1])
+        self.assertIn("Ripristina una copia di prima dello scontro", passed)     # a restore helps
+        moves = T.blocked("clash_ai_moves", N, GATE["clash_ai_moves"][1])
+        self.assertIn("Puoi ripristinare una copia di prima dello scontro", moves)
+        self.assertTrue(moves.endswith("può succedere di nuovo."))
+        self.assertIn("spostato 1 giocatore di Benevento", T.blocked("clash_ai_moves", N, (1, self.U)))
+        self.assertIn("la mossa si annulla", T.blocked("clash_ai_moves", N, (1, self.U)))
+        # the steps' stop findings say the turn rule's text
+        for code in T.CLASH_STOPS:
+            kind, data = GATE[code]
+            self.assertEqual(T.finding(gate.Finding(code, kind, data), N), T.blocked(code, N, data))
+
+    def test_the_reasons(self):
+        r = lambda reason, data, **kw: T.reason(move(reason, "slave", data=data), N, **kw)
+        dc = D(2027, 2, 5)
+        clause = ", senza giocare lo scontro diretto del 05/02/2027 (si gioca nella master)."
+        self.assertEqual(r("boundary", (D(2027, 1, 31), dc)),
+                         "Il 31/01/2027 la slave deve passarlo da sola: avanza con Benevento fino al "
+                         "giorno dopo" + clause)
+        self.assertEqual(r("loan_end_first", (D(2027, 1, 30), 88)),
+                         "Il prestito di Giulio Vinciati finisce il 30/01/2027: la slave deve "
+                         "passare quel giorno prima della master. Avanza con Benevento fino al "
+                         "giorno dopo.")
+        self.assertTrue(r("loan_end_first", (D(2027, 1, 30), 88, dc)).endswith(clause))
+        self.assertEqual(r("window_slave_first", (D(2027, 1, 5),)),
+                         "Mercato aperto: la master non supera la slave. Avanza prima con Benevento "
+                         "fino alla prossima fermata.")
+        self.assertTrue(r("window_slave_first", (D(2027, 1, 5), dc)).endswith(clause))
+        behind = r("ai_moves_meet", (2, D(2027, 1, 5)))
+        self.assertEqual(behind, "La IA della master ha spostato 2 giocatori di Benevento: si "
+                                 "rimettono a posto con i due mondi fermi nello stesso giorno. La "
+                                 "master non deve superare il 05/01/2027: avanza prima con Benevento "
+                                 "fino alla prossima fermata.")
+        self.assertEqual(r("ai_moves_meet", (2, D(2027, 1, 5)), master_date=D(2027, 1, 3)), behind)
+        ahead = r("ai_moves_meet", (1, D(2027, 2, 4), dc), master_date=D(2027, 2, 4))
+        self.assertEqual(ahead, "La IA della master ha spostato 1 giocatore di Benevento e la master "
+                                "è già al 04/02/2027: avanza con Benevento senza salto, senza giocare "
+                                "lo scontro diretto del 05/02/2027 (si gioca nella master). La mossa "
+                                "si annulla nel primo giorno in cui il gioco si ferma in tutti e due "
+                                "i mondi.")
+        self.assertEqual(T.reason(move("ai_moves_undo", may=False, data=(2,)), N),
+                         "La IA della master ha spostato 2 giocatori di Benevento e i due mondi sono "
+                         "allo stesso giorno: premi «Esegui passaggio» (dalla slave il programma "
+                         "passa prima alla master); il passaggio nella master annulla le mosse. Non "
+                         "avanzare.")
+        self.assertEqual(r("b_match_meet", (D(2027, 1, 5), 2)),
+                         "Benevento gioca oggi: gioca la partita nella slave, poi salva e premi "
+                         "«Esegui passaggio»: si torna alla master. Non avanzare. Le mosse della IA "
+                         "su Benevento si annullano quando la master arriva al 05/01/2027.")
+        self.assertEqual(r("clash_jump", (D(2027, 2, 1), D(2027, 2, 4))),
+                         "Lo scontro diretto del 01/02/2027 è stato giocato nella master: premi "
+                         "«Esegui passaggio», che porta Benevento al 04/02/2027 con il risultato e "
+                         "le presenze (ti chiede conferma del salto). Nella slave non avanzare: lì "
+                         "lo scontro non va giocato.")
+
+    def test_the_notes(self):
+        f = lambda code, data: T.finding(gate.Finding(code, gate.NOTE, data), N)
+        self.assertEqual(f("ai_moves_meet", (2, D(2027, 2, 4))),
+                         "Per ora non porto nulla: le mosse della IA su Benevento si annullano quando "
+                         "i due mondi saranno fermi nello stesso giorno.")
+        self.assertIn("la mossa della IA", f("ai_moves_meet", (1, D(2027, 2, 4))))
+        self.assertEqual(T.finding(gate.Finding("result_not_in_master", gate.STOP, (3684,)), N),
+                         "Una partita di Benevento (n. 3684) giocata nella slave non ha il suo "
+                         "risultato nella master, che è più avanti: nessuna scrittura. Per continuare "
+                         "ripristina una copia di sicurezza di prima che la master superasse la data "
+                         "di quella partita.")
+        self.assertEqual(T.finding(gate.Finding("deadline_jump", gate.STOP,
+                                                (D(2027, 1, 31), D(2027, 2, 1))), N),
+                         "Il 31/01/2027 è l'ultimo giorno di mercato: la slave deve passarlo da sola, "
+                         "non si può saltare. Nessuna scrittura. Segui il consiglio; se ti manda di "
+                         "nuovo qui, ripristina una copia di sicurezza di prima che la master "
+                         "superasse il 31/01/2027.")
+
+    def test_the_ahead_lines(self):
+        from dualml.sync import proven
+        from unittest import mock
+        m = dataclasses.replace(move("clash"), ahead=(
+            ("ahead_clash_on_lived_day", (D(2027, 1, 31),)),
+            ("ahead_clash_leg_lived_day", (D(2027, 1, 29), D(2027, 1, 31), D(2027, 2, 4))),
+            ("ahead_clash_leg_b_match", (self.U, D(2027, 3, 17), self.S1)),
+            ("ahead_clash_leg_loan_end", (self.U, D(2027, 3, 16), 88, self.S1))))
+        lines = T.ahead(m, N)
+        self.assertEqual(lines[0], "Avviso: lo scontro diretto del 31/01/2027 cade in un giorno che "
+                                   "la slave deve passare da sola. Con il programma la coppia non "
+                                   "potrà andare oltre quello scontro.")
+        self.assertEqual(lines[1], "Avviso: dopo lo scontro diretto del 29/01/2027 il gioco della "
+                                   "master andrà avanti da solo fino al 04/02/2027, oltre il "
+                                   "31/01/2027 che la slave deve passare da sola. Se il gioco non si "
+                                   "ferma prima, la coppia non potrà andare oltre quello scontro.")
+        self.assertEqual(lines[2], "Avviso: dopo lo scontro diretto del 14/03/2027 il gioco della "
+                                   "master andrà avanti da solo fino al 18/03/2027, e il 17/03/2027 "
+                                   "Benevento ha un'altra partita: la simulerà la master. Se il gioco "
+                                   "non si ferma prima, la coppia non potrà andare oltre quello "
+                                   "scontro.")
+        self.assertEqual(lines[3], "Avviso: il prestito di Giulio Vinciati finisce il 16/03/2027, nei "
+                                   "giorni che il gioco della master farà da solo dopo lo scontro "
+                                   "diretto del 14/03/2027. Se il gioco non si ferma prima, la coppia "
+                                   "non potrà andare oltre quello scontro.")
+        with mock.patch.object(proven, "CLASH_LEG_ACCEPT", True):
+            self.assertTrue(T.ahead(m, N)[2].endswith(
+                "la simulerà la master, e al passaggio dopo lo scontro ti chiederò se accetti quella "
+                "partita come l'ha simulata il gioco: non la giocherai tu."))
+        self.assertEqual(T.ahead(move("clash"), N), [])
+
+    def test_the_q2a_ask_in_the_question(self):
+        jump = gate.Finding("jump", gate.ASK, (4, self.U, self.DM))
+        ask = gate.Finding("clash_leg_b_match", gate.ASK, (self.U, (6073,), D(2027, 3, 17)))
+        text = T.question([jump, ask], N)
+        self.assertIn("Dopo lo scontro diretto del 14/03/2027 il gioco della master ha simulato la "
+                      "partita di Benevento del 17/03/2027 (n. 6073). Accetti quella partita come "
+                      "l'ha simulata il gioco? Con «Sì» porto Benevento al 18/03/2027 con quella "
+                      "partita già giocata: formazione, risultato, presenze, cartellini e infortuni "
+                      "sono quelli del gioco, ed è valida anche un'eventuale eliminazione. Con «No» "
+                      "non scrivo niente, e la coppia resta ferma qui.", text)
+        self.assertNotIn("anche all'altra domanda", text)
+        kept = gate.Finding("clash_kept_b", gate.ASK, (self.U, 680))
+        both = T.question([jump, ask, kept], N)
+        self.assertIn("Se rispondi «Sì» anche all'altra domanda, Benevento tiene le tue modifiche "
+                      "della slave e perde le presenze dello scontro e di questa partita.", both)
+        self.assertIn(T.CLASH_KEPT_B_NO, both)
+        self.assertNotIn("Ripristinare", T.finding(ask, N))
 
 
 class ForgetTextTest(unittest.TestCase):
@@ -1645,8 +1810,12 @@ class ProvaTextsTest(unittest.TestCase):
                          "Questa coppia non è una coppia di prova: --prova-tabelle vale solo su una coppia "
                          "di prova (nata con python -m dualml.syncstep nascita --coppia-di-prova, o scritta "
                          "da uno script di prova). Il segno si mette solo alla nascita: una coppia già "
-                         "cominciata non può prenderlo. Niente registrato e niente scritto nel gioco. Senza "
-                         "--prova-tabelle il comando funziona come sempre.")
+                         "cominciata non può prenderlo. Niente scritto nel gioco. Senza le opzioni di "
+                         "prova il comando funziona come sempre.")
+        # R145 (T3): no «Niente registrato» (F-8 m-9: an adoption may just have saved a
+        # coppia.json), and the last sentence names no flag (two gated flags may be given)
+        self.assertNotIn("Niente registrato", T.TEST_NOT_MARKED)
+        self.assertEqual(T.TEST_NOT_MARKED.count("{flag}"), 1)
         # F-9 (review of F-8, m-8): the exception after «Dettaglio tecnico», not inside the sentence
         self.assertEqual(T.TEST_PAIR_BANNER_FAILED % "rotto",
                          "La finestra non riesce a dire se questa è una coppia di prova: il titolo e la "

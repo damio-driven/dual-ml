@@ -425,12 +425,14 @@ TEST_PAIR_NO_BINDING = (
 # syncstep: a test flag (`_GATED`: --prova-affari, --prova-passi-6-7, --prova-tabelle) on a pair that
 # is not a valid test pair; {flag} is the flag actually refused. F-8 (m-9): not «nessuna scrittura»
 # (F-6's one-time adoption may just have saved a coppia.json of before F-6, said by its own line);
-# (m-8) the normal way named. T2: one wording for the three flags, so no «affare» in it
+# (m-8) the normal way named. T2: one wording for the three flags, so no «affare» in it. R145 (T3):
+# no «Niente registrato» (it can contradict a coppia.json just saved by adoption, F-8 m-9), and the
+# last sentence names no flag (two gated flags may be given at once)
 TEST_NOT_MARKED = ("Questa coppia non è una coppia di prova: {flag} vale solo su una coppia di prova "
                    "(nata con python -m dualml.syncstep nascita --coppia-di-prova, o scritta da uno script "
                    "di prova). Il segno si mette solo alla nascita: una coppia già cominciata non può "
-                   "prenderlo. Niente registrato e niente scritto nel gioco. Senza {flag} "
-                   "il comando funziona come sempre.")
+                   "prenderlo. Niente scritto nel gioco. Senza le opzioni di prova il comando "
+                   "funziona come sempre.")
 # syncstep nascita --coppia-di-prova: DualML's folder (% the folder), then the warning (% master
 # slot, A, slave slot, B) before the master's slot number is asked
 TEST_BIRTH_FOLDER = "Cartella di DualML: %s."
@@ -620,6 +622,8 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
     if code == "master_played_b":
         return ("ATTENZIONE: la master ha superato una partita di %s senza il suo risultato "
                 "e il gioco l'ha simulata. %s" % (n.b, _RESTORE))
+    if code in CLASH_STOPS:                  # F-3 row C and row 1's P3 variant (design sec 2.3)
+        return _clash_stop(code, n, data)
     if code == "clash_in_slave":
         return ("ATTENZIONE: lo scontro diretto è stato giocato nella slave, ma va giocato "
                 "nella master. %s" % _RESTORE)
@@ -712,6 +716,66 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
     return _error(code)
 
 
+# F-3 (design sec 2.3, 2.8): the stops after a clash; the permanent ones (P1-P4) never offer a
+# restore as the way out (m2, m5)
+PERMANENT_TAIL = (" Con il programma questa coppia non va oltre questo scontro. Ripristinare una "
+                  "copia non serve: il calendario è lo stesso e, seguendo il consiglio, si torna "
+                  "qui. Nessuna scrittura.")
+PERMANENT_STOPS = ("clash_on_lived_day", "clash_leg_lived_day", "clash_leg_b_match", "clash_leg_loan_end")
+CLASH_STOPS = PERMANENT_STOPS + ("clash_leg_passed", "clash_ai_moves")
+
+
+def _clash_stop(code: str, n: Names, d: tuple) -> str:
+    if code == "clash_on_lived_day":         # (u,)
+        u = _date(_at(d, 0, None))
+        return ("Lo scontro diretto del %s è stato giocato nella master proprio il %s, un giorno "
+                "che la slave deve passare da sola: la slave non può passarlo senza giocare la sua "
+                "copia dello scontro, e non può saltarlo." % (u, u)) + PERMANENT_TAIL
+    if code == "clash_leg_lived_day":        # (u, F)
+        return ("Dopo lo scontro diretto del %s il gioco della master è andato avanti da solo "
+                "oltre il %s, un giorno che la slave deve passare da sola: la slave non può "
+                "arrivarci senza giocare la sua copia dello scontro, e il salto non può "
+                "attraversare il %s." % (_date(_at(d, 0, None)), _date(_at(d, 1, None)),
+                                         _date(_at(d, 1, None)))) + PERMANENT_TAIL
+    if code == "clash_leg_b_match":          # (u, numbers, date)
+        numbers = _at(d, 1, ())
+        listed = numbers if isinstance(numbers, (tuple, list)) else (numbers,)
+        return ("Dopo lo scontro diretto del %s il gioco della master è andato avanti da solo e "
+                "ha simulato la partita di %s del %s (n. %s)."
+                % (_date(_at(d, 0, None)), n.b, _date(_at(d, 2, None)),
+                   _numbers(listed) or UNKNOWN)) + PERMANENT_TAIL
+    if code == "clash_leg_loan_end":         # (u, d, player)
+        return ("Il prestito di %s finisce il %s, nei giorni che il gioco della master ha fatto "
+                "da solo dopo lo scontro diretto del %s: la slave non può passare quel giorno "
+                "prima del salto." % (n.player(_at(d, 2)), _date(_at(d, 1, None)),
+                                      _date(_at(d, 0, None)))) + PERMANENT_TAIL
+    if code == "clash_leg_passed":           # (u, S1); off the advice: a restore helps
+        return ("Dopo lo scontro diretto del %s la master è andata oltre la sua prima fermata, il "
+                "%s, prima che la slave la raggiungesse: ora la slave non può arrivarci con un "
+                "salto. Nessuna scrittura. Ripristina una copia di prima dello scontro: dopo lo "
+                "scontro, alla prima fermata della master, premi subito «Esegui passaggio»."
+                % (_date(_at(d, 0, None)), _date(_at(d, 1, None))))
+    # clash_ai_moves (n, u); O-new-7: a restore may help, may recur
+    return ("La IA della master ha spostato %s di %s nei giorni dopo lo scontro diretto del %s: "
+            "la slave non può raggiungere la master (%s solo con i due mondi allo stesso "
+            "giorno, e la slave ci arriva solo con un salto). Nessuna scrittura. Puoi ripristinare "
+            "una copia di prima dello scontro e rigiocarlo: la IA può decidere diversamente, ma "
+            "può succedere di nuovo." % (_moved(_at(d, 0)), n.b, _date(_at(d, 1, None)),
+                                         "la mossa si annulla" if _one(_at(d, 0))
+                                         else "le mosse si annullano"))
+
+
+# F-3 [Q2-A] (design sec 2.3): the ask of the accept path, and its clause when F-7's
+# `clash_kept_b` comes in the same question (S4)
+CLASH_LEG_ASK = ("Dopo lo scontro diretto del {u} il gioco della master ha simulato la partita di "
+                 "{b} del {date} (n. {x}). Accetti quella partita come l'ha simulata il gioco? Con "
+                 "«Sì» porto {b} {to} con quella partita già giocata: formazione, risultato, "
+                 "presenze, cartellini e infortuni sono quelli del gioco, ed è valida anche "
+                 "un'eventuale eliminazione. Con «No» non scrivo niente, e la coppia resta ferma qui.")
+CLASH_LEG_ASK_BOTH = ("Se rispondi «Sì» anche all'altra domanda, {b} tiene le tue modifiche della "
+                      "slave e perde le presenze dello scontro e di questa partita.")
+
+
 def _deals_unknown(data: tuple) -> str:
     """The `deals_unknown` hold (R53). `data`: the deals' numbers, or (m-4, R76 B-I-1)
     ([numbers], older, back) - `older` the copy whose restore DualML judges again by the
@@ -760,13 +824,67 @@ def jump_dates(findings: Sequence[gate.Finding]) -> tuple | None:
     return None
 
 
-def reason(move: giro.Move, n: Names, jump: tuple | None = None) -> str:
+# F-3 (design sec 2.3): the clause of a slave advance while a direct clash is ahead (+ dc)
+CLASH_AHEAD_CLAUSE = ", senza giocare lo scontro diretto del %s (si gioca nella master)"
+
+
+def _dc(data: tuple, i: int) -> str:
+    """F-3: the «+ dc» clause when `data` holds a date at `i`, else ""."""
+    d = _at(data, i, None)
+    return CLASH_AHEAD_CLAUSE % _date(d) if isinstance(d, datetime.date) else ""
+
+
+def _moved(count) -> str:
+    """«{n} giocatori» / «1 giocatore» (R69 (2))."""
+    return "%s %s" % (count, "giocatore" if _one(count) else "giocatori")
+
+
+def reason(move: giro.Move, n: Names, jump: tuple | None = None,
+           master_date: datetime.date | None = None) -> str:
     """The sentence for a turn-rule move: its blocked text, else its reason's. `jump`:
     (from, to) of the jump the loaded slave's step would write (`jump_dates`), told
-    before B's match (F-4, D6)."""
+    before B's match (F-4, D6). `master_date` (F-3): the master's date, which tells the two
+    forms of `ai_moves_meet` apart (W1, data (n, dm): the master ahead; G1, data (n, ds):
+    the master behind; without it the second)."""
     if move.blocked:
         return blocked(move.blocked, n, move.data)
     r = move.reason
+    d = move.data
+    if r == "ai_moves_undo":                 # (n,); F-3 row M0
+        return ("La IA della master ha spostato %s di %s e i due mondi sono allo stesso giorno: "
+                "premi «Esegui passaggio» (dalla slave il programma passa prima alla master); il "
+                "passaggio nella master annulla %s. Non avanzare."
+                % (_moved(_at(d, 0)), n.b, "la mossa" if _one(_at(d, 0)) else "le mosse"))
+    if r == "ai_moves_meet":                 # (n, date[, dc]); F-3 W1 / G1 rank 1
+        one = _one(_at(d, 0))
+        if master_date is not None and _at(d, 1, None) == master_date:
+            return ("La IA della master ha spostato %s di %s e la master è già al %s: avanza con "
+                    "%s senza salto%s. %s nel primo giorno in cui il gioco si ferma in tutti e due "
+                    "i mondi." % (_moved(_at(d, 0)), n.b, _date(_at(d, 1, None)), n.b, _dc(d, 2),
+                                  "La mossa si annulla" if one else "Le mosse si annullano"))
+        return ("La IA della master ha spostato %s di %s: %s a posto con i due mondi fermi nello "
+                "stesso giorno. La master non deve superare il %s: avanza prima con %s fino alla "
+                "prossima fermata%s." % (_moved(_at(d, 0)), n.b,
+                                         "si rimette" if one else "si rimettono",
+                                         _date(_at(d, 1, None)), n.b, _dc(d, 2)))
+    if r == "b_match_meet":                  # (ds, n); F-3 row 8
+        return ("%s gioca oggi: gioca la partita nella slave, poi salva e premi «Esegui "
+                "passaggio»: si torna alla master. Non avanzare. %s della IA su %s si %s quando "
+                "la master arriva al %s." % (n.b, "La mossa" if _one(_at(d, 1)) else "Le mosse", n.b,
+                                             "annulla" if _one(_at(d, 1)) else "annullano",
+                                             _date(_at(d, 0, None))))
+    if r == "loan_end_first":                # (d, player[, dc]); F-3 W2 / G1 rank 3
+        return ("Il prestito di %s finisce il %s: la slave deve passare quel giorno prima della "
+                "master. Avanza con %s fino al giorno dopo%s." % (n.player(_at(d, 1)),
+                                                                  _date(_at(d, 0, None)), n.b, _dc(d, 2)))
+    if r == "window_slave_first":            # (ds[, dc]); F-3 [V2] G1 rank 4
+        return ("Mercato aperto: la master non supera la slave. Avanza prima con %s fino alla "
+                "prossima fermata%s." % (n.b, _dc(d, 1)))
+    if r == "clash_jump":                    # (u, dm[, numbers]); F-3 row C6
+        return ("Lo scontro diretto del %s è stato giocato nella master: premi «Esegui "
+                "passaggio», che porta %s al %s con il risultato e le presenze (ti chiede conferma "
+                "del salto). Nella slave non avanzare: lì lo scontro non va giocato."
+                % (_date(_at(d, 0, None)), n.b, _date(_at(d, 1, None))))
     if r == "b_match_first":
         if jump is not None:
             return ("%s gioca il %s: prima il passaggio nella slave (salto dal %s al %s), poi si "
@@ -779,25 +897,30 @@ def reason(move: giro.Move, n: Names, jump: tuple | None = None) -> str:
             if move.b_match is not None:
                 text += " %s gioca il %s." % (n.b, _date(move.b_match))
             return text
-        return ("Non avanzare con %s: %s gioca il %s e quella partita non è ancora nella "
-                "master." % (n.a, n.b, _date(_at(move.data, 0, move.b_match))))
+        # text 158 (R137 (3)): no tense, the match may be played already in the slave
+        return ("Non avanzare con %s: la partita di %s del %s non è ancora nella master."
+                % (n.a, n.b, _date(_at(move.data, 0, move.b_match))))
     if r == "clash":
         # Before the day the master's next stop is the clash itself (an unplayed match of
         # A dated `b_match`); on the day the master's date is `b_match`, so its next stop
         # lies after it. `Move` carries no master date: the stop tells the two apart.
         if move.master_stop is not None and move.b_match is not None \
                 and move.master_stop > move.b_match:
-            return "Scontro diretto oggi: giocalo nella master."
+            return ("Scontro diretto oggi: giocalo nella master. Dopo la partita il gioco va "
+                    "avanti da solo fino alla prossima fermata di %s: lì premi «Esegui passaggio», "
+                    "che porta %s a quella data con il risultato." % (n.a, n.b))
         return ("Scontro diretto il %s: si gioca nella master. Avanza con %s fino a quel "
                 "giorno." % (_date(move.b_match), n.a))
     if r == "align_before_clash":
         return ("Scontro diretto il %s: prima porto %s a quella data. Nella slave non "
                 "giocare: torna subito alla master." % (_date(move.b_match), n.b))
     if r == "return_before_clash":
-        return "Scontro diretto oggi: prima porto nella master la rosa di %s." % n.b
+        return ("Scontro diretto oggi: prima premi «Esegui passaggio», che porta nella master la "
+                "rosa di %s con le tue ultime modifiche. Non giocare la partita prima del passaggio."
+                % n.b)
     if r == "boundary":
-        return ("Il %s la slave deve passarlo da sola: avanza con %s fino al giorno dopo."
-                % (_date(_at(move.data, 0, None)), n.b))
+        return ("Il %s la slave deve passarlo da sola: avanza con %s fino al giorno dopo%s."
+                % (_date(_at(move.data, 0, None)), n.b, _dc(move.data, 1)))
     if r == "cup_day":
         return ("%s ha appena giocato in coppa: avanza ancora di una fermata nella slave "
                 "prima di passare." % n.b)
@@ -822,6 +945,41 @@ def warning(move: giro.Move, n: Names) -> str:
         return ("Il prestito di %s con diritto di riscatto finisce il %s: se vuoi esercitarlo, "
                 "fallo prima." % (n.player(_at(d, 1)), _date(_at(d, 2, None))))
     return _error(w)
+
+
+def ahead(move: giro.Move, n: Names) -> list[str]:
+    """F-3 (design sec 2.8.3): one line per early warning of `move.ahead` (`giro.ahead`), shown
+    with `warning`'s. The P3 line has the [Q2-A] form only while `proven.CLASH_LEG_ACCEPT`."""
+    from dualml.sync import proven
+    lines = []
+    for code, d in getattr(move, "ahead", ()) or ():
+        if code == "ahead_clash_on_lived_day":           # (dc,)
+            lines.append("Avviso: lo scontro diretto del %s cade in un giorno che la slave deve "
+                         "passare da sola. Con il programma la coppia non potrà andare oltre quello "
+                         "scontro." % _date(_at(d, 0, None)))
+        elif code == "ahead_clash_leg_lived_day":        # (dc, F, S1)
+            lines.append("Avviso: dopo lo scontro diretto del %s il gioco della master andrà avanti "
+                         "da solo fino al %s, oltre il %s che la slave deve passare da sola. Se il "
+                         "gioco non si ferma prima, la coppia non potrà andare oltre quello scontro."
+                         % (_date(_at(d, 0, None)), _date(_at(d, 2, None)), _date(_at(d, 1, None))))
+        elif code == "ahead_clash_leg_b_match":          # (dc, date, S1)
+            head = ("Avviso: dopo lo scontro diretto del %s il gioco della master andrà avanti da "
+                    "solo fino al %s, e il %s %s ha un'altra partita: la simulerà la master"
+                    % (_date(_at(d, 0, None)), _date(_at(d, 2, None)), _date(_at(d, 1, None)), n.b))
+            if proven.CLASH_LEG_ACCEPT:
+                lines.append(head + ", e al passaggio dopo lo scontro ti chiederò se accetti quella "
+                             "partita come l'ha simulata il gioco: non la giocherai tu.")
+            else:
+                lines.append(head + ". Se il gioco non si ferma prima, la coppia non potrà andare "
+                             "oltre quello scontro.")
+        elif code == "ahead_clash_leg_loan_end":         # (dc, d, player, S1)
+            lines.append("Avviso: il prestito di %s finisce il %s, nei giorni che il gioco della "
+                         "master farà da solo dopo lo scontro diretto del %s. Se il gioco non si "
+                         "ferma prima, la coppia non potrà andare oltre quello scontro."
+                         % (n.player(_at(d, 2)), _date(_at(d, 1, None)), _date(_at(d, 0, None))))
+        else:
+            lines.append(_error(code))
+    return lines
 
 
 # -- the deals between the two clubs (Task 14) ---------------------------------------------
@@ -1368,8 +1526,33 @@ def _forgotten(n: Names, player) -> tuple | None:
 def finding(f: gate.Finding, n: Names) -> str:
     """The line of one finding; "" for a finding that is not told."""
     c, d = f.code, f.data
+    if c == "clash_leg_b_match" and f.kind == gate.ASK:      # F-3 [Q2-A]: (u, numbers, date)
+        return clash_leg_ask(f, n)
     if c in ("master_played_b", "clash_in_slave"):
         return blocked(c, n)
+    if c in CLASH_STOPS:                     # F-3: the same text as the turn rule's
+        return blocked(c, n, d)
+    if c == "ai_moves_meet":                 # (n, dm); F-3: the walk's note, both steps
+        return ("Per ora non porto nulla: %s della IA su %s si %s quando i due mondi saranno "
+                "fermi nello stesso giorno." % ("la mossa" if _one(_at(d, 0)) else "le mosse", n.b,
+                                                "annulla" if _one(_at(d, 0)) else "annullano"))
+    if c == "result_not_in_master":          # (numbers); F-3 correction (ii), R-m3
+        numbers = tuple(d) if d else ()
+        if len(numbers) <= 1:
+            return ("Una partita di %s (n. %s) giocata nella slave non ha il suo risultato nella "
+                    "master, che è più avanti: nessuna scrittura. Per continuare ripristina una "
+                    "copia di sicurezza di prima che la master superasse la data di quella partita."
+                    % (n.b, _numbers(numbers) or UNKNOWN))
+        return ("Alcune partite di %s (n. %s) giocate nella slave non hanno il loro risultato "
+                "nella master, che è più avanti: nessuna scrittura. Per continuare ripristina una "
+                "copia di sicurezza di prima che la master superasse la data della prima di quelle "
+                "partite." % (n.b, _numbers(numbers)))
+    if c == "deadline_jump":                 # (ds, dm); F-3, R90 (b)
+        ds = _date(_at(d, 0, None))
+        return ("Il %s è l'ultimo giorno di mercato: la slave deve passarlo da sola, non si può "
+                "saltare. Nessuna scrittura. Segui il consiglio; se ti manda di nuovo qui, "
+                "ripristina una copia di sicurezza di prima che la master superasse il %s."
+                % (ds, ds))
     if c == "cup_hole":
         return blocked(c, n, d)
     if c == "moved_player":
@@ -1430,12 +1613,11 @@ def finding(f: gate.Finding, n: Names) -> str:
                     % n.player(_at(d, 0)))
         return ("Annullata una mossa della IA della master: %s torna a %s."
                 % (n.player(_at(d, 0)), n.club(_at(d, 3, None))))
-    if c == "ai_moves_waiting":
-        moved, back = (("giocatore", "si rimette") if _one(_at(d, 0))
-                       else ("giocatori", "si rimettono"))
-        return ("La IA della master ha spostato %s %s di %s: %s a posto solo con la master "
-                "alla stessa data della slave (%s)." % (_at(d, 0), moved, n.b, back,
-                                                         _date(_at(d, 1, None))))
+    if c == "ai_moves_waiting":              # F-3: reworded (design sec 2.3; text 160)
+        back = "si rimette" if _one(_at(d, 0)) else "si rimettono"
+        return ("La IA della master ha spostato %s di %s: %s a posto con i due mondi fermi nello "
+                "stesso giorno: la master non deve superare il %s."
+                % (_moved(_at(d, 0)), n.b, back, _date(_at(d, 1, None))))
     if c == "ai_sheet_partial":
         return ("Il foglio di formazione di %s nella master non è stato rimappato per intero "
                 "dopo l'annullamento (ordine della rosa cambiato). Nella master %s è gestito "
@@ -1520,11 +1702,29 @@ def finding(f: gate.Finding, n: Names) -> str:
     return _error(c)
 
 
+def clash_leg_ask(f: gate.Finding, n: Names, dm=None, both: bool = False) -> str:
+    """F-3 [Q2-A]: the ask `clash_leg_b_match` (u, numbers, date); `dm` the jump's date (the
+    master's, from the `jump` ask of the same question); `both`: F-7's `clash_kept_b` comes in
+    the same question (S4)."""
+    d = f.data
+    numbers = _at(d, 1, ())
+    listed = numbers if isinstance(numbers, (tuple, list)) else (numbers,)
+    text = CLASH_LEG_ASK.format(u=_date(_at(d, 0, None)), b=n.b, date=_date(_at(d, 2, None)),
+                                x=_numbers(listed) or UNKNOWN,
+                                to="al " + _date(dm) if dm is not None else "alla data della master")
+    return text + " " + CLASH_LEG_ASK_BOTH.format(b=n.b) if both else text
+
+
 def question(asks: Sequence[gate.Finding], n: Names) -> str:
     """The asks joined by a space, then (F-8) what a «no» to `clash_kept_b` leaves, then the
     closing question."""
-    lines = [t for t in (finding(f, n) for f in asks) if t]
-    if any(f.code == "clash_kept_b" for f in asks):
+    dates = jump_dates(asks)
+    dm = dates[1] if dates else None
+    both = any(f.code == "clash_kept_b" for f in asks)
+    lines = [clash_leg_ask(f, n, dm, both) if f.code == "clash_leg_b_match" else finding(f, n)
+             for f in asks]
+    lines = [t for t in lines if t]
+    if both:
         lines.append(CLASH_KEPT_B_NO)
     return " ".join(lines) + QUESTION_TAIL
 
