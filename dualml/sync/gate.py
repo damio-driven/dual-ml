@@ -339,7 +339,9 @@ def check_loop(master: bytes, slave: bytes, a: int, b: int, r: LoopResult, keep_
     if r.days_jumped > 0:
         found += _check_jump(master, slave, r.days_jumped)
     if r.kept_b_matches:
-        found.append(Finding("result_not_returned", STOP, r.kept_b_matches))
+        # F-3 (R-m3): on a jump the master, ahead, lacks a result the slave holds
+        found.append(Finding("result_not_in_master" if r.days_jumped > 0 else "result_not_returned",
+                             STOP, r.kept_b_matches))
     elif r.recomputed:
         found.append(sync_error(SyncError(
             "the loop recomputed competitions %s without keeping a result of club B"

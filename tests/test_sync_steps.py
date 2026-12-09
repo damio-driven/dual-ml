@@ -119,6 +119,11 @@ class MasterStepTest(unittest.TestCase):
     def test_master_step_only_places_cups_when_the_master_is_ahead(self):
         master, slave = lone_cup_pair()
         loop.play(slave, B_MATCH, 2, 1, entry=0x33)           # a result: not returned from behind
+        # F-3 correction (ii) (T19; before: the cup winners placed): the master ahead lacks it
+        step = steps.master_step(bytes(master), bytes(slave), A, B)
+        self.assertEqual((step.recipe, step.block, codes(step)),
+                         ("none", None, [("result_not_in_master", gate.STOP, (B_MATCH,))]))
+        loop.play(master, B_MATCH, 2, 1, entry=0x33)          # the same result in the master
         m0 = bytes(master)
         step = steps.master_step(m0, bytes(slave), A, B)
         self.assertEqual((step.recipe, step.verdict.kind, step.b_digest), ("place_cup", gate.GO, None))
@@ -339,14 +344,15 @@ class CupHoleStepTest(unittest.TestCase):
 
 class SyncErrorTest(unittest.TestCase):
     def test_sync_error_becomes_a_stop_with_no_block(self):
-        master, slave = dated(D(2026, 9, 3), D(2026, 8, 31))   # a jump out of deadline day
-        # F-2: the turn rule does not send the slave to live 31/08 here (B's next match is
-        # unknown to the master's world: giro row 4), so the transplant's refusal stays
-        struct.pack_into("<I", master, layout.detail_off(B_MATCH) + layout.DETAIL_AWAY, C)
-        step = steps.slave_step(bytes(master), bytes(slave), A, B, overlay.club_digest(bytes(slave), B))
+        # F-3: the jump out of a deadline day of this test (before: the transplant's refusal) is
+        # now W2's walk (giro) or the named stop `deadline_jump`; any other SyncError of a recipe
+        # is still a stop `sync_error` with no block
+        master, slave = dated(D(2026, 8, 25), D(2026, 8, 25))
+        with_b_players(master, slave)
+        with mock.patch.object(transplant, "loop_slave", side_effect=SyncError("a broken block")):
+            step = steps.slave_step(bytes(master), bytes(slave), A, B, overlay.club_digest(bytes(slave), B))
         self.assertEqual((step.recipe, step.block, step.verdict.kind), ("loop_slave", None, gate.STOP))
-        self.assertEqual([(f.code, f.kind) for f in step.verdict.findings], [("sync_error", gate.STOP)])
-        self.assertIn("deadline", step.verdict.findings[0].data[0])
+        self.assertEqual(codes(step), [("sync_error", gate.STOP, ("a broken block",))])
 
     def test_a_pair_that_is_not_one_is_a_sync_error(self):
         master, slave = dated(D(2026, 8, 25), D(2026, 8, 25))
@@ -403,13 +409,20 @@ class SlaveLivesDayTest(unittest.TestCase):
         master, slave = dated(master_date, slave_date)
         loop.play(master, B_MATCH, 1, 1, entry=0x55)
         self.assertEqual(codes(self.step(master, slave)), [("master_played_b", gate.STOP, (B_MATCH,))])
-        # a loan ending between the two dates (R40, R66: loan_end_jump)
+        # a loan ending between the two dates (R40, R66: loan_end_jump): F-3 (T17) holds it while
+        # the slave walks its lived day first; with no walk day the stop
         end = D(2027, 2, 1)
         master, slave = ai.loan_world(master_date, slave_date, end)
-        self.assertEqual(codes(self.step(master, slave)), [("loan_end_jump", gate.STOP, (90, end))])
-        # the master's AI moves on B (F-3 not approved: the stop stays)
+        self.assertEqual(codes(self.step(master, slave)), [("slave_lives_day", gate.NOTE, (slave_date,))])
+        with mock.patch.object(steps, "_walk", return_value=(None, None)):
+            self.assertEqual(codes(self.step(master, slave)), [("loan_end_jump", gate.STOP, (90, end))])
+        # the master's AI moves on B: F-3 (T5, W1): the walk's note after the dry probe (before:
+        # the stop `ai_move_jump`); with the turn rule saying otherwise the stop stays
         master, slave, base = ai.ai_world(master_date, slave_date)
-        self.assertEqual(codes(self.step(master, slave, base=base)), [("ai_move_jump", gate.STOP, (2,))])
+        self.assertEqual(codes(self.step(master, slave, base=base)),
+                         [("ai_moves_meet", gate.NOTE, (2, master_date))])
+        with mock.patch.object(steps, "_walk", return_value=(None, None)):
+            self.assertEqual(codes(self.step(master, slave, base=base)), [("ai_move_jump", gate.STOP, (2,))])
 
     def test_a_turn_rule_that_disagrees_keeps_the_transplants_stop(self):
         from dualml.sync import giro
@@ -425,9 +438,10 @@ class SlaveLivesDayTest(unittest.TestCase):
                 how = {"side_effect": other} if isinstance(other, Exception) else {"return_value": other}
                 with mock.patch.object(giro, "next_move", **how):
                     step = self.step(master, slave)
-                self.assertEqual((step.recipe, step.block, [f.code for f in step.verdict.findings]),
-                                 ("loop_slave", None, ["sync_error"]))
-                self.assertIn("deadline day", step.verdict.findings[0].data[0])
+                # F-3 (R90 (b), s11): the named stop `deadline_jump`, never the English
+                # `sync_error` of the transplant's refusal (before: `sync_error`)
+                self.assertEqual((step.recipe, step.block, codes(step)),
+                                 ("loop_slave", None, [("deadline_jump", gate.STOP, DEADLINE_JUMPS[0][::-1])]))
 
     def test_every_lived_day_the_turn_rule_names_in_the_jump(self):
         # R69 (1): 31/12 and a lived day strictly inside the jump (before: `jump_across`)
@@ -478,21 +492,23 @@ class SlaveLivesDayTest(unittest.TestCase):
         self.assertEqual((step.recipe, step.verdict.kind), ("loop_slave", gate.GO))
         self.assertIsNotNone(step.block)
 
-    def test_the_clash_case_still_stops(self):
-        # R69: NOT in F-2b - the master at a clash date with the slave before a lived day:
-        # the turn rule says `align_before_clash`, the passage stays refused (the owner's)
+    def test_the_clash_case_now_lives_the_day_first(self):
+        # F-3 case (i) (T8, W2; before: `align_before_clash` and the passage refused): the master
+        # at a clash date with the slave before a lived day: the slave lives 31/08 first, the
+        # clash's date in the data (+ dc); its step is the walk's note
         from dualml.sync import giro
         from tests import test_sync_giro as giro_t
-        for slave_date, code in ((D(2026, 8, 31), "sync_error"), (D(2026, 8, 30), "jump_across")):
+        for slave_date in (D(2026, 8, 31), D(2026, 8, 30)):
             with self.subTest(slave=slave_date):
                 master, slave = giro_t.at(D(2026, 9, 1), slave_date)    # B's league played to then
                 with_b_players(master, slave)
                 giro_t.cup((master, slave), giro_t.CLASH, D(2026, 9, 1), B, A)
                 move = giro.next_move(bytes(master), bytes(slave), A, B, None)
-                self.assertEqual((move.world, move.reason), ("slave", "align_before_clash"))
+                self.assertEqual((move.world, move.reason, move.data),
+                                 ("slave", "boundary", (D(2026, 8, 31), D(2026, 9, 1))))
                 step = self.step(master, slave)
-                self.assertEqual((step.block, step.verdict.kind, [f.code for f in step.verdict.findings]),
-                                 (None, gate.STOP, [code]))
+                self.assertEqual(step, steps.Step("none", None, gate.verdict(
+                    [gate.Finding("slave_lives_day", gate.NOTE, (D(2026, 8, 31),))])))
 
     def test_the_loops_check_on_the_input_worlds_still_stops(self):
         # R70: B's match played in the slave only (a skipped return), or in both worlds with
@@ -512,7 +528,8 @@ class SlaveLivesDayTest(unittest.TestCase):
                     stops = [f.code for f in step.verdict.findings if f.kind == gate.STOP]
                     self.assertEqual((step.recipe, step.block, step.verdict.kind), ("loop_slave", None, gate.STOP))
                     self.assertNotIn("slave_lives_day", [f.code for f in step.verdict.findings])
-                    want = "result_not_returned" if how == "slave only" else "master_played_b"
+                    # F-3 (R-m3): on a jump the slave's result the master lacks is `result_not_in_master`
+                    want = "result_not_in_master" if how == "slave only" else "master_played_b"
                     self.assertIn(want, stops)
                     self.assertIn("jump_across", stops)
                     self.assertTrue(set(stops) - {"jump_across", "sync_error"})
@@ -527,6 +544,7 @@ class SlaveLivesDayTest(unittest.TestCase):
         self.assertEqual(gate.TIMESTATE_ERROR.code, "sync_error")
         self.assertIn("TIMESTATE", gate.TIMESTATE_ERROR.data[0])
         lived = D(2027, 1, 31)
+        ds, dm = D(2027, 1, 30), D(2027, 2, 4)          # F-3: the jump's first lived day is 31/01
         own = gate.Finding("jump_across", gate.STOP, (lived,))
         other_error = gate.sync_error(SyncError("the loop recomputed competitions 0x52 without "
                                                 "keeping a result of club B"))
@@ -537,7 +555,12 @@ class SlaveLivesDayTest(unittest.TestCase):
                              ([gate.Finding("jump_across", gate.STOP, (D(2027, 2, 1),))], False),
                              ([gate.Finding("jump_across", gate.STOP, ())], False)):
             with self.subTest(found=[(f.code, f.data) for f in found]):
-                self.assertEqual(steps._jump_only(found, lived), lives)
+                self.assertEqual(steps._jump_only(found, ds, dm), lives)
+        # F-3 (Part 3.2): no lived day in the jump: a `jump_across` is never forgiven, the
+        # time-state stop still is
+        for found, lives in (([own], False), ([gate.TIMESTATE_ERROR], True), ([], True)):
+            with self.subTest(no_lived_day=[f.code for f in found]):
+                self.assertEqual(steps._jump_only(found, D(2027, 2, 1), D(2027, 2, 4)), lives)
 
     def test_a_jump_across_another_day_keeps_its_stop(self):
         # R76 (M-4, parked (a) of F-2): the loop's check stopping `jump_across` on a day that
@@ -594,27 +617,33 @@ class SlaveLivesDayTest(unittest.TestCase):
         self.assertEqual(step, steps.Step("none", None, gate.verdict(
             [gate.Finding("loan_end_jump", gate.STOP, (90, lived))])))
         # a turn rule that names another day: the stop as before, the loop never run
-        with mock.patch.object(steps, "_lives_day_alone", return_value=None), \
+        with mock.patch.object(steps, "_walk", return_value=(None, None)), \
                 mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("loop")):
             self.assertEqual(codes(self.step(master, slave)), [("loan_end_jump", gate.STOP, (90, lived))])
 
-    def test_a_loan_end_that_is_not_the_lived_day_still_stops(self):
-        # R76 (A-I-3): only the loan end on F itself; the jump's F 31/12 with the loan ending
-        # 30/12 or 01/01, and the jump's F 31/01 with the loan ending 01/02 (R40 as before)
+    def test_a_loan_end_that_is_not_the_lived_day_is_walked_first(self):
+        # F-3 (T17, Part 3.4; before: `loan_end_jump`, the loop never run): the turn rule sends the
+        # slave to live the walk day X first (W2: the loan day 30/12, or the lived day F that comes
+        # first or ties), every loan stop lies in [X, dm): the stop is held, the dry probe confirms,
+        # the note `slave_lives_day` (X); the master's step mirrors it (`slave_day_first` (X))
         from tests import test_sync_aimoves as ai
-        for master_date, slave_date, end in ((D(2027, 1, 3), D(2026, 12, 29), D(2026, 12, 30)),
-                                             (D(2027, 1, 3), D(2026, 12, 31), D(2027, 1, 1)),
-                                             (D(2027, 2, 4), D(2027, 1, 31), D(2027, 2, 1))):
+        for master_date, slave_date, end, walk in (
+                (D(2027, 1, 3), D(2026, 12, 29), D(2026, 12, 30), D(2026, 12, 30)),
+                (D(2027, 1, 3), D(2026, 12, 31), D(2027, 1, 1), D(2026, 12, 31)),
+                (D(2027, 2, 4), D(2027, 1, 31), D(2027, 2, 1), D(2027, 1, 31))):
             with self.subTest(slave=slave_date, end=end):
                 master, slave = ai.loan_world(master_date, slave_date, end)
-                with mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("loop")):
-                    step = self.step(master, slave)
-                    here = steps.master_step(bytes(master), bytes(slave), A, B)
-                self.assertEqual((step.recipe, step.block, codes(step)),
-                                 ("loop_slave", None, [("loan_end_jump", gate.STOP, (90, end))]))
-                # R77: the master's step as before too
+                step = self.step(master, slave)
+                here = steps.master_step(bytes(master), bytes(slave), A, B)
+                self.assertEqual(step, steps.Step("none", None, gate.verdict(
+                    [gate.Finding("slave_lives_day", gate.NOTE, (walk,))])))
                 self.assertEqual(here, steps.Step("none", None, gate.verdict(
-                    [gate.Finding("loan_end_jump", gate.STOP, (90, end))])))
+                    [gate.Finding("slave_day_first", gate.NOTE, (walk,))])))
+        # a walk day after the loan's end (the turn rule mocked): the stop, the loop never run
+        master, slave = ai.loan_world(D(2027, 1, 3), D(2026, 12, 29), D(2026, 12, 30))
+        with mock.patch.object(steps, "_walk", return_value=(D(2026, 12, 31), None)),                 mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("loop")):
+            self.assertEqual(codes(self.step(master, slave)),
+                             [("loan_end_jump", gate.STOP, (90, D(2026, 12, 30)))])
 
     def test_the_same_date_is_as_before(self):
         # on the deadline day at the master's date: the loop as before
@@ -669,7 +698,8 @@ class RealSlaveLivesDayTest(unittest.TestCase):
                 master, slave = (self.unz(p) for p in paths)
                 a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
                 move = giro.next_move(master, slave, a, b, None)
-                self.assertEqual((move.world, move.reason, move.data), ("slave", "boundary", (lived,)))
+                # F-3: the clash of 01/02 ahead adds its date to the data (+ dc)
+                self.assertEqual((move.world, move.reason, move.data[:1]), ("slave", "boundary", (lived,)))
                 note = steps.Step("none", None, gate.verdict([gate.Finding("slave_lives_day", gate.NOTE, (lived,))]))
                 for base in (slave, None):
                     self.assertEqual(steps.slave_step(master, slave, a, b, None, base), note)
@@ -680,7 +710,7 @@ class RealSlaveLivesDayTest(unittest.TestCase):
         base = self.unz(self.base_path)
         move = giro.next_move(master, slave, self.A, self.B, None)
         self.assertEqual((move.world, move.reason, move.may_advance, move.data),
-                         ("slave", "boundary", True, (D(2027, 1, 31),)))
+                         ("slave", "boundary", True, (D(2027, 1, 31), D(2027, 2, 1))))   # F-3: + dc
         for b in (base, None):
             with self.subTest(base=b is not None):
                 step = steps.slave_step(master, slave, self.A, self.B, None, b)
@@ -1865,6 +1895,342 @@ class GoldenStepTest(unittest.TestCase):
             expected[lo:hi] = live[lo:hi]
         self.assert_block(step, bytes(expected))
         self.assertIsNone(step.b_digest)
+
+
+# ---------------------------------------------------------------- F-3 (R13, design O-new-3)
+
+def spike_dumps(folder, *names):
+    """The decompressed dumps `names` of the spike folder's `folder`; SkipTest when missing."""
+    import zlib
+    from tests.test_sync_turns import real_spike_dir
+    spike = real_spike_dir()
+    paths = [spike / folder / (n + ".bin.z") for n in names] if spike else []
+    if not paths or not all(p.is_file() for p in paths):
+        raise unittest.SkipTest("%s dumps not available" % folder)
+    return tuple(zlib.decompress(p.read_bytes()) for p in paths)
+
+
+class RealClashLegTimeBytesTest(unittest.TestCase):
+    """R13 (design O-new-3, review A.1): across stage 22's three clash legs (Roma master,
+    Cagliari, 01/02 -> 04/02) club B's records differ from the world before the clash only in
+    the time bytes, and B's squad parts are equal: by the advice the post-clash jump has
+    `keep_b` False and no ask."""
+
+    def test_the_three_legs_change_only_the_time_bytes(self):
+        (pre,) = spike_dumps("dumps22", "q22_m_0201_before")
+        for name in ("q22_w1_stop_20270204_live", "q22_w1e_stop_20270204_live",
+                     "q22_w2_stop_20270204_live"):
+            with self.subTest(leg=name):
+                (post,) = spike_dumps("dumps22", name)
+                slots = clubs.club_player_slots(post, pre, RB)
+                self.assertTrue(slots)
+                self.assertEqual(overlay.club_record_differences(
+                    post, pre, slots, layout.PLAYER_TIME, layout.PLAYER_TIME_MASKS), [])
+                self.assertFalse(overlay.squad_parts_differ(post, pre, RB))
+
+
+# ---------------------------------------------------------------- F-3 steps (design sec 8: s8-s13)
+
+def g():
+    from tests import test_sync_giro as giro_t
+    return giro_t
+
+
+def p_state(code):
+    """(master, slave, base, giro's blocked data) of the state after a clash whose row C (or row
+    1's P3 variant) gives `code` (the giro tests' fixtures)."""
+    gt = g()
+    u = D(2026, 9, 25)
+    base = None
+    if code == "clash_on_lived_day":
+        u = D(2027, 1, 31)
+        master, slave = gt.after_clash(u, D(2027, 2, 6))
+        data = (u,)
+    elif code == "clash_leg_lived_day":
+        u = D(2027, 1, 29)
+        master, slave = gt.after_clash(u, D(2027, 2, 4),
+                                       {gt.A_LEAGUE[23]: D(2027, 2, 4), gt.B_LEAGUE[23]: D(2027, 2, 7)})
+        data = (u, D(2027, 1, 31))
+    elif code == "clash_leg_b_match":
+        master, slave = gt.after_clash(u, D(2026, 9, 29), {gt.A_LEAGUE[5]: D(2026, 9, 29)})
+        loop.play(master, gt.B_LEAGUE[5], 0, 1)
+        data = (u, (gt.B_LEAGUE[5],), D(2026, 9, 26))
+    elif code == "clash_leg_loan_end":
+        master, slave = gt.after_clash(u, D(2026, 9, 29), {gt.A_LEAGUE[5]: D(2026, 9, 29),
+                                                           gt.B_LEAGUE[5]: D(2026, 10, 1)})
+        gt.b_loan(master, slave, D(2026, 9, 27))
+        data = (u, D(2026, 9, 27), 90)
+    elif code == "clash_leg_passed":
+        u = D(2027, 1, 28)
+        master, slave = gt.after_clash(u, D(2027, 2, 2), {gt.B_LEAGUE[23]: D(2027, 2, 9)})
+        data = (u, D(2027, 1, 30))
+    else:                                               # clash_ai_moves
+        master, slave = gt.after_clash(u, D(2026, 9, 26))
+        base = gt.with_moves(master, slave)
+        data = (2, u)
+    return bytes(master), bytes(slave), base, data
+
+
+NAMED = ("clash_on_lived_day", "clash_leg_lived_day", "clash_leg_b_match", "clash_leg_loan_end",
+         "clash_leg_passed", "clash_ai_moves")
+
+
+class RowCStepTest(unittest.TestCase):
+    """g31-g35's step halves and s13: each named stop of row C (and row 1's P3 variant) is the
+    slave step's stop, with giro's data, before `master_played_b`, the loan branch, classify and
+    the loop: never the note `slave_lives_day`, never `sync_error`, never `deadline_jump`."""
+
+    def test_each_named_stop_comes_first_with_giros_data(self):
+        from dualml.sync import giro
+        for code in NAMED:
+            with self.subTest(code=code):
+                master, slave, base, data = p_state(code)
+                move = giro.next_move(master, slave, A, B, None, base=base)
+                self.assertEqual((move.blocked, move.data), (code, data))
+                for digest in (None, overlay.club_digest(slave, B)):
+                    with mock.patch.object(transplant, "loop_slave", side_effect=AssertionError("loop")), \
+                            mock.patch.object(steps, "_walk", side_effect=AssertionError("walk")), \
+                            mock.patch.object(gate, "loans_moved", side_effect=AssertionError("loans")):
+                        step = steps.slave_step(master, slave, A, B, digest, base)
+                    self.assertEqual((step.recipe, step.block, codes(step)),
+                                     ("loop_slave", None, [(code, gate.STOP, data)]))
+
+    def test_s12_moves_after_the_clash_stop_both_steps(self):              # T10d
+        master, slave, base, data = p_state("clash_ai_moves")
+        self.assertEqual(codes(steps.master_step(master, slave, A, B, base)),
+                         [("clash_ai_moves", gate.STOP, data)])
+        self.assertEqual(codes(steps.slave_step(master, slave, A, B, None, base)),
+                         [("clash_ai_moves", gate.STOP, data)])
+
+    def test_s8_the_jump_after_a_same_date_return_keeps_no_b(self):        # T10b
+        gt = g()
+        master, slave = gt.after_clash(D(2026, 9, 25), D(2026, 9, 26))
+        with_b_players(master, slave)
+        m0, s0 = bytes(master), bytes(slave)
+        step = steps.slave_step(m0, s0, A, B, overlay.club_digest(s0, B))
+        self.assertEqual((step.recipe, step.keep_b, step.verdict.kind), ("loop_slave", False, gate.ASK))
+        self.assertIsNotNone(step.block)
+        self.assertNotIn("clash_kept_b", [f.code for f in step.verdict.findings])
+        self.assertIn(("jump", gate.ASK, (1, D(2026, 9, 25), D(2026, 9, 26))), codes(step))
+        # the clash played in the master reaches the slave with the jump
+        self.assertTrue(step.block[layout.detail_off(gt.CLASH) + layout.DETAIL_FLAGS] & layout.FLAG_PLAYED)
+
+
+class AcceptPathTest(unittest.TestCase):
+    """g33's step halves and a12's core: [Q2-A] behind `proven.CLASH_LEG_ACCEPT` (off) or the
+    acceptance flag (`accept_clash_leg`); [Q2-S] otherwise."""
+
+    def state(self, changed=False):
+        master, slave, base, data = p_state("clash_leg_b_match")
+        master, slave = bytearray(master), bytearray(slave)
+        with_b_players(master, slave)
+        if changed:                     # the simulated match changed a non-time byte of B (S4)
+            master[layout.player_off(5) + CONTRACT_END_REL] ^= 0x01
+        return bytes(master), bytes(slave), data
+
+    def test_the_switch_is_off(self):
+        from dualml.sync import proven
+        self.assertIs(proven.CLASH_LEG_ACCEPT, False)
+
+    def test_switch_off_the_named_stop_and_no_accept_flag(self):
+        master, slave, data = self.state()
+        with mock.patch.object(transplant, "loop_slave", wraps=transplant.loop_slave) as loop_call:
+            step = steps.slave_step(master, slave, A, B, overlay.club_digest(slave, B))
+        self.assertEqual(codes(step), [("clash_leg_b_match", gate.STOP, data)])
+        self.assertFalse(any(c.kwargs.get("accept_ai_played") for c in loop_call.call_args_list))
+
+    def run_accept(self, master, slave, how):
+        from dualml.sync import proven
+        with mock.patch.object(transplant, "loop_slave", wraps=transplant.loop_slave) as loop_call:
+            if how == "switch":
+                with mock.patch.object(proven, "CLASH_LEG_ACCEPT", True):
+                    step = steps.slave_step(master, slave, A, B, overlay.club_digest(slave, B))
+            else:
+                step = steps.slave_step(master, slave, A, B, overlay.club_digest(slave, B),
+                                        accept_clash_leg=True)
+        return step, loop_call
+
+    def test_switch_on_or_the_flag_the_ask_with_the_accepted_block(self):
+        # no step of the path reads a test-pair mark: the owner's own pair takes it the same way
+        master, slave, data = self.state()
+        u, numbers, first = data
+        for how in ("switch", "flag"):
+            with self.subTest(how=how):
+                step, loop_call = self.run_accept(master, slave, how)
+                self.assertEqual(step.verdict.kind, gate.ASK)
+                self.assertIn(("clash_leg_b_match", gate.ASK, (u, numbers, first)), codes(step))
+                self.assertNotIn("master_played_b", [f.code for f in step.verdict.findings])
+                self.assertIn(("jump", gate.ASK, (4, u, D(2026, 9, 29))), codes(step))
+                self.assertIsNotNone(step.block)
+                self.assertTrue(loop_call.call_args.kwargs.get("accept_ai_played"))
+                expected = transplant.loop_slave(master, slave, A, B, accept_ai_played=True)
+                self.assertEqual(step.block, bytes(expected.block))
+
+    def test_a_different_ai_played_set_stops(self):
+        from dualml.sync import proven
+        master, slave, _ = self.state()
+        real = transplant.loop_slave
+
+        def other(*args, **kw):
+            r = real(*args, **kw)
+            return dataclasses.replace(r, ai_played_b_matches=r.ai_played_b_matches + (9999,))
+        with mock.patch.object(proven, "CLASH_LEG_ACCEPT", True), \
+                mock.patch.object(transplant, "loop_slave", side_effect=other):
+            step = steps.slave_step(master, slave, A, B, overlay.club_digest(slave, B))
+        self.assertEqual(step.verdict.kind, gate.STOP)
+        self.assertIsNone(step.block)
+        self.assertEqual([f.code for f in step.verdict.findings], ["master_played_b"])
+
+    def test_s4_with_clash_kept_b_both_asks(self):
+        master, slave, data = self.state(changed=True)
+        step, _ = self.run_accept(master, slave, "switch")
+        found = [f.code for f in step.verdict.findings if f.kind == gate.ASK]
+        self.assertTrue(step.keep_b)
+        self.assertIn("clash_leg_b_match", found)
+        self.assertIn("clash_kept_b", found)
+
+    def test_prova_slave_step_returns_the_product_step_in_p3(self):          # m7
+        from dualml import syncstep
+        from dualml.sync import proven
+        master, slave, _ = self.state()
+        digest = overlay.club_digest(slave, B)
+        for on in (False, True):
+            with self.subTest(switch=on), mock.patch.object(proven, "CLASH_LEG_ACCEPT", on):
+                self.assertEqual(syncstep.prova_slave_step(master, slave, A, B, digest),
+                                 steps.slave_step(master, slave, A, B, digest))
+
+
+class F3StepTest(unittest.TestCase):
+    """The walk with moves (T5, S2), correction (ii) (T19), s11 (R90 (b))."""
+
+    def test_t5_the_walks_note_in_both_steps(self):
+        from tests import test_sync_aimoves as ai
+        master, slave, base = ai.ai_world(D(2026, 9, 27), D(2026, 9, 24))
+        master, slave = bytes(master), bytes(slave)
+        note = steps.Step("none", None, gate.verdict([gate.Finding("ai_moves_meet", gate.NOTE,
+                                                                   (2, D(2026, 9, 27)))]))
+        with mock.patch.object(transplant, "loop_slave", wraps=transplant.loop_slave) as probe:
+            self.assertEqual(steps.slave_step(master, slave, A, B, None, base), note)
+        self.assertTrue(probe.call_args.kwargs["allow_deadline_jump"])
+        self.assertFalse(probe.call_args.kwargs["keep_b_players"])
+        self.assertEqual(steps.master_step(master, slave, A, B, base), note)
+
+    def test_correction_ii_overwritten_is_master_played_b(self):
+        master, slave = lone_cup_pair()
+        loop.play(slave, B_MATCH, 2, 1, entry=0x33)
+        loop.play(master, B_MATCH, 0, 0, entry=0x44)          # another result in the master
+        step = steps.master_step(bytes(master), bytes(slave), A, B)
+        self.assertEqual(codes(step), [("master_played_b", gate.STOP, (B_MATCH,))])
+        self.assertIsNone(step.block)
+
+
+
+class RealF3Test(unittest.TestCase):
+    """F-3 on real pairs, spike dumps read in place (design sec 8 "Real data"; brief Part 7).
+    Pair J: AS Roma (master), Cagliari Calcio (slave); the clash #620 of 01/02/2027."""
+
+    def move(self, master, slave, base=None):
+        from dualml.sync import giro
+        return giro.next_move(master, slave, RA, RB, None, base=base)
+
+    def base19(self):
+        import zlib
+        from tests.test_sync_turns import real_spike_dir
+        spike = real_spike_dir()
+        bases = sorted((spike / "stage19" / "app_J" / "sync").glob("base-*.bin.z")) if spike else []
+        if len(bases) != 1:
+            raise unittest.SkipTest("stage-19 base not available")
+        return zlib.decompress(bases[0].read_bytes())
+
+    # -- stage 19 (D2; the walk of copy 12, case (i), the clash)
+    def test_r1_copy_12_the_master_ahead_with_three_moves_walks(self):
+        master, slave = spike_dumps("dumps19", "J_m_0131_jump", "s3_2027-01-28")
+        base = self.base19()
+        m = self.move(master, slave, base)
+        self.assertEqual((m.world, m.reason, m.blocked), ("slave", "ai_moves_meet", ""))
+        self.assertEqual(m.data[:2], (3, D(2027, 1, 31)))
+        note = steps.Step("none", None, gate.verdict([gate.Finding("ai_moves_meet", gate.NOTE,
+                                                                   (3, D(2027, 1, 31)))]))
+        self.assertEqual(steps.slave_step(master, slave, RA, RB, None, base), note)
+        self.assertEqual(steps.master_step(master, slave, RA, RB, base), note)
+
+    def test_r2_case_i_the_master_on_the_clash_day(self):
+        master, slave = spike_dumps("dumps19", "0106_20270201_s", "s4_2027-01-31")
+        m = self.move(master, slave)
+        self.assertEqual((m.world, m.reason, m.data),
+                         ("slave", "boundary", (D(2027, 1, 31), D(2027, 2, 1))))
+        self.assertEqual(steps.slave_step(master, slave, RA, RB, None), steps.Step("none", None, gate.verdict(
+            [gate.Finding("slave_lives_day", gate.NOTE, (D(2027, 1, 31),))])))
+
+    def test_r3_the_slave_on_its_clash_day_after_the_clash(self):
+        master, slave = spike_dumps("dumps19", "m5_2027-02-04", "s6_2027-02-01")
+        base = self.base19()
+        m = self.move(master, slave, base)
+        self.assertEqual((m.world, m.reason, m.may_advance, m.data),
+                         ("slave", "clash_jump", False, (D(2027, 2, 1), D(2027, 2, 4))))
+        self.assertEqual(m.ahead, ())
+
+    # -- stage 21 (brief Part 7.3)
+    def test_r8_r9_r10_r11_the_lone_day_before_the_clash(self):
+        lone = ("slave", "boundary", (D(2027, 1, 31), D(2027, 2, 1)))
+        for m_name, s_name in (("m6_2027-01-31", "s4_2027-01-28"), ("m8_2027-02-01", "s4_2027-01-28"),
+                               ("m12_2027-01-31", "s5_2027-01-31"), ("m13_2027-02-01", "s6_2027-01-31")):
+            with self.subTest(master=m_name, slave=s_name):
+                master, slave = stage21(m_name, s_name)
+                m = self.move(master, slave)
+                self.assertEqual((m.world, m.reason, m.data), lone)
+
+    def test_r8_the_slave_step_is_the_jump_to_31_01(self):
+        master, slave = stage21("m6_2027-01-31", "s4_2027-01-28")
+        step = steps.slave_step(master, slave, RA, RB, overlay.club_digest(slave, RB))
+        self.assertIn(("jump", gate.ASK, (3, D(2027, 1, 28), D(2027, 1, 31))), codes(step))
+
+    def test_r9_r11_the_slave_step_is_the_note(self):
+        for m_name, s_name in (("m8_2027-02-01", "s4_2027-01-28"), ("m13_2027-02-01", "s6_2027-01-31")):
+            with self.subTest(master=m_name):
+                master, slave = stage21(m_name, s_name)
+                self.assertEqual(steps.slave_step(master, slave, RA, RB, None),
+                                 steps.Step("none", None, gate.verdict(
+                                     [gate.Finding("slave_lives_day", gate.NOTE, (D(2027, 1, 31),))])))
+
+    def test_r11_s11_deadline_jump_never_sync_error(self):
+        from dualml.sync import giro
+        master, slave = stage21("m13_2027-02-01", "s6_2027-01-31")
+        align = giro.Move("slave", "align_before_clash", False, D(2027, 2, 1), D(2027, 2, 4))
+        with mock.patch.object(giro, "next_move", return_value=align):
+            step = steps.slave_step(master, slave, RA, RB, None)
+        self.assertEqual(codes(step), [("deadline_jump", gate.STOP, (D(2027, 1, 31), D(2027, 2, 1)))])
+
+    def test_r12_after_the_clash_the_jump(self):
+        master, slave = stage21("m14_2027-02-04", "J_s_0201_jump_pre")
+        m = self.move(master, slave)
+        self.assertEqual((m.world, m.reason, m.may_advance, m.blocked, m.data),
+                         ("slave", "clash_jump", False, "", (D(2027, 2, 1), D(2027, 2, 4))))
+
+    def test_copies_16_and_18_through_their_dumps(self):
+        import hashlib
+        p13, s5 = stage21("p13_2027-01-31", "s5_2027-01-31")
+        p10, s4 = stage21("p10_2027-01-28", "s4_2027-01-28")
+        self.assertTrue(hashlib.sha256(p13).hexdigest().startswith("d1218bff"))
+        self.assertTrue(hashlib.sha256(p10).hexdigest().startswith("3f78aa7a"))
+        m = self.move(p13, s5)                                 # copy 18
+        self.assertEqual((m.world, m.reason, m.data), ("slave", "boundary", (D(2027, 1, 31), D(2027, 2, 1))))
+        # copy 16: the brief's «master `clash`, may advance» was variant 1's answer; with variant 2
+        # (R137 (1): in January the master never passes the slave's date) G1's window term sends
+        # the slave first, the clash's date in the data (T21)
+        m = self.move(p10, s4)
+        self.assertEqual((m.world, m.reason, m.may_advance, m.data),
+                         ("slave", "window_slave_first", True, (D(2027, 1, 28), D(2027, 2, 1))))
+
+    def test_r14_no_early_warning_on_the_real_calendars(self):
+        from dualml import blockmap
+        from dualml.sync import aimoves, giro
+        master, slave = stage21("m12_2027-01-31", "s5_2027-01-31")
+        self.assertEqual(giro.ahead(master, slave, RA, RB), ())
+        # P4 (fail-safe) checked: Cagliari's only running loan ends on 30/06/2027
+        self.assertEqual([end for _, end in aimoves.loan_days(slave, RA, RB)], [D(2027, 6, 30)])
+        m, sl = spike_dumps("dumps20", "b_M_0131", "b_S_0131")
+        self.assertEqual(giro.ahead(m, sl, blockmap.user_club_token(m), blockmap.user_club_token(sl)), ())
 
 
 if __name__ == "__main__":
