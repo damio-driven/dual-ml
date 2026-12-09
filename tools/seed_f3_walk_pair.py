@@ -24,10 +24,12 @@ NOT CONFIRMED (F-3 report): which stage-19 dump is copy 12's slave at 28/01
 checks the pairing (as for copies 16/18, from `stage19\\notes.txt` and `dumps19\\index.txt`)
 before the script is run with `--scrivi`.
 
-Without `--scrivi` nothing is written: the script says what it would install. With it, it
-refuses when `coppia.json` (or a `coppia.json.rotto*`) is already in DualML's folder
-(`pair.save_seeded`), and never touches any slot other than the two test slots of the
-settings. It is a declared seed script for a test session; `seedpair.py` is unchanged.
+Without `--scrivi` nothing is written: the script says what it would install, and refuses
+what a run would refuse. Everything that can refuse (`check`: `coppia.json` or a
+`coppia.json.rotto*` already in DualML's folder, a save folder that is not there) is checked
+before the first write. A run copies each test slot file it will overwrite beside it
+(`<file>.prima-<time>`) first, writes the pair file last, and never touches any slot other than
+the two test slots of the settings. It is a declared seed script for a test session; `seedpair.py` is unchanged.
 """
 import datetime
 import glob
@@ -88,19 +90,57 @@ def plan(app_dir: str = restoredump.APP_DIR) -> dict:
     return {"cfg": cfg, "files": files, "base": base, "blocks": blocks, "app_dir": app_dir}
 
 
-def install(p: dict, on: datetime.date) -> pair.Pair:
-    """Writes what `plan` found; refuses (FileExistsError) over an existing pair file."""
+def check(p: dict, on: datetime.date) -> pair.Pair:
+    """Everything that can refuse, before any write (review F-3 m5): builds the seeded pair
+    (ValueError), and refuses (FileExistsError) over an existing `coppia.json` or
+    `coppia.json.rotto*`, (ValueError) a save folder that is not there. Reads only."""
     app_dir, cfg = p["app_dir"], p["cfg"]
-    store = pair.base_store(pair.WrittenStore(os.path.join(app_dir, "sync")))
-    base_sha = store.save(p["base"])
     seeded = pair.seeded_prova_pair(cfg, app_dir, SEED, on, a=ROMA, b=CAGLIARI, born=True,
-                                    born_on=BORN_ON, base_sha256=base_sha, b_digest=None)
-    pair.save_seeded(seeded, os.path.join(app_dir, "coppia.json"))
+                                    born_on=BORN_ON, base_sha256=_sha(p["base"]), b_digest=None)
+    path = os.path.join(app_dir, "coppia.json")
+    if os.path.exists(path) or glob.glob(glob.escape(path + ".rotto") + "*"):
+        raise FileExistsError(path)
+    for src, dst, _sha256 in p["files"].values():
+        if not os.path.isdir(os.path.dirname(dst)):
+            raise ValueError("the save folder %s is not there" % os.path.dirname(dst))
+        if os.path.isdir(dst):
+            raise ValueError("%s is a folder" % dst)
+    return seeded
+
+
+def _backup(dst: str, stamp: str) -> str | None:
+    """A copy of the slot file `dst` holds, beside it, as `<file>.prima-<stamp>` (never over an
+    older one); None when there is no file. Checked equal before the slot is touched."""
+    if not os.path.exists(dst):
+        return None
+    keep, n = "%s.prima-%s" % (dst, stamp), 1
+    while os.path.exists(keep):
+        n += 1
+        keep = "%s.prima-%s-%d" % (dst, stamp, n)
+    shutil.copyfile(dst, keep)
+    with open(dst, "rb") as f, open(keep, "rb") as g:
+        if f.read() != g.read():
+            raise OSError("backup of %s does not match" % dst)
+    return keep
+
+
+def install(p: dict, on: datetime.date, now: datetime.datetime | None = None) -> pair.Pair:
+    """Writes what `plan` found. Everything that can refuse is checked first (`check`: nothing
+    is written then); the slot files it will overwrite are copied beside them
+    (`<file>.prima-<time>`) before the first write; the pair file goes last."""
+    app_dir = p["app_dir"]
+    seeded = check(p, on)
+    stamp = (now or datetime.datetime.now()).strftime("%Y%m%d-%H%M%S")
+    kept = [_backup(dst, stamp) for _src, dst, _sha256 in p["files"].values()]
+    p["backups"] = [k for k in kept if k]
+    store = pair.base_store(pair.WrittenStore(os.path.join(app_dir, "sync")))
+    store.save(p["base"])
     for role, (src, dst, _sha256) in p["files"].items():
         shutil.copyfile(src, dst)
     snaps = snapshots.SnapshotStore(os.path.join(app_dir, "snapshots"))
     for role, block in p["blocks"].items():
         snaps.save(role, block, blockmap.current_date(block), p["files"][role][2])
+    pair.save_seeded(seeded, os.path.join(app_dir, "coppia.json"))
     return seeded
 
 
@@ -108,18 +148,27 @@ def main(argv) -> int:
     write = "--scrivi" in argv
     try:
         p = plan()
-    except (OSError, ValueError, KeyError) as e:
+        check(p, datetime.date.today())              # the dry run refuses what a run would refuse
+    except (OSError, ValueError, KeyError) as e:     # FileExistsError is an OSError
         print("Seed rifiutato: %s" % e)
         return 1
     for role, (src, dst, sha) in p["files"].items():
         print("%s: %s -> %s (sha256 %s…)" % (role, src, dst, sha[:8]))
+        if os.path.exists(dst):
+            print("  il file che c'è ora in %s viene copiato accanto (.prima-<ora>) prima di scrivere" % dst)
     for role, block in p["blocks"].items():
         print("fotografia %s: %s" % (role, blockmap.current_date(block)))
     print("base: %s…" % _sha(p["base"])[:8])
     if not write:
         print("Nessuna scrittura (senza --scrivi).")
         return 0
-    install(p, datetime.date.today())
+    try:
+        install(p, datetime.date.today())
+    except (OSError, ValueError) as e:
+        print("Seed rifiutato: %s" % e)
+        return 1
+    for k in p.get("backups", []):
+        print("Copia di sicurezza: %s" % k)
     print("Coppia di prova scritta in %s." % p["app_dir"])
     return 0
 
