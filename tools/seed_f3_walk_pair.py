@@ -93,13 +93,18 @@ def plan(app_dir: str = restoredump.APP_DIR) -> dict:
 def check(p: dict, on: datetime.date) -> pair.Pair:
     """Everything that can refuse, before any write (review F-3 m5): builds the seeded pair
     (ValueError), and refuses (FileExistsError) over an existing `coppia.json` or
-    `coppia.json.rotto*`, (ValueError) a save folder that is not there. Reads only."""
+    `coppia.json.rotto*`, (ValueError) a save folder that is not there, a dump of the wrong size or without a date. Reads only."""
     app_dir, cfg = p["app_dir"], p["cfg"]
     seeded = pair.seeded_prova_pair(cfg, app_dir, SEED, on, a=ROMA, b=CAGLIARI, born=True,
                                     born_on=BORN_ON, base_sha256=_sha(p["base"]), b_digest=None)
     path = os.path.join(app_dir, "coppia.json")
     if os.path.exists(path) or glob.glob(glob.escape(path + ".rotto") + "*"):
         raise FileExistsError(path)
+    for role, block in p["blocks"].items():       # what `snaps.save` and `current_date` need
+        if len(block) != blockmap.SIZE:
+            raise ValueError("the %s dump is %d bytes, %d expected" % (role, len(block), blockmap.SIZE))
+        if blockmap.current_date(block) is None:
+            raise ValueError("the %s dump has no readable date" % role)
     for src, dst, _sha256 in p["files"].values():
         if not os.path.isdir(os.path.dirname(dst)):
             raise ValueError("the save folder %s is not there" % os.path.dirname(dst))

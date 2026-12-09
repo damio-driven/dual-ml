@@ -114,6 +114,18 @@ class SeedTest(unittest.TestCase):
             seed.install(seed.plan(self.app), D(2026, 12, 9))
         self.assertEqual(self.tree(), before)
 
+    def test_a_bad_dump_refuses_before_any_write(self):
+        self.put_slots()
+        good = seed.plan(self.app)
+        for what, bad in (("size", b"\x00" * 100),
+                          ("date", bytes(len(good["blocks"]["slave"])))):
+            with self.subTest(what=what):
+                p = dict(good, blocks=dict(good["blocks"], slave=bad))
+                before = self.tree()
+                with self.assertRaises(ValueError):
+                    seed.install(p, D(2026, 12, 9))
+                self.assertEqual(self.tree(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
