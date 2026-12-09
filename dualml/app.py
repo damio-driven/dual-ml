@@ -97,10 +97,12 @@ CHAIN_BUTTON = "«Esegui passaggio»"
 # made in another DualML folder) - grows the area and moves the buttons down, never cut. Holds
 # are rare states and «Esegui passaggio» is off in them; the turn's advice is the everyday one,
 # and an area of 12 lines would make the window too tall for the owner's screen.
-# F-3 (Part 4, re-measured with F-3's texts): the longest is now 6 lines - the master loaded,
-# behind, with the AI's moves waiting: «Passaggio: …» + `ai_moves_meet` (G1) with the clash
-# clause + the `ai_moves_waiting` note (text 160); before F-3: 3
-ADVICE_LINES = 6
+# F-3 (Part 4, re-measured with F-3's texts; again after review m1, which stopped the view
+# saying the `ai_moves_meet` sentence twice): the longest is now 5 lines - the master loaded,
+# behind, with the AI's moves waiting: «Passaggio: …» + a slave-first reason with the clash
+# clause (`window_slave_first`, `loan_end_first`) + the `ai_moves_waiting` note (text 160);
+# `ai_moves_meet` alone is 4; before F-3: 3
+ADVICE_LINES = 5
 ADVICE_SPARE_LINES = 1        # F-3's refusal line (`refusal_var`), built
 COPY_FAILED_TEXT = " Copia non riuscita: vedi il Registro."
 READ_ERROR = "errore di lettura"

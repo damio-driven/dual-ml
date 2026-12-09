@@ -3847,8 +3847,9 @@ class F3ViewTest(SyncCodesShownTest):
     press's question), `view_key`."""
     WAITING = gate.Finding("ai_moves_waiting", gate.NOTE, (2, D(2026, 9, 26)))
 
-    def master_view(self, step):
-        move = giro.Move("slave", "ai_moves_meet", True, None, None, data=(2, D(2026, 9, 26)))
+    def master_view(self, step, reason="window_slave_first"):
+        data = (2, D(2026, 9, 26)) if reason == "ai_moves_meet" else (D(2026, 9, 26),)
+        move = giro.Move("slave", reason, True, None, None, data=data)
         c = self.ctl(self.master, "master", self.slave)
         with mock.patch.object(giro, "next_move", return_value=move),                 mock.patch.object(steps, "master_step", return_value=step):
             return c.view(self.status(), CURRENT), move
@@ -3871,6 +3872,17 @@ class F3ViewTest(SyncCodesShownTest):
         self.assertIn("ai_moves_waiting", appsync.VIEW_NOTES)
         self.assertNotIn("ai_moves_waiting", appsync.TOLD_NOTES)
         self.assertIn("ai_moves_meet", appsync.TOLD_NOTES)
+
+    def test_text_160_is_not_said_twice_with_the_meet_reason(self):
+        # m1: the `ai_moves_meet` sentence (master behind) already says the moves and the date
+        # the master must not pass; the waiting note is left out, with or without a block
+        for block in (None, b"x"):
+            with self.subTest(block=block is not None):
+                step = steps.Step(steps.RETURN_B, block, gate.verdict([self.WAITING]))
+                view, move = self.master_view(step, "ai_moves_meet")
+                self.assertEqual(view.text, synctext.reason(move, full_names(self.master), None,
+                                                            blockmap.current_date(self.master)))
+                self.assertEqual(view.text.count("La master non deve superare il"), 1)
 
     def test_a11_a_permanent_stop_is_the_advice_and_the_press_stop(self):
         move = giro.Move("master", "", False, None, None, "clash_on_lived_day", (D(2027, 1, 31),),

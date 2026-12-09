@@ -6662,15 +6662,20 @@ class AdviceAreaTest(unittest.TestCase):
     def longest_turn(self):
         """The longest advice of the turn rule with the real pair's names (F-3 re-measure; F-11's
         was the LOAD advice + a B match told with the slave's jump + the slave_day_first note, 3
-        lines): the LOAD advice + `ai_moves_meet` with the master behind and the clash clause +
-        the `ai_moves_waiting` note the view shows under it (text 160)."""
+        lines): the LOAD advice + `ai_moves_meet` with the master behind and the clash clause
+        alone (the view leaves `ai_moves_waiting` out under it: m1), or another slave-first
+        reason with the clash clause + the `ai_moves_waiting` note under it (text 160); the
+        longer of the two."""
         n = synctext.Names("AS Roma", "Wrexham AFC")
         day = D(2027, 12, 31)
-        reason = synctext.reason(giro.Move("slave", "ai_moves_meet", True, day, None,
-                                           data=(2, day, D(2027, 12, 30))), n)
+        dc = D(2027, 12, 30)
+        load = "Passaggio: torna al menu principale e carica lo slot 19 (Wrexham AFC). "
         note = synctext.finding(gate.Finding("ai_moves_waiting", gate.NOTE, (2, day)), n)
-        return ("Passaggio: torna al menu principale e carica lo slot 19 (Wrexham AFC). "
-                + reason + " " + note)
+        meet = synctext.reason(giro.Move("slave", "ai_moves_meet", True, day, None,
+                                         data=(2, day, dc)), n)
+        first = synctext.reason(giro.Move("slave", "window_slave_first", True, day, None,
+                                          data=(day, dc)), n)
+        return max((load + meet, load + first + " " + note), key=len)
 
     def longest_hold(self):
         """The longest advice of today with the real pair's names and save folder (F-11 report):
@@ -6716,7 +6721,7 @@ class AdviceAreaTest(unittest.TestCase):
         self.warm(a)
         longest = self.longest_turn()
         a.advice_var.set(longest)
-        self.assertEqual(self.lines(a, a.advice_label), app.ADVICE_LINES)   # 6 lines (F-3)
+        self.assertEqual(self.lines(a, a.advice_label), app.ADVICE_LINES)   # 5 lines (F-3, m1)
         base = self.layout(a, app.SAVING_TEXT)                 # the shortest advice, 1 line
         for advice, warning in (("Gioca con AS Roma.", ""), (self.TWO_LINES, ""),
                                 (synctext.CHAIN_RUNNING, ""), (longest, ""),

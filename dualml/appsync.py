@@ -1783,12 +1783,15 @@ class SyncController:
         jump = (synctext.jump_dates(step.verdict.findings)
                 if loaded == "slave" and step is not None and step.block is not None else None)
         # R76: a step that writes nothing says why (the slave lives the day F alone first)
-        notes = told_notes(step, names, VIEW_NOTES)
+        # m1: the `ai_moves_meet` sentence already says the moves waiting and the date the master
+        # must not pass, which is all text 160 says: not told twice
+        said = ("ai_moves_waiting",) if move.reason == "ai_moves_meet" else ()
+        notes = told_notes(step, names, tuple(c for c in VIEW_NOTES if c not in said))
         if step is not None and step.block is not None and step.verdict.kind != gate.STOP:
             # F-3 text 160 (controller's ruling of 09/12): the master behind with moves waiting
             # is said whatever the master's step writes (the view only)
             notes += [synctext.finding(f, names) for f in step.verdict.findings
-                      if f.kind == gate.NOTE and f.code in ALWAYS_VIEW_NOTES]
+                      if f.kind == gate.NOTE and f.code in ALWAYS_VIEW_NOTES and f.code not in said]
         text = " ".join([synctext.reason(move, names, jump, blockmap.current_date(master))] + notes)
         return advisor.SyncView(world=move.world, text=text,
                                 step_needed=step is not None and step.block is not None,
