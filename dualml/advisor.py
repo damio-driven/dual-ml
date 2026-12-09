@@ -57,6 +57,12 @@ def _club(w: config.World) -> str:
     return w.club_name or "slot %d" % w.slot
 
 
+def _passaggio(w: config.World) -> str:
+    """«Passaggio a X» - «ad» only before a name that starts with «a»/«A» (text 157 A)."""
+    name = _club(w)
+    return "Passaggio %s %s" % ("ad" if name[:1] in ("a", "A") else "a", name)
+
+
 def _paren(w: config.World) -> str:
     return " (%s)" % w.club_name if w.club_name else ""
 
@@ -135,7 +141,7 @@ def _advise_view(cfg: config.Config, sync: SyncView, lr: str, saved: bool,
     lw, tw = _world(cfg, lr), _world(cfg, t)
     tail = " " + sync.text
     if not saved:
-        return Advice(SAVE, "Passaggio a %s: salva nello slot %d." % (_club(tw), lw.slot) + tail, lr)
+        return Advice(SAVE, "%s: salva nello slot %d." % (_passaggio(tw), lw.slot) + tail, lr)
     if not protected:
         return Advice(WAIT_COPY, "Attendo la copia di sicurezza…" + tail, lr)
     return Advice(LOAD, "Passaggio: torna al menu principale e carica lo slot %d%s."
@@ -196,8 +202,8 @@ def advise(cfg: config.Config, state: worldstate.State,
         if t == lr:
             return Advice(PLAY, "Gioca con %s." % _club(lw), lr)
         if not saved:
-            return Advice(SAVE, "Passaggio a %s: salva nello slot %d."
-                          % (_club(ow), lw.slot), lr)
+            return Advice(SAVE, "%s: salva nello slot %d."
+                          % (_passaggio(ow), lw.slot), lr)
         if not protected:
             return Advice(WAIT_COPY, "Attendo la copia di sicurezza…", lr)
         return Advice(LOAD, "Passaggio: torna al menu principale e carica lo slot %d%s."

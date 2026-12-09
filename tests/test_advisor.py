@@ -187,6 +187,31 @@ class FixTest(unittest.TestCase):
         self.assertEqual(texts[0].text, "Gioca con slot 2.")
 
 
+class PassaggioPrepositionTest(unittest.TestCase):
+    """Text 157 A: «Passaggio ad AS Roma» (ad only before a name starting with a), else «a»."""
+    CASES = (("AS Roma", "ad"), ("Cagliari", "a"), ("Wrexham", "a"), ("Atalanta", "ad"))
+
+    def cfg(self, target):
+        return config.Config("save", "bk", config.World(1, 0x1F4023, target),
+                             config.World(2, 0x04228019, "Frosinone"))
+
+    def test_legacy_line_without_sync_view(self):
+        for name, prep in self.CASES:
+            with self.subTest(name):
+                a = ad.advise(self.cfg(name), state(D(2026, 8, 1), D(2026, 8, 1)), CUR,
+                              loaded("slave", D(2026, 8, 4)), True)
+                self.assertEqual((a.kind, a.text), (ad.SAVE, "Passaggio %s %s: salva nello slot 2." % (prep, name)))
+
+    def test_sync_view_line(self):
+        for name, prep in self.CASES:
+            with self.subTest(name):
+                view = ad.SyncView(world="master", text="Motivo.")
+                a = ad.advise(self.cfg(name), state(D(2026, 8, 4), D(2026, 8, 10)), CUR,
+                              loaded("slave", D(2026, 8, 12)), True, sync=view)
+                self.assertEqual((a.kind, a.text),
+                                 (ad.SAVE, "Passaggio %s %s: salva nello slot 2. Motivo." % (prep, name)))
+
+
 class WrongSlotTailTest(unittest.TestCase):
     TAIL2 = "Non salvare nello slot 2. Chiudi il gioco e recupera lo slot 2."
 

@@ -6613,7 +6613,7 @@ class AdviceAreaTest(unittest.TestCase):
     fake_cancel = AutoSwitchTest.fake_cancel
     chain_app = SyncChainTest.chain_app
     SAVE_DIR = r"C:\Users\Damio\Documents\SPGAME\Football Life\2027\save"
-    TWO_LINES = ("Passaggio a AS Roma: salva nello slot 9. Non avanzare con AS Roma: Cagliari Calcio "
+    TWO_LINES = ("Passaggio ad AS Roma: salva nello slot 9. Non avanzare con AS Roma: Cagliari Calcio "
                  "gioca il 17/01/2027 e quella partita non è ancora nella master.")
 
     def longest_turn(self):
