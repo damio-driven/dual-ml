@@ -132,7 +132,10 @@ class ClashTest(unittest.TestCase):
         master, slave = golden.load(c["master"]), golden.load(c["live_before"])
         self.assertEqual(turns.whose_turn(master, slave, c["a"], c["b"]).reason, "clash")
         m = giro.next_move(master, slave, c["a"], c["b"], None)
-        self.assertIn((m.world, m.reason), {("master", "master_catches_up"), ("slave", "b_match_first")})
+        # F-3 row C6 (design O-new-14): was {master_catches_up, b_match_first}; the slave on its
+        # unplayed clash day, the master at its first stop after it: the slave's jump
+        self.assertEqual((m.world, m.reason, m.may_advance, m.data),
+                         ("slave", "clash_jump", False, (D(2026, 10, 3), D(2026, 10, 15))))
         self.assertEqual(m.blocked, "")
         self.assertEqual(m.b_match, D(2026, 10, 17))            # the cup match after the clash
 
@@ -694,6 +697,397 @@ class DealRowsTest(unittest.TestCase):
 
 def digest_of(slave) -> str:
     return overlay.club_digest(bytes(slave), B)
+
+
+# ---------------------------------------------------------------- F-3 (design sec 2.2, 2.4, 8)
+
+def with_moves(master, slave):
+    """`test_sync_aimoves.ai_world`'s squads on a pair of `at`: B holds 77 (slot 5) and 78
+    (slot 6), C holds 88 (slot 8) in both worlds; the base is the slave; then the master's AI
+    bought 88 from C and sold 78 to C (n = 2). Returns the base."""
+    for block in (master, slave):
+        syncfake.put_player(block, 5, 77, B)
+        syncfake.put_player(block, 6, 78, B)
+        syncfake.put_player(block, 8, 88, C)
+        syncfake.put_squad(block, B, [(5, 77), (6, 78)])
+        syncfake.put_squad(block, C, [(8, 88)])
+    base = bytes(slave)
+    syncfake.put_player(master, 8, 88, B)
+    syncfake.put_player(master, 6, 78, C)
+    syncfake.put_squad(master, B, [(5, 77), (8, 88)])
+    syncfake.put_squad(master, C, [(6, 78)])
+    return base
+
+
+def fmove(master, slave, digest=None, base=None, pending=()):
+    return giro.next_move(bytes(master), bytes(slave), A, B, digest, tuple(pending), base=base)
+
+
+def unplay(block, number):
+    block[layout.detail_off(number) + layout.DETAIL_FLAGS] &= ~layout.FLAG_PLAYED
+
+
+def after_clash(u, dm, dates=None):
+    """U: the cup clash B - A on `u` played in the master only; the slave on `u`, the master
+    at `dm` (its first stop after u unless the test says otherwise)."""
+    master, slave = at(dm, u, dates)
+    cup((master, slave), CLASH, u, B, A)
+    loop.play(master, CLASH, 1, 0)
+    return master, slave
+
+
+def b_loan(master, slave, end, borrower=C):
+    """B's player 90 (slot 9) on loan at `borrower` until `end` in the slave (+0x11A 1, owner
+    B), back at B with the loan ended in the master (`aimoves.loan_ends`: a stop)."""
+    from tests import test_sync_aimoves as ai
+    for block, earlier in ((slave, True), (master, False)):
+        syncfake.put_player(block, 9, 90, borrower if earlier else B)
+        struct.pack_into("<I", block, layout.player_off(9) + layout.PLAYER_PREV_CLUB, B)
+        ai.put_loan(block, 9, end if earlier else None)
+        syncfake.put_squad(block, B, [] if earlier else [(9, 90)])
+        syncfake.put_squad(block, borrower, [(9, 90)] if earlier else [])
+
+
+def running_loan(block, end, mark=1):
+    """B's player 90 (slot 9) at C on a loan ending `end`, the loan byte `mark`."""
+    from tests import test_sync_aimoves as ai
+    syncfake.put_player(block, 9, 90, C)
+    struct.pack_into("<I", block, layout.player_off(9) + layout.PLAYER_PREV_CLUB, B)
+    ai.put_loan(block, 9, end)
+    block[layout.player_off(9) + layout.PLAYER_LOAN_FLAG] = mark
+
+
+def rw(m):
+    return (m.world, m.reason, m.may_advance, m.blocked, m.data)
+
+
+class MovesTest(unittest.TestCase):
+    """The AI moves `n` (T2-T5, M0, G1 rank 1, W1, rows 7 and 8)."""
+
+    def test_m0_moves_at_one_date_are_undone_by_the_master(self):           # T2
+        master, slave = at(D(2026, 9, 24), D(2026, 9, 24))
+        base = with_moves(master, slave)
+        self.assertEqual(rw(fmove(master, slave, base=base)),
+                         ("master", "ai_moves_undo", False, "", (2,)))
+        # without the base no move is counted: the rule as before
+        self.assertEqual(rw(fmove(master, slave)), rw(move(master, slave)))
+
+    def test_t3_master_behind_its_stop_not_past_the_slave(self):
+        master, slave = at(D(2026, 9, 20), D(2026, 9, 26), {B_LEAGUE[5]: D(2026, 9, 28)})
+        base = with_moves(master, slave)
+        self.assertEqual(rw(fmove(master, slave, base=base)),
+                         ("master", "master_catches_up", True, "", ()))
+
+    def test_t3b_b_match_on_the_slaves_day_meets(self):
+        for dm in (D(2026, 9, 20), D(2026, 9, 25)):
+            with self.subTest(dm=dm):
+                master, slave = at(dm, D(2026, 9, 26))
+                base = with_moves(master, slave)
+                if dm == D(2026, 9, 25):        # the master's stop before ds (stop < ds)
+                    cup((master, slave), B_CUP, D(2026, 9, 25), A, C)
+                    unplay(master, B_CUP)
+                self.assertEqual(rw(fmove(master, slave, base=base)),
+                                 ("slave", "b_match_meet", False, "", (D(2026, 9, 26), 2)))
+
+    def test_t4_g1_moves_send_the_slave_first(self):
+        master, slave = at(D(2026, 9, 20), D(2026, 9, 24), {B_LEAGUE[5]: D(2026, 9, 28)})
+        base = with_moves(master, slave)
+        self.assertEqual(rw(fmove(master, slave, base=base)),
+                         ("slave", "ai_moves_meet", True, "", (2, D(2026, 9, 24))))
+        # with the clash ahead (+ dc)
+        cup((master, slave), CLASH, D(2026, 9, 25), B, A)
+        self.assertEqual(rw(fmove(master, slave, base=base)),
+                         ("slave", "ai_moves_meet", True, "", (2, D(2026, 9, 24), D(2026, 9, 25))))
+
+    def test_t5_w1_master_ahead_the_slave_walks(self):
+        master, slave = at(D(2026, 9, 27), D(2026, 9, 24))
+        base = with_moves(master, slave)
+        self.assertEqual(rw(fmove(master, slave, base=base)),
+                         ("slave", "ai_moves_meet", True, "", (2, D(2026, 9, 27))))
+
+    def test_t8_case_i_with_moves_w1_carries_dc(self):
+        master, slave = at(D(2027, 2, 5), D(2027, 1, 29), {B_LEAGUE[23]: D(2027, 2, 10)})
+        cup((master, slave), CLASH, D(2027, 2, 5), B, A)
+        base = with_moves(master, slave)
+        self.assertEqual(rw(fmove(master, slave, base=base)),
+                         ("slave", "ai_moves_meet", True, "", (2, D(2027, 2, 5), D(2027, 2, 5))))
+
+    def test_row_7_waits_for_the_meeting(self):
+        # B's cup match of the slave's day played (row 7, `cup_day`), the master behind with moves
+        master, slave = at(D(2026, 9, 20), D(2026, 9, 24), {B_LEAGUE[5]: D(2026, 9, 28)})
+        cup((master, slave), B_CUP, D(2026, 9, 24), B, C)
+        loop.play(slave, B_CUP, 1, 0)
+        self.assertEqual(move(master, slave).reason, "cup_day")
+        base = with_moves(master, slave)
+        self.assertNotEqual(fmove(master, slave, base=base).reason, "cup_day")
+
+
+class BarrierTest(unittest.TestCase):
+    """G1's terms 2-4, W2, the guard and `+ dc` (T7, T8, T9, T11, T12, T16, T17, T21)."""
+
+    def test_t7_g1_lived_day_before_the_clash(self):
+        master, slave = at(D(2027, 1, 30), D(2027, 1, 30), played_before=D(2027, 1, 31))
+        cup((master, slave), CLASH, D(2027, 2, 5), B, A)
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("slave", "boundary", True, "", (D(2027, 1, 31), D(2027, 2, 5))))
+
+    def test_t8_case_i_w2_the_lone_day_first(self):
+        master, slave = at(D(2027, 2, 5), D(2027, 1, 29), {B_LEAGUE[23]: D(2027, 2, 10)})
+        cup((master, slave), CLASH, D(2027, 2, 5), B, A)
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("slave", "boundary", True, "", (D(2027, 1, 31), D(2027, 2, 5))))
+
+    def test_t9_past_the_lone_day_aligns(self):
+        master, slave = at(D(2027, 2, 5), D(2027, 2, 2), {B_LEAGUE[24]: D(2027, 2, 9)})
+        cup((master, slave), CLASH, D(2027, 2, 5), B, A)
+        self.assertEqual(rw(fmove(master, slave)), ("slave", "align_before_clash", False, "", ()))
+
+    def test_t12_w2_no_clash(self):
+        master, slave = at(D(2027, 2, 2), D(2027, 1, 29))
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("slave", "boundary", True, "", (D(2027, 1, 31),)))
+
+    def test_t17_w2_a_loan_end_inside_the_masters_lead(self):
+        master, slave = at(D(2026, 10, 8), D(2026, 10, 4))
+        b_loan(master, slave, D(2026, 10, 6))
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("slave", "loan_end_first", True, "", (D(2026, 10, 6), 90)))
+
+    def test_w2_the_lived_day_wins_a_tie(self):
+        master, slave = at(D(2027, 2, 2), D(2027, 1, 29))
+        b_loan(master, slave, D(2027, 1, 31))
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("slave", "boundary", True, "", (D(2027, 1, 31),)))
+        master, slave = at(D(2027, 2, 2), D(2027, 1, 29))
+        b_loan(master, slave, D(2027, 1, 30))
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("slave", "loan_end_first", True, "", (D(2027, 1, 30), 90)))
+
+    def test_t16_g1_a_running_loan_ends_before_the_stop(self):
+        master, slave = at(D(2026, 10, 1), D(2026, 10, 1), {B_LEAGUE[6]: D(2026, 10, 5)})
+        for block in (master, slave):
+            running_loan(block, D(2026, 10, 2))
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("slave", "loan_end_first", True, "", (D(2026, 10, 2), 90)))
+        # not before the stop (03/10): as before
+        for block in (master, slave):
+            running_loan(block, D(2026, 10, 3))
+        self.assertEqual(rw(fmove(master, slave)), rw(move(master, slave)))
+
+    def test_v2_g22_the_window_keeps_the_master_behind(self):             # T21
+        for dm, ds in ((D(2026, 8, 25), D(2026, 8, 25)), (D(2026, 8, 23), D(2026, 8, 25)),
+                       (D(2027, 1, 4), D(2027, 1, 5))):
+            with self.subTest(dm=dm, ds=ds):
+                master, slave = at(dm, ds, {B_LEAGUE[20]: D(2027, 1, 12)})
+                self.assertEqual(rw(fmove(master, slave)),
+                                 ("slave", "window_slave_first", True, "", (ds,)))
+
+    def test_v2_g23_out_of_the_window_or_master_ahead_as_before(self):    # T21c
+        for dm, ds in ((D(2026, 9, 21), D(2026, 9, 21)), (D(2026, 8, 25), D(2026, 8, 24)),
+                       (D(2027, 2, 2), D(2027, 2, 2))):
+            with self.subTest(dm=dm, ds=ds):
+                master, slave = at(dm, ds)
+                self.assertNotEqual(fmove(master, slave).reason, "window_slave_first")
+
+    def test_v2_g24_the_window_ranks_last(self):                          # T21b
+        # a lived day (31/01) and a loan day (02/09) rank before the window
+        master, slave = at(D(2027, 1, 31), D(2027, 1, 31), played_before=D(2027, 2, 1))
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("slave", "boundary", True, "", (D(2027, 1, 31),)))
+        master, slave = at(D(2026, 8, 25), D(2026, 8, 25), {B_LEAGUE[1]: D(2026, 9, 9)})
+        for block in (master, slave):
+            running_loan(block, D(2026, 8, 26))
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("slave", "loan_end_first", True, "", (D(2026, 8, 26), 90)))
+
+    def test_row_6_guard_no_walk_past_a_clash(self):
+        # ds < u <= F < stop (off the advice): row 6 gives no `boundary`
+        master, slave = at(D(2026, 12, 31), D(2026, 12, 28))
+        cup((master, slave), CLASH, D(2026, 12, 30), B, A)
+        loop.play(master, CLASH, 1, 0)
+        m = fmove(master, slave)
+        self.assertNotEqual(m.reason, "boundary")
+        self.assertEqual((m.world, m.reason), ("master", "master_catches_up"))
+
+
+class RowCTest(unittest.TestCase):
+    """After a clash by the advice (ds == u < dm): row C (g27, g28, g30-g35)."""
+
+    def test_g30_c6_the_slaves_jump(self):
+        u, s1 = D(2026, 9, 25), D(2026, 9, 26)
+        cases = {
+            "row 8 would": ({}, None),
+            "row 9 would": ({B_LEAGUE[5]: D(2026, 10, 8), B_LEAGUE[6]: D(2026, 10, 9)}, None),
+            "row 4 would": ({}, "fixture"),
+        }
+        for label, (dates, extra) in cases.items():
+            with self.subTest(label):
+                master, slave = after_clash(u, s1, dates)
+                if extra:
+                    cup((slave,), B_CUP, D(2026, 9, 25), B, C)
+                    unplay(slave, B_CUP)
+                self.assertEqual(rw(fmove(master, slave)), ("slave", "clash_jump", False, "", (u, s1)))
+        # S1 is 31/12 (row 6 would have answered on 30/12)
+        master, slave = after_clash(D(2026, 12, 30), D(2026, 12, 31))
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("slave", "clash_jump", False, "", (D(2026, 12, 30), D(2026, 12, 31))))
+
+    def test_g28_t10d_moves_after_the_clash_stop(self):
+        u, s1 = D(2026, 9, 25), D(2026, 9, 26)
+        master, slave = after_clash(u, s1)
+        base = with_moves(master, slave)
+        self.assertEqual(rw(fmove(master, slave, base=base)),
+                         ("master", "", False, "clash_ai_moves", (2, u)))
+
+    def test_g31_p1_the_clash_on_a_lived_day(self):
+        for u, s1 in ((D(2027, 1, 31), D(2027, 2, 6)), (D(2026, 12, 31), D(2027, 1, 1))):
+            with self.subTest(u=u):
+                master, slave = after_clash(u, s1)
+                self.assertEqual(rw(fmove(master, slave)),
+                                 ("master", "", False, "clash_on_lived_day", (u,)))
+
+    def test_g32_p2_a_lived_day_inside_the_leg(self):
+        master, slave = after_clash(D(2027, 1, 29), D(2027, 2, 4),
+                                    {A_LEAGUE[23]: D(2027, 2, 4), B_LEAGUE[23]: D(2027, 2, 7)})
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("master", "", False, "clash_leg_lived_day", (D(2027, 1, 29), D(2027, 1, 31))))
+        # 31/01 an agenda stop: S1 = 31/01, no P2 (the master stops there: C6)
+        master, slave = after_clash(D(2027, 1, 29), D(2027, 1, 31),
+                                    {A_LEAGUE[23]: D(2027, 2, 4), B_LEAGUE[23]: D(2027, 2, 7)})
+        syncfake.put_agenda(master, 0, layout.AGENDA_KIND_STOP, D(2027, 1, 31))
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("slave", "clash_jump", False, "", (D(2027, 1, 29), D(2027, 1, 31))))
+
+    def p3(self):
+        u, s1 = D(2026, 9, 25), D(2026, 9, 29)
+        master, slave = after_clash(u, s1, {A_LEAGUE[5]: s1})
+        loop.play(master, B_LEAGUE[5], 0, 1)           # B - E of 26/09, simulated by the master
+        return master, slave
+
+    def test_g33_p3_q2s_a_b_match_inside_the_leg(self):
+        master, slave = self.p3()
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("master", "", False, "clash_leg_b_match",
+                          (D(2026, 9, 25), (B_LEAGUE[5],), D(2026, 9, 26))))
+        self.assertFalse(giro.proven.CLASH_LEG_ACCEPT)
+
+    def test_g33_passed_match_with_no_clash_or_before_it_is_as_before(self):
+        master, slave = at(D(2026, 9, 29), D(2026, 9, 25), {A_LEAGUE[5]: D(2026, 9, 29)})
+        loop.play(master, B_LEAGUE[5], 0, 1)
+        self.assertEqual(fmove(master, slave).blocked, "master_played_b")
+        master, slave = self.p3()
+        unplay(slave, B_LEAGUE[4])                     # B's 19/09, before u, played in the master only
+        # (a copy from before 19/09 helps: the restore text of `master_played_b`, not P3's)
+        for accept in (False, True):
+            with self.subTest(accept=accept), mock.patch.object(giro.proven, "CLASH_LEG_ACCEPT", accept):
+                m = fmove(master, slave)
+                self.assertEqual((m.blocked, m.data), ("master_played_b", (B_LEAGUE[4], B_LEAGUE[5])))
+
+    def test_g33_q2a_switch_on_the_jump_with_the_numbers(self):
+        master, slave = self.p3()
+        with mock.patch.object(giro.proven, "CLASH_LEG_ACCEPT", True):
+            self.assertEqual(rw(fmove(master, slave)),
+                             ("slave", "clash_jump", False, "",
+                              (D(2026, 9, 25), D(2026, 9, 29), (B_LEAGUE[5],))))
+
+    def test_g34_p4_a_loan_end_inside_the_leg(self):
+        u, s1 = D(2026, 9, 25), D(2026, 9, 29)
+        master, slave = after_clash(u, s1, {A_LEAGUE[5]: s1, B_LEAGUE[5]: D(2026, 10, 1)})
+        b_loan(master, slave, D(2026, 9, 27))
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("master", "", False, "clash_leg_loan_end", (u, D(2026, 9, 27), 90)))
+
+    def test_g35_c4_the_master_past_its_first_stop(self):
+        u = D(2027, 1, 28)
+        master, slave = after_clash(u, D(2027, 2, 2), {B_LEAGUE[23]: D(2027, 2, 9)})
+        self.assertEqual(rw(fmove(master, slave)),
+                         ("master", "", False, "clash_leg_passed", (u, D(2027, 1, 30))))
+
+    def test_g35_q2a_a_passed_match_on_or_after_s1(self):
+        u, s1 = D(2026, 9, 25), D(2026, 9, 26)
+        master, slave = after_clash(u, D(2026, 10, 1), {B_LEAGUE[5]: D(2026, 9, 27)})
+        loop.play(master, A_LEAGUE[5], 1, 0)
+        loop.play(master, B_LEAGUE[5], 0, 1)          # on 27/09, after S1 26/09
+        with mock.patch.object(giro.proven, "CLASH_LEG_ACCEPT", True):
+            self.assertEqual(rw(fmove(master, slave)),
+                             ("master", "", False, "clash_leg_passed", (u, s1)))
+        self.assertEqual(fmove(master, slave).blocked, "master_played_b")
+
+
+class AheadTest(unittest.TestCase):
+    """g36: `giro.ahead` and `Move.ahead` (design sec 2.8.3)."""
+
+    def warn(self, master, slave):
+        return giro.ahead(bytes(master), bytes(slave), A, B)
+
+    def test_p1_a_clash_on_a_lived_day(self):
+        master, slave = at(D(2027, 1, 20), D(2027, 1, 20))
+        cup((master, slave), CLASH, D(2027, 1, 31), B, A)
+        self.assertEqual(self.warn(master, slave), (("ahead_clash_on_lived_day", (D(2027, 1, 31),)),))
+
+    def p2(self):
+        master, slave = at(D(2027, 1, 20), D(2027, 1, 20),
+                           {A_LEAGUE[23]: D(2027, 2, 4), B_LEAGUE[23]: D(2027, 2, 7)})
+        cup((master, slave), CLASH, D(2027, 1, 29), B, A)
+        return master, slave
+
+    def test_p2_only_with_an_informed_agenda(self):
+        master, slave = self.p2()
+        self.assertEqual(self.warn(master, slave), ())                   # no agenda entry
+        syncfake.put_agenda(master, 0, layout.AGENDA_KIND_STOP, D(2027, 1, 10))
+        self.assertEqual(self.warn(master, slave), ())                   # latest before dc
+        syncfake.put_agenda(master, 1, layout.AGENDA_KIND_STOP, D(2027, 2, 20))
+        self.assertEqual(self.warn(master, slave),
+                         (("ahead_clash_leg_lived_day", (D(2027, 1, 29), D(2027, 1, 31), D(2027, 2, 4))),))
+        syncfake.put_agenda(master, 2, layout.AGENDA_KIND_STOP, D(2027, 1, 31))   # 31/01 a stop
+        self.assertEqual(self.warn(master, slave), ())
+
+    def p3(self):
+        master, slave = at(D(2026, 9, 20), D(2026, 9, 20), {A_LEAGUE[5]: D(2026, 9, 29)})
+        cup((master, slave), CLASH, D(2026, 9, 25), B, A)
+        return master, slave
+
+    def test_p3_a_b_match_inside_the_leg(self):
+        master, slave = self.p3()
+        self.assertEqual(self.warn(master, slave),
+                         (("ahead_clash_leg_b_match", (D(2026, 9, 25), D(2026, 9, 26), D(2026, 9, 29))),))
+        # A gets a match on B's day (S1 = 26/09): a B match on S1 itself gives nothing
+        cup((master, slave), B_CUP, D(2026, 9, 26), A, C)
+        self.assertEqual(self.warn(master, slave), ())
+
+    def test_p3_read_in_the_masters_world(self):
+        master, slave = at(D(2026, 9, 20), D(2026, 9, 20),
+                           {A_LEAGUE[5]: D(2026, 9, 29), B_LEAGUE[5]: D(2026, 10, 1)})
+        cup((master, slave), CLASH, D(2026, 9, 25), B, A)
+        self.assertEqual(self.warn(master, slave), ())
+        cup((slave,), B_CUP, D(2026, 9, 27), B, C)                     # only the slave's draw
+        self.assertEqual(self.warn(master, slave), ())
+        master2 = bytearray(master)
+        cup((master2,), B_CUP, D(2026, 9, 27), B, C)                   # only the master's
+        _, plain_slave = at(D(2026, 9, 20), D(2026, 9, 20),
+                            {A_LEAGUE[5]: D(2026, 9, 29), B_LEAGUE[5]: D(2026, 10, 1)})
+        cup((plain_slave,), CLASH, D(2026, 9, 25), B, A)
+        self.assertEqual(self.warn(master2, plain_slave), (
+            ("ahead_clash_leg_b_match", (D(2026, 9, 25), D(2026, 9, 27), D(2026, 9, 29))),))
+
+    def test_p4_a_running_loan_ending_inside_the_leg(self):
+        master, slave = at(D(2026, 9, 20), D(2026, 9, 20),
+                           {A_LEAGUE[5]: D(2026, 9, 29), B_LEAGUE[5]: D(2026, 10, 1)})
+        cup((master, slave), CLASH, D(2026, 9, 25), B, A)
+        running_loan(slave, D(2026, 9, 27))
+        self.assertEqual(self.warn(master, slave),
+                         (("ahead_clash_leg_loan_end", (D(2026, 9, 25), D(2026, 9, 27), 90, D(2026, 9, 29))),))
+
+    def test_ahead_on_every_move_with_option_due_and_blocked(self):
+        master, slave = self.p3()
+        expected = self.warn(master, slave)
+        loan = dl(3, "done", "loan_ab", months=6, loan_end=D(2026, 10, 1), option_fee=1, option_wage=1)
+        m = dmove(master, slave, None, [loan])
+        self.assertEqual((m.ahead, m.warning), (expected, "option_due"))
+        m = dmove(master, slave, None, [loan, dl(4, date=D(2026, 9, 1))])
+        self.assertEqual((m.blocked, m.ahead), ("deal_date_passed", expected))
+        # no clash ahead: empty
+        self.assertEqual(move(*at(D(2026, 9, 20), D(2026, 9, 20))).ahead, ())
 
 
 if __name__ == "__main__":

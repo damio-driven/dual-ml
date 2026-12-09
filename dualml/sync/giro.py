@@ -8,11 +8,11 @@ which the caller shows as a stop.
 """
 import datetime
 from dataclasses import dataclass
-from typing import Sequence
+from typing import NamedTuple, Sequence
 
 from dualml import blockmap
-from dualml.sync import (SyncError, bmatches, cups, deals, layout as L, matches, overlay, returnb,
-                         standings, turns)
+from dualml.sync import (SyncError, aimoves, bmatches, cups, deals, gate, layout as L, matches, overlay,
+                         proven, returnb, standings, turns)
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,8 @@ class Move:
     next match (read in the slave, see `_effective_b_match`), None when it has
     none. `master_stop`: the master's predicted next stop. `warning`: a line told with
     whatever the move is (Task 14: "option_due"), "" for none; `warning_data` its data.
+    `ahead` (F-3, design sec 2.8.3): the early warnings of `ahead`, a tuple of (code, data),
+    set on every Move `next_move` returns (blocked ones included).
     """
     world: str
     reason: str
@@ -35,6 +37,7 @@ class Move:
     data: tuple = ()
     warning: str = ""
     warning_data: tuple = ()
+    ahead: tuple = ()
 
 
 def _effective_b_match(world: bytes, slave: bytes, a: int, b: int) -> matches.Detail | None:
@@ -116,8 +119,153 @@ def _deal_row(master: bytes, slave: bytes, b: int, b_digest: str | None, dm: dat
     return None
 
 
+def _window(day: datetime.date) -> bool:
+    """[V2] A transfer window: 01/07-31/08 or 01/01-31/01 (design sec 2.1)."""
+    return day.month in (1, 7, 8)
+
+
+def ai_moves_count(master: bytes, slave: bytes, a: int, b: int, base: bytes | None,
+                   pending_deals: Sequence[deals.Deal] = ()) -> int:
+    """F-3 `n` (design sec 2.1): the AI moves `aimoves.classify` finds with the pair's base,
+    the players of `aimoves.loan_ends` (its notes and stops) and of the deals
+    (`deals.explained`) left out, as `steps.slave_step` does. Classify's stops are not
+    read; without a base there are no moves. A raise propagates (SyncError)."""
+    left, notes, stops = aimoves.loan_ends(master, slave, a, b)
+    out = left | frozenset(f.data[0] for f in notes + stops)
+    moves, _ = aimoves.classify(master, slave, base, a, b,
+                                explained=deals.explained(pending_deals) | out)
+    return len(moves)
+
+
+class Leg(NamedTuple):
+    """`clash_leg`'s answer. `row1`: row 1's P3 variant answers (a blocked code); `code`: the
+    blocked code, "" for row C6 (`clash_jump`); `data`: its data; `accepted`: [Q2-A] the
+    passed numbers the accept path takes (empty with the switch off), `first` the earliest
+    of their dates (None when empty)."""
+    row1: bool
+    code: str
+    data: tuple
+    accepted: tuple = ()
+    first: datetime.date | None = None
+
+
+def clash_leg(master: bytes, slave: bytes, a: int, b: int, base: bytes | None = None,
+              pending_deals: Sequence[deals.Deal] = (), accept: bool | None = None, *,
+              world: bytes | None = None, passed: tuple[int, ...] | None = None,
+              n: int | None = None) -> Leg | None:
+    """F-3 row 1's P3 variant and row C (design sec 2.2): the answer after a clash, by the
+    advice, shared by `next_move` and `steps.slave_step` (one place for the conditions).
+
+    None unless U (`bmatches.clash_in_master`, date u) exists with ds == u < dm. S1 =
+    `turns.first_stop_after(master, u)`. `passed`: `turns.master_passed_b_match` (dates read
+    in the master's world, slave's numbering). `accept`: [Q2-A] the accept path,
+    `proven.CLASH_LEG_ACCEPT` when None (the acceptance flag passes True).
+    Row 1: a passed match dated on or before u (or undated) -> `master_played_b` (the passed
+    numbers) as today (a copy from before it helps). Else, the accept path off: those dated
+    in (u, S1) give `clash_leg_b_match` (u, their numbers, the earliest date) [Q2-S], none of
+    them `master_played_b` as today. With the accept path row 1 does not answer.
+    Row C, the first that holds: C1 u a period's last day -> `clash_on_lived_day` (u,); C2
+    F = `gate.lived_day_crossed(u, dm)` with u < F < S1 -> `clash_leg_lived_day` (u, F); C3
+    (fail-safe) a day d of `aimoves.loan_ends`' stops with u <= d < S1 ->
+    `clash_leg_loan_end` (u, d, player); C4 a lived day or a loan-stop day in [S1, dm), or
+    (accept path) a passed match dated on or after S1 -> `clash_leg_passed` (u, S1); C5 `n`
+    > 0 -> `clash_ai_moves` (n, u); C6 "" with (u, dm), plus (the passed numbers,) on the
+    accept path when there are any. Read-only; a raise propagates."""
+    if world is None:
+        world = bmatches.master_world(master, slave, a, b)[0]
+    clash = bmatches.clash_in_master(world, slave, a, b)
+    if clash is None or clash.date is None:
+        return None
+    u = clash.date
+    dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
+    if not ds == u < dm:
+        return None
+    s1 = turns.first_stop_after(master, u)
+    if accept is None:
+        accept = proven.CLASH_LEG_ACCEPT
+    if passed is None:
+        passed = turns.master_passed_b_match(master, slave, a, b)
+    dated = []
+    for number in passed:
+        d = matches.detail(world, number)
+        dated.append((d.date if d is not None else None, number))
+    taken: tuple[int, ...] = ()
+    late_passed = False
+    if passed:
+        if any(d is None or d <= u for d, _ in dated):
+            return Leg(True, "master_played_b", tuple(passed))      # passed before the clash
+        if accept:
+            taken = tuple(x for d, x in sorted(dated) if d < s1)
+            late_passed = any(d >= s1 for d, _ in dated)
+        else:
+            inside = sorted((d, x) for d, x in dated if d < s1)
+            if inside:
+                return Leg(True, "clash_leg_b_match", (u, tuple(x for _, x in inside), inside[0][0]))
+            return Leg(True, "master_played_b", tuple(passed))
+    if (u.month, u.day) in L.PERIOD_LAST_DAYS:                                  # C1 (P1)
+        return Leg(False, "clash_on_lived_day", (u,))
+    f = gate.lived_day_crossed(u, dm)
+    if f is not None and u < f < s1:                                            # C2 (P2)
+        return Leg(False, "clash_leg_lived_day", (u, f))
+    loans = sorted((x.data[1], x.data[0]) for x in aimoves.loan_ends(master, slave, a, b)[2])
+    for d, player in loans:                                                     # C3 (P4)
+        if u <= d < s1:
+            return Leg(False, "clash_leg_loan_end", (u, d, player))
+    if (gate.lived_day_crossed(s1, dm) is not None or any(s1 <= d < dm for d, _ in loans)
+            or late_passed):                                                    # C4
+        return Leg(False, "clash_leg_passed", (u, s1))
+    if n is None:
+        n = ai_moves_count(master, slave, a, b, base, pending_deals)
+    if n > 0:                                                                   # C5
+        return Leg(False, "clash_ai_moves", (n, u))
+    first = min(d for d, x in dated if x in taken) if taken else None
+    return Leg(False, "", (u, dm) + ((taken,) if taken else ()), taken, first)  # C6
+
+
+def ahead(master: bytes, slave: bytes, a: int, b: int,
+          pending_deals: Sequence[deals.Deal] = ()) -> tuple:
+    """F-3 (design sec 2.8.3): the early warnings of the permanent stops after a clash. For
+    each match of B against A unplayed in the slave and dated on or after the slave's date
+    (dc), in date order, with S1 = `turns.first_stop_after(master, dc)`:
+    - ("ahead_clash_on_lived_day", (dc,)) when dc is a period's last day (P1);
+    - ("ahead_clash_leg_lived_day", (dc, F, S1)) when a lived day F lies in (dc, S1) and the
+      master's agenda is informed (its latest 0x0E entry on or after dc) (P2);
+    - ("ahead_clash_leg_b_match", (dc, date, S1)) for B's first match against a third club
+      dated in (dc, S1), strictly, read in the master's world (`bmatches.master_world`, the
+      slave's numbering: the master's game plays the master's draw) (P3);
+    - ("ahead_clash_leg_loan_end", (dc, d, player, S1)) for each running B loan
+      (`aimoves.loan_days` of the slave) ending in [dc, S1) (P4, fail-safe).
+    `pending_deals` is not read (the signature of the turn rule). Pure, read-only; a raise
+    propagates (SyncError)."""
+    ds = blockmap.current_date(slave)
+    world = bmatches.master_world(master, slave, a, b)[0]
+    agenda = turns.agenda_stops(master)
+    latest = max(agenda) if agenda else None
+    clashes = sorted((d.date, d.number) for d in matches.club_details(slave, b)
+                     if not d.played and d.date is not None and a in (d.home, d.away) and d.date >= ds)
+    if not clashes:
+        return ()
+    thirds = sorted((d.date, d.number) for d in matches.club_details(world, b)
+                    if d.date is not None and a not in (d.home, d.away))
+    loans = aimoves.loan_days(slave, a, b)
+    found = []
+    for dc, _ in clashes:
+        s1 = turns.first_stop_after(master, dc)
+        if (dc.month, dc.day) in L.PERIOD_LAST_DAYS:
+            found.append(("ahead_clash_on_lived_day", (dc,)))
+        f = gate.lived_day_crossed(dc + datetime.timedelta(days=1), s1)
+        if f is not None and latest is not None and latest >= dc:
+            found.append(("ahead_clash_leg_lived_day", (dc, f, s1)))
+        third = next((d for d, _ in thirds if dc < d < s1), None)
+        if third is not None:
+            found.append(("ahead_clash_leg_b_match", (dc, third, s1)))
+        found += [("ahead_clash_leg_loan_end", (dc, end, player, s1))
+                  for player, end in loans if dc <= end < s1]
+    return tuple(found)
+
+
 def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
-              pending_deals: Sequence[deals.Deal] = ()) -> Move:
+              pending_deals: Sequence[deals.Deal] = (), base: bytes | None = None) -> Move:
     """The product's turn rule; the first row that applies decides.
 
     `b_digest`: club B's digest the last master step gave (`steps.Step.b_digest`).
@@ -200,12 +348,18 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
     end = datetime.date(standings.season_year(min(dm, ds)) + 1, *L.SEASON_LAST_DAY)
     due = deals.option_due(pending_deals, dm)
     warn = ("option_due", due[0]) if due else ("", ())
+    early = ahead(master, slave, a, b, pending_deals)
+    loan_stops = aimoves.loan_ends(master, slave, a, b)[2]
+    n = ai_moves_count(master, slave, a, b, base, pending_deals)
+    clash = bmatches.clash_in_master(world, slave, a, b)
+    u = clash.date if clash is not None else None
+    leg = clash_leg(master, slave, a, b, base, pending_deals, world=world, passed=passed, n=n)
 
     def move(where: str, reason: str, may: bool, blocked: str = "", data: tuple = ()) -> Move:
-        return Move(where, reason, may, b_match, stop, blocked, data, *warn)
+        return Move(where, reason, may, b_match, stop, blocked, data, *warn, early)
 
     def slave_move(reason: str, data: tuple = ()) -> Move:
-        """Rows 6-8: the slave may advance, unless its next stop reaches the season
+        """Rows 6-8, W and G1: the slave may advance, unless its next stop reaches the season
         end (P10, Plan decision 5: the worlds never reach 30/06). A match of B dated
         today in the slave stays playable (P13: playing it does not move the date)."""
         today = any(not d.played and d.date == ds for d in matches.club_details(slave, b))
@@ -221,8 +375,37 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
         return move("master", "master_catches_up", False,
                     data=(matches.next_unplayed(master, b).date,))
 
-    # 1
-    if passed:
+    def guard(x: datetime.date) -> bool:
+        """The walk guard (R-m1): no slave answer passes a clash the master holds played."""
+        return u is None or u > x
+
+    against_a = eff is not None and a in (eff.home, eff.away)
+    dc_part = (eff.date,) if against_a else (u,) if u is not None and ds < u else ()
+
+    def barrier(m: Move) -> Move:
+        """G1 on a master Move that may advance (rows 4, 5 with dm < dc, 9): the first term by
+        rank lying before `stop` sends the slave first, when the guard holds."""
+        if m.world != "master" or not m.may_advance or m.blocked:
+            return m
+        days = sorted((d, p) for p, d in aimoves.loan_days(slave, a, b) if max(dm, ds) <= d < stop)
+        lived = gate.lived_day_crossed(ds, stop)
+        if n > 0 and ds < stop and dm <= ds:                  # 1 (dm > ds: W1 decided)
+            term = (ds, "ai_moves_meet", (n, ds))
+        elif lived is not None:                                 # 2
+            term = (lived, "boundary", (lived,))
+        elif days:                                              # 3
+            term = (days[0][0], "loan_end_first", days[0])
+        elif dm <= ds < stop and (_window(dm) or _window(stop)):    # 4 [V2]
+            term = (ds, "window_slave_first", (ds,))
+        else:
+            return m
+        x, reason, data = term
+        return slave_move(reason, data + dc_part) if guard(x) else m
+
+    # 1 (F-3: the P3 variant after a clash, `clash_leg`)
+    if passed and (leg is None or leg.row1):
+        if leg is not None:
+            return move("master", "", False, leg.code, leg.data)
         return move("master", "", False, "master_played_b", passed)
     # 2
     clashes = _clashes_played_in_slave(world, slave, a, b)
@@ -246,13 +429,31 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
     if row is not None:
         where, reason, blocked, data = row
         return move(where, reason, False, blocked, data)
-    against_a = eff is not None and a in (eff.home, eff.away)
+    # M0 (F-3): the moves are undone at one date, by the master's passage
+    if n > 0 and dm == ds:
+        return move("master", "ai_moves_undo", False, data=(n,))
+    # C (F-3): after a clash, by the advice
+    if leg is not None:
+        if leg.code:
+            return move("master", "", False, leg.code, leg.data)
+        return move("slave", "clash_jump", False, data=leg.data)
+    # W (F-3): the master already past a barrier; the slave walks
+    if dm > ds:
+        if n > 0 and (u is None or u >= dm):                                    # W1
+            return slave_move("ai_moves_meet", (n, dm) + dc_part)
+        lived = gate.lived_day_crossed(ds, dm)
+        days = sorted((f.data[1], f.data[0]) for f in loan_stops if ds <= f.data[1] < dm)
+        if lived is not None and (not days or lived <= days[0][0]):            # W2, F wins a tie
+            if guard(lived):
+                return slave_move("boundary", (lived,) + dc_part)
+        elif days and guard(days[0][0]):
+            return slave_move("loan_end_first", days[0] + dc_part)
     # 4
     if eff is not None and not against_a:
         w = matches.detail(world, eff.number)
         if w is None or (w.home, w.away) != (eff.home, eff.away):
             if stop < eff.date and _before_master_b_match(master, b, stop):
-                return move("master", "b_fixture_unknown", True)
+                return barrier(move("master", "b_fixture_unknown", True))
             return move("master", "b_fixture_unknown", False, "b_fixture_conflict", (eff.number,))
     # 5
     if against_a:
@@ -263,7 +464,7 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
         if dm < dc:
             if not _before_master_b_match(master, b, stop, a):  # P12: an unreturned B match first
                 return catch_up()
-            return move("master", "clash", True)
+            return barrier(move("master", "clash", True))
         if dm == dc and ds == dc:
             if b_digest is not None and b_digest == overlay.club_digest(slave, b):
                 return move("master", "clash", True)
@@ -272,16 +473,20 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
             return move("slave", "align_before_clash", False)
         raise SyncError("clash #%d of %s still unplayed with the master at %s and the slave at %s"
                         % (eff.number, dc, dm, ds))
-    # 6
+    # 6 (F-3: guarded, + dc)
     for f in sorted(datetime.date(ds.year, m, d) for m, d in L.PERIOD_LAST_DAYS):
         if ds <= f < stop:
-            return slave_move("boundary", (f,))
-    # 7
+            if guard(f):
+                return slave_move("boundary", (f,) + dc_part)
+            break
+    # 7 (F-3: waits for the meeting while moves wait with the master behind)
     latest = _latest_played(slave, b)
-    if latest is not None and latest.comp != league and latest.date >= ds:
+    if latest is not None and latest.comp != league and latest.date >= ds and not (n > 0 and dm < ds):
         return slave_move("cup_day")
-    # 8
+    # 8 (F-3: B's match on the slave's day while moves wait, the master not past it)
+    if n > 0 and dm < ds and eff is not None and eff.date == ds and stop <= ds:
+        return move("slave", "b_match_meet", False, data=(ds, n))
     if eff is not None and eff.date <= stop:
         return slave_move("b_match_first")
     # 9
-    return catch_up()
+    return barrier(catch_up())
