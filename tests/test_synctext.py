@@ -1640,12 +1640,13 @@ class ProvaTextsTest(unittest.TestCase):
                          "Registro.")
         # F-8 (m-8, m-9): the normal way named; «nessuna scrittura» was false where F-6's adoption
         # had just saved a pre-F-6 coppia.json (said by its own line): no deal, nothing in the game
-        self.assertEqual(T.TEST_NOT_MARKED,
-                         "Questa coppia non è una coppia di prova: --prova-affari vale solo su una coppia di "
-                         "prova (nata con python -m dualml.syncstep nascita --coppia-di-prova, o scritta da "
-                         "uno script di prova). Il segno si mette solo alla nascita: una coppia già cominciata "
-                         "non può prenderlo. Nessun affare registrato e niente scritto nel gioco. Senza "
-                         "--prova-affari il comando funziona come sempre.")
+        # T2: one wording for the three test flags; the flag actually refused is named
+        self.assertEqual(T.TEST_NOT_MARKED.format(flag="--prova-tabelle"),
+                         "Questa coppia non è una coppia di prova: --prova-tabelle vale solo su una coppia "
+                         "di prova (nata con python -m dualml.syncstep nascita --coppia-di-prova, o scritta "
+                         "da uno script di prova). Il segno si mette solo alla nascita: una coppia già "
+                         "cominciata non può prenderlo. Niente registrato e niente scritto nel gioco. Senza "
+                         "--prova-tabelle il comando funziona come sempre.")
         # F-9 (review of F-8, m-8): the exception after «Dettaglio tecnico», not inside the sentence
         self.assertEqual(T.TEST_PAIR_BANNER_FAILED % "rotto",
                          "La finestra non riesce a dire se questa è una coppia di prova: il titolo e la "

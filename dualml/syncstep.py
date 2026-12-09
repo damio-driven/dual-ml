@@ -35,7 +35,7 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
             (`pair.mark_prova`, ruling R91): DualML's folder said, the warning, and
             the master's slot number asked (or `--conferma-slot N`; `--si` never
             skips it) before the first save. Only a test pair whose mark fits takes
-            `--prova-affari` (`_GATED`, `_gate_ok`).
+            a test flag (`--prova-affari`, `--prova-passi-6-7`, `--prova-tabelle`: `_GATED`, `_gate_ok`).
 `tabelle`   the master's tables copied into the slave right after `esegui`
             wrote its transplant, before the save and reload (acceptance check
             T-1): the copy rule on the master's region photograph and the live
@@ -189,10 +189,9 @@ _COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG, PROVA_AFFARI_FLAG), "
              "tabelle": (YES_FLAG, PROVA_TABELLE_FLAG), "misura": ()}
 # the command that takes `--conferma-slot N`, and the flag it needs
 _SLOT_NEEDS = {"esegui": PROVA_AFFARI_FLAG, "nascita": TEST_BIRTH_FLAG}
-# ruling R91: the test flags that run only on a test pair whose mark fits (`_gate_ok`). P3 (the
-# owner's question): adding PROVA_FLAG or PROVA_TABELLE_FLAG here is the whole change - `_esegui`
-# and `_tabelle` already call the gate
-_GATED = frozenset({PROVA_AFFARI_FLAG})
+# ruling R91: the test flags that run only on a test pair whose mark fits (`_gate_ok`). T2 (R137
+# (4)): PROVA_FLAG and PROVA_TABELLE_FLAG too - `_esegui` and `_tabelle` call the gate
+_GATED = frozenset({PROVA_AFFARI_FLAG, PROVA_FLAG, PROVA_TABELLE_FLAG})
 VOLTE_FLAG = "--volte"
 MISURA_DEFAULT = 20
 
@@ -471,8 +470,13 @@ def _gate_ok(p: pair.Pair, flags, env: Env, say) -> bool:
     when no gated flag is given."""
     if not _GATED & set(flags) or pair.is_prova_pair(p, env.cfg, _pair_dir(env)):
         return True
-    say(synctext.TEST_NOT_MARKED)
+    say(_not_marked(flags))
     return False
+
+
+def _not_marked(flags) -> str:
+    """TEST_NOT_MARKED naming the first gated flag given (in the order given)."""
+    return synctext.TEST_NOT_MARKED.format(flag=next(f for f in flags if f in _GATED))
 
 
 def _blocked_text(p: pair.Pair, names: synctext.Names) -> str:
@@ -1807,7 +1811,7 @@ def _guarded(command, flags, env: Env, out, ask, clock) -> int:
     gated = bool(_GATED & set(flags))
     if command in _READ_ONLY:
         if gated:
-            out(synctext.TEST_NOT_MARKED)
+            out(_not_marked(flags))
             return 1
     else:
         p = _load(env, out)

@@ -422,13 +422,14 @@ TEST_PAIR_NO_BINDING = (
     "niente. Per continuare rimetti il coppia.json com'era, se ne hai una copia (DualML non ne tiene). Se "
     "invece vuoi chiudere questa coppia di proposito, nella finestra di DualML registra altri club: DualML "
     "chiede conferma.")
-# syncstep: --prova-affari on a pair that is not a valid test pair. F-8 (m-9): not «nessuna
-# scrittura» (F-6's one-time adoption may just have saved a coppia.json of before F-6, said by
-# its own line); (m-8) the normal way named
-TEST_NOT_MARKED = ("Questa coppia non è una coppia di prova: --prova-affari vale solo su una coppia di prova "
+# syncstep: a test flag (`_GATED`: --prova-affari, --prova-passi-6-7, --prova-tabelle) on a pair that
+# is not a valid test pair; {flag} is the flag actually refused. F-8 (m-9): not «nessuna scrittura»
+# (F-6's one-time adoption may just have saved a coppia.json of before F-6, said by its own line);
+# (m-8) the normal way named. T2: one wording for the three flags, so no «affare» in it
+TEST_NOT_MARKED = ("Questa coppia non è una coppia di prova: {flag} vale solo su una coppia di prova "
                    "(nata con python -m dualml.syncstep nascita --coppia-di-prova, o scritta da uno script "
                    "di prova). Il segno si mette solo alla nascita: una coppia già cominciata non può "
-                   "prenderlo. Nessun affare registrato e niente scritto nel gioco. Senza --prova-affari "
+                   "prenderlo. Niente registrato e niente scritto nel gioco. Senza {flag} "
                    "il comando funziona come sempre.")
 # syncstep nascita --coppia-di-prova: DualML's folder (% the folder), then the warning (% master
 # slot, A, slave slot, B) before the master's slot number is asked

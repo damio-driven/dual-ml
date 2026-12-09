@@ -850,6 +850,7 @@ class EseguiTest(SyncStepCase):
 
 
 class ProvaTest(SyncStepCase):
+    MARKED = True                          # a test pair: --prova-passi-6-7 passes the gate (T2)
     def prova_env(self, digest=True, **kw):
         self.master, self.slave = prova_pair()
         self.set_pair(b_digest=overlay.club_digest(self.slave, B) if digest else None)
@@ -1008,6 +1009,7 @@ class Stage21Test(SyncStepCase):
 
 class TabelleTest(SyncStepCase):
     """Acceptance check T-1: `esegui`, `tabelle --prova-tabelle`, save, reload, `verifica`."""
+    MARKED = True                          # a test pair: --prova-tabelle passes the gate (T2)
 
     def tabelle_env(self, region_sha=None):
         """The slave's transplant written by `esegui` (its pending on disk, the
@@ -3203,7 +3205,8 @@ class ProvaGateTest(ProvaCaseMixin, SyncStepCase):
         self.out.clear()
         self.prompts.clear()
         self.assertEqual(self.run_cmd(argv, ["3"]), 1)
-        self.assertEqual(self.out, [synctext.TEST_NOT_MARKED])
+        flag = next(f for f in argv if f in syncstep._GATED)
+        self.assertEqual(self.out, [synctext.TEST_NOT_MARKED.format(flag=flag)])   # names the flag refused
         self.assertEqual(self.prompts, [])                  # no slot asked
         self.assertEqual(self.log, [])                      # no poll, no game read
         self.assert_no_write()
@@ -3252,7 +3255,7 @@ class ProvaGateTest(ProvaCaseMixin, SyncStepCase):
         gated = frozenset({syncstep.PROVA_AFFARI_FLAG})
         elsewhere = self.seeded(pair_dir=os.path.join(self.root, "altra"))
         self.assertFalse(syncstep._gate_ok(elsewhere, gated, self.e, self.out.append))
-        self.assertEqual(self.out, [synctext.TEST_NOT_MARKED])
+        self.assertEqual(self.out, [synctext.TEST_NOT_MARKED.format(flag=syncstep.PROVA_AFFARI_FLAG)])
         self.out.clear()
         self.assertTrue(syncstep._gate_ok(self.seeded(), gated, self.e, self.out.append))
         self.assertTrue(syncstep._gate_ok(pair.Pair(), frozenset({"--si"}), self.e, self.out.append))
@@ -3295,22 +3298,50 @@ class ProvaGateTest(ProvaCaseMixin, SyncStepCase):
         with self.assertRaises(TypeError):
             syncstep._deal_pair(self.e, self.out.append, any_stop=False)
 
-    def test_b12_each_later_gate_is_one_line(self):
-        self.assertEqual(syncstep._GATED, frozenset({syncstep.PROVA_AFFARI_FLAG}))
+    PROVA_ARGV = {syncstep.PROVA_FLAG: ["esegui", "--si", "--prova-passi-6-7"],
+                  syncstep.PROVA_TABELLE_FLAG: ["tabelle", "--si", "--prova-tabelle"]}
+
+    def test_b12_every_test_flag_is_gated(self):
+        # T2 (R137 (4)): the two flags that were left out are in the gate now
+        self.assertEqual(syncstep._GATED, frozenset({syncstep.PROVA_AFFARI_FLAG, syncstep.PROVA_FLAG,
+                                                     syncstep.PROVA_TABELLE_FLAG}))
+
+    def test_b12_no_mark_is_refused_before_anything_is_read_or_written(self):
         master, slave = slave_go()
         self.set_pair(b_digest=overlay.club_digest(slave, B))
-        for flag, argv in ((syncstep.PROVA_TABELLE_FLAG, ["tabelle", "--si", "--prova-tabelle"]),
-                           (syncstep.PROVA_FLAG, ["esegui", "--si", "--prova-passi-6-7"])):
+        for flag, argv in self.PROVA_ARGV.items():
             with self.subTest(flag):
-                # with the real gate: as today
+                self.env(slave, "slave", master)
+                self.refused_unmarked(argv)
+
+    def test_b12_a_fitting_mark_runs_as_before(self):
+        master, slave = slave_go()
+        for flag, argv in self.PROVA_ARGV.items():
+            with self.subTest(flag):
+                pair.save(self.seeded(b_digest=overlay.club_digest(slave, B)), self.pair_path)
                 self.env(slave, "slave", master)
                 self.out.clear()
                 self.run_cmd(argv)
-                self.assertNotIn(synctext.TEST_NOT_MARKED, self.out)
-                # P3: the flag put into _GATED is the whole change
+                self.assertNotIn(synctext.TEST_NOT_MARKED.format(flag=flag), self.out)
+
+    def test_b12_the_mark_of_another_pair_is_refused(self):
+        master, slave = slave_go()
+        self.env(slave, "slave", master)
+        elsewhere = self.seeded(pair_dir=os.path.join(self.root, "altra"))
+        for flag in self.PROVA_ARGV:
+            with self.subTest(flag, how="gate"):
+                self.out.clear()
+                self.assertFalse(syncstep._gate_ok(elsewhere, frozenset({flag}), self.e, self.out.append))
+                self.assertEqual(self.out, [synctext.TEST_NOT_MARKED.format(flag=flag)])
+        for flag, argv in self.PROVA_ARGV.items():          # through the command: held, nothing done
+            with self.subTest(flag, how="command"):
+                pair.save(elsewhere, self.pair_path)
                 self.env(slave, "slave", master)
-                with mock.patch.object(syncstep, "_GATED", syncstep._GATED | {flag}):
-                    self.refused_unmarked(argv)
+                self.log.clear()
+                self.out.clear()
+                self.assertEqual(self.run_cmd(argv), 1)
+                self.assertEqual(self.log, [])
+                self.assert_no_write()
 
 
 class ProvaHoldStepTest(ProvaCaseMixin, SyncStepCase):
