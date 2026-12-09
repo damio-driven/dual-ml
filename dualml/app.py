@@ -39,6 +39,10 @@ DUMP_UNREADABLE = "blocco non leggibile"
 DUMP_CHANGED = "il mondo in gioco è cambiato"
 DUMP_SAVED = "Dump n. %d salvato: %s al %s."
 AUTO_REFUSED = "Passaggio automatico non possibile adesso: segui il consiglio."
+# F-3 (D4/D10, design sec 2.7): a refused press is a line under the advice, no box. On the
+# AUTO_REFUSED paths the line is AUTO_REFUSED itself, without the prefix (m8: «Passaggio» once)
+REFUSAL_LINE = "Passaggio rifiutato: %s"
+REFUSAL_COLOUR = "#9c2a00"
 AUTO_WAIT = "Attendo che il gioco sia fermo…"
 # the line next to the buttons when the menu signal says no (in this order)
 AUTO_MENU_WAIT = "Attendo il menu della Master League…"
@@ -92,9 +96,12 @@ CHAIN_BUTTON = "«Esegui passaggio»"
 # line. Deliberate: a longer text - a stop or a hold (up to 12 lines today: a test pair's hold
 # made in another DualML folder) - grows the area and moves the buttons down, never cut. Holds
 # are rare states and «Esegui passaggio» is off in them; the turn's advice is the everyday one,
-# and an area of 12 lines would make the window too tall for the owner's screen
-ADVICE_LINES = 3
-ADVICE_SPARE_LINES = 1
+# and an area of 12 lines would make the window too tall for the owner's screen.
+# F-3 (Part 4, re-measured with F-3's texts): the longest is now 6 lines - the master loaded,
+# behind, with the AI's moves waiting: «Passaggio: …» + `ai_moves_meet` (G1) with the clash
+# clause + the `ai_moves_waiting` note (text 160); before F-3: 3
+ADVICE_LINES = 6
+ADVICE_SPARE_LINES = 1        # F-3's refusal line (`refusal_var`), built
 COPY_FAILED_TEXT = " Copia non riuscita: vedi il Registro."
 READ_ERROR = "errore di lettura"
 NAME_WIDTH = 40   # fixed width of the name column (names up to 40 characters exist)
@@ -265,6 +272,8 @@ class Registro:
 
 
 class App(tk.Tk):
+    _refusal = None                       # F-3: (view key, birth) of the standing refusal line
+
     def __init__(self, mon, watcher, store, cfg, cfg_path, poll_ms: int = 1000, *,
                  tracker=None, state=None, state_path: str | None = None,
                  snaps=None, notify=None, switcher=None, sender=None, clock=time.monotonic,
@@ -468,6 +477,13 @@ class App(tk.Tk):
         self.warning_label = ttk.Label(inner, textvariable=self.warning_var, wraplength=560,
                                        justify="left")
         self.warning_label.pack(anchor="w", pady=(0, 2))
+        # F-3 (D4/D10): the line of a refused press, in a style other than the advice's; it
+        # stands (and «Esegui passaggio» stays off) while the view's key is the refusal's
+        self.refusal_var = tk.StringVar(value="")
+        self.refusal_label = ttk.Label(inner, textvariable=self.refusal_var, wraplength=560,
+                                       justify="left", foreground=REFUSAL_COLOUR)
+        # packed only while a refusal stands: it takes the area's spare line (ADVICE_SPARE_LINES)
+        self._refusal = None              # (the view's key at the refusal, a birth refusal)
         area.rowconfigure(0, minsize=self._advice_area_height())
         self.advice_area = area
         self.recover_btn = ttk.Button(frame, text="Recupera slot", command=self._recover_slot)
@@ -507,7 +523,7 @@ class App(tk.Tk):
     def _advice_area_height(self) -> int:
         """F-11 (D17): the height of the advice area, in pixels of this window's fonts: the
         advice label holding ADVICE_LINES lines, the warning label one line, and
-        ADVICE_SPARE_LINES more lines (F-3's refusal line, not built yet), each label with
+        ADVICE_SPARE_LINES more lines (F-3's refusal line, `refusal_label`), each label with
         its 2 px under it, as packed in `_build_switch_panel`."""
         def label_height(font, lines: int) -> int:
             probe = ttk.Label(self, text="\n".join("x" * lines), font=font)
@@ -955,6 +971,7 @@ class App(tk.Tk):
                 self.recover_btn.pack_forget()
             return
         view = self.sync.view(self._status, self.tracker.current) if self.sync else None
+        self._check_refusal()
         advice = advisor.advise(self.cfg, self.state, self.tracker.current, self._status,
                                 self.watcher.is_current_protected(), sync=view)
         self._show_warning(view)
@@ -1239,6 +1256,8 @@ class App(tk.Tk):
             if str(e) != self._auto_error_shown:
                 self._auto_error_shown = str(e)
                 self.log("Errore nel passaggio automatico: %s" % e)
+        if self._refusal is not None:      # F-3 (R90 (a)): off while the refusal line stands
+            can = False
         self.auto_btn.configure(state="normal" if can else "disabled")
         self.stop_btn.configure(state="normal" if running else "disabled")
         # a line only when the menu condition is the one thing left
@@ -1318,6 +1337,8 @@ class App(tk.Tk):
         try:
             can = shown and self._birth_can_start()
         except Exception:
+            can = False
+        if self._refusal is not None and self._refusal[1]:    # F-3: after a birth refusal
             can = False
         self.birth_btn.configure(state="normal" if can else "disabled")
 
@@ -1464,6 +1485,32 @@ class App(tk.Tk):
         fields = (fresh.on_advance, fresh.clear) + (() if unrecognised else (fresh.ready,))
         return all(f is not False for f in fields)
 
+    def _refuse(self, text: str, birth: bool = False) -> None:
+        """F-3 (D4/D10, R90 (a)): a refused press (already logged by the caller) is the refusal
+        line, «Passaggio rifiutato: {text}» (AUTO_REFUSED as it is, m8), with no box and no
+        raise of the window; the view's key now is kept, and «Esegui passaggio» (with `birth`
+        also «Fai nascere la coppia») stays off until the key changes (`_check_refusal`)."""
+        self.refusal_var.set(text if text == AUTO_REFUSED else REFUSAL_LINE % text)
+        if not self.refusal_label.winfo_manager():
+            self.refusal_label.pack(anchor="w", pady=(0, 2))
+        self._refusal = (self._view_key(), birth)
+
+    def _view_key(self):
+        """`SyncController.view_key()`, None without a controller (or one without the method)."""
+        get = getattr(self.sync, "view_key", None) if self.sync is not None else None
+        return get() if callable(get) else None
+
+    def _check_refusal(self) -> None:
+        """F-3 (R90 (a)): at each refresh, a view key other than the refusal's (a save, a load,
+        an advance, a restore), or none, clears the refusal line and lets the buttons back."""
+        if self._refusal is None:
+            return
+        key = self._view_key()
+        if key is None or key != self._refusal[0]:
+            self._refusal = None
+            self.refusal_var.set("")
+            self.refusal_label.pack_forget()
+
     def _start_auto(self) -> None:
         """«Esegui passaggio»: the only way a run starts. One click, one run."""
         if (self.switcher is None or self.sender is None or self.tracker is None
@@ -1477,6 +1524,7 @@ class App(tk.Tk):
         try:
             if not self._auto_can_start():
                 self.log(AUTO_REFUSED)
+                self._refuse(AUTO_REFUSED)
                 self._update_auto_buttons()
                 return
             from_load = advice.kind == advisor.LOAD
@@ -1485,6 +1533,7 @@ class App(tk.Tk):
             unreadable = gate_line == AUTO_UNREADABLE
             if not self._fresh_menu_agrees(status, unrecognised):
                 self.log(AUTO_REFUSED)
+                self._refuse(AUTO_REFUSED)
                 self._update_auto_buttons()
                 return
             if self._born():
@@ -1543,11 +1592,13 @@ class App(tk.Tk):
         try:
             if not self._birth_can_start():
                 self.log(AUTO_REFUSED)
+                self._refuse(AUTO_REFUSED, birth=True)
                 self._update_auto_buttons()
                 return
             _, _, unrecognised = self._menu_gate()
             if not self._fresh_menu_agrees(status, unrecognised):
                 self.log(AUTO_REFUSED)
+                self._refuse(AUTO_REFUSED, birth=True)
                 self._update_auto_buttons()
                 return
             self._start_chain(status, birth=True)
@@ -1733,12 +1784,14 @@ class App(tk.Tk):
         for note in pre.notes:                        # e.g. the master's tables not copied
             self.log(note)
         if pre.stop:
+            # F-3 (D4/D10): the refusal line, no box (the focus stays on the game)
             self.log(pre.stop)
+            self._refuse(pre.stop, birth)
             self._update_auto_buttons()
-            messagebox.showwarning(title, pre.stop)
             return
         if not pre.stages:
             self.log(AUTO_REFUSED)
+            self._refuse(AUTO_REFUSED, birth)
             self._update_auto_buttons()
             return
         if pre.question and not messagebox.askyesno(title, pre.question):

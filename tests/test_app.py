@@ -2461,7 +2461,10 @@ class MenuGateTest(unittest.TestCase):
         self.assertIsNone(self.sw.trust)                  # never started
         self.assertEqual(self.sender.focused, 0)
         self.assertEqual(self.jobs, [])
-        self.assertEqual(self.st(a.auto_btn), "normal")   # the poll still allows it
+        # F-3 (R90 (a); before: "normal", the poll still allowing it): the refusal line stands and
+        # the button stays off until the view's key changes
+        self.assertEqual(a.refusal_var.get(), app.AUTO_REFUSED)
+        self.assertEqual(self.st(a.auto_btn), "disabled")
 
     def assert_started(self, a, trust, require):
         self.assertEqual(self.events, ["dump"])
@@ -3569,17 +3572,20 @@ class SyncChainTest(unittest.TestCase):
 
     # -- at the click ------------------------------------------------------------------
     def test_stop_at_the_click_sends_no_key_and_writes_no_lock(self):
+        # F-3 (D4/D10; before: a warning box and the button on): the refusal line, no box, the
+        # button off while the view's key is the refusal's
         a = self.chain_app(pre=appsync.Preflight((), stop="ATTENZIONE: fermo."))
         with mock.patch("tkinter.messagebox.showwarning") as box:
             a._start_auto()
-        box.assert_called_once_with("Passaggio", "ATTENZIONE: fermo.")
+        box.assert_not_called()
+        self.assertEqual(a.refusal_var.get(), "Passaggio rifiutato: ATTENZIONE: fermo.")
         self.assertEqual(self.calls, ["preflight"])
         self.assertIn("ATTENZIONE: fermo.", self.lines(a))
         self.assertEqual((self.sender.focused, self.sender.pressed), (0, []))
         self.assertFalse(os.path.exists(self.lock))
         self.assertFalse(a._auto_running())
         self.assertEqual(self.jobs, [])
-        self.assertEqual(self.st(a.auto_btn), "normal")
+        self.assertEqual(self.st(a.auto_btn), "disabled")
 
     def test_question_no_starts_nothing(self):
         question = "Frosinone salterà 3 giorni. Passo lo stesso?"
@@ -4225,7 +4231,8 @@ class BirthChainTest(unittest.TestCase):
         a = self.birth_app(pre=appsync.Preflight((), stop=stop))
         with mock.patch("tkinter.messagebox.showwarning") as box:
             a._start_birth()
-        box.assert_called_once_with(synctext.BIRTH_BUTTON, stop)
+        box.assert_not_called()                       # F-3 (D4/D10): the line, no box
+        self.assertEqual(a.refusal_var.get(), "Passaggio rifiutato: " + stop)
         self.assertEqual(self.calls, ["birth_preflight"])
         self.assertEqual(self.sync.seen, [("birth_preflight", "master",
                                            {"master": SHA_M, "slave": SHA_S})])
@@ -4233,7 +4240,7 @@ class BirthChainTest(unittest.TestCase):
         self.assertEqual((self.sender.focused, self.sender.pressed, self.jobs), (0, [], []))
         self.assertFalse(os.path.exists(self.lock))
         self.assertFalse(a._auto_running())
-        self.assertEqual(self.st(a.birth_btn), "normal")
+        self.assertEqual(self.st(a.birth_btn), "disabled")    # F-3: off until the view changes
         # the menu not ready at the click: not even the preflight
         a.mon.status = loaded("master", D0)
         a.refresh()
@@ -5574,6 +5581,40 @@ class PassageDoneLineTest(unittest.TestCase):
         self.assertEqual(self.chain_lines(a)[-3:], [synctext.VERIFIED, autoswitch.MSG_DONE,
                                                     app.AUTO_STRAY_NOTE % 3])
 
+    # -- F-3 (D4/D10, R90 (a)): the refusal line and the button ------------------------------
+    def keyed(self, a, key):
+        """The scripted controller answers `view_key()` with `key[0]` (a list, changed by the test)."""
+        a.sync.view_key = lambda: key[0]
+
+    def test_a9_the_button_stays_off_while_the_view_key_is_the_same(self):
+        key = ["k1"]
+        a = self.chain_app(pre=appsync.Preflight((), stop="ATTENZIONE: fermo."))
+        self.keyed(a, key)
+        with mock.patch("tkinter.messagebox.showwarning") as box,                 mock.patch.object(a, "lift") as lift, mock.patch.object(a, "focus_force") as focus,                 mock.patch.object(a, "deiconify") as deiconify:
+            a._start_auto()
+            a.refresh()
+        for called in (box, lift, focus, deiconify):
+            called.assert_not_called()
+        self.assertEqual((a.refusal_var.get(), self.st(a.auto_btn)),
+                         ("Passaggio rifiutato: ATTENZIONE: fermo.", "disabled"))
+        key[0] = "k2"                                 # a save, a load, an advance, a restore
+        a.refresh()
+        self.assertEqual((a.refusal_var.get(), self.st(a.auto_btn)), ("", "normal"))
+        # a key of None clears on the next refresh
+        key[0] = None
+        a._start_auto()
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        a.refresh()
+        self.assertEqual((a.refusal_var.get(), self.st(a.auto_btn)), ("", "normal"))
+
+    def test_a13_the_auto_refused_line_says_passaggio_once(self):
+        a = self.chain_app(pre=appsync.Preflight(()))          # no stages: AUTO_REFUSED
+        self.keyed(a, ["k1"])
+        a._start_auto()
+        self.assertEqual(a.refusal_var.get(), app.AUTO_REFUSED)
+        self.assertEqual(a.refusal_var.get().count("Passaggio"), 1)
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+
     def test_a_refused_passage_never_says_it(self):
         for pre in (appsync.Preflight((), stop="ATTENZIONE: fermo."), appsync.Preflight(())):
             with self.subTest(bool(pre.stop)):
@@ -6613,17 +6654,21 @@ class AdviceAreaTest(unittest.TestCase):
     fake_cancel = AutoSwitchTest.fake_cancel
     chain_app = SyncChainTest.chain_app
     SAVE_DIR = r"C:\Users\Damio\Documents\SPGAME\Football Life\2027\save"
-    TWO_LINES = ("Passaggio ad AS Roma: salva nello slot 9. Non avanzare con AS Roma: Cagliari Calcio "
-                 "gioca il 17/01/2027 e quella partita non è ancora nella master.")
+    # F-3 text 158 (before: «… Cagliari Calcio gioca il 17/01/2027 e quella partita non è ancora
+    # nella master.»)
+    TWO_LINES = ("Passaggio ad AS Roma: salva nello slot 9. Non avanzare con AS Roma: la partita di "
+                 "Cagliari Calcio del 17/01/2027 non è ancora nella master.")
 
     def longest_turn(self):
-        """The longest advice of the turn rule with the real pair's names (F-11 report): the LOAD
-        advice + a B match told with the slave's jump + the slave_day_first note."""
+        """The longest advice of the turn rule with the real pair's names (F-3 re-measure; F-11's
+        was the LOAD advice + a B match told with the slave's jump + the slave_day_first note, 3
+        lines): the LOAD advice + `ai_moves_meet` with the master behind and the clash clause +
+        the `ai_moves_waiting` note the view shows under it (text 160)."""
         n = synctext.Names("AS Roma", "Wrexham AFC")
         day = D(2027, 12, 31)
-        reason = synctext.reason(giro.Move("slave", "b_match_first", False, day, None), n,
-                                 jump=(day, day))
-        note = synctext.finding(gate.Finding("slave_day_first", gate.NOTE, (day,)), n)
+        reason = synctext.reason(giro.Move("slave", "ai_moves_meet", True, day, None,
+                                           data=(2, day, D(2027, 12, 30))), n)
+        note = synctext.finding(gate.Finding("ai_moves_waiting", gate.NOTE, (2, day)), n)
         return ("Passaggio: torna al menu principale e carica lo slot 19 (Wrexham AFC). "
                 + reason + " " + note)
 
@@ -6671,7 +6716,7 @@ class AdviceAreaTest(unittest.TestCase):
         self.warm(a)
         longest = self.longest_turn()
         a.advice_var.set(longest)
-        self.assertEqual(self.lines(a, a.advice_label), app.ADVICE_LINES)   # 3 lines today
+        self.assertEqual(self.lines(a, a.advice_label), app.ADVICE_LINES)   # 6 lines (F-3)
         base = self.layout(a, app.SAVING_TEXT)                 # the shortest advice, 1 line
         for advice, warning in (("Gioca con AS Roma.", ""), (self.TWO_LINES, ""),
                                 (synctext.CHAIN_RUNNING, ""), (longest, ""),

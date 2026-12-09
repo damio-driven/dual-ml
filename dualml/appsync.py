@@ -45,10 +45,14 @@ def _step_stop(step: steps.Step | None, names: synctext.Names) -> str:
 
 
 # the notes of a step with nothing to write that say what comes next (R76: the sync layer's
-# `slave_day_first`, R77, and `slave_lives_day`, F-2 / A-I-3): told at the press (Registro);
-# in the view only `slave_day_first` (R79 (6): the turn's sentence already says the slave's)
-TOLD_NOTES = ("slave_day_first", "slave_lives_day")
-VIEW_NOTES = ("slave_day_first",)
+# `slave_day_first`, R77, and `slave_lives_day`, F-2 / A-I-3; F-3: `ai_moves_meet`, the walk to
+# meet the master AI's moves): told at the press (Registro); in the view only `slave_day_first`
+# (R79 (6): the turn's sentence already says the slave's) and (F-3, text 160) `ai_moves_waiting`,
+# the master behind with moves waiting, which the view shows also when the master's step has a
+# block (`SyncController._compute`; `told_notes`' rule unchanged)
+TOLD_NOTES = ("slave_day_first", "slave_lives_day", "ai_moves_meet")
+VIEW_NOTES = ("slave_day_first", "ai_moves_waiting")
+ALWAYS_VIEW_NOTES = ("ai_moves_waiting",)
 
 
 def told_notes(step: steps.Step | None, names: synctext.Names, codes=TOLD_NOTES) -> list[str]:
@@ -1648,6 +1652,11 @@ class SyncController:
         kept.append(seconds)
         del kept[:-TIMINGS_KEPT]
 
+    def view_key(self):
+        """F-3 (R90 (a)): the key `view()` cached its last view on, None when there is none
+        (the window keeps a refused press's button off while this key is unchanged)."""
+        return self._key
+
     def view(self, status, current: dict[str, str | None]) -> advisor.SyncView | None:
         """What the pair says now; None when the pair is not born.
 
@@ -1747,9 +1756,11 @@ class SyncController:
         if p.a is None or p.b is None:
             raise ValueError("born pair without its clubs")
         names = self._names(master)
-        move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals)
-        # Task 14-3: the turn rule's warning (a buy option due) goes with whatever the view is
-        warning = synctext.warning(move, names)
+        base = self._base()                # F-3: the turn rule counts the AI moves with it
+        move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals, base=base)
+        # Task 14-3: the turn rule's warning (a buy option due) goes with whatever the view is;
+        # F-3: the early warnings of the permanent stops after a clash (`giro.ahead`) with it
+        warning = "\n".join(t for t in [synctext.warning(move, names)] + synctext.ahead(move, names) if t)
         if move.blocked:
             return advisor.SyncView(world=move.world,
                                     blocked=synctext.blocked(move.blocked, names, move.data),
@@ -1757,7 +1768,6 @@ class SyncController:
         # the step of the loaded world: the master's always (it runs on arrival and
         # before leaving), the slave's only while the slave is the world to be in
         step = None
-        base = self._base()
         if loaded == "master":
             step = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals)
         elif loaded == "slave" and move.world == "slave":
@@ -1773,7 +1783,13 @@ class SyncController:
         jump = (synctext.jump_dates(step.verdict.findings)
                 if loaded == "slave" and step is not None and step.block is not None else None)
         # R76: a step that writes nothing says why (the slave lives the day F alone first)
-        text = " ".join([synctext.reason(move, names, jump)] + told_notes(step, names, VIEW_NOTES))
+        notes = told_notes(step, names, VIEW_NOTES)
+        if step is not None and step.block is not None and step.verdict.kind != gate.STOP:
+            # F-3 text 160 (controller's ruling of 09/12): the master behind with moves waiting
+            # is said whatever the master's step writes (the view only)
+            notes += [synctext.finding(f, names) for f in step.verdict.findings
+                      if f.kind == gate.NOTE and f.code in ALWAYS_VIEW_NOTES]
+        text = " ".join([synctext.reason(move, names, jump, blockmap.current_date(master))] + notes)
         return advisor.SyncView(world=move.world, text=text,
                                 step_needed=step is not None and step.block is not None,
                                 warning=warning)
@@ -1848,12 +1864,12 @@ class SyncController:
                 return Preflight((), stop=self._no_snapshot(other))
             master, slave = (live, photo) if loaded == "master" else (photo, live)
             names = self._names(master)
-            move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals)
+            base = self._base()            # F-3: read before the turn rule, which counts moves
+            move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals, base=base)
             if move.blocked:
                 return Preflight((), stop=synctext.blocked(move.blocked, names, move.data))
             target = move.world
             here = None
-            base = self._base()
             if loaded == "master":
                 here = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals)
             elif target == "slave":

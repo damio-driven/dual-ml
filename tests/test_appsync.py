@@ -3839,6 +3839,84 @@ class SyncCodesShownTest(DealControllerTest):
             self.assertEqual(appsync.told_notes(other, names()), [])
 
 
+
+class F3ViewTest(SyncCodesShownTest):
+    """F-3: text 160 (the master behind with moves waiting: `ai_moves_waiting` in the view,
+    whatever the master's step writes; R144), a11 (a P-state: the blocked text as the advice and
+    the press's stop; the early warnings with the option-due line), a12 ([Q2-A]: the ask in the
+    press's question), `view_key`."""
+    WAITING = gate.Finding("ai_moves_waiting", gate.NOTE, (2, D(2026, 9, 26)))
+
+    def master_view(self, step):
+        move = giro.Move("slave", "ai_moves_meet", True, None, None, data=(2, D(2026, 9, 26)))
+        c = self.ctl(self.master, "master", self.slave)
+        with mock.patch.object(giro, "next_move", return_value=move),                 mock.patch.object(steps, "master_step", return_value=step):
+            return c.view(self.status(), CURRENT), move
+
+    def test_text_160_the_waiting_note_with_or_without_a_block(self):
+        line = synctext.finding(self.WAITING, full_names(self.master))
+        for block in (None, b"x"):                    # nothing to copy / B's matches to copy
+            with self.subTest(block=block is not None):
+                step = steps.Step(steps.RETURN_B, block, gate.verdict([self.WAITING]))
+                view, move = self.master_view(step)
+                self.assertEqual(view.blocked, "")
+                self.assertTrue(view.text.endswith(" " + line))
+        # `slave_day_first` keeps today's rule: not shown when the step writes
+        first = gate.Finding("slave_day_first", gate.NOTE, (self.F,))
+        view, _ = self.master_view(steps.Step(steps.RETURN_B, b"x", gate.verdict([first])))
+        self.assertNotIn(self.DAY_FIRST, view.text)
+        # `told_notes`' rule unchanged: a step that writes tells nothing through it
+        self.assertEqual(appsync.told_notes(steps.Step(steps.RETURN_B, b"x", gate.verdict([self.WAITING])),
+                                            names(), appsync.VIEW_NOTES), [])
+        self.assertIn("ai_moves_waiting", appsync.VIEW_NOTES)
+        self.assertNotIn("ai_moves_waiting", appsync.TOLD_NOTES)
+        self.assertIn("ai_moves_meet", appsync.TOLD_NOTES)
+
+    def test_a11_a_permanent_stop_is_the_advice_and_the_press_stop(self):
+        move = giro.Move("master", "", False, None, None, "clash_on_lived_day", (D(2027, 1, 31),),
+                         ahead=(("ahead_clash_on_lived_day", (D(2027, 1, 31),)),))
+        c = self.ctl(self.slave, "slave", self.master)
+        text = synctext.blocked("clash_on_lived_day", full_names(self.master), (D(2027, 1, 31),))
+        with mock.patch.object(giro, "next_move", return_value=move):
+            view = c.view(self.status(), CURRENT)
+            self.assertEqual(view.blocked, text)
+            self.assertEqual(view.warning, synctext.ahead(move, full_names(self.master))[0])
+            self.assertEqual(c.preflight(self.status(), CURRENT).stop, text)
+        self.assertIsNotNone(c.view_key())
+
+    def test_a11_the_early_warning_with_the_option_due_line(self):
+        move = giro.Move("slave", "boundary", True, None, None, data=(self.F,), warning="option_due",
+                         warning_data=(3, 88, D(2027, 1, 30)),
+                         ahead=(("ahead_clash_leg_b_match", (D(2027, 3, 14), D(2027, 3, 17), D(2027, 3, 18))),))
+        c = self.ctl(self.slave, "slave", self.master)
+        n = full_names(self.master)
+        with mock.patch.object(giro, "next_move", return_value=move):
+            view = c.view(self.status(), CURRENT)
+        self.assertEqual(view.warning.splitlines(), [synctext.warning(move, n)] + synctext.ahead(move, n))
+
+    def test_a12_the_q2a_ask_in_the_presss_question(self):
+        u, dm = D(2027, 3, 14), D(2027, 3, 18)
+        move = giro.Move("slave", "clash_jump", False, None, None, data=(u, dm, (6073,)))
+        asks = [gate.Finding("jump", gate.ASK, (4, u, dm)),
+                gate.Finding("clash_leg_b_match", gate.ASK, (u, (6073,), D(2027, 3, 17)))]
+        for kept in (False, True):
+            with self.subTest(clash_kept_b=kept):
+                found = asks + ([gate.Finding("clash_kept_b", gate.ASK, (u, 680))] if kept else [])
+                step = steps.Step(steps.LOOP_SLAVE, b"x", gate.verdict(found))
+                c = self.ctl(self.slave, "slave", self.master)
+                with mock.patch.object(giro, "next_move", return_value=move),                         mock.patch.object(steps, "slave_step", return_value=step):
+                    pre = c.preflight(self.status(), CURRENT)
+                self.assertEqual(pre.stop, "")
+                self.assertIn("Accetti quella partita come l'ha simulata il gioco?", pre.question)
+                self.assertIn("clash_leg_b_match", pre.accepted)
+                self.assertEqual("anche all'altra domanda" in pre.question, kept)
+                # «No» (the ask not accepted): nothing written
+                with mock.patch.object(giro, "next_move", return_value=move),                         mock.patch.object(steps, "slave_step", return_value=step):
+                    got = c.do_write(self.status(), frozenset({"jump", "clash_kept_b"}), CURRENT)
+                self.assertEqual(got[0], "failed")
+                self.assert_no_write()
+
+
 class HeldRottoTest(DealCase):
     """R76 (review B m-8): after a restore or a registration coppia.json is written; a
     coppia.json.rotto another program holds is named (not «coppia.json non scritto») and

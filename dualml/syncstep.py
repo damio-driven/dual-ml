@@ -1,7 +1,7 @@
 """Command line: one sync step on the loaded world, through the window's write gate.
 
     python -m dualml.syncstep stato
-    python -m dualml.syncstep esegui [--si] [--prova-passi-6-7]
+    python -m dualml.syncstep esegui [--si] [--prova-passi-6-7] [--prova-partita-simulata]
     python -m dualml.syncstep verifica
     python -m dualml.syncstep fotografa
     python -m dualml.syncstep nascita [--si] [--coppia-di-prova [--conferma-slot N]]
@@ -35,7 +35,11 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
             (`pair.mark_prova`, ruling R91): DualML's folder said, the warning, and
             the master's slot number asked (or `--conferma-slot N`; `--si` never
             skips it) before the first save. Only a test pair whose mark fits takes
-            a test flag (`--prova-affari`, `--prova-passi-6-7`, `--prova-tabelle`: `_GATED`, `_gate_ok`).
+            a test flag (`--prova-affari`, `--prova-passi-6-7`, `--prova-tabelle`,
+            `--prova-partita-simulata`: `_GATED`, `_gate_ok`). F-3 [Q2-A]: `esegui
+            --prova-partita-simulata` runs the slave's accept path of a match the master's
+            game simulated after a clash (`steps.slave_step`'s `accept_clash_leg`) with
+            `proven.CLASH_LEG_ACCEPT` off (the game check of F-3 design sec 2.8.5).
 `tabelle`   the master's tables copied into the slave right after `esegui`
             wrote its transplant, before the save and reload (acceptance check
             T-1): the copy rule on the master's region photograph and the live
@@ -180,18 +184,23 @@ YES_FLAG = "--si"
 PROVA_FLAG = "--prova-passi-6-7"
 PROVA_TABELLE_FLAG = "--prova-tabelle"
 PROVA_AFFARI_FLAG = "--prova-affari"
+# F-3 [Q2-A] (R96, design sec 2.8.5): the acceptance-only accept path of a match the master's game
+# simulated after a clash, with `proven.CLASH_LEG_ACCEPT` off; on a test pair only (`_GATED`)
+PROVA_PARTITA_FLAG = "--prova-partita-simulata"
 TEST_BIRTH_FLAG = "--coppia-di-prova"     # ruling R91: `nascita` of a test pair
 # R74 (7): the master's slot, only with --prova-affari (`esegui`, `affare`, `riscatto`) or with
 # --coppia-di-prova (`nascita`)
 SLOT_OPTION = "--conferma-slot"
-_COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG, PROVA_AFFARI_FLAG), "verifica": (),
+_COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG, PROVA_AFFARI_FLAG, PROVA_PARTITA_FLAG),
+             "verifica": (),
              "fotografa": (), "nascita": (YES_FLAG, TEST_BIRTH_FLAG),
              "tabelle": (YES_FLAG, PROVA_TABELLE_FLAG), "misura": ()}
 # the command that takes `--conferma-slot N`, and the flag it needs
 _SLOT_NEEDS = {"esegui": PROVA_AFFARI_FLAG, "nascita": TEST_BIRTH_FLAG}
 # ruling R91: the test flags that run only on a test pair whose mark fits (`_gate_ok`). T2 (R137
-# (4)): PROVA_FLAG and PROVA_TABELLE_FLAG too - `_esegui` and `_tabelle` call the gate
-_GATED = frozenset({PROVA_AFFARI_FLAG, PROVA_FLAG, PROVA_TABELLE_FLAG})
+# (4)): PROVA_FLAG and PROVA_TABELLE_FLAG too - `_esegui` and `_tabelle` call the gate; F-3:
+# PROVA_PARTITA_FLAG (`_esegui`)
+_GATED = frozenset({PROVA_AFFARI_FLAG, PROVA_FLAG, PROVA_TABELLE_FLAG, PROVA_PARTITA_FLAG})
 VOLTE_FLAG = "--volte"
 MISURA_DEFAULT = 20
 
@@ -645,6 +654,8 @@ def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str 
     step = steps.slave_step(master, slave, a, b, b_digest, base, pending_deals=pending_deals)
     if any(d.state == "master_written" for d in pending_deals):
         return step                                    # no acceptance shortcut over a delivery
+    if any(f.code == "clash_leg_b_match" for f in step.verdict.findings):
+        return step                                    # F-3 (m7): never a shortcut over P3
     stops = [f for f in step.verdict.findings if f.kind == gate.STOP]
     if not stops or any(f.code not in _PROVA_CODES for f in stops):
         return step
@@ -675,13 +686,16 @@ def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str 
 
 
 def _step(role: str, live: bytes, photo: bytes, p: pair.Pair, prova: bool,
-          base: bytes | None) -> steps.Step:
-    """The step of the loaded world, every deal of the pair passed (R66 (6))."""
+          base: bytes | None, accept: bool = False) -> steps.Step:
+    """The step of the loaded world, every deal of the pair passed (R66 (6)). `accept` (F-3
+    [Q2-A], `--prova-partita-simulata`): the slave's step takes the accept path of a match the
+    master's game simulated after a clash, the switch off."""
     if role == "master":
         return steps.master_step(live, photo, p.a, p.b, base, pending_deals=p.deals)
     if prova:
         return prova_slave_step(photo, live, p.a, p.b, p.b_digest, base, pending_deals=p.deals)
-    return steps.slave_step(photo, live, p.a, p.b, p.b_digest, base, pending_deals=p.deals)
+    return steps.slave_step(photo, live, p.a, p.b, p.b_digest, base, pending_deals=p.deals,
+                            accept_clash_leg=accept)
 
 
 def _finding_text(f: gate.Finding, names: synctext.Names, prova: bool) -> str:
@@ -745,8 +759,9 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
         return 0
     master, slave = (live, photo) if role == "master" else (photo, live)
     try:
-        move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals)
-        step = _step(role, live, photo, p, False, _base(env, p))
+        base = _base(env, p)
+        move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals, base=base)
+        step = _step(role, live, photo, p, False, base)
     except Exception as e:
         say(synctext.blocked("unreadable", names, (str(e),)))
         return 1
@@ -759,7 +774,7 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     stops = shown and step.verdict.kind == gate.STOP
     jump = (synctext.jump_dates(step.verdict.findings)
             if role == "slave" and step.block is not None else None)
-    text = synctext.reason(move, names, jump)
+    text = synctext.reason(move, names, jump, blockmap.current_date(master))
     # R76 (m-6): as the window, a deal the window may not write (R42, its switches) or whose
     # receiving tables have no place (R74 (1)) is a stop before the step's own
     deal_stop = (appsync.deal_switch_stop(step, p.deals, names, proven.DEAL_KINDS, proven.DEAL_TERMS)
@@ -774,6 +789,8 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     warning = synctext.warning(move, names)            # option_due (plan L603)
     if warning:
         say(warning)
+    for line in synctext.ahead(move, names):            # F-3: the early warnings after a clash
+        say(line)
     for line in _step_lines(role, live, step, names, stale_digest=stale):   # F-8 (D15)
         say(line)
     return 0
@@ -809,8 +826,9 @@ def _measure_compute(env: Env, role: str, live: bytes, p: pair.Pair | None) -> f
             return None
         photo = found[0]
         master, slave = (live, photo) if role == "master" else (photo, live)
-        giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals)
-        _step(role, live, photo, p, False, _base(env, p))
+        base = _base(env, p)
+        giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals, base=base)
+        _step(role, live, photo, p, False, base)
     except Exception:
         return None
     return env.perf() - t0
@@ -930,7 +948,8 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
     # R76 (m-6): the turn rule's deal rows act here as in the window, before the step (a
     # turn rule that raises leaves the step's own stops, as before: no row covered it)
     try:
-        move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals)
+        move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals,
+                              base=_base(env, p))
     except Exception:
         move = None
     refused = _deal_row_stop(move, role, names)
@@ -938,7 +957,7 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
         say(refused)
         return 1
     try:
-        step = _step(role, live, photo, p, prova, _base(env, p))
+        step = _step(role, live, photo, p, prova, _base(env, p), PROVA_PARTITA_FLAG in flags)
     except fileio.Unreadable as e:                     # a base held now (F-5)
         say(synctext.file_busy(e, synctext.AGAIN_COMMAND))
         return 1
