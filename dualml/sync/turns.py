@@ -42,6 +42,11 @@ def _agenda_stops(block: bytes) -> list[datetime.date]:
     return found
 
 
+def agenda_stops(block: bytes) -> list[datetime.date]:
+    """The public twin of `_agenda_stops` (F-3, `giro.ahead`: is the agenda informed?)."""
+    return _agenda_stops(block)
+
+
 def _fixed_stops(today: datetime.date) -> list[datetime.date]:
     year = today.year
     return ([datetime.date(year, m, d) for m, d in L.STOP_DAYS_THIS_YEAR]
@@ -64,6 +69,21 @@ def next_stop(block: bytes) -> datetime.date:
     found += _agenda_stops(block)
     found += _fixed_stops(today)
     return min(d for d in found if d > today)
+
+
+def first_stop_after(block: bytes, day: datetime.date) -> datetime.date:
+    """F-3 (design sec 2.1, S1): the master's first stop after `day`, predicted from this
+    block. The earliest date after `day` among the user club's dated matches (played or
+    not: the leg after a clash is read once it is played), the agenda's 0x0E entries with
+    a year, and the fixed days of `day`'s year and of the next (`STOP_DAYS_THIS_YEAR`,
+    `STOP_DAYS_NEXT_YEAR`). With `day` the block's date and no match of that day played it
+    equals `next_stop`. A prediction: the real first stop is never later. Pure."""
+    _, user = _state(block)
+    found = [d.date for d in matches.details(block)
+             if user in (d.home, d.away) and d.date is not None]
+    found += _agenda_stops(block)
+    found += _fixed_stops(day)
+    return min(d for d in found if d > day)
 
 
 def _check_pair(master: bytes, slave: bytes, a: int, b: int) -> None:

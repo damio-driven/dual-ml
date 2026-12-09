@@ -139,6 +139,21 @@ def keep_b_results(out: bytearray, slave: bytes, b: int) -> BResults:
     return BResults(tuple(kept), frozenset(comps), tuple(skipped), tuple(overwritten))
 
 
+def clash_in_master(world: bytes, slave: bytes, a: int, b: int) -> matches.Detail | None:
+    """R90 (1), stage 21 D11; F-3's U: club B's first match against club A (the slave's order)
+    that the slave holds unplayed while the master's world (`world`, numbered as the slave)
+    holds the record of the same number and clubs played: the clash played in the master and
+    not looped yet, the match `giro._effective_b_match` leaves out. None when there is none.
+    Shared by `giro` and `steps`."""
+    for d in matches.club_details(slave, b):
+        if d.played or a not in (d.home, d.away):
+            continue
+        w = matches.detail(world, d.number)
+        if w is not None and w.played and (w.home, w.away) == (d.home, d.away):
+            return d
+    return None
+
+
 def ai_played_b_matches(world: bytes, slave: bytes, a: int, b: int) -> tuple[int, ...]:
     """Sec 4.e "a B match inside the jump (M's AI already played it)".
 

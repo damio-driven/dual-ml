@@ -40,6 +40,16 @@ The switches:
   write recipe: Task 14a blocked, probes P-8, P-9; then check D-9.
 - `SEASON_CHANGE`: the transplant across the season change (Task 16), after
   check S-2.
+- `CLASH_LEG_ACCEPT` (F-3 [Q2-A], ruling R96, owner's choice A2 of R137 (1)): after
+  a direct clash, a match of club B against a third club that the master's game
+  simulated in the days it made by itself after the clash (P3) is accepted as
+  simulated: the turn rule gives the slave's jump with those numbers, and the
+  slave's step runs the loop with the core's flag `accept_ai_played` and asks
+  (`clash_leg_b_match`). This is the one product use of that flag on a written
+  block (the integration plan otherwise forbids it). Off, P3 is the named stop
+  `clash_leg_b_match`. It changes only on the user's word, after the game check
+  of F-3 design sec 2.8.5 (`syncstep esegui --prova-partita-simulata` on a test
+  pair, session S1); one commit per change.
 
 Pure: this module imports nothing.
 """
@@ -51,3 +61,4 @@ PROBED_DEALS: frozenset[str] = frozenset({
     "loan_ba_0630", "loan_ab_jan_1y", "loan_ba_jan_1y", "option_owner_a", "option_owner_b"})
 DEAL_TERMS: frozenset[str] = frozenset()
 SEASON_CHANGE = False
+CLASH_LEG_ACCEPT = False

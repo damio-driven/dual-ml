@@ -7,6 +7,7 @@ received) is classified by player id: an AI move is undone at the slave's date
 (`undo`, a port of tools/pqundo.py); anything else is a stop. Inputs are never
 mutated; `undo` returns a new block.
 """
+import datetime
 import struct
 from dataclasses import dataclass
 
@@ -151,6 +152,27 @@ def loan_ends(master: bytes, slave: bytes, a: int, b: int
         else:
             stops.append(gate.Finding("loan_end_jump", gate.STOP, (pid, end)))
     return frozenset(left), tuple(notes), tuple(stops)
+
+
+def loan_days(block: bytes, a: int, b: int) -> tuple[tuple[int, datetime.date], ...]:
+    """F-3 (design sec 2.1, O1, P4): (player, loan end) of every running loan touching club
+    B in `block`: a record marked on loan (+0x11A bit 0, `L.loan_marked`, F-12; never `== 1`)
+    with a loan end set (+0x13C), at club B or owned by B (+0x130). In (end, player) order.
+    `a` is not read (a loan between A and B is one of these). Read-only."""
+    check_size(block)
+    found = []
+    flag, end_rel, owner_rel = L.PLAYER_LOAN_FLAG, L.PLAYER_LOAN_END, L.PLAYER_PREV_CLUB
+    for slot in range(L.PLAYER_COUNT):
+        p = L.player_off(slot)
+        if not L.loan_marked(block[p + flag]):
+            continue
+        if (struct.unpack_from("<I", block, p + owner_rel)[0] != b
+                and clubs.player_club(block, slot) != b):
+            continue
+        end = blockmap.date_at(block, p + end_rel)
+        if end is not None:
+            found.append((end, clubs.player_id(block, slot)))
+    return tuple((pid, end) for end, pid in sorted(found))
 
 
 def _restore(out: bytearray, source: bytes, slot: int) -> None:

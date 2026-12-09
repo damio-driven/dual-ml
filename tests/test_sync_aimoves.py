@@ -315,13 +315,21 @@ class StepTest(unittest.TestCase):
         self.assertEqual((step.block, step.verdict.kind), (None, gate.STOP))
 
     def test_moves_after_a_jump_stop(self):
+        # F-3 (T5, W1; before: the stop `ai_move_jump` in both steps): the turn rule sends the
+        # slave to meet the moves, its dry probe confirms: the note in both steps, nothing written
         master, slave, base = ai_world(D(2026, 8, 27), SAME)
-        with mock.patch.object(returnb, "place_cup_winners") as recipe:
-            step = steps.master_step(bytes(master), bytes(slave), A, B, base)
-        recipe.assert_not_called()
-        self.assertEqual((step.recipe, step.block), ("none", None))
-        self.assertEqual(codes(step.verdict.findings), [("ai_move_jump", gate.STOP, (2,))])
+        note = [("ai_moves_meet", gate.NOTE, (2, D(2026, 8, 27)))]
+        step = steps.master_step(bytes(master), bytes(slave), A, B, base)
+        self.assertEqual((step.recipe, step.block, codes(step.verdict.findings)), ("none", None, note))
         step = steps.slave_step(bytes(master), bytes(slave), A, B, None, base)
+        self.assertEqual((step.block, codes(step.verdict.findings)), (None, note))
+        # a turn rule that says otherwise: the stop as before, no recipe
+        with mock.patch.object(steps, "_walk", return_value=(None, None)),                 mock.patch.object(returnb, "place_cup_winners") as recipe:
+            step = steps.master_step(bytes(master), bytes(slave), A, B, base)
+            recipe.assert_not_called()
+            self.assertEqual((step.recipe, step.block), ("none", None))
+            self.assertEqual(codes(step.verdict.findings), [("ai_move_jump", gate.STOP, (2,))])
+            step = steps.slave_step(bytes(master), bytes(slave), A, B, None, base)
         self.assertEqual((step.block, codes(step.verdict.findings)),
                          (None, [("ai_move_jump", gate.STOP, (2,))]))
 
@@ -371,6 +379,35 @@ def loan_world(master_date, slave_date, end=END_DAY, kind="deal"):
         syncfake.put_squad(block, B, [(5, 77)] if earlier else [(5, 77), (9, 90)])
         syncfake.put_squad(block, borrower, [(9, 90)] if earlier else [])
     return master, slave
+
+
+class LoanDaysTest(unittest.TestCase):
+    """F-3 (O1, P4): `aimoves.loan_days`, the running loans touching club B."""
+
+    def block(self, club, owner, mark=1, end=D(2027, 6, 30)):
+        block, _ = stp.dated(SAME, SAME)
+        syncfake.put_player(block, 9, 90, club)
+        struct.pack_into("<I", block, layout.player_off(9) + layout.PLAYER_PREV_CLUB, owner)
+        put_loan(block, 9, end)
+        block[layout.player_off(9) + layout.PLAYER_LOAN_FLAG] = mark
+        return bytes(block)
+
+    def test_loans_into_out_of_and_between(self):
+        end = D(2027, 6, 30)
+        for label, club, owner in (("into B", B, C), ("out of B", C, B), ("A to B", B, A),
+                                   ("B to A", A, B)):
+            with self.subTest(label):
+                self.assertEqual(aimoves.loan_days(self.block(club, owner), A, B), ((90, end),))
+        self.assertEqual(aimoves.loan_days(self.block(A, C), A, B), ())          # not B's
+        none, _ = stp.dated(SAME, SAME)
+        self.assertEqual(aimoves.loan_days(bytes(none), A, B), ())
+
+    def test_the_mark_is_bit_0(self):
+        for mark, counted in ((1, True), (3, True), (5, True), (7, True),
+                              (0, False), (2, False), (4, False), (6, False)):
+            with self.subTest(mark=mark):
+                found = aimoves.loan_days(self.block(C, B, mark), A, B)
+                self.assertEqual(bool(found), counted)
 
 
 class LoanEndsTest(unittest.TestCase):

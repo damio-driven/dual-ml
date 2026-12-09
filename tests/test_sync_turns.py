@@ -86,6 +86,39 @@ class NextStopTest(unittest.TestCase):
             turns.next_stop(bytes(block) + b"\0")
 
 
+class FirstStopAfterTest(unittest.TestCase):
+    """F-3 (design sec 2.1, S1): `turns.first_stop_after`."""
+
+    def block(self):
+        today = D(2026, 9, 10)
+        block = block_at(today, A)
+        syncfake.put_detail(block, 383, 0x12, 2, D(2026, 9, 20), A, B)
+        return block
+
+    def test_a_match_after_the_day(self):
+        self.assertEqual(turns.first_stop_after(bytes(self.block()), D(2026, 9, 12)), D(2026, 9, 20))
+
+    def test_an_agenda_stop_before_it(self):
+        block = self.block()
+        syncfake.put_agenda(block, 0, 0x0E, D(2026, 9, 17), 0x16)
+        syncfake.put_agenda(block, 1, 0x01, D(2026, 9, 14))                   # not 0x0E
+        self.assertEqual(turns.first_stop_after(bytes(block), D(2026, 9, 12)), D(2026, 9, 17))
+
+    def test_a_fixed_day_before_both(self):
+        block = block_at(D(2026, 12, 20), A)
+        syncfake.put_detail(block, 383, 0x12, 2, D(2027, 1, 5), A, B)
+        self.assertEqual(turns.first_stop_after(bytes(block), D(2026, 12, 28)), D(2026, 12, 31))
+        self.assertEqual(turns.first_stop_after(bytes(block), D(2026, 12, 31)), D(2027, 1, 1))
+
+    def test_a_played_match_after_the_day_counts(self):
+        block = self.block()
+        syncfake.put_detail(block, 381, 0x12, 1, D(2026, 9, 14), C, A, played=True)
+        self.assertEqual(turns.first_stop_after(bytes(block), D(2026, 9, 12)), D(2026, 9, 14))
+        # the block's own date with nothing played that day: next_stop
+        self.assertEqual(turns.first_stop_after(bytes(self.block()), D(2026, 9, 10)),
+                         turns.next_stop(bytes(self.block())))
+
+
 class CalendarDaysTest(unittest.TestCase):
     def test_period_and_season_days(self):
         for month, day in layout.PERIOD_LAST_DAYS + (layout.SEASON_LAST_DAY,):
