@@ -248,7 +248,9 @@ REGION_OTHER = "altro"
 REGION_NO_PLAYER = "fine dei record giocatore (di nessun giocatore)"
 
 # The stops `--prova-passi-6-7` may let through, and the check it runs again.
-_PROVA_CODES = ("result_not_returned", "master_played_b", "outside_overlay")
+# (the first three become notes; on a jump the slave's result the master lacks is
+# `result_not_in_master`, not `result_not_returned`)
+_PROVA_CODES = ("result_not_returned", "master_played_b", "result_not_in_master", "outside_overlay")
 
 
 @dataclass
@@ -638,7 +640,7 @@ def _without_steps_6_7(r: transplant.LoopResult, world: bytes) -> bytes:
 def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
                      base: bytes | None = None, pending_deals=()) -> steps.Step:
     """Acceptance check 10 only (`--prova-passi-6-7`): `steps.slave_step`, except that the
-    stops `result_not_returned` and `master_played_b` coming from the loop's
+    stops `result_not_returned` / `result_not_in_master` and `master_played_b` coming from the loop's
     `kept_b_matches` / `replaced_master_results` become notes, and the overlay check
     runs on the block with the bytes of steps 6-7 put back (they are meant).
 
@@ -670,6 +672,7 @@ def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str 
     through = set()
     if not r.ai_played_b_matches:
         through = {("result_not_returned", r.kept_b_matches),
+                   ("result_not_in_master", r.kept_b_matches),
                    ("master_played_b", tuple(o.number for o in r.replaced_master_results))}
     findings = []
     for f in step.verdict.findings:
@@ -701,7 +704,7 @@ def _step(role: str, live: bytes, photo: bytes, p: pair.Pair, prova: bool,
 def _finding_text(f: gate.Finding, names: synctext.Names, prova: bool) -> str:
     """The text of a finding line; with `prova` a stop the test lets through (now a
     note) names its matches instead of the product's stop text."""
-    if prova and f.kind == gate.NOTE and f.code in _PROVA_CODES[:2]:
+    if prova and f.kind == gate.NOTE and f.code in _PROVA_CODES[:3]:
         return PROVA_KEPT % ", ".join(str(x) for x in f.data)
     return synctext.finding(f, names) or "-"
 

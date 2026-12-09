@@ -55,9 +55,9 @@ def master_go():
     return bytes(master), bytes(slave)
 
 
-def prova_pair():
+def prova_pair(master_date=D(2026, 8, 25)):
     """Acceptance check 10: B's match played in both worlds with other results."""
-    master, slave = ts.dated(D(2026, 8, 25), D(2026, 8, 25))
+    master, slave = ts.dated(master_date, D(2026, 8, 25))
     loop.play(slave, loop.B_MATCH, 2, 1, entry=0x33)
     loop.play(master, loop.B_MATCH, 0, 0, entry=0x44)      # the master's AI result
     return bytes(master), bytes(slave)
@@ -851,8 +851,8 @@ class EseguiTest(SyncStepCase):
 
 class ProvaTest(SyncStepCase):
     MARKED = True                          # a test pair: --prova-passi-6-7 passes the gate (T2)
-    def prova_env(self, digest=True, **kw):
-        self.master, self.slave = prova_pair()
+    def prova_env(self, digest=True, master_date=D(2026, 8, 25), **kw):
+        self.master, self.slave = prova_pair(master_date)
         self.set_pair(b_digest=overlay.club_digest(self.slave, B) if digest else None)
         return self.env(self.slave, "slave", self.master, **kw)
 
@@ -881,6 +881,21 @@ class ProvaTest(SyncStepCase):
         self.assertFalse(any("outside_overlay" in line for line in self.out))
         self.assertEqual(self.game.memory[BASE], bytes(r.block))   # steps 6-7 written
         self.assertEqual(self.pair_now().pending.written_sha256, sha(bytes(r.block)))
+
+    def test_prova_passi_6_7_lets_results_through_with_the_master_ahead(self):
+        # D1: on a jump (master 27/08, slave 25/08) the slave's result the master lacks is
+        # `result_not_in_master`; the test flag lets it through like `result_not_returned`
+        self.prova_env(master_date=D(2026, 8, 27))
+        self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)   # the product stops
+        self.assert_no_write()
+        r = transplant.loop_slave(self.master, self.slave, A, B)
+        self.out.clear()
+        self.log.clear()
+        self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-passi-6-7"], ["sì"]), 0)   # the jump ask
+        for code in ("result_not_in_master", "master_played_b"):
+            self.assert_said(syncstep.FINDING_LINE % ("nota", code, syncstep.PROVA_KEPT % loop.B_MATCH))
+        self.assertFalse(any("outside_overlay" in line for line in self.out))
+        self.assertEqual(self.game.memory[BASE], bytes(r.block))
 
     def test_prova_other_stops_still_stop(self):
         # no digest at the same date: b_not_returned before the loop
