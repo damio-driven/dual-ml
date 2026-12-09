@@ -350,10 +350,22 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
     warn = ("option_due", due[0]) if due else ("", ())
     early = ahead(master, slave, a, b, pending_deals)
     loan_stops = aimoves.loan_ends(master, slave, a, b)[2]
-    n = ai_moves_count(master, slave, a, b, base, pending_deals)
+    cache: dict = {}
+
+    def moves() -> int:
+        """`n`, counted only when a row reads it (rows 1-3 and the deal rows keep their
+        priority over a classification that raises)."""
+        if "n" not in cache:
+            cache["n"] = ai_moves_count(master, slave, a, b, base, pending_deals)
+        return cache["n"]
+
+    def get_leg() -> Leg | None:
+        if "leg" not in cache:
+            cache["leg"] = clash_leg(master, slave, a, b, base, pending_deals, world=world,
+                                     passed=passed, n=cache.get("n"))
+        return cache["leg"]
     clash = bmatches.clash_in_master(world, slave, a, b)
     u = clash.date if clash is not None else None
-    leg = clash_leg(master, slave, a, b, base, pending_deals, world=world, passed=passed, n=n)
 
     def move(where: str, reason: str, may: bool, blocked: str = "", data: tuple = ()) -> Move:
         return Move(where, reason, may, b_match, stop, blocked, data, *warn, early)
@@ -389,8 +401,8 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
             return m
         days = sorted((d, p) for p, d in aimoves.loan_days(slave, a, b) if max(dm, ds) <= d < stop)
         lived = gate.lived_day_crossed(ds, stop)
-        if n > 0 and ds < stop and dm <= ds:                  # 1 (dm > ds: W1 decided)
-            term = (ds, "ai_moves_meet", (n, ds))
+        if dm <= ds < stop and moves() > 0:                   # 1 (dm > ds: W1 decided)
+            term = (ds, "ai_moves_meet", (moves(), ds))
         elif lived is not None:                                 # 2
             term = (lived, "boundary", (lived,))
         elif days:                                              # 3
@@ -403,6 +415,7 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
         return slave_move(reason, data + dc_part) if guard(x) else m
 
     # 1 (F-3: the P3 variant after a clash, `clash_leg`)
+    leg = get_leg() if passed else None
     if passed and (leg is None or leg.row1):
         if leg is not None:
             return move("master", "", False, leg.code, leg.data)
@@ -430,17 +443,18 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
         where, reason, blocked, data = row
         return move(where, reason, False, blocked, data)
     # M0 (F-3): the moves are undone at one date, by the master's passage
-    if n > 0 and dm == ds:
-        return move("master", "ai_moves_undo", False, data=(n,))
+    if dm == ds and moves() > 0:
+        return move("master", "ai_moves_undo", False, data=(moves(),))
     # C (F-3): after a clash, by the advice
+    leg = get_leg()
     if leg is not None:
         if leg.code:
             return move("master", "", False, leg.code, leg.data)
         return move("slave", "clash_jump", False, data=leg.data)
     # W (F-3): the master already past a barrier; the slave walks
     if dm > ds:
-        if n > 0 and (u is None or u >= dm):                                    # W1
-            return slave_move("ai_moves_meet", (n, dm) + dc_part)
+        if (u is None or u >= dm) and moves() > 0:                              # W1
+            return slave_move("ai_moves_meet", (moves(), dm) + dc_part)
         lived = gate.lived_day_crossed(ds, dm)
         days = sorted((f.data[1], f.data[0]) for f in loan_stops if ds <= f.data[1] < dm)
         if lived is not None and (not days or lived <= days[0][0]):            # W2, F wins a tie
@@ -481,11 +495,11 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
             break
     # 7 (F-3: waits for the meeting while moves wait with the master behind)
     latest = _latest_played(slave, b)
-    if latest is not None and latest.comp != league and latest.date >= ds and not (n > 0 and dm < ds):
+    if latest is not None and latest.comp != league and latest.date >= ds and not (dm < ds and moves() > 0):
         return slave_move("cup_day")
     # 8 (F-3: B's match on the slave's day while moves wait, the master not past it)
-    if n > 0 and dm < ds and eff is not None and eff.date == ds and stop <= ds:
-        return move("slave", "b_match_meet", False, data=(ds, n))
+    if dm < ds and eff is not None and eff.date == ds and stop <= ds and moves() > 0:
+        return move("slave", "b_match_meet", False, data=(ds, moves()))
     if eff is not None and eff.date <= stop:
         return slave_move("b_match_first")
     # 9

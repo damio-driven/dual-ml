@@ -772,6 +772,17 @@ class MovesTest(unittest.TestCase):
         # without the base no move is counted: the rule as before
         self.assertEqual(rw(fmove(master, slave)), rw(move(master, slave)))
 
+    def test_rows_1_to_3_keep_their_priority_over_a_raising_classification(self):
+        # the before/after scan (dumps21 0078 + 0005): `n` is counted only when a row reads it
+        from dualml.sync import aimoves
+        master, slave = at(D(2026, 8, 25), D(2026, 8, 20), played_before=D(2026, 8, 1))
+        loop.play(master, A_LEAGUE[0], 1, 0)
+        loop.play(master, B_LEAGUE[0], 0, 2)
+        with mock.patch.object(aimoves, "classify", side_effect=SyncError("slot")):
+            self.assertEqual(fmove(master, slave, base=bytes(slave)).blocked, "master_played_b")
+            with self.assertRaises(SyncError):            # a row that reads `n`: the raise propagates
+                fmove(*at(D(2026, 9, 24), D(2026, 9, 24)), base=bytes(slave))
+
     def test_t3_master_behind_its_stop_not_past_the_slave(self):
         master, slave = at(D(2026, 9, 20), D(2026, 9, 26), {B_LEAGUE[5]: D(2026, 9, 28)})
         base = with_moves(master, slave)
