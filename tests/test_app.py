@@ -6798,6 +6798,31 @@ class AdviceAreaTest(unittest.TestCase):
             with self.subTest(advice[:30], warning=warning[:20]):
                 self.assertEqual(self.layout(a, advice, warning), base)
 
+    def test_the_menu_line_is_under_the_buttons_and_never_widens_the_window(self):
+        # stage 25 F-3: «Chiudi il sottomenu.» (and the other lines of the menu gate) sat right
+        # of the buttons, at x 463 or more, and with the window at the screen's right edge it
+        # fell off the screen; the long ones widened the window. It is now a line of its own
+        # under the buttons, wrapped as the advice
+        a = self.chain_app()
+        self.warm(a)
+        a.auto_wait_var.set("")
+        a.update_idletasks()
+        width = a.winfo_reqwidth()
+        bar = a.nametowidget(a.auto_btn.winfo_parent())
+        slaves = a._auto_frame.pack_slaves()
+        # a line of its own in the panel, packed right under the bar of the buttons
+        self.assertEqual(a.auto_wait_label.winfo_parent(), str(a._auto_frame))
+        self.assertEqual(slaves.index(a.auto_wait_label), slaves.index(bar) + 1)
+        self.assertEqual((a.auto_wait_label.pack_info()["side"],
+                          a.auto_wait_label.pack_info()["anchor"]), ("top", "w"))
+        self.assertNotIn(a.auto_wait_label, bar.pack_slaves())
+        for text in (app.AUTO_CLEAR, app.AUTO_UNRECOGNISED, app.AUTO_UNREADABLE):
+            with self.subTest(text=text[:20]):
+                a.auto_wait_var.set(text)
+                a.update_idletasks()
+                self.assertEqual(a.winfo_reqwidth(), width)
+                self.assertLessEqual(a.auto_wait_label.winfo_reqwidth(), 560)
+
     def test_a_longer_text_grows_the_area_and_is_never_cut(self):
         a = self.chain_app()
         self.warm(a)

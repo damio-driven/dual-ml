@@ -509,11 +509,15 @@ class App(tk.Tk):
                 # Task 14-3 (R64 OPEN-11): works with a born pair and the master loaded
                 self.deal_btn = ttk.Button(bar, text=synctext.DEAL_BUTTON, command=self._open_deals)
                 self.deal_btn.pack(side="left", padx=(6, 0))
-            # the line next to the buttons: the menu line of _menu_gate (a wait,
+            # the line under the buttons: the menu line of _menu_gate (a wait,
             # or the warning of a start without a ready menu) when the menu
-            # condition is the one thing left, AUTO_DUMPING while the dump is saved
+            # condition is the one thing left, AUTO_DUMPING while the dump is saved.
+            # Stage 25 F-3: a line of its own, wrapped as the advice (right of the
+            # buttons it could fall off the screen, and a long one widened the window)
             self.auto_wait_var = tk.StringVar(value="")
-            ttk.Label(bar, textvariable=self.auto_wait_var).pack(side="left", padx=(12, 0))
+            self.auto_wait_label = ttk.Label(self._auto_frame, textvariable=self.auto_wait_var,
+                                             wraplength=560, justify="left")
+            self.auto_wait_label.pack(anchor="w", pady=(2, 0))
             self.always_var = tk.BooleanVar(self, value=bool(self.cfg.always_save))
             self.always_chk = ttk.Checkbutton(self._auto_frame, text=ALWAYS_SAVE_TEXT,
                                               variable=self.always_var,
