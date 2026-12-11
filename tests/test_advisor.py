@@ -598,6 +598,26 @@ class SyncViewTest(unittest.TestCase):
         a = ad.advise(CFG, s, CUR, loaded("slave", D(2026, 8, 1)), True, sync=view)
         self.assertEqual(a.kind, ad.LOAD)
 
+    def test_sync_kind_keeps_a_reason_that_asks_for_the_press(self):
+        # stage 24 D-c: texts 161 and 169 say themselves to press «Esegui passaggio» and why;
+        # the window shows them as `stato` does, not the generic SYNC_NEEDED
+        s = state(D(2027, 2, 1), D(2027, 2, 1))
+        for text in ("Scontro diretto oggi: prima premi «Esegui passaggio», che porta nella "
+                     "master la rosa di Cagliari Calcio con le tue ultime modifiche. Non giocare "
+                     "la partita prima del passaggio.",
+                     "La IA della master ha spostato 3 giocatori di Cagliari Calcio e i due mondi "
+                     "sono allo stesso giorno: premi «Esegui passaggio» (dalla slave il programma "
+                     "passa prima alla master); il passaggio nella master annulla le mosse. Non "
+                     "avanzare. Nota."):
+            with self.subTest(text=text[:20]):
+                view = ad.SyncView(world="master", text=text, step_needed=True)
+                a = ad.advise(CFG, s, CUR, loaded("master", D(2027, 2, 1)), True, sync=view)
+                self.assertEqual(a, ad.Advice(ad.SYNC, text, "master"))
+        # a reason that does not ask for it still gives the generic sentence
+        view = ad.SyncView(world="master", text=self.REASON, step_needed=True)
+        a = ad.advise(CFG, s, CUR, loaded("master", D(2027, 2, 1)), True, sync=view)
+        self.assertEqual(a.text, synctext.SYNC_NEEDED)
+
     def test_load_text_carries_the_reason(self):
         why = "Frosinone gioca il 22/08/2026: prima la slave."
         view = ad.SyncView(world="slave", text=why)

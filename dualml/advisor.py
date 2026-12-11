@@ -136,7 +136,10 @@ def _advise_view(cfg: config.Config, sync: SyncView, lr: str, saved: bool,
     t = sync.world
     if t == lr:
         if sync.step_needed:
-            return Advice(SYNC, synctext.SYNC_NEEDED, lr)
+            # stage 24 D-c: a reason that asks for the press itself (161, 169, the deals') says
+            # why, as `stato` does; any other reason gives way to the generic sentence
+            text = sync.text if synctext.PRESS_ASKED in sync.text else synctext.SYNC_NEEDED
+            return Advice(SYNC, text, lr)
         return Advice(PLAY, sync.text, lr)
     lw, tw = _world(cfg, lr), _world(cfg, t)
     tail = " " + sync.text
