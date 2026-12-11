@@ -1903,7 +1903,7 @@ class App(tk.Tk):
         world to load is the stage's. An advice that stops any run (another
         slot's content, a foreign or unreadable world...) still stops it; the
         copy of a new save is waited for."""
-        if adv.kind in _BIRTH_SWITCH_STOPS:
+        if adv.kind in _BIRTH_SWITCH_STOPS and not self._birth_learn_ok(stage, adv):
             return True, AUTO_ADVICE_CHANGED % adv.text
         if adv.kind == advisor.WAIT_COPY:
             return False, AUTO_ADVICE_CHANGED % adv.text
@@ -1920,10 +1920,24 @@ class App(tk.Tk):
         if advice is None or not self._chain_birth or self._chain is None:
             return advice
         stage = self._chain.current()
-        if (stage is None or stage.kind != syncchain.SWITCH or advice.kind in _BIRTH_SWITCH_STOPS
+        if (stage is None or stage.kind != syncchain.SWITCH
+                or (advice.kind in _BIRTH_SWITCH_STOPS and not self._birth_learn_ok(stage, advice))
                 or advice.kind == advisor.WAIT_COPY):
             return advice
         return advisor.Advice(advisor.LOAD, advice.text, stage.role)
+
+    def _birth_learn_ok(self, stage: syncchain.Stage, advice: advisor.Advice) -> bool:
+        """Stage 25 F-1: a SWITCH of the birth chain goes to a slot the window never saw saved
+        (LEARN of the stage's world: saved with the window closed) when that world's
+        photograph belongs to the file in its slot now - the birth's preflight checked it;
+        the slave's settle saves it, and the window learns it there. Any other LEARN stops."""
+        if advice.kind != advisor.LEARN or advice.role != stage.role:
+            return False
+        ask = getattr(self.sync, "photo_current", None) if self.sync is not None else None
+        try:
+            return bool(callable(ask) and ask(stage.role, self.tracker.current.get(stage.role)))
+        except Exception:
+            return False
 
     def _run_stage(self, stage: syncchain.Stage) -> None:
         """WRITE, TABLES, VERIFY and BORN run here and the chain goes on at once;

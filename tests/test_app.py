@@ -4370,6 +4370,33 @@ class BirthChainTest(unittest.TestCase):
                 self.assertTrue(fail)
         a._chain = None
 
+    def test_birth_switch_loads_a_slot_not_yet_seen_saved(self):
+        # stage 25 F-1: the slave's slot saved with the window closed is «non rilevata» (LEARN);
+        # the birth's preflight checked its photograph, so the SWITCH towards it goes on while
+        # that photograph still belongs to the file in the slot; any other LEARN still stops
+        pre = appsync.Preflight((syncchain.Stage(syncchain.SWITCH, "slave"),))
+        a = self.birth_app(pre=pre)
+        a._chain = syncchain.Chain(pre.stages)
+        a._chain_birth = True
+        seen = []
+        a.sync.photo_current = lambda role, sha: seen.append((role, sha)) or sha == SHA_S
+        learn = advisor.Advice(advisor.LEARN, "Slot 9 non ancora rilevato: …", "slave")
+        self.assertIsNone(a._birth_switch_blocker(pre.stages[0], a._status, learn))
+        self.assertEqual(a._engine_advice(learn), advisor.Advice(advisor.LOAD, learn.text, "slave"))
+        self.assertIn(("slave", SHA_S), seen)
+        a.tracker.current["slave"] = "f" * 64                     # the file changed since
+        fail, text = a._birth_switch_blocker(pre.stages[0], a._status, learn)
+        self.assertTrue(fail)
+        self.assertEqual(text, app.AUTO_ADVICE_CHANGED % learn.text)
+        self.assertEqual(a._engine_advice(learn), learn)
+        a.tracker.current["slave"] = SHA_S
+        other = advisor.Advice(advisor.LEARN, "Slot 8 non ancora rilevato: …", "master")
+        self.assertTrue(a._birth_switch_blocker(pre.stages[0], a._status, other)[0])
+        self.assertEqual(a._engine_advice(other), other)
+        a._chain_birth = False                                    # a plain chain: unchanged
+        self.assertEqual(a._engine_advice(learn), learn)
+        a._chain = None
+
     def test_a_write_with_nothing_to_write_keeps_the_world_settled(self):
         # M5: as Chain.saved_here, only a write that answered "ok" undoes the settle
         a = self.birth_app(writes=[("nothing", []), ("ok", ["dump m"])], runs=6)

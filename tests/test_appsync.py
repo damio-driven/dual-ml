@@ -158,6 +158,16 @@ class ControllerTest(unittest.TestCase):
         self.assertIsNone(c.view(NO_GAME, CURRENT))
         self.assertEqual((self.mon.reads, self.snaps.infos, self.snaps.loads), (0, [], []))
 
+    def test_photo_current_tells_a_photograph_of_the_file_in_the_slot(self):
+        # stage 25 F-1: the birth chain loads a slot the window never saw saved, when its
+        # photograph belongs to the file in the slot now; info only, no block unpacked
+        c = self.make(snaps=FakeSnaps(slave=(b"s", SHA_S)))
+        self.assertTrue(c.photo_current("slave", SHA_S))
+        self.assertFalse(c.photo_current("slave", SHA_OLD))
+        self.assertFalse(c.photo_current("slave", None))
+        self.assertFalse(c.photo_current("master", SHA_M))          # no photograph
+        self.assertEqual(self.snaps.loads, [])
+
     # -- Review Focus 3: the photograph of the other world ------------------
     def no_snapshot(self, role):
         w = cfg().master if role == "master" else cfg().slave

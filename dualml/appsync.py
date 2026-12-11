@@ -1722,6 +1722,15 @@ class SyncController:
         self._key, self._view = key, out
         return out
 
+    def photo_current(self, role: str, sha: str | None) -> bool:
+        """Stage 25 F-1: whether `role`'s photograph belongs to the save file `sha` (the
+        file in its slot now). Its record only: no block is unpacked. False on any error."""
+        try:
+            info = self.snaps.info(role)
+        except Exception:
+            return False
+        return info is not None and sha is not None and info.save_sha256 == sha
+
     def _photograph(self, role: str, sha: str | None) -> bytes | None:
         """The photograph of `role`'s world, only when it belongs to the save
         file in its slot now (Review Focus 3). A store error is not cached."""
