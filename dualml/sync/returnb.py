@@ -114,7 +114,9 @@ def return_b(master: bytes, slave: bytes, a: int, b: int) -> ReturnResult:
        recomputed from the detail records. No other competition (cup or
        continental slots) is recomputed.
     4. Only when the two blocks are at the same date: B's player records (the bytes each
-       player owns, record boundary) and squad parts from the slave (`players_copied`).
+       player owns, record boundary) and squad parts from the slave (`players_copied`);
+       then ruling R151: the contract end and wage of a loan between A and B that lasts
+       in both worlds are the lending world's (`overlay.keep_loan_owners`).
     6. Cup winners the master did not place (`place_cup_winners`); sides it
        could not place are listed in `cup_not_placed`.
     Step 5 (outside region) is not done here.
@@ -139,6 +141,9 @@ def return_b(master: bytes, slave: bytes, a: int, b: int) -> ReturnResult:
     players = dm == ds
     if players:
         overlay.keep_club_players(out, slave, master, b)
+        # R151 (owner, 10/12/2026): a lasting loan's contract end and wage are its lending
+        # world's: the master's for A's players at B, the slave's for B's players at A
+        overlay.keep_loan_owners(out, master, slave, a, b)
     placed, not_placed = _place_cup_winners(out, slave, b, league)
     return ReturnResult(out, done.kept, done.overwritten, recomputed, players, len(placed),
                         done.skipped, tuple(not_placed))

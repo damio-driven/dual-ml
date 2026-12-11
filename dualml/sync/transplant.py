@@ -197,6 +197,9 @@ def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool
     `keep_b_players` (sec 4.e `--keep-b`): then B's player records and squad
        parts from the slave (`overlay.keep_club_players`, which refuses a player
        whose club differs between the worlds).
+    Ruling R151: the contract end and wage of a loan between A and B that lasts in both
+       worlds are the lending world's (`overlay.keep_loan_owners`), with or without
+       `keep_b_players`.
     8. B's per-day calendar rebuilt; same league: the agenda fix for B.
     Last, cup placements (sec 1.6, sec 4.f step 6): the slave's game placed the
     winners of B's cup matches it played; the output takes the master's array
@@ -230,6 +233,10 @@ def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool
         recomputed = (league,)
     if keep_b_players:
         overlay.keep_club_players(out, slave, master, b)
+    # R151 (owner, 10/12/2026): a lasting loan's contract end and wage are its lending
+    # world's, whatever `keep_b_players`: the master's for A's players at B, the slave's
+    # for B's players at A
+    overlay.keep_loan_owners(out, master, slave, a, b)
     daycal = overlay.rebuild_daycal(out, b)
     agenda = overlay.fix_agenda(out, b) if same else 0
     lost = bmatches.lost_placements(slave, bytes(out), b, league)

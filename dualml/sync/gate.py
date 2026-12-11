@@ -381,7 +381,10 @@ def check_loop(master: bytes, slave: bytes, a: int, b: int, r: LoopResult, keep_
         if explained:
             slots = [s for s in slots if clubs.player_id(master, s) not in explained
                      and clubs.player_id(slave, s) not in explained]
-        differ = overlay.club_record_differences(master, slave, slots, L.PLAYER_DAILY)
+        # R151 (owner, 10/12/2026): the contract end and wage of A's players on loan at B
+        # are the master's own, never B's change left unreturned
+        differ = overlay.club_record_differences(master, slave, slots, L.PLAYER_DAILY,
+                                                 lent=overlay.lent_by(master, slave, a, b, a))
         by_ids = _b_squad_by_ids(master, slave, b, explained) if explained else None
         squad_differs = overlay.squad_parts_differ(master, slave, b) if by_ids is None else not by_ids
         if differ or squad_differs:

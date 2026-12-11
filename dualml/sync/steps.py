@@ -440,8 +440,11 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
             if returned:
                 world = bmatches.master_world(master, slave, a, b)[0]
                 slots = clubs.club_player_slots(slave, master, b)
+                # R151 (owner, 10/12/2026): A's players on loan at B: their contract end and
+                # wage are the master's own, not the AI's touch
                 differ = overlay.club_record_differences(world, slave, slots, L.PLAYER_TIME,
-                                                         L.PLAYER_TIME_MASKS)
+                                                         L.PLAYER_TIME_MASKS,
+                                                         lent=overlay.lent_by(master, slave, a, b, a))
                 if differ or overlay.squad_parts_differ(world, slave, b):
                     keep_b = True
                     notes.append(gate.Finding("ai_touched_b", gate.NOTE, (len(differ),)))
@@ -489,7 +492,10 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
             # digest (R66 (1)) and by `check_loop`'s per-id comparison of the other players
             findings += [f for f in gate.check_delivered(master, r.block, b) if f not in findings]
         league, same = bmatches.league_case(master, slave, a, b)
-        allowed = verify.club_player_ranges(master, slave, b) if keep_b else ()
+        allowed = verify.club_player_ranges(master, slave, b) if keep_b else []
+        # R151 (owner, 10/12/2026): the loop takes the contract end and wage of B's players
+        # on loan at A from the slave
+        allowed = [*allowed, *overlay.loan_owned_ranges(master, slave, a, b, b)]
         outside = verify.outside_overlay(master, bytes(r.block), a, b, league if same else None,
                                          also_allowed=allowed)
         if outside:

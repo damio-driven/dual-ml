@@ -32,6 +32,11 @@ PLAYER_PREV_CLUB = 0x130
 PLAYER_JOINED = 0x138
 PLAYER_LOAN_END = 0x13C
 PLAYER_CONTRACT_END = 0x108
+# Ruling R151 (owner, 10/12/2026; stage 24 D-a, Pisilli): while a loan between the two user
+# clubs lasts, the lending club's world owns the loaned player's contract end and wage
+# (A -> B: the master's; B -> A: the slave's). Half-open record ranges; a renewal changes
+# these two fields only (stage 24, m7 -> m8, besides the daily bytes)
+LOAN_OWNED = ((PLAYER_CONTRACT_END, PLAYER_CONTRACT_END + 4), (PLAYER_WAGE, PLAYER_WAGE + 4))
 # u8 flags, sec 2.1 (proven): bits 0-5 the transfer / loan / release flags, bits 6-7 the
 # appearances (PLAYER_TIME_MASKS). Not the same byte as PLAYER_FLAGS_REL (+0x113, volatile)
 PLAYER_FLAGS = 0x10C

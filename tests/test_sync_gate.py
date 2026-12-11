@@ -431,6 +431,21 @@ class BPlayersGateTest(unittest.TestCase):
         struct.pack_into("<HBB", slave, layout.player_off(6) + CONTRACT_END_REL, 2029, 6, 30)
         self.assertEqual(self.check(master, slave, keep_b=False), [("b_not_returned", gate.STOP, (6,))])
 
+    def test_b_not_returned_ignores_a_loan_from_a_renewed_in_the_master(self):
+        # R151: the master owns the contract end and wage of A's player on loan at B
+        master, slave = ret.loan_pair(A, B)
+        ret.renew(master, ret.LOAN_SLOT)
+        self.assertEqual(self.check(master, slave, keep_b=False), [])
+        slave[layout.player_off(ret.LOAN_SLOT) + 0x30] = 9    # his other bytes still count
+        self.assertEqual(self.check(master, slave, keep_b=False),
+                         [("b_not_returned", gate.STOP, (ret.LOAN_SLOT,))])
+
+    def test_b_not_returned_on_a_renewal_of_an_ended_loan(self):
+        master, slave = ret.loan_pair(A, B, marked=False)
+        ret.renew(master, ret.LOAN_SLOT)
+        self.assertEqual(self.check(master, slave, keep_b=False),
+                         [("b_not_returned", gate.STOP, (ret.LOAN_SLOT,))])
+
     def test_b_not_returned_on_squad_parts(self):
         master, slave = pair()
         with_b_players(master, slave)

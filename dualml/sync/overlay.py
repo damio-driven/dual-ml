@@ -11,6 +11,7 @@ import calendar
 import datetime
 import hashlib
 import struct
+from collections.abc import Collection
 
 from dualml import blockmap
 from dualml.sync import SyncError, check_size, clubs, layout as L, matches, standings
@@ -116,15 +117,64 @@ def keep_club_players(out: bytearray, source: bytes, other: bytes, club: int,
     return slots
 
 
+def lasting_loans(master: bytes, slave: bytes, a: int, b: int) -> list[tuple[int, int]]:
+    """Ruling R151 (owner, 10/12/2026): (slot, lending club) of each loan between the two
+    user clubs that lasts in both worlds: the same player id in both, his club field the
+    borrower (A or B) and his previous club / owner (+0x130) the other user club in both,
+    the loan byte marked (`L.loan_marked`) in both. A loan ended, cut or moved in either
+    world is not listed: its player follows the normal rule."""
+    found = []
+    for lender, borrower in ((a, b), (b, a)):
+        for slot in clubs.club_player_slots(master, slave, borrower):
+            p = L.player_off(slot)
+            if clubs.player_id(master, slot) != clubs.player_id(slave, slot):
+                continue
+            if all(clubs.player_club(block, slot) == borrower
+                   and struct.unpack_from("<I", block, p + L.PLAYER_PREV_CLUB)[0] == lender
+                   and L.loan_marked(block[p + L.PLAYER_LOAN_FLAG]) for block in (master, slave)):
+                found.append((slot, lender))
+    return sorted(found)
+
+
+def lent_by(master: bytes, slave: bytes, a: int, b: int, lender: int) -> list[int]:
+    """Slots of `lasting_loans` lent by `lender`."""
+    return [slot for slot, who in lasting_loans(master, slave, a, b) if who == lender]
+
+
+def loan_owned_ranges(master: bytes, slave: bytes, a: int, b: int, lender: int) -> list[tuple[int, int]]:
+    """Block ranges of the `L.LOAN_OWNED` fields of the lasting loans lent by `lender` (R151)."""
+    return [(L.player_off(slot) + lo, L.player_off(slot) + hi)
+            for slot in lent_by(master, slave, a, b, lender) for lo, hi in L.LOAN_OWNED]
+
+
+def keep_loan_owners(out: bytearray, master: bytes, slave: bytes, a: int, b: int) -> list[int]:
+    """Ruling R151 (owner, 10/12/2026; stage 24 D-a): while a loan between the two user
+    clubs lasts (`lasting_loans`), the lending club's world owns the player's contract end
+    and wage (`L.LOAN_OWNED`): `out` takes them from `master` for A's loans to B and from
+    `slave` for B's loans to A. Everything else of the record is left as `out` has it.
+    Returns the slots of the lasting loans."""
+    check_size(out, "output block")
+    slots = []
+    for slot, lender in lasting_loans(master, slave, a, b):
+        source = master if lender == a else slave
+        p = L.player_off(slot)
+        for lo, hi in L.LOAN_OWNED:
+            out[p + lo:p + hi] = source[p + lo:p + hi]
+        slots.append(slot)
+    return slots
+
+
 def club_record_differences(x: bytes, y: bytes, slots: list[int], ignore: tuple[tuple[int, int], ...],
-                            masks: tuple[tuple[int, int], ...] = ()) -> list[int]:
+                            masks: tuple[tuple[int, int], ...] = (),
+                            lent: Collection[int] = ()) -> list[int]:
     """Slots of `slots` whose player record differs between `x` and `y`, in the given order.
 
     The record of a slot is the bytes its player owns (`clubs.own_record`, stage 11).
     `ignore`: half-open ranges of record offsets whose bytes are not compared (e.g.
     `L.PLAYER_DAILY`, `L.PLAYER_TIME`; offsets from +0x14F on lie in the stride
     before); `masks`: (record offset, bits) whose bits are not compared (e.g.
-    `L.PLAYER_TIME_MASKS`).
+    `L.PLAYER_TIME_MASKS`); `lent`: slots whose `L.LOAN_OWNED` fields are not compared
+    either (ruling R151: `x` is their lending world, see `lent_by`).
     """
     check_size(x, "first block")
     check_size(y, "second block")
@@ -134,10 +184,16 @@ def club_record_differences(x: bytes, y: bytes, slots: list[int], ignore: tuple[
     for off, bits in masks:
         keep[off] &= ~bits & 0xFF
     compared = int.from_bytes(keep, "little")
+    lent_keep = bytearray(keep)
+    for lo, hi in L.LOAN_OWNED:
+        lent_keep[lo:hi] = bytes(hi - lo)
+    lent_compared = int.from_bytes(lent_keep, "little")
     found = []
     for slot in slots:
         a, b = clubs.own_record(x, slot), clubs.own_record(y, slot)
-        mask = compared if len(a) == L.PLAYER_STRIDE else int.from_bytes(keep[:len(a)], "little")   # slot 0
+        mask_bytes, mask = (lent_keep, lent_compared) if slot in lent else (keep, compared)
+        if len(a) != L.PLAYER_STRIDE:
+            mask = int.from_bytes(mask_bytes[:len(a)], "little")      # slot 0
         if a != b and (int.from_bytes(a, "little") ^ int.from_bytes(b, "little")) & mask:
             found.append(slot)
     return found

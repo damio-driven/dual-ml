@@ -615,5 +615,171 @@ class GoldenReturnCupTest(GoldenReturnMixin, unittest.TestCase):
         self.assertEqual(sum(hi - lo for lo, hi in ranges), 8)
 
 
+# R151 (owner, 10/12/2026): while a loan between the two user clubs lasts, the lending
+# club's world owns the loaned player's contract end (+0x108) and wage (+0x12C)
+LOAN_SLOT, LOAN_ID = 7, 91
+
+
+def loaned(block, slot, pid, lender, borrower, marked=True):
+    """Player `pid` in `slot` at `borrower`, owner `lender` at +0x130; loan byte 1 and a
+    loan end when `marked`, else a loan that ended (byte 0, no loan end)."""
+    syncfake.put_player(block, slot, pid, borrower)
+    p = layout.player_off(slot)
+    struct.pack_into("<I", block, p + layout.PLAYER_PREV_CLUB, lender)
+    block[p + layout.PLAYER_LOAN_FLAG] = 1 if marked else 0
+    block[p + layout.PLAYER_LOAN_END:p + layout.PLAYER_LOAN_END + 4] = (
+        struct.pack("<HBB", 2027, 6, 30) if marked else layout.LOAN_END_NONE)
+    struct.pack_into("<HBB", block, p + layout.PLAYER_CONTRACT_END, 2027, 8, 31)
+    struct.pack_into("<I", block, p + layout.PLAYER_WAGE, 16223)
+
+
+def renew(block, slot, year=2030, wage=18842):
+    p = layout.player_off(slot)
+    struct.pack_into("<HBB", block, p + layout.PLAYER_CONTRACT_END, year, 8, 31)
+    struct.pack_into("<I", block, p + layout.PLAYER_WAGE, wage)
+
+
+def owned(block, slot):
+    """(contract end, wage) bytes of `slot`'s record."""
+    p = layout.player_off(slot)
+    return (bytes(block[p + layout.PLAYER_CONTRACT_END:p + layout.PLAYER_CONTRACT_END + 4]),
+            bytes(block[p + layout.PLAYER_WAGE:p + layout.PLAYER_WAGE + 4]))
+
+
+def loan_pair(lender, borrower, marked=True):
+    """`loop.loop_pair` with B's player 77 (slot 5) and player LOAN_ID in LOAN_SLOT on loan
+    from `lender` to `borrower` in both worlds, same records."""
+    master, slave = loop.loop_pair()
+    for block in (master, slave):
+        syncfake.put_player(block, 5, 77, B)
+        loaned(block, LOAN_SLOT, LOAN_ID, lender, borrower, marked)
+        b_squad = [(5, 77)] + ([(LOAN_SLOT, LOAN_ID)] if borrower == B else [])
+        syncfake.put_squad(block, B, b_squad)
+        if borrower == A:
+            syncfake.put_squad(block, A, [(LOAN_SLOT, LOAN_ID)])
+    return master, slave
+
+
+class LoanOwnerReturnTest(unittest.TestCase):
+    """R151: the return keeps the lending world's contract end and wage of a lasting loan."""
+
+    def test_a_loan_to_b_renewed_in_the_master_keeps_the_masters_contract(self):
+        master, slave = loan_pair(A, B)
+        renew(master, LOAN_SLOT)                              # A's user renewed his loaned-out player
+        slave[layout.player_off(LOAN_SLOT) + 0x30] = 9        # the slave's own bytes of him
+        out = returnb.return_b(bytes(master), bytes(slave), A, B).block
+        self.assertEqual(owned(out, LOAN_SLOT), owned(master, LOAN_SLOT))
+        self.assertEqual(out[layout.player_off(LOAN_SLOT) + 0x30], 9)
+        p = layout.player_off(LOAN_SLOT)
+        for lo, hi in ((0, layout.PLAYER_CONTRACT_END), (layout.PLAYER_CONTRACT_END + 4, layout.PLAYER_WAGE),
+                       (layout.PLAYER_WAGE + 4, layout.PLAYER_NEXT_REL)):
+            self.assertEqual(bytes(out[p + lo:p + hi]), slave[p + lo:p + hi])
+
+    def test_b_own_player_still_follows_the_slave(self):
+        master, slave = loan_pair(A, B)
+        renew(slave, 5)                                       # B's own player renewed in the slave
+        renew(master, 5, 2028, 100)                           # and something else in the master
+        out = returnb.return_b(bytes(master), bytes(slave), A, B).block
+        self.assertEqual(owned(out, 5), owned(slave, 5))
+
+    def test_an_ended_loan_follows_the_slave(self):
+        master, slave = loan_pair(A, B, marked=False)
+        renew(master, LOAN_SLOT)
+        out = returnb.return_b(bytes(master), bytes(slave), A, B).block
+        self.assertEqual(owned(out, LOAN_SLOT), owned(slave, LOAN_SLOT))
+
+    def test_a_b_loan_to_a_renewed_in_the_slave_reaches_the_master(self):
+        master, slave = loan_pair(B, A)
+        renew(slave, LOAN_SLOT)                               # B's user renewed his loaned-out player
+        m0 = bytes(master)
+        out = returnb.return_b(m0, bytes(slave), A, B).block
+        self.assertEqual(owned(out, LOAN_SLOT), owned(slave, LOAN_SLOT))
+        p = layout.player_off(LOAN_SLOT)
+        differ = syncfake.diff_ranges(m0[p - 0x40:p + 0x180], bytes(out[p - 0x40:p + 0x180]))
+        self.assertEqual([(lo + p - 0x40, hi + p - 0x40) for lo, hi in differ],
+                         [(p + layout.PLAYER_CONTRACT_END, p + layout.PLAYER_CONTRACT_END + 1),
+                          (p + layout.PLAYER_WAGE, p + layout.PLAYER_WAGE + 2)])
+
+    def test_no_owned_field_moves_when_the_dates_differ(self):
+        master, slave = loan_pair(B, A)
+        syncfake.set_date(slave, D(2026, 8, 5))
+        syncfake.set_date(master, D(2026, 8, 3))
+        renew(slave, LOAN_SLOT)
+        out = returnb.return_b(bytes(master), bytes(slave), A, B).block
+        self.assertEqual(owned(out, LOAN_SLOT), owned(master, LOAN_SLOT))
+
+
+class LoanOwnerLoopTest(unittest.TestCase):
+    """R151 in the loop transplant (the slave's block): the lending world's contract end and
+    wage of a lasting loan, whatever `keep_b_players`."""
+
+    def test_a_b_loan_to_a_renewed_in_the_slave_keeps_its_values_in_the_slave(self):
+        for keep in (False, True):
+            with self.subTest(keep_b_players=keep):
+                master, slave = loan_pair(B, A)
+                renew(slave, LOAN_SLOT)
+                out = transplant.loop_slave(bytes(master), bytes(slave), A, B, keep_b_players=keep).block
+                self.assertEqual(owned(out, LOAN_SLOT), owned(slave, LOAN_SLOT))
+                p = layout.player_off(LOAN_SLOT)
+                self.assertEqual(out[p + 0x30], master[p + 0x30])    # the rest stays the master's
+
+    def test_an_a_loan_to_b_renewed_in_the_master_reaches_the_slave_with_keep_b(self):
+        master, slave = loan_pair(A, B)
+        renew(master, LOAN_SLOT)
+        slave[layout.player_off(LOAN_SLOT) + 0x30] = 9
+        out = transplant.loop_slave(bytes(master), bytes(slave), A, B, keep_b_players=True).block
+        self.assertEqual(owned(out, LOAN_SLOT), owned(master, LOAN_SLOT))
+        self.assertEqual(out[layout.player_off(LOAN_SLOT) + 0x30], 9)
+
+    def test_b_own_player_and_ended_loans_follow_the_old_rule(self):
+        for marked in (True, False):
+            with self.subTest(loan_lasts=marked):
+                master, slave = loan_pair(B, A, marked=marked)
+                renew(slave, 5)
+                if not marked:
+                    renew(slave, LOAN_SLOT)               # an ended loan: the master's A record
+                out = transplant.loop_slave(bytes(master), bytes(slave), A, B, keep_b_players=True).block
+                self.assertEqual(owned(out, 5), owned(slave, 5))
+                if not marked:
+                    self.assertEqual(owned(out, LOAN_SLOT), owned(master, LOAN_SLOT))
+
+
+class RealStage24PisilliTest(unittest.TestCase):
+    """Stage 24 defect D-a on its dumps (skipped without the spike folder): master `m8`
+    (Roma, 01/02/2027, after Roma's renewals of 31/01), slave `s7` (Cagliari, 01/02/2027).
+    Pisilli (160615, slot 1191), on loan from Roma to Cagliari, renewed in the master to
+    2030-08-31, wage 18842; the slave still holds 2027-08-31, 16223."""
+
+    NAMES = ("m8_2027-02-01.bin.z", "s7_2027-02-01.bin.z")
+    A, B = 0x001F4023, 0x00500016
+    PISILLI, SLOT = 160615, 1191
+
+    @classmethod
+    def setUpClass(cls):
+        import zlib
+        from tests.test_sync_turns import real_spike_dir
+        spike = real_spike_dir()
+        paths = [spike / "dumps24" / n for n in cls.NAMES] if spike else []
+        if not paths or not all(p.is_file() for p in paths):
+            raise unittest.SkipTest("stage-24 dumps not available")
+        cls.master, cls.slave = (zlib.decompress(p.read_bytes()) for p in paths)
+
+    def test_the_return_keeps_romas_renewal_of_pisilli(self):
+        out = returnb.return_b(self.master, self.slave, self.A, self.B).block
+        self.assertEqual(clubs.player_id(out, self.SLOT), self.PISILLI)
+        p = layout.player_off(self.SLOT)
+        end = out[p + layout.PLAYER_CONTRACT_END:p + layout.PLAYER_CONTRACT_END + 4]
+        self.assertEqual(struct.unpack("<HBB", end), (2030, 8, 31))
+        self.assertEqual(struct.unpack_from("<I", out, p + layout.PLAYER_WAGE)[0], 18842)
+        # the rest of his record and every other B player's record are the slave's
+        for slot in clubs.club_player_slots(self.slave, self.master, self.B):
+            q = layout.player_off(slot)
+            want = bytearray(self.slave[q:q + layout.PLAYER_NEXT_REL])
+            if slot == self.SLOT:
+                for lo, hi in layout.LOAN_OWNED:
+                    want[lo:hi] = self.master[q + lo:q + hi]
+            self.assertEqual(bytes(out[q:q + layout.PLAYER_NEXT_REL]), bytes(want), slot)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -84,8 +84,8 @@ from dataclasses import dataclass
 from . import (appsync, backups, blockmap, config, fileio, instance, monitor, pair, predump,
                restoredump, snapshots, synctext)
 from . import syncwrite
-from .sync import (SyncError, birthcheck, bmatches, clubs, gate, giro, layout as L, proven, steps,
-                   transplant, verify)
+from .sync import (SyncError, birthcheck, bmatches, clubs, gate, giro, layout as L, overlay, proven,
+                   steps, transplant, verify)
 
 APP_DIR = restoredump.APP_DIR
 LOCK_PATH = restoredump.LOCK_PATH
@@ -664,7 +664,10 @@ def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str 
     try:
         r = transplant.loop_slave(master, slave, a, b, keep_b_players=step.keep_b)
         world, league, same = bmatches.master_world(master, slave, a, b)
-        allowed = verify.club_player_ranges(master, slave, b) if step.keep_b else ()
+        allowed = verify.club_player_ranges(master, slave, b) if step.keep_b else []
+        # R151 (owner, 10/12/2026): the loop takes the contract end and wage of B's players
+        # on loan at A from the slave
+        allowed = [*allowed, *overlay.loan_owned_ranges(master, slave, a, b, b)]
         outside = verify.outside_overlay(master, _without_steps_6_7(r, world), a, b,
                                          league if same else None, also_allowed=allowed)
     except SyncError as e:

@@ -279,6 +279,34 @@ class SlaveStepTest(unittest.TestCase):
                          [("ai_touched_b", gate.NOTE, (1,)), ("b_kept", gate.NOTE, ())])
         self.assertEqual(record(step.block, 6), record(slave, 6))
 
+    def test_slave_step_jump_ignores_the_masters_renewal_of_a_loan_from_a(self):
+        # R151: not `ai_touched_b`: the master owns the contract of A's player on loan at B
+        master, slave = ret.loan_pair(A, B)
+        syncfake.set_date(master, D(2026, 8, 13))
+        syncfake.set_date(slave, D(2026, 8, 10))
+        ret.renew(master, ret.LOAN_SLOT)
+        step = self.step(master, slave, overlay.club_digest(bytes(slave), B))
+        self.assertEqual((step.recipe, step.keep_b), ("loop_slave", False))
+        self.assertEqual(self.jump_codes(step), [])
+        self.assertEqual(ret.owned(step.block, ret.LOAN_SLOT), ret.owned(master, ret.LOAN_SLOT))
+
+    def test_slave_step_same_date_loan_renewals_in_their_owner_worlds(self):
+        # R151: A's renewal of its player at B is not `b_not_returned`; B's renewal of its
+        # player at A is kept in the slave and is not `outside_overlay`
+        master, slave = ret.loan_pair(A, B)
+        ret.loaned(master, 8, 92, B, A)
+        ret.loaned(slave, 8, 92, B, A)
+        syncfake.put_squad(master, A, [(8, 92)])
+        syncfake.put_squad(slave, A, [(8, 92)])
+        for block in (master, slave):
+            syncfake.set_date(block, D(2026, 8, 25))
+        ret.renew(master, ret.LOAN_SLOT)
+        ret.renew(slave, 8, 2031, 5000)
+        step = self.step(master, slave, overlay.club_digest(bytes(slave), B))
+        self.assertEqual((step.recipe, step.verdict.kind, codes(step)), ("loop_slave", gate.GO, []))
+        self.assertEqual(ret.owned(step.block, ret.LOAN_SLOT), ret.owned(master, ret.LOAN_SLOT))
+        self.assertEqual(ret.owned(step.block, 8), ret.owned(slave, 8))
+
     def test_slave_step_stops_outside_the_overlay(self):
         master, slave = dated(D(2026, 8, 25), D(2026, 8, 25))
         digest = overlay.club_digest(bytes(slave), B)
@@ -1739,11 +1767,13 @@ class ClashKeptBTest(unittest.TestCase):
         jump = [("jump", gate.ASK, (3, D(2027, 2, 1), D(2027, 2, 4))), ("jump_losses", gate.NOTE, (3,))]
         ask = ("clash_kept_b", gate.ASK, (D(2027, 2, 1), CLASH))
         # a stale digest (the night's), none, and the slave's own: the slave renewed contracts on
-        # 31/01 that the master never got (+0x108, 10 players), so even the slave's digest keeps B
-        # (`ai_touched_b`): the clash's appearances would be lost the same way
+        # 31/01 that the master never got (+0x108, 9 players), so even the slave's digest keeps B
+        # (`ai_touched_b`): the clash's appearances would be lost the same way. R151 (10/12/2026):
+        # the tenth was Pisilli (slot 1191), on loan from Roma, renewed by the master's user to
+        # 2030 (the slave 2027): the master's own contract, not the AI's touch
         for name, digest, touched in (("stale", "stale", []), ("none", None, []),
                                       ("the slave's", overlay.club_digest(slave, RB),
-                                       [("ai_touched_b", gate.NOTE, (10,))])):
+                                       [("ai_touched_b", gate.NOTE, (9,))])):
             with self.subTest(name):
                 step = steps.slave_step(master, slave, RA, RB, digest)
                 self.assertEqual((step.recipe, step.keep_b, step.verdict.kind), ("loop_slave", True, gate.ASK))
