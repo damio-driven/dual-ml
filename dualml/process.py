@@ -204,6 +204,18 @@ class GameProcess:
                 found.append(base)
         return found
 
+    def is_block_region(self, base: int) -> bool:
+        """True when `base` still starts a committed writable region of exactly SIZE
+        bytes: a base `find_blocks` would list (its head aside). One query, no read."""
+        if not self._h:
+            return False
+        mbi = MBI()
+        if not _k32.VirtualQueryEx(self._h, ctypes.c_void_p(base), ctypes.byref(mbi),
+                                   ctypes.sizeof(mbi)):
+            return False
+        return ((mbi.BaseAddress or 0) == base and mbi.RegionSize == SIZE
+                and mbi.State == MEM_COMMIT and _writable(mbi.Protect))
+
     def find_block(self) -> int | None:
         found = self.find_blocks()
         return found[0] if len(found) == 1 else None

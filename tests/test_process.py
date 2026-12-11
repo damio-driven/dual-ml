@@ -39,6 +39,18 @@ class ProcessTest(unittest.TestCase):
         finally:
             stop(p)
 
+    def test_is_block_region(self):
+        # stage 24 D-d: the monitor's check of its cached base, the region test of find_blocks
+        p = start(DUMP)
+        try:
+            with process.GameProcess(p.pid) as g:
+                base = g.find_block()
+                self.assertTrue(g.is_block_region(base))
+                self.assertFalse(g.is_block_region(base + 0x1000))   # inside, not its start
+                self.assertFalse(g.is_block_region(0x10000))           # never allocated
+        finally:
+            stop(p)
+
     def test_no_block(self):
         p = start("--empty")
         try:

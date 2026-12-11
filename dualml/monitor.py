@@ -94,6 +94,11 @@ class Monitor:
             return Status(NO_GAME)
 
         block = None
+        if self._base is not None and not self._proc.is_block_region(self._base):
+            # stage 24 D-d: after a reload the old block stayed readable and consistent at the
+            # cached base for about a minute, though no longer a region a search lists: the
+            # window showed its old date and advice while the game was days ahead
+            self._base = None
         if self._base is not None:
             block = self._proc.read_block(self._base)
             if block is not None and not blockmap.is_consistent(block):

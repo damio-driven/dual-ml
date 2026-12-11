@@ -1,6 +1,7 @@
 import datetime, inspect, os, tempfile, time, unittest
 from unittest import mock
 from dualml import backups, blockmap, config, menustate, monitor, process
+from tests import syncfake
 from tests.test_process import start, stop, DUMP
 
 ROMA = 0x001F4023
@@ -219,7 +220,9 @@ class FakeProc:
     """Stands in for process.GameProcess: serves blocks by base address."""
     def __init__(self, blocks, found):
         self.blocks, self.found, self.finds = blocks, found, 0
+        self.not_regions = set()      # bases no longer a block's own region (stage 24 D-d)
     def alive(self): return True
+    def is_block_region(self, base): return base not in self.not_regions
     def close(self): pass
     def find_blocks(self):
         self.finds += 1
@@ -323,6 +326,27 @@ class StaleBaseTest(unittest.TestCase):
         self.assertEqual(m.poll().state, monitor.LOADED)
         self.assertEqual(proc.finds, 4)  # base cached: no search
 
+
+    def test_cached_base_no_longer_a_block_region_searches_again(self):
+        # stage 24 D-d: after a reload the old block stayed readable and consistent at the
+        # cached base, but no longer as a region a search lists; the window showed its old
+        # date for about a minute while `stato`'s fresh search read the new one
+        later = bytearray(self.good)
+        old_date = blockmap.current_date(self.good)
+        syncfake.set_date(later, old_date + datetime.timedelta(days=9))
+        proc = FakeProc({100: self.good}, found=[100])
+        m = self.monitor(proc)
+        self.assertEqual(m.poll().date, old_date)
+        self.assertEqual(proc.finds, 1)
+        proc.blocks[200] = bytes(later)       # the new block; the old one left as it was
+        proc.found = [200]
+        self.assertEqual(m.poll().date, old_date)        # still the block's region: cached
+        self.assertEqual(proc.finds, 1)
+        proc.not_regions.add(100)
+        st = m.poll()
+        self.assertEqual((st.state, st.date), (monitor.LOADED, old_date + datetime.timedelta(days=9)))
+        self.assertEqual((proc.finds, m.loaded_base()), (2, 200))
+        self.assertEqual(m.read_loaded_block(), bytes(later))
 
     def test_read_loaded_block(self):
         proc = FakeProc({100: self.good}, found=[100])
