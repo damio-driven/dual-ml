@@ -610,13 +610,18 @@ class SyncViewTest(unittest.TestCase):
                      "passa prima alla master); il passaggio nella master annulla le mosse. Non "
                      "avanzare. Nota."):
             with self.subTest(text=text[:20]):
-                view = ad.SyncView(world="master", text=text, step_needed=True)
+                view = ad.SyncView(world="master", text=text, step_needed=True, press_asked=True)
                 a = ad.advise(CFG, s, CUR, loaded("master", D(2027, 2, 1)), True, sync=view)
                 self.assertEqual(a, ad.Advice(ad.SYNC, text, "master"))
-        # a reason that does not ask for it still gives the generic sentence
-        view = ad.SyncView(world="master", text=self.REASON, step_needed=True)
-        a = ad.advise(CFG, s, CUR, loaded("master", D(2027, 2, 1)), True, sync=view)
-        self.assertEqual(a.text, synctext.SYNC_NEEDED)
+        # any other reason gives the generic sentence, even one whose words name the press for
+        # later (the clash-day text 170: «giocalo nella master … lì premi «Esegui passaggio»»)
+        clash_day = ("Scontro diretto oggi: giocalo nella master. Dopo la partita il gioco va "
+                     "avanti da solo fino alla prossima fermata di AS Roma: lì premi «Esegui "
+                     "passaggio», che porta Cagliari Calcio a quella data con il risultato.")
+        for text in (self.REASON, clash_day):
+            view = ad.SyncView(world="master", text=text, step_needed=True)
+            a = ad.advise(CFG, s, CUR, loaded("master", D(2027, 2, 1)), True, sync=view)
+            self.assertEqual(a.text, synctext.SYNC_NEEDED)
 
     def test_load_text_carries_the_reason(self):
         why = "Frosinone gioca il 22/08/2026: prima la slave."

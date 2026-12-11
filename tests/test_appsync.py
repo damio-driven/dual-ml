@@ -224,6 +224,35 @@ class ControllerTest(unittest.TestCase):
                 mock.patch.object(steps, "master_step", return_value=step),
                 mock.patch.object(steps, "slave_step", return_value=step))
 
+    def test_a_reason_that_asks_for_the_press_is_shown_whole_in_the_window(self):
+        # stage 24 D-c: with the loaded master's step writing, the window shows the reasons that
+        # ask for the press themselves (161, 169, 167, the deals') as `stato` does; the decision
+        # is the move's reason, not its words: the clash-day text (170) says «lì premi» for after
+        # the match, so with a step to write it gives way to SYNC_NEEDED (review of d3da28f)
+        self.born()
+        writes = steps.Step("return_b", bytes(syncfake.blank_block()), gate.verdict([]))
+        day, after = D(2027, 2, 1), D(2027, 2, 4)
+        cases = [("ai_moves_undo", (3,), None, True), ("return_before_clash", (), None, True),
+                 ("clash_jump", (day, after), None, True), ("deal_to_write", (1,), None, True),
+                 ("deal_to_slave", (1,), None, True), ("clash", (), after, False),
+                 ("master_catches_up", (), None, False)]
+        for reason, data, stop, asked in cases:
+            with self.subTest(reason=reason):
+                move = giro.Move("master", reason, False, day, stop, "", data)
+                p_move, p_master, p_slave = self.scripted(move, writes)
+                with p_move, p_master, p_slave:
+                    c = self.make(FakeMonitor(bytes(syncfake.blank_block())),
+                                  FakeSnaps(slave=(bytes(syncfake.blank_block()), SHA_S)))
+                    view = c.view(loaded("master"), CURRENT)
+                self.assertTrue(view.step_needed)
+                self.assertEqual(view.press_asked, asked)
+                a = advisor.advise(cfg(), worldstate.State(), CURRENT, loaded("master"), True,
+                                   sync=view)
+                self.assertEqual(a.kind, advisor.SYNC)
+                self.assertEqual(a.text, view.text if asked else synctext.SYNC_NEEDED)
+        self.assertIn("premi «Esegui passaggio»", synctext.reason(
+            giro.Move("master", "clash", True, day, after), names()))
+
     def test_step_stop_is_shown_as_blocked_with_its_first_stop(self):
         self.born()
         first = gate.Finding("b_not_returned", gate.STOP)
@@ -3042,7 +3071,8 @@ class DealWiringTest(DealControllerTest):
         n = full_names(after)
         move = giro.next_move(after, slave, A, B, digest, pending_deals=every)
         self.assertEqual(c.view(self.status(), CURRENT),
-                         advisor.SyncView(world="slave", text=synctext.reason(move, n), step_needed=False))
+                         advisor.SyncView(world="slave", text=synctext.reason(move, n), step_needed=False,
+                                          press_asked=True))
         # nothing written, the digest of the deal's step kept (no return over the deal)
         self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("nothing", []))
         self.assert_no_write()
@@ -3113,7 +3143,8 @@ class DealWiringTest(DealControllerTest):
             move = giro.next_move(master, slave, A, B, digest, pending_deals=(d,))
             self.assertEqual((move.world, move.reason, move.may_advance), ("master", "deal_to_write", False))
             self.assertEqual(c.view(self.status(), CURRENT),
-                             advisor.SyncView(world="master", text=synctext.reason(move, n), step_needed=True))
+                             advisor.SyncView(world="master", text=synctext.reason(move, n), step_needed=True,
+                                              press_asked=True))
             # first press: write, reload, check, in the master only
             pre = c.preflight(self.status(), CURRENT)
             self.assertEqual([(s.kind, s.role) for s in pre.stages],
@@ -3140,7 +3171,7 @@ class DealWiringTest(DealControllerTest):
         self.assertEqual((move.world, move.reason, move.may_advance), ("slave", "deal_to_slave", False))
         self.assertEqual(c.view(self.status(), current),
                          advisor.SyncView(world="slave", text=synctext.reason(move, full_names(reloaded)),
-                                          step_needed=False))
+                                          step_needed=False, press_asked=True))
         pre = c.preflight(self.status(), current)
         self.assertEqual([(s.kind, s.role) for s in pre.stages],
                          [("switch", "slave"), ("write", "slave"), ("reload", "slave"), ("verify", "slave")])
@@ -3563,7 +3594,7 @@ class DealRecordingTest(RecordingBase):
         move = giro.next_move(self.master, self.slave, A, B, p.b_digest, pending_deals=p.deals)
         self.assertEqual(move.reason, "deal_to_write")
         self.assertEqual(view, advisor.SyncView(world="master", text=synctext.reason(move, c._names(self.master)),
-                                                step_needed=True))
+                                                step_needed=True, press_asked=True))
 
     def test_pair_busy_follows_r51(self):
         d = deal_new(deals_mod.SALE_AB)

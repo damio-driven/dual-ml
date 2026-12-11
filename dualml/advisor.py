@@ -37,12 +37,14 @@ class SyncView:
     loaded world needs a sync step before it is played; `blocked`: the Italian
     text of a stop (not empty: the loop is stopped); `warning`: the Italian line
     of the turn rule's warning (`giro.Move.warning`, Task 14: a buy option due),
-    shown under the advice whatever it is, "" for none."""
+    shown under the advice whatever it is, "" for none; `press_asked`: the reason asks
+    for the press itself (`synctext.PRESS_REASONS`), so a step to write shows it whole."""
     world: str = ""
     text: str = ""
     step_needed: bool = False
     blocked: str = ""
     warning: str = ""
+    press_asked: bool = False
 
 
 def target_role(master_date: datetime.date, slave_date: datetime.date) -> str:
@@ -136,9 +138,9 @@ def _advise_view(cfg: config.Config, sync: SyncView, lr: str, saved: bool,
     t = sync.world
     if t == lr:
         if sync.step_needed:
-            # stage 24 D-c: a reason that asks for the press itself (161, 169, the deals') says
-            # why, as `stato` does; any other reason gives way to the generic sentence
-            text = sync.text if synctext.PRESS_ASKED in sync.text else synctext.SYNC_NEEDED
+            # stage 24 D-c: a reason that asks for the press itself (161, 167, 169, the deals')
+            # says why, as `stato` does; any other reason gives way to the generic sentence
+            text = sync.text if sync.press_asked else synctext.SYNC_NEEDED
             return Advice(SYNC, text, lr)
         return Advice(PLAY, sync.text, lr)
     lw, tw = _world(cfg, lr), _world(cfg, t)

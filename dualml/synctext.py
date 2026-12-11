@@ -88,9 +88,11 @@ VERIFYING = "Controllo il mondo ricaricato…"
 VERIFIED = "Sincronizzazione completata e controllata."
 WRITE_LOST = "La scrittura di prima non era stata salvata: la rifaccio."
 SYNC_NEEDED = "Sincronizzazione necessaria prima di giocare: premi «Esegui passaggio»."
-# the words of a reason that asks for the press itself: the window shows such a reason in
-# place of SYNC_NEEDED when the loaded world's step writes (stage 24 D-c)
-PRESS_ASKED = "premi «Esegui passaggio»"
+# the turn-rule reasons whose text asks for the press now (161, 167, 169, the deals'): the
+# window shows such a reason in place of SYNC_NEEDED when the loaded world's step writes
+# (stage 24 D-c). Not "clash": its day text asks for the press after the match
+PRESS_REASONS = frozenset({"ai_moves_undo", "return_before_clash", "clash_jump",
+                           "deal_to_write", "deal_to_slave"})
 # F-11 (stage 23, D23; proposed, the owner decides: T4): the advice shown while a chain runs, in
 # place of one that says to press «Esegui passaggio» (the button is off until the chain ends)
 CHAIN_RUNNING = "Passaggio in corso: aspetta la fine, non serve premere niente."

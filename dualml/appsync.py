@@ -1795,7 +1795,7 @@ class SyncController:
         text = " ".join([synctext.reason(move, names, jump, blockmap.current_date(master))] + notes)
         return advisor.SyncView(world=move.world, text=text,
                                 step_needed=step is not None and step.block is not None,
-                                warning=warning)
+                                warning=warning, press_asked=move.reason in synctext.PRESS_REASONS)
 
     # -- write side --------------------------------------------------------------
     def _error(self, detail) -> str:
