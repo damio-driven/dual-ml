@@ -4370,6 +4370,25 @@ class BirthChainTest(unittest.TestCase):
                 self.assertTrue(fail)
         a._chain = None
 
+    def test_birth_chain_shows_the_running_text(self):
+        # stage 25 F-2: the birth chain showed the dates' advice («Carica lo slot 8 …» while it
+        # loaded slot 9): while it runs the area says CHAIN_RUNNING, and logs no advice
+        a = self.birth_app()
+        a._start_birth()
+        a.refresh()
+        self.assertTrue(a._auto_running())
+        self.assertEqual(a.advice_var.get(), synctext.CHAIN_RUNNING)
+        logged = len(self.lines(a))
+        for _ in range(3):
+            self.cstep(a, 3.0)
+            if a._auto_running():
+                self.assertEqual(a.advice_var.get(), synctext.CHAIN_RUNNING)
+        self.assertFalse([l for l in self.lines(a)[logged:] if l.startswith("Consiglio:")])
+        self.drive(a)
+        self.assert_ended(a, autoswitch.DONE)
+        a.refresh()
+        self.assertNotEqual(a.advice_var.get(), synctext.CHAIN_RUNNING)
+
     def test_birth_switch_loads_a_slot_not_yet_seen_saved(self):
         # stage 25 F-1: the slave's slot saved with the window closed is «non rilevata» (LEARN);
         # the birth's preflight checked its photograph, so the SWITCH towards it goes on while

@@ -985,10 +985,12 @@ class App(tk.Tk):
                 self.notify(advice.kind)
         # a birth left open: the line says how to go on (the advice stays the dates')
         text = (self._birth_hold() if not self._auto_running() else "") or advice.text
-        if self._chain is not None and CHAIN_BUTTON in text:
+        if self._chain is not None and (CHAIN_BUTTON in text or self._chain_birth):
             # F-11 (stage 23, D23): «Esegui passaggio» is off while the chain runs; an advice
             # that says to press it is shown as the running text, not logged (`_advice`, which
-            # the engine and the stages read, is unchanged)
+            # the engine and the stages read, is unchanged). Stage 25 F-2: so is every advice
+            # during the birth chain - the dates' advice of a pair not born, which says
+            # nothing of the birth (e.g. «Carica lo slot 8» while the chain loads slot 9)
             shown = synctext.CHAIN_RUNNING
         else:
             if text != self._advice_text_logged:
