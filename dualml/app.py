@@ -1355,9 +1355,12 @@ class App(tk.Tk):
         """The birth may start now, from the last poll: what «Esegui passaggio»
         needs except the advice (the pair is not born: the advice is the one of
         the dates): a registered world loaded, the engine idle, no run, no
-        restore, and the menu gate."""
+        restore, and the menu gate. Stage 26 F-11: never while the pair file is broken (the
+        PAIR_BROKEN hold: the pair it described is not known)."""
         st = self._status
-        return (self._birth_shown() and self.switcher is not None and self.sender is not None
+        broken = self.sync is not None and getattr(self.sync, "broken", False) is True
+        return (self._birth_shown() and not broken
+                and self.switcher is not None and self.sender is not None
                 and self.tracker is not None and not self._restoring
                 and not self._auto_running() and st is not None
                 and self.switcher.can_start_reload(st) and self._menu_gate()[0])

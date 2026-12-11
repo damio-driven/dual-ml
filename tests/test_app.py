@@ -4370,6 +4370,24 @@ class BirthChainTest(unittest.TestCase):
                 self.assertTrue(fail)
         a._chain = None
 
+    def test_birth_button_off_while_the_pair_file_is_broken(self):
+        # stage 26 F-11: during the PAIR_BROKEN hold (coppia.json set aside or not readable)
+        # «Fai nascere la coppia» was on; the pair it described is not known: off, as
+        # «Esegui passaggio», until a restore or a new registration
+        a = self.birth_app()
+        self.assertEqual(self.st(a.birth_btn), "normal")
+        a.sync.broken = True
+        a.refresh()
+        self.assertEqual(a.advice_var.get(), synctext.PAIR_BROKEN)
+        self.assertEqual(self.st(a.birth_btn), "disabled")
+        self.assertEqual(self.st(a.auto_btn), "disabled")
+        a._start_birth()
+        self.assertEqual(self.calls, [])                          # not even the preflight
+        a.sync.broken = False
+        a._refusal = None
+        a.refresh()
+        self.assertEqual(self.st(a.birth_btn), "normal")
+
     def test_birth_chain_shows_the_running_text(self):
         # stage 25 F-2: the birth chain showed the dates' advice («Carica lo slot 8 …» while it
         # loaded slot 9): while it runs the area says CHAIN_RUNNING, and logs no advice
@@ -4439,7 +4457,7 @@ class BirthChainTest(unittest.TestCase):
                              FakeTracker({"master": SHA_M, "slave": SHA_S}), switcher=self.sw,
                              sync=self.sync, lock_path=self.lock)
 
-    def assert_held(self, a, text):
+    def assert_held(self, a, text, birth="normal"):
         self.assertEqual((a._advice.kind, a._advice.role), (advisor.LOAD, "slave"))  # the dates
         self.assertEqual(a.advice_var.get(), text)
         self.assertIn("Consiglio: " + text, self.lines(a))
@@ -4450,7 +4468,8 @@ class BirthChainTest(unittest.TestCase):
         self.assertEqual((self.sender.focused, self.sender.pressed, self.jobs), (0, [], []))
         self.assertFalse(os.path.exists(self.lock))
         self.assertFalse(a._auto_running())
-        self.assertEqual(self.st(a.birth_btn), "normal")          # the way to go on
+        # the way to go on; stage 26 F-11: not for a broken pair file (its pair is not known)
+        self.assertEqual(self.st(a.birth_btn), birth)
 
     def test_pending_birth_write_holds_the_plain_switch(self):
         pend = pair.Pending("slave", "birth_slave", "f" * 64, 1, 12, None)
@@ -4488,7 +4507,7 @@ class BirthChainTest(unittest.TestCase):
         a = self.old_app(pair.Pair())
         a.sync.broken = True
         a.refresh()
-        self.assert_held(a, synctext.PAIR_BROKEN)
+        self.assert_held(a, synctext.PAIR_BROKEN, birth="disabled")
 
     def test_unreadable_pair_file_holds_with_its_own_text(self):
         # R30: coppia.json not readable now: the same hold, the text of the controller
@@ -4497,7 +4516,7 @@ class BirthChainTest(unittest.TestCase):
         a = self.old_app(pair.Pair())
         a.sync.broken, a.sync.unreadable, a.sync.hold = True, True, text
         a.refresh()
-        self.assert_held(a, text)
+        self.assert_held(a, text, birth="disabled")
 
     def test_the_controller_notice_is_logged_once_at_start(self):
         class Noticed(BirthSync):
