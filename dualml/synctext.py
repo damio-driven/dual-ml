@@ -871,11 +871,14 @@ def reason(move: giro.Move, n: Names, jump: tuple | None = None,
                                          "si rimette" if one else "si rimettono",
                                          _date(_at(d, 1, None)), n.b, _dc(d, 2)))
     if r == "b_match_meet":                  # (ds, n); F-3 row 8
-        return ("%s gioca oggi: gioca la partita nella slave, poi salva e premi «Esegui "
-                "passaggio»: si torna alla master. Non avanzare. %s della IA su %s si %s quando "
-                "la master arriva al %s." % (n.b, "La mossa" if _one(_at(d, 1)) else "Le mosse", n.b,
-                                             "annulla" if _one(_at(d, 1)) else "annullano",
-                                             _date(_at(d, 0, None))))
+        # stage 24 D-f / D-b: the slave's date (the advice shows in the master too, where
+        # «oggi» is not B's day); after the match the game goes on by itself to its next
+        # stop, so the worlds meet on a later common stop, not when the master reaches ds
+        return ("%s gioca il %s: gioca la partita nella slave. Dopo la partita il gioco va "
+                "avanti da solo fino alla prossima fermata: lì segui il consiglio. %s della IA su "
+                "%s si %s nel primo giorno in cui il gioco si ferma in tutti e due i mondi."
+                % (n.b, _date(_at(d, 0, None)), "La mossa" if _one(_at(d, 1)) else "Le mosse",
+                   n.b, "annulla" if _one(_at(d, 1)) else "annullano"))
     if r == "loan_end_first":                # (d, player[, dc]); F-3 W2 / G1 rank 3
         return ("Il prestito di %s finisce il %s: la slave deve passare quel giorno prima della "
                 "master. Avanza con %s fino al giorno dopo%s." % (n.player(_at(d, 1)),

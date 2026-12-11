@@ -926,10 +926,16 @@ class F3TextTest(unittest.TestCase):
                          "allo stesso giorno: premi «Esegui passaggio» (dalla slave il programma "
                          "passa prima alla master); il passaggio nella master annulla le mosse. Non "
                          "avanzare.")
+        # stage 24 D-f / D-b: the slave's date, not «oggi» (the advice shows it in the master
+        # too); after the match the game goes on by itself, so the worlds meet later
         self.assertEqual(r("b_match_meet", (D(2027, 1, 5), 2)),
-                         "Benevento gioca oggi: gioca la partita nella slave, poi salva e premi "
-                         "«Esegui passaggio»: si torna alla master. Non avanzare. Le mosse della IA "
-                         "su Benevento si annullano quando la master arriva al 05/01/2027.")
+                         "Benevento gioca il 05/01/2027: gioca la partita nella slave. Dopo la "
+                         "partita il gioco va avanti da solo fino alla prossima fermata: lì segui "
+                         "il consiglio. Le mosse della IA su Benevento si annullano nel primo giorno "
+                         "in cui il gioco si ferma in tutti e due i mondi.")
+        self.assertTrue(r("b_match_meet", (D(2027, 1, 5), 1)).endswith(
+            "La mossa della IA su Benevento si annulla nel primo giorno in cui il gioco si ferma "
+            "in tutti e due i mondi."))
         self.assertEqual(r("clash_jump", (D(2027, 2, 1), D(2027, 2, 4))),
                          "Lo scontro diretto del 01/02/2027 è stato giocato nella master: premi "
                          "«Esegui passaggio», che porta Benevento al 04/02/2027 con il risultato e "
