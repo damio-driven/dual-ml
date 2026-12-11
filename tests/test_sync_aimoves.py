@@ -932,6 +932,9 @@ class GoldenUndoTest(unittest.TestCase):
         step = steps.master_step(live, slave, a, b, base)
         want = bytearray(self.written_with_the_bases_word(c["id"], written, base)[0])
         overlay.keep_club_players(want, slave, written, b)
+        # R151: slot 1191's loan (A -> B) lasts in both worlds, so the lending world (the
+        # master, `live`) owns its contract end +0x108 and wage +0x12C
+        self.assertEqual(overlay.keep_loan_owners(want, live, slave, a, b), [1191])
         self.assertEqual([hex(o) for o in ndiff(step.block, bytes(want))], [])
         found = codes(step.verdict.findings)
         self.assertEqual([f for f in found if f[0] == "ai_undone"],
