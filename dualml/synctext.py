@@ -652,8 +652,11 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
                   "giorno.")
     if code == "no_snapshot":
         slot = _at(data, 1)
-        return ("Non ho la fotografia aggiornata di %s: carica lo slot %s e salvalo nello "
-                "stesso slot." % (_club_arg(n, _at(data, 0, UNKNOWN_CLUB)), slot))
+        # stage 25 F-4: the photograph is taken by the window when it sees the save (a save
+        # made with the window closed leaves the photograph old): the text says so
+        return ("Non ho la fotografia aggiornata di %s: con la finestra di DualML aperta, carica "
+                "lo slot %s e salvalo nello stesso slot." % (_club_arg(n, _at(data, 0, UNKNOWN_CLUB)),
+                                                              slot))
     if code in ("tables_differ", "tables_unchecked"):
         copy = ("la copia n. %d" % version if version is not None
                 else "l'ultima copia di sicurezza")

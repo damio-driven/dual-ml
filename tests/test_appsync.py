@@ -202,8 +202,9 @@ class ControllerTest(unittest.TestCase):
             c = self.make(FakeMonitor(bytes(syncfake.blank_block())))
             view = c.view(loaded("master"), CURRENT)
             self.assertEqual(view.blocked, self.no_snapshot("slave"))
-            self.assertEqual(view.blocked, "Non ho la fotografia aggiornata di Frosinone: carica "
-                                           "lo slot %d e salvalo nello stesso slot." % cfg().slave.slot)
+            self.assertEqual(view.blocked, "Non ho la fotografia aggiornata di Frosinone: con la "
+                                           "finestra di DualML aperta, carica lo slot %d e salvalo "
+                                           "nello stesso slot." % cfg().slave.slot)
             # no world loaded: both photographs are needed, the master's first
             c = self.make(snaps=FakeSnaps(slave=(b"s", SHA_S)))
             self.assertEqual(c.view(NO_GAME, CURRENT).blocked, self.no_snapshot("master"))

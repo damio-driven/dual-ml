@@ -218,8 +218,8 @@ class TextTest(unittest.TestCase):
             "data, il caso non è ancora gestito e la coppia non può superare quel giorno.")
         self.assertEqual(
             T.blocked("no_snapshot", N, (B_TOK, 2)),
-            "Non ho la fotografia aggiornata di Benevento: carica lo slot 2 e salvalo nello "
-            "stesso slot.")
+            "Non ho la fotografia aggiornata di Benevento: con la finestra di DualML aperta, "
+            "carica lo slot 2 e salvalo nello stesso slot.")
         self.assertEqual(
             T.blocked("reload_differs", N, (3,), 12),
             "ATTENZIONE: dopo il ricaricamento il mondo non è quello scritto (3 differenze "
