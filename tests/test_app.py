@@ -5680,6 +5680,45 @@ class PassageDoneLineTest(unittest.TestCase):
         self.assertEqual(a.refusal_var.get().count("Passaggio"), 1)
         self.assertEqual(self.st(a.auto_btn), "disabled")
 
+    def test_a_lost_write_is_redone_in_the_same_press(self):
+        # stage 26 F-10: after WRITE_LOST («… la rifaccio.») the press stopped and a second press
+        # was needed. Now the same press plans again (a fresh preflight, its question) and goes
+        # on with the new write; a second loss in the same press stops as before
+        verify = appsync.Preflight((syncchain.Stage(syncchain.VERIFY, "master"),))
+        redo = appsync.Preflight((syncchain.Stage(syncchain.WRITE, "master"),
+                                  syncchain.Stage(syncchain.RELOAD, "master"),
+                                  syncchain.Stage(syncchain.VERIFY, "master")),
+                                 question="Salto della master: continuo?")
+        a = self.chain_app(pre=verify, verifies=[("failed", [synctext.WRITE_LOST])],
+                           writes=[("ok", ["dump m"])])
+        plans = [verify, redo]
+        a.sync.preflight = lambda status, current: (self.calls.append("preflight"), plans.pop(0))[1]
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True) as ask:
+            a._start_auto()
+            for _ in range(10):
+                if "do_write" in self.calls or a._chain is None:
+                    break
+                self.cstep(a, 1.0)
+        ask.assert_called_once_with("Passaggio", redo.question)
+        self.assertEqual(self.calls[:4], ["preflight", "do_verify", "preflight", "do_write"])
+        self.assertIn(synctext.WRITE_LOST, self.lines(a))
+        self.assertIsNotNone(a._chain)                       # the redo goes on
+        self.assertEqual(a.refusal_var.get(), "")
+        a._stop_auto()
+
+    def test_a_second_lost_write_in_the_same_press_stops(self):
+        verify = appsync.Preflight((syncchain.Stage(syncchain.VERIFY, "master"),))
+        a = self.chain_app(pre=verify, verifies=[("failed", [synctext.WRITE_LOST]),
+                                                 ("failed", [synctext.WRITE_LOST])])
+        a._start_auto()
+        for _ in range(10):
+            if a._chain is None:
+                break
+            self.cstep(a, 1.0)
+        self.assertEqual(self.calls, ["preflight", "do_verify", "preflight", "do_verify"])
+        self.assertIsNone(a._chain)
+        self.assertEqual(self.lines(a).count(synctext.WRITE_LOST), 2)
+
     def test_a_refused_passage_never_says_it(self):
         for pre in (appsync.Preflight((), stop="ATTENZIONE: fermo."), appsync.Preflight(())):
             with self.subTest(bool(pre.stop)):

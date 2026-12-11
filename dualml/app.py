@@ -275,6 +275,7 @@ class Registro:
 
 class App(tk.Tk):
     _refusal = None                       # F-3: (view key, birth) of the standing refusal line
+    _lost_redo = False                    # stage 26 F-10: this press already redid a lost write
 
     def __init__(self, mon, watcher, store, cfg, cfg_path, poll_ms: int = 1000, *,
                  tracker=None, state=None, state_path: str | None = None,
@@ -1548,6 +1549,7 @@ class App(tk.Tk):
                 self._update_auto_buttons()
                 return
             if self._born():
+                self._lost_redo = False
                 self._start_chain(status)
                 return
             # a start from a ready reading: the engine holds the keys while the
@@ -1612,6 +1614,7 @@ class App(tk.Tk):
                 self._refuse(AUTO_REFUSED, birth=True)
                 self._update_auto_buttons()
                 return
+            self._lost_redo = False
             self._start_chain(status, birth=True)
         except Exception as e:
             if self._auto_running():
@@ -2030,7 +2033,22 @@ class App(tk.Tk):
                 w = self._world_of(stage.role)
                 self.log(synctext.blocked("not_settled", synctext.Names("", ""),
                                           (w.club_name or "slot %d" % w.slot,)))
-            self._finish_chain()
+            # stage 26 F-10: a check that found the write lost («… la rifaccio.»: the pending
+            # is cleared) plans the passage again in the same press, once - as a new press would
+            redo = (stage.kind == syncchain.VERIFY and synctext.WRITE_LOST in lines
+                    and not self._lost_redo)
+            birth = self._chain_birth
+            self._finish_chain(sound=not redo)
+            if redo:
+                self._lost_redo = True
+                try:
+                    self._start_chain(self._status, birth=birth)
+                except Exception as e:
+                    if self._auto_running():
+                        self._halt(AUTO_ERROR % e)
+                    else:
+                        self.log(AUTO_ERROR % e)
+                        self._update_auto_buttons()
             return
         if stage.kind == syncchain.SETTLE and result == "ok":
             self._chain_settled.add(stage.role)
