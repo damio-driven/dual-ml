@@ -1673,6 +1673,11 @@ class SyncController:
             return advisor.SyncView(blocked=self.foreign)
         p = self.pair
         if not p.born:
+            # stage 25 F-3 (R90 (a)): a key for the pair not born too (nothing read), so that a
+            # refused birth keeps its button off until a save, a load, an advance or a restore
+            self._key = ("not_born", getattr(status, "state", None), getattr(status, "role", None),
+                         getattr(status, "date", None), current.get("master"),
+                         current.get("slave"), p)
             return None
         if p.blocked:                     # any value is a stop
             data, version = decode_detail(p.blocked_detail)

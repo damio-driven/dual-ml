@@ -158,6 +158,27 @@ class ControllerTest(unittest.TestCase):
         self.assertIsNone(c.view(NO_GAME, CURRENT))
         self.assertEqual((self.mon.reads, self.snaps.infos, self.snaps.loads), (0, [], []))
 
+    def test_not_born_has_a_view_key(self):
+        # stage 25 F-3 (R90 (a)): a refused birth (`not_day_zero`) keeps «Fai nascere la coppia»
+        # off while the view's key is the same; a pair not born had no key (None), so the
+        # window let the button back at the next refresh. The key follows the loaded world, its
+        # date and the two slot files; nothing is read for it
+        c = self.make()
+        self.assertIsNone(c.view(loaded("master"), CURRENT))
+        k1 = c.view_key()
+        self.assertIsNotNone(k1)
+        c.view(loaded("master"), dict(CURRENT))
+        self.assertEqual(c.view_key(), k1)
+        for status, current in ((loaded("master", D(2026, 8, 26)), CURRENT),
+                                (loaded("slave"), CURRENT),
+                                (NO_GAME, CURRENT),
+                                (loaded("master"), dict(CURRENT, slave=SHA_OLD))):
+            with self.subTest(status=status.state, role=status.role, current=current["slave"][:1]):
+                c.view(loaded("master"), CURRENT)
+                self.assertIsNone(c.view(status, current))
+                self.assertNotEqual(c.view_key(), k1)
+        self.assertEqual((self.mon.reads, self.snaps.infos, self.snaps.loads), (0, [], []))
+
     def test_photo_current_tells_a_photograph_of_the_file_in_the_slot(self):
         # stage 25 F-1: the birth chain loads a slot the window never saw saved, when its
         # photograph belongs to the file in the slot now; info only, no block unpacked
