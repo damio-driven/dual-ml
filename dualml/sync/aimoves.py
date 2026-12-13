@@ -144,7 +144,8 @@ def _list_agrees(block: bytes, player: int, club: int, b: int) -> bool:
     return club in (b, L.NO_TOKEN) or _listed(block, club, player)
 
 
-def _joined(block: bytes, slot: int) -> datetime.date | None:
+def joined(block: bytes, slot: int) -> datetime.date | None:
+    """The date the player of `slot` joined his club (+0x138), None when not a date."""
     return blockmap.date_at(block, L.player_off(slot) + L.PLAYER_JOINED)
 
 
@@ -223,7 +224,7 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
         if pid in in_master or pid in in_slave or pid in explained:
             continue
         club_m, club_s = _club_of(master, slot, pid, "master"), _club_of(slave, slot, pid, "slave")
-        js, jm = _joined(slave, slot), _joined(master, slot)
+        js, jm = joined(slave, slot), joined(master, slot)
         newer = js is not None and (jm is None or js > jm)
         if club_m == club_s and not newer and a not in (club_m, club_s):
             continue
@@ -235,12 +236,12 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
         if struct.unpack_from("<I", slave, p + L.PLAYER_PREV_CLUB)[0] != b:
             continue
         pid, club_s = clubs.player_id(slave, slot), clubs.player_club(slave, slot)
-        js = _joined(slave, slot)
+        js = joined(slave, slot)
         if (club_s in (a, b) or pid in listed or pid in explained or js is None
                 or since is None or js <= since):
             continue
         club_m = _club_of(master, slot, pid, "master")
-        if club_m == club_s and _joined(master, slot) == js:
+        if club_m == club_s and joined(master, slot) == js:
             continue
         judge(slot, pid, TRANSIT)
     return Differences(moves, tuple(market), tuple(stops))
@@ -323,7 +324,7 @@ def _restore(out: bytearray, source: bytes, slot: int) -> None:
         out[p + lo:p + hi] = source[p + lo:p + hi]
 
 
-def _base_word(base: bytes, club: int, slot: int, player: int) -> int:
+def base_word(base: bytes, club: int, slot: int, player: int) -> int:
     """The squad word an arrival gets back (high word included, stage 21 D13): his
     record's in `base` (`clubs.record_word`, the word the game writes at a move, F-9) when
     `base` holds him at `slot`; else the raw first u32 of his entry in `club`'s squad in
@@ -346,7 +347,7 @@ def undo(master: bytes, slave: bytes, base: bytes, a: int, b: int,
     the move fields of the record from `base`; appended to `club_back`'s squad
     (`squads.club_add`, lowest free shirt) unless `club_back` is none, with his
     record's squad word in `base` (high word kept, F-8 / stage 21 D13, F-9), else the raw
-    word of his entry in that squad in `base`, else the bare slot (`_base_word`). Departures:
+    word of his entry in that squad in `base`, else the bare slot (`base_word`). Departures:
     removed from `club_now`'s squad (`squads.club_remove`) unless it is none; the
     move fields from the slave. Then B's squad parts from the slave, and the team
     sheet of every club whose squad changed (B included) remapped from its squad
@@ -388,7 +389,7 @@ def undo_moves(out: bytearray, master: bytes, slave: bytes, base: bytes, a: int,
             if mv.club_back != L.NO_TOKEN:
                 touched.setdefault(mv.club_back, clubs.squad(master, mv.club_back))
                 squads.club_add(out, mv.club_back,
-                                _base_word(base, mv.club_back, mv.slot, mv.player), mv.player)
+                                base_word(base, mv.club_back, mv.slot, mv.player), mv.player)
         elif mv.kind == DEPARTURE:
             if mv.club_now != L.NO_TOKEN:
                 touched.setdefault(mv.club_now, clubs.squad(master, mv.club_now))

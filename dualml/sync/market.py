@@ -36,7 +36,7 @@ def refusals(master: bytes, slave: bytes, a: int, b: int,
     found = []
     today = blockmap.current_date(master)
     for mv in moves:
-        joined = aimoves._joined(slave, mv.slot)
+        joined = aimoves.joined(slave, mv.slot)
         if joined is not None and today is not None and joined > today:
             found.append(gate.Finding("market_future", gate.STOP, (mv.player, joined)))
     counts: dict[int, int] = {}
@@ -66,7 +66,7 @@ def _shirt(out: bytes, slave: bytes, club: int, player: int) -> int | None:
 def _carry_one(out: bytearray, master: bytes, slave: bytes, a: int, b: int,
                mv: aimoves.MarketMove, touched: dict[int, list[tuple[int, int]]]) -> None:
     """One market move on `out` (sec 3 steps 1-3): out of the master's club's list, into
-    the slave's club's list (his record word, `aimoves._base_word` read in the slave; the
+    the slave's club's list (his record word, `aimoves.base_word` read in the slave; the
     slave's shirt when free), his own record (`L.player_own_range`) from the slave. A club
     on both sides keeps its list (the record alone changes)."""
     if a in (mv.club_master, mv.club_slave):
@@ -81,7 +81,7 @@ def _carry_one(out: bytearray, master: bytes, slave: bytes, a: int, b: int,
             squads.club_remove(out, mv.club_master, mv.player)
         if _is_club(mv.club_slave, a, b):
             touched.setdefault(mv.club_slave, clubs.squad(master, mv.club_slave))
-            squads.club_add(out, mv.club_slave, aimoves._base_word(slave, mv.club_slave, mv.slot, mv.player),
+            squads.club_add(out, mv.club_slave, aimoves.base_word(slave, mv.club_slave, mv.slot, mv.player),
                             mv.player, _shirt(out, slave, mv.club_slave, mv.player))
     lo, hi = L.player_own_range(mv.slot)
     out[lo:hi] = slave[lo:hi]
