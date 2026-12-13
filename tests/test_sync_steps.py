@@ -171,19 +171,26 @@ class MasterStepTest(unittest.TestCase):
         step = steps.master_step(bytes(master), bytes(slave), A, B)
         self.assertEqual(step, steps.Step("place_cup", None, gate.verdict([])))
 
-    def test_master_step_stops_on_a_moved_player_without_a_block(self):
+    def test_master_step_on_a_moved_player(self):
         master, slave = ret.bought_from_c()                   # the slave bought player 88 from C
         base = bytearray(slave)
         syncfake.put_squad(base, B, [(5, 77)])                # the slave received B without him
-        for given, want in ((bytes(base), ("slave_arrival", gate.STOP, (88, C))),
-                            (None, ("ai_move_no_base", gate.STOP, (1,)))):
-            with self.subTest(base=given is not None):
-                with mock.patch.object(returnb, "return_b") as recipe:
-                    step = steps.master_step(bytes(master), bytes(slave), A, B, given)
-                recipe.assert_not_called()
-                self.assertEqual((step.recipe, step.block, step.verdict.kind, step.b_digest),
-                                 ("none", None, gate.STOP, None))
-                self.assertEqual(codes(step), [want])
+        # without a base: a stop, no recipe
+        with mock.patch.object(returnb, "return_b") as recipe:
+            step = steps.master_step(bytes(master), bytes(slave), A, B, None)
+        recipe.assert_not_called()
+        self.assertEqual((step.recipe, step.block, step.verdict.kind, step.b_digest),
+                         ("none", None, gate.STOP, None))
+        self.assertEqual(codes(step), [("ai_move_no_base", gate.STOP, (1,))])
+        # R167: with the base, the slave's purchase is carried (before: the stop `slave_arrival`)
+        for block in (master, slave):
+            for token in (B, C):
+                entry = layout.sheet_off(token)
+                struct.pack_into("<I", block, entry + layout.SHEET_INDEX, token & layout.CLUB_INDEX_MASK)
+        step = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base))
+        self.assertEqual((step.recipe, step.verdict.kind), ("return_b", gate.GO))
+        self.assertEqual(codes(step)[0], ("market_carried", gate.NOTE, (88, "arrival", C, B)))
+        self.assertEqual((clubs.squad(step.block, C), clubs.squad(step.block, B)), ([], [(5, 77), (8, 88)]))
 
 
 class SlaveStepTest(unittest.TestCase):

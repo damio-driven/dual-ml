@@ -106,28 +106,34 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual((step.recipe, step.block, step.verdict.kind), ("none", None, gate.STOP))
 
     def test_slave_departure_is_a_stop(self):
+        # the view before R167; the master's step now carries it (R167: test_sync_market)
         master, slave, base = ai_world()
         without_ai(master)                                    # no AI move in the master
         syncfake.put_player(slave, 6, 78, C)                  # the slave's user sold 78 to C
         syncfake.put_squad(slave, B, [(5, 77)])
+        syncfake.put_squad(slave, C, [(8, 88), (6, 78)])
         moves, stops = aimoves.classify(bytes(master), bytes(slave), base, A, B)
         self.assertEqual((moves, codes(stops)), ((), [("slave_departure", gate.STOP, (78, C))]))
         with mock.patch.object(aimoves, "undo") as undo:
             step = steps.master_step(bytes(master), bytes(slave), A, B, base)
         undo.assert_not_called()
-        self.assertEqual((step.block, codes(step.verdict.findings)),
-                         (None, [("slave_departure", gate.STOP, (78, C))]))
+        self.assertEqual((step.verdict.kind, codes(step.verdict.findings)[0]),
+                         (gate.GO, ("market_carried", gate.NOTE, (78, "departure", B, C))))
+        self.assertEqual(clubs.squad(step.block, C), [(8, 88), (6, 78)])
 
     def test_slave_arrival_is_a_stop(self):
+        # the view before R167; the master's step now carries it (R167: test_sync_market)
         master, slave, base = ai_world()
         without_ai(master)
         syncfake.put_player(slave, 8, 88, B)                  # the slave's user bought 88 from C
         syncfake.put_squad(slave, B, [(5, 77), (6, 78), (8, 88)])
+        syncfake.put_squad(slave, C, [])
         moves, stops = aimoves.classify(bytes(master), bytes(slave), base, A, B)
         self.assertEqual((moves, codes(stops)), ((), [("slave_arrival", gate.STOP, (88, C))]))
         step = steps.master_step(bytes(master), bytes(slave), A, B, base)
-        self.assertEqual((step.block, codes(step.verdict.findings)),
-                         (None, [("slave_arrival", gate.STOP, (88, C))]))
+        self.assertEqual((step.verdict.kind, codes(step.verdict.findings)[0]),
+                         (gate.GO, ("market_carried", gate.NOTE, (88, "arrival", C, B))))
+        self.assertEqual(clubs.squad(step.block, C), [])
 
     def test_moves_without_base_stop(self):
         master, slave, base = ai_world()

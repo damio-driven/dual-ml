@@ -11,7 +11,7 @@ from typing import Sequence
 
 from dualml import blockmap
 from dualml.sync import (SyncError, aimoves, bmatches, clubs, cups, deals, gate, giro, layout as L,
-                         matches, overlay, proven, returnb, transplant, turns, verify)
+                         market, matches, overlay, proven, returnb, transplant, turns, verify)
 
 NONE, RETURN_B, PLACE_CUP, LOOP_SLAVE = "none", "return_b", "place_cup", "loop_slave"
 DEAL = "deal"            # the master's write of a deal between the two user clubs (Task 13)
@@ -71,6 +71,13 @@ def _merged(first: returnb.ReturnResult, second: returnb.ReturnResult) -> return
 def _ai_undone(moves: tuple[aimoves.AiMove, ...]) -> list[gate.Finding]:
     """One note `ai_undone` (player, kind, club now, club back) per move undone."""
     return [gate.Finding("ai_undone", gate.NOTE, (m.player, m.kind, m.club_now, m.club_back))
+            for m in moves]
+
+
+def _market_carried(moves: tuple[aimoves.MarketMove, ...]) -> list[gate.Finding]:
+    """R167: one note `market_carried` (player, kind, club in the master, club in the slave)
+    per market move carried."""
+    return [gate.Finding("market_carried", gate.NOTE, (m.player, m.kind, m.club_master, m.club_slave))
             for m in moves]
 
 
@@ -205,6 +212,15 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
     slave: a note `ai_moves_waiting` (count, the slave's date) and `return_b` as
     without moves (it copies no player before the same date); master later than the
     slave: a stop `ai_move_jump` (count).
+    Ruling R167 (b-market-design.md sec 4.1): the classification is `aimoves.differences`,
+    whose market moves are club B's deals with third clubs made in the slave: master behind
+    the slave, a note `b_market_waiting` (count, the slave's date) and `return_b` as without
+    them; at the same date `market.refusals` (a stop, nothing written), then the AI's undo
+    and the carry in one pass (`market.carry`), one note `market_carried` per move, and
+    `market.check_carried` on the return's block; master later than the slave, a stop
+    `b_market_jump` (count, the master's date); with a deal in `master_written`, a stop
+    `deal_waits_b_market` (the lowest written number, the count) unless the AI moves' stop
+    comes first.
     Master later than the slave: only the cup winners (`place_cup_winners`; R19,
     `return_b` refuses there). Otherwise `return_b`, run once more on its own block
     when it placed a cup side and skipped a match (F14); at the same date the step
@@ -238,23 +254,31 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
             if first is not None:
                 return Step(NONE, None, gate.verdict([first]))
             return _stop(NONE, list(loan_stops))
-        moves, stops = aimoves.classify(master, slave, base, a, b,
-                                        explained=deals.explained(pending_deals) | left)
+        found = aimoves.differences(master, slave, base, a, b,
+                                    explained=deals.explained(pending_deals) | left)
+        moves, bought, stops = found.ai, found.market, found.stops
         if stops:
             return _stop(NONE, list(stops))
         if written:
-            if moves:
+            if moves or bought:
                 # R66 (3): the master's AI moved B's players while a deal waits for the
-                # slave: no undo over the deal (fail closed)
+                # slave: no undo over the deal (fail closed); R167: nor a carry of B's market
                 other = [d for d in written if d.date != dm]
                 if other:
                     return _needs_same_date(other[0].number)
+                if not moves:
+                    return _stop(NONE, [gate.Finding("deal_waits_b_market", gate.STOP,
+                                                     (written[0].number, len(bought)))])
                 return _stop(NONE, [gate.Finding("deal_waits_ai_moves", gate.STOP,
                                                  (written[0].number, len(moves)))])
             # R66 (1), amending R38: no digest, so the pair keeps the verified deal step's
             # and a change made to club B in the slave after the master's write stops the
             # delivery (`b_not_returned`) instead of being blessed here
             return Step(NONE, None, gate.verdict([]))
+        if bought and dm > ds:
+            # R167 (design sec 4.1): carried only at one date; a jump would put the moved
+            # records into a world whose clubs' lists lack them (v1: no carry later)
+            return _stop(NONE, [gate.Finding("b_market_jump", gate.STOP, (len(bought), dm))])
         notes = list(loan_notes)
         start = master
         if moves:
@@ -271,12 +295,18 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
                 return _stop(NONE, [gate.Finding("ai_move_jump", gate.STOP, (len(moves),))])
             if dm < ds:
                 notes.append(gate.Finding("ai_moves_waiting", gate.NOTE, (len(moves), ds)))
-            else:
-                undone, partial = aimoves.undo(master, slave, base, a, b, moves)
-                start = bytes(undone)
-                notes += _ai_undone(moves)
-                if partial:
-                    notes.append(gate.Finding("ai_sheet_partial", gate.NOTE, (b,)))
+        if bought and dm < ds:
+            notes.append(gate.Finding("b_market_waiting", gate.NOTE, (len(bought), ds)))
+        if dm == ds and (moves or bought):
+            # R167: the AI's undo and the market carry in one pass on one block, before the return
+            refused = market.refusals(master, slave, a, b, bought)
+            if refused:
+                return _stop(NONE, refused)
+            carried, partial = market.carry(master, slave, base, a, b, moves, bought)
+            start = bytes(carried)
+            notes += _ai_undone(moves) + _market_carried(bought)
+            if partial:
+                notes.append(gate.Finding("ai_sheet_partial", gate.NOTE, (b,)))
         if dm == ds:
             # R67 (1): before the return copies B's records, the loans between the clubs
             # (R66 (2)'s and their mirror) must agree; else a stop, nothing written
@@ -292,7 +322,10 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
         r = returnb.return_b(start, slave, a, b)
         if r.cup_placements > 0 and r.skipped:
             r = _merged(r, returnb.return_b(bytes(r.block), slave, a, b))
-        findings = notes + gate.check_return(start, slave, a, b, r) + _cup_hole(r.block, "master", b)
+        findings = notes + gate.check_return(start, slave, a, b, r)
+        if dm == ds and bought:
+            findings += market.check_carried(r.block, slave, a, b, bought)
+        findings += _cup_hole(r.block, "master", b)
         stop = gate.verdict(findings).kind == gate.STOP
         digest = overlay.club_digest(slave, b) if dm == ds and not stop else None
         step = _step(recipe, r.block, master, findings, b_digest=digest)
@@ -346,7 +379,10 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
     (`aimoves.classify`): each stop finding with its own code, and the master's AI
     moves `ai_move_jump` (count) when the master is later than the slave, else
     `ai_moves_to_undo` (count; ruling R11: at the same date the master's step undoes
-    them first, a stop of its own, never read as a stale digest).
+    them first, a stop of its own, never read as a stale digest). Ruling R167: club B's
+    market moves (`aimoves.differences`) stop `b_market_jump` (count, the master's date)
+    when the master is later, else `b_market_to_carry` (count): the master's step carries
+    them first, at one date.
     After those stops (ruling R66: they keep their priority), F-2 (R69 (1)): a jump
     across a lived day F (`ds <= F < dm`) that the turn rule sends the slave to live
     alone (`_lives_day_alone`) gives recipe "none", no block, and a note
@@ -407,13 +443,18 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
                 return _stop(recipe, list(loan_stops))
         held = list(loan_stops)
         ended = frozenset(f.data[0] for f in held)       # their players
-        moves, stops = aimoves.classify(master, slave, base, a, b,
-                                        explained=deals.explained(pending_deals) | ended)
-        if stops or (moves and not (dm > ds and meet)):
+        found = aimoves.differences(master, slave, base, a, b,
+                                    explained=deals.explained(pending_deals) | ended)
+        moves, bought, stops = found.ai, found.market, found.stops
+        if stops or bought or (moves and not (dm > ds and meet)):
             moved = []
             if moves:
                 moved = [gate.Finding("ai_move_jump", gate.STOP, (len(moves),)) if dm > ds
                          else gate.Finding("ai_moves_to_undo", gate.STOP, (len(moves),))]
+            if bought:
+                # R167 (design sec 4.1): the master carries B's market first, at one date
+                moved.append(gate.Finding("b_market_jump", gate.STOP, (len(bought), dm)) if dm > ds
+                             else gate.Finding("b_market_to_carry", gate.STOP, (len(bought),)))
             return _stop(recipe, held + list(stops) + moved)
         if dm > ds:
             # R76 (A-I-2): on a jump the loans between the two clubs as the base has them (an
