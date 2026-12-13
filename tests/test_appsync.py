@@ -3941,6 +3941,18 @@ class F3ViewTest(SyncCodesShownTest):
         self.assertNotIn("ai_moves_waiting", appsync.TOLD_NOTES)
         self.assertIn("ai_moves_meet", appsync.TOLD_NOTES)
 
+    def test_r167_the_market_waiting_note_in_the_view(self):
+        # R167 (text 196): club B's market waiting for the same date, said as text 160 is,
+        # with or without a block, and with the `ai_moves_meet` reason too
+        waiting = gate.Finding("b_market_waiting", gate.NOTE, (5, D(2026, 9, 26)))
+        line = synctext.finding(waiting, full_names(self.master))
+        for reason in ("window_slave_first", "ai_moves_meet"):
+            for block in (None, b"x"):
+                with self.subTest(reason=reason, block=block is not None):
+                    view, _ = self.master_view(steps.Step(steps.RETURN_B, block, gate.verdict([waiting])), reason)
+                    self.assertTrue(view.text.endswith(" " + line))
+        self.assertNotIn("b_market_waiting", appsync.TOLD_NOTES)
+
     def test_text_160_is_not_said_twice_with_the_meet_reason(self):
         # m1: the `ai_moves_meet` sentence (master behind) already says the moves and the date
         # the master must not pass; the waiting note is left out, with or without a block

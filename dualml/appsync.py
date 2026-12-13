@@ -50,9 +50,10 @@ def _step_stop(step: steps.Step | None, names: synctext.Names) -> str:
 # (R79 (6): the turn's sentence already says the slave's) and (F-3, text 160) `ai_moves_waiting`,
 # the master behind with moves waiting, which the view shows also when the master's step has a
 # block (`SyncController._compute`; `told_notes`' rule unchanged)
+# R167: `b_market_waiting` (club B's deals with third clubs waiting for the same date) as text 160
 TOLD_NOTES = ("slave_day_first", "slave_lives_day", "ai_moves_meet")
-VIEW_NOTES = ("slave_day_first", "ai_moves_waiting")
-ALWAYS_VIEW_NOTES = ("ai_moves_waiting",)
+VIEW_NOTES = ("slave_day_first", "ai_moves_waiting", "b_market_waiting")
+ALWAYS_VIEW_NOTES = ("ai_moves_waiting", "b_market_waiting")
 
 
 def told_notes(step: steps.Step | None, names: synctext.Names, codes=TOLD_NOTES) -> list[str]:

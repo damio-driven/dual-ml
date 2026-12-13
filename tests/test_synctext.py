@@ -70,6 +70,17 @@ GATE = {
     "ai_moves_meet": (gate.NOTE, (2, D(2027, 2, 4))),
     "result_not_in_master": (gate.STOP, (3684,)),
     "deadline_jump": (gate.STOP, (D(2027, 1, 31), D(2027, 2, 1))),
+    # R167 (b-market-design.md)
+    "b_market_waiting": (gate.NOTE, (5, D(2026, 8, 20))),
+    "market_carried": (gate.NOTE, (88, "departure", B_TOK, C_TOK)),
+    "market_not_carried": (gate.STOP, (88,)),
+    "market_clash_a": (gate.STOP, (88,)),
+    "market_half_written": (gate.STOP, (88, "slave")),
+    "market_full": (gate.STOP, (88, C_TOK)),
+    "market_future": (gate.STOP, (88, D(2026, 8, 21))),
+    "b_market_to_carry": (gate.STOP, (5,)),
+    "b_market_jump": (gate.STOP, (5, D(2026, 8, 27))),
+    "deal_waits_b_market": (gate.STOP, (3, 5)),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -77,6 +88,76 @@ SILENT = {"friendly_stays", "table_recomputed"}
 def move(reason, world="master", may=True, b_match=D(2026, 9, 19), stop=D(2026, 9, 12),
          blocked="", data=()):
     return giro.Move(world, reason, may, b_match, stop, blocked, data)
+
+
+class MarketTextTest(unittest.TestCase):
+    """R167 M4: texts 196-205 (testi-f3-addendum.md, section L)."""
+
+    def f(self, code, data=None, n=N):
+        kind, given = GATE[code]
+        return T.finding(gate.Finding(code, kind, given if data is None else data), n)
+
+    def test_waiting(self):
+        self.assertEqual(self.f("b_market_waiting"),
+                         "Nella slave Benevento ha fatto affari con altri club (5 giocatori da portare "
+                         "nella master): li porto quando i due mondi saranno fermi nello stesso giorno, "
+                         "il 20/08/2026. La master non deve superare quella data.")
+        self.assertIn("(1 giocatore da portare", self.f("b_market_waiting", (1, D(2026, 8, 20))))
+
+    def test_one_line_per_player_carried(self):
+        none = 0xFFFFFFFF
+        for data, want in (
+                ((88, "departure", B_TOK, C_TOK), "Giulio Vinciati passa da Benevento a Torino, come nella slave."),
+                ((88, "arrival", none, B_TOK), "Giulio Vinciati, svincolato, va a Benevento, come nella slave."),
+                ((88, "departure", B_TOK, none), "Giulio Vinciati lascia Benevento e resta svincolato, come "
+                                                 "nella slave."),
+                ((88, "arrival", C_TOK, B_TOK), "Giulio Vinciati passa da Torino a Benevento, come nella slave."),
+                ((88, "transit", A_TOK, C_TOK), "Giulio Vinciati passa da Milan a Torino (Benevento lo ha preso "
+                                                "e ceduto nella slave)."),
+                ((88, "departure", C_TOK, C_TOK), "il nuovo contratto di Giulio Vinciati con Torino, come nella "
+                                                  "slave.")):
+            with self.subTest(data=data):
+                self.assertEqual(self.f("market_carried", data), "Portato nella master: " + want)
+
+    def test_stops(self):
+        self.assertEqual(self.f("market_clash_a"),
+                         "Giulio Vinciati è stato preso sia da Milan nella master sia da Benevento nella "
+                         "slave: i due mondi non possono tenerlo tutti e due e DualML non sceglie al posto "
+                         "tuo. Nessuna scrittura: ripristina una copia di sicurezza di prima dell'acquisto "
+                         "nel mondo in cui vuoi annullarlo.")
+        self.assertEqual(self.f("market_half_written"),
+                         "Il trasferimento di Giulio Vinciati nella slave non è ancora completo: il gioco "
+                         "lo finisce al cambio di giorno. Nessuna scrittura: avanza di un giorno con "
+                         "Benevento e riprova.")
+        self.assertIn("nella master non è ancora completo", self.f("market_half_written", (88, "master")))
+        self.assertIn("avanza di un giorno con Milan", self.f("market_half_written", (88, "master")))
+        self.assertEqual(self.f("market_full"),
+                         "La rosa di Torino nella master è piena (40 giocatori): non posso portarci "
+                         "Giulio Vinciati. Nessuna scrittura: questo caso non è ancora gestito; per "
+                         "continuare ripristina una copia di sicurezza della slave di prima dell'affare.")
+        self.assertEqual(self.f("b_market_to_carry"),
+                         "Nella slave Benevento ha fatto affari con altri club: prima vanno portati nella "
+                         "master. Carica la master ed esegui il passaggio.")
+        self.assertEqual(self.f("b_market_jump"),
+                         "Nella slave Benevento ha fatto affari con altri club (5 giocatori) e la master "
+                         "ha superato la data della slave: si portano solo con i due mondi alla stessa "
+                         "data. Nessuna scrittura: avanza con Benevento fino al 27/08/2026, la data della "
+                         "master, poi esegui il passaggio nella master.")
+        self.assertEqual(self.f("deal_waits_b_market"),
+                         "L'affare n. 3 è scritto nella master e aspetta la slave, ma intanto nella slave "
+                         "Benevento ha fatto affari con altri club. Nessuna scrittura: ripristina la copia "
+                         "di sicurezza di prima che l'affare fosse scritto nella master.")
+        self.assertEqual(self.f("market_not_carried"),
+                         "Il trasferimento di Giulio Vinciati non risulta scritto per intero nella master: "
+                         "nessuna scrittura.")
+        self.assertEqual(self.f("market_future"),
+                         "L'affare di Giulio Vinciati nella slave è del 21/08/2026, dopo la data della "
+                         "master: nessuna scrittura.")
+
+    def test_short_data_does_not_raise(self):
+        for code in T.MARKET_CODES:
+            with self.subTest(code):
+                self.assertTrue(self.f(code, ()))
 
 
 class TextTest(unittest.TestCase):

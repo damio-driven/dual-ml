@@ -1534,6 +1534,76 @@ def _forgotten(n: Names, player) -> tuple | None:
         return None
 
 
+# R167 (b-market-design.md, texts 196-205 of testi-f3-addendum.md): club B's deals with third
+# clubs made in the slave, carried into the master
+MARKET_CODES = ("b_market_waiting", "market_carried", "market_not_carried", "market_clash_a",
+                "market_half_written", "market_full", "market_future", "b_market_to_carry",
+                "b_market_jump", "deal_waits_b_market")
+
+
+def _market_carried(d: tuple, n: Names) -> str:
+    """Text 197: one line per player carried (player, kind, club in the master, club in
+    the slave)."""
+    player, kind = n.player(_at(d, 0)), _at(d, 1, None)
+    was, now = _at(d, 2, None), _at(d, 3, None)
+    if was == now:
+        return ("Portato nella master: il nuovo contratto di %s con %s, come nella slave."
+                % (player, n.club(now)))
+    if was == L.NO_TOKEN:
+        text = "%s, svincolato, va a %s" % (player, n.club(now))
+    elif now == L.NO_TOKEN:
+        text = "%s lascia %s e resta svincolato" % (player, n.club(was))
+    else:
+        text = "%s passa da %s a %s" % (player, n.club(was), n.club(now))
+    if kind == "transit":
+        return "Portato nella master: %s (%s lo ha preso e ceduto nella slave)." % (text, n.b)
+    return "Portato nella master: %s, come nella slave." % text
+
+
+def _market(c: str, d: tuple, n: Names) -> str:
+    """The texts of `MARKET_CODES` (196-205)."""
+    if c == "b_market_waiting":              # (count, the slave's date)
+        return ("Nella slave %s ha fatto affari con altri club (%s da portare nella master): li "
+                "porto quando i due mondi saranno fermi nello stesso giorno, il %s. La master non "
+                "deve superare quella data." % (n.b, _moved(_at(d, 0)), _date(_at(d, 1, None))))
+    if c == "market_carried":
+        return _market_carried(d, n)
+    if c == "market_not_carried":            # (player,)
+        return ("Il trasferimento di %s non risulta scritto per intero nella master: nessuna "
+                "scrittura." % n.player(_at(d, 0)))
+    if c == "market_clash_a":                # (player,); design Q4
+        return ("%s è stato preso sia da %s nella master sia da %s nella slave: i due mondi non "
+                "possono tenerlo tutti e due e DualML non sceglie al posto tuo. Nessuna scrittura: "
+                "ripristina una copia di sicurezza di prima dell'acquisto nel mondo in cui vuoi "
+                "annullarlo." % (n.player(_at(d, 0)), n.a, n.b))
+    if c == "market_half_written":           # (player, "master" or "slave"); item 51
+        world = _at(d, 1, None)
+        club = n.a if world == "master" else n.b
+        return ("Il trasferimento di %s nella %s non è ancora completo: il gioco lo finisce al "
+                "cambio di giorno. Nessuna scrittura: avanza di un giorno con %s e riprova."
+                % (n.player(_at(d, 0)), "master" if world == "master" else "slave", club))
+    if c == "market_full":                   # (player, club)
+        return ("La rosa di %s nella master è piena (40 giocatori): non posso portarci %s. "
+                "Nessuna scrittura: questo caso non è ancora gestito; per continuare ripristina "
+                "una copia di sicurezza della slave di prima dell'affare."
+                % (n.club(_at(d, 1, None)), n.player(_at(d, 0))))
+    if c == "market_future":                 # (player, joined date): a guard
+        return ("L'affare di %s nella slave è del %s, dopo la data della master: nessuna "
+                "scrittura." % (n.player(_at(d, 0)), _date(_at(d, 1, None))))
+    if c == "b_market_to_carry":             # (count,): the mirror of `ai_moves_to_undo`
+        return ("Nella slave %s ha fatto affari con altri club: prima vanno portati nella "
+                "master. Carica la master ed esegui il passaggio." % n.b)
+    if c == "b_market_jump":                 # (count, the master's date)
+        return ("Nella slave %s ha fatto affari con altri club (%s) e la master ha superato la "
+                "data della slave: si portano solo con i due mondi alla stessa data. Nessuna "
+                "scrittura: avanza con %s fino al %s, la data della master, poi esegui il "
+                "passaggio nella master." % (n.b, _moved(_at(d, 0)), n.b, _date(_at(d, 1, None))))
+    # deal_waits_b_market: (number, count); the mirror of `deal_waits_ai_moves` (R66 (3))
+    return ("L'affare n. %s è scritto nella master e aspetta la slave, ma intanto nella slave %s "
+            "ha fatto affari con altri club. Nessuna scrittura: ripristina la copia di sicurezza di "
+            "prima che l'affare fosse scritto nella master." % (_at(d, 0), n.b))
+
+
 def finding(f: gate.Finding, n: Names) -> str:
     """The line of one finding; "" for a finding that is not told."""
     c, d = f.code, f.data
@@ -1691,6 +1761,8 @@ def finding(f: gate.Finding, n: Names) -> str:
                 "della master ha spostato giocatori di %s. Nessuna scrittura: ripristina la "
                 "copia di sicurezza di prima che l'affare fosse scritto nella master."
                 % (_at(d, 0), n.b))
+    if c in MARKET_CODES:                    # R167: club B's market with third clubs
+        return _market(c, d, n)
     if c == "loan_differs":                  # (player, owner club); rulings R66 (2), R67
         return ("Il prestito di %s da %s non è uguale nella master e nella slave: un affare "
                 "non ancora portato nella slave o un riscatto fatto nei menu del gioco. "
