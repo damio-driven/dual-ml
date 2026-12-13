@@ -8,9 +8,10 @@ snapshots, copied read-only into `tests/golden_data` (git-ignored; case
 import datetime
 import struct
 import unittest
+import unittest.mock
 
 from dualml import blockmap
-from dualml.sync import SyncError, aimoves, gate, layout
+from dualml.sync import SyncError, aimoves, clubs, gate, layout, market, overlay, squads
 from tests import golden, syncfake
 from tests import test_sync_aimoves as ai
 from tests import test_sync_steps as stp
@@ -60,6 +61,75 @@ class RealDifferencesTest(unittest.TestCase):
                          [(WINDASS, "departure", b, SOUTHAMPTON)]
                          + [(pid, "arrival", NONE, b) for pid in FREE_AGENTS])
         self.assertEqual([m.slot for m in got.market], [8523, 19494, 19874, 20326, 22487])
+
+
+def master_at_slaves_date(master, slave):
+    """The real master with the slave's date unit (20/08/2026): the carry runs only at one
+    date, and Roma has not reached Wrexham's date yet."""
+    out = bytearray(master)
+    overlay.copy_date(out, slave)
+    return bytes(out)
+
+
+def clubs_listing(block, player):
+    """The club records (national teams included) whose counted list holds `player`."""
+    return {club for club in blockmap.clubs(block) if player in [p for _, p in clubs.squad(block, club)]}
+
+
+@golden.needs(CASE)
+class RealCarryTest(unittest.TestCase):
+    """M2 on the real pair, the master's date unit faked to the slave's 20/08."""
+
+    @classmethod
+    def setUpClass(cls):
+        base, master, slave, cls.a, cls.b = real()
+        cls.base, cls.slave = base, slave
+        cls.master = master_at_slaves_date(master, slave)
+        cls.moves = aimoves.differences(cls.master, slave, base, cls.a, cls.b).market
+        cls.out, cls.partial = market.carry(cls.master, slave, base, cls.a, cls.b, (), cls.moves)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.base = cls.master = cls.slave = cls.out = None
+
+    def test_windass_is_southamptons_in_the_master(self):
+        out, slave = self.out, self.slave
+        words = dict((pid, w) for w, pid in clubs.squad_words(out, SOUTHAMPTON))
+        self.assertEqual(words[WINDASS], clubs.record_word(slave, 8523))
+        self.assertEqual(words[WINDASS] & 0xFFFF, 0x214B)
+        self.assertEqual(clubs.squad_count(out, SOUTHAMPTON), clubs.squad_count(self.master, SOUTHAMPTON) + 1)
+        self.assertEqual(clubs.squad(out, SOUTHAMPTON)[:-1], clubs.squad(self.master, SOUTHAMPTON))
+        i = [pid for _, pid in clubs.squad(out, SOUTHAMPTON)].index(WINDASS)
+        self.assertEqual(shirts(out, SOUTHAMPTON)[i], 20)              # the game's shirt, free
+        self.assertEqual(clubs.player_club(out, 8523), SOUTHAMPTON)
+
+    def test_records_and_bs_parts_are_the_slaves(self):
+        for mv in self.moves:
+            self.assertEqual(own(self.out, mv.slot), own(self.slave, mv.slot), mv.player)
+        self.assertFalse(overlay.squad_parts_differ(self.out, self.slave, self.b))
+        self.assertFalse(self.partial)                                 # T(B) remapped in full
+
+    def test_every_list_holds_each_player_once(self):
+        for mv in self.moves:
+            with self.subTest(player=mv.player):
+                before = clubs_listing(self.master, mv.player)
+                want = (before - {mv.club_master}) | ({mv.club_slave} - {NONE})
+                self.assertEqual(clubs_listing(self.out, mv.player), want)
+        for club in (self.b, SOUTHAMPTON):
+            clubs.check_squad(self.out, club)
+        self.assertEqual(market.check_carried(self.out, self.slave, self.a, self.b, self.moves), [])
+
+    def test_only_the_carry_changed(self):
+        # outside the five records, B's squad parts, Southampton's list and the two team
+        # sheets (their index lists and role bytes: Windass's index leaves B's), the block is
+        # the master's
+        allowed = [layout.player_own_range(mv.slot) for mv in self.moves]
+        for club in (self.b, SOUTHAMPTON):
+            base = layout.club_off(club)
+            allowed += [(base + lo, base + hi) for lo, hi in layout.SQUAD_PARTS_REL]
+            allowed.append((layout.sheet_off(club), layout.sheet_off(club) + layout.SHEET_STRIDE))
+        for lo, hi in syncfake.diff_ranges(self.master, bytes(self.out)):
+            self.assertTrue(any(a <= lo and hi <= b for a, b in allowed), hex(lo))
 
 
 # -- synthetic worlds -------------------------------------------------------------------------
@@ -263,6 +333,214 @@ class DifferencesTest(unittest.TestCase):
         syncfake.put_player(master, 6, 99, C)
         with self.assertRaisesRegex(SyncError, "slot 6 holds player 99 in the master"):
             diff(master, slave, base)
+
+
+def shirts(block, club):
+    return list(struct.unpack_from("<40H", block, layout.club_off(club) + layout.SHIRTS_REL))
+
+
+def own(block, slot):
+    lo, hi = layout.player_own_range(slot)
+    return bytes(block[lo:hi])
+
+
+def mark(block, slot, value):
+    """A byte of the player's own record (his wage, a move field) set to `value`."""
+    block[layout.player_off(slot) + layout.PLAYER_WAGE] = value
+
+
+class CarryTest(unittest.TestCase):
+    """M2: `market.carry` and `market.check_carried` on synthetic worlds."""
+
+    def carry(self, master, slave, base, ai_moves=(), moves=None):
+        if moves is None:
+            moves = diff(master, slave, base).market
+        out, partial = market.carry(bytes(master), bytes(slave), bytes(base), A, B, ai_moves, moves)
+        return out, partial, moves
+
+    def test_sale_appends_to_the_buyer_with_his_record_word_and_shirt(self):
+        master, slave, base = market_world()
+        word = 0xE5DC0006                                         # his record word, high word kept
+        for block in (master, slave, base):
+            struct.pack_into("<I", block, layout.player_off(6) + layout.PLAYER_SQUAD_WORD_REL, word)
+        sold(slave, 6, 78, C, [(5, 77)], [(8, 88), (word, 78)])
+        struct.pack_into("<2H", slave, layout.club_off(C) + layout.SHIRTS_REL, 9, 20)
+        struct.pack_into("<H", master, layout.club_off(C) + layout.SHIRTS_REL, 9)
+        mark(slave, 6, 0x55)
+        m0, s0 = bytes(master), bytes(slave)
+        out, partial, moves = self.carry(master, slave, base)
+        self.assertFalse(partial)
+        self.assertEqual(clubs.squad_words(out, C), [(8, 88), (word, 78)])
+        self.assertEqual(shirts(out, C)[:2], [9, 20])            # the slave's shirt, free in the master
+        self.assertEqual(clubs.squad(out, B), [(5, 77)])          # B's parts from the slave
+        self.assertEqual(own(out, 6), own(s0, 6))                 # his whole own record from the slave
+        self.assertEqual(clubs.player_club(out, 6), C)
+        self.assertEqual((ai.sheet_list(out, B)[:2], ai.sheet_list(out, C)[:3]), ([0, 0xFF], [0, 1, 0xFF]))
+        self.assertEqual(market.check_carried(out, s0, A, B, moves), [])
+        self.assertEqual((bytes(master), bytes(slave)), (m0, s0))
+
+    def test_a_taken_shirt_gives_the_lowest_free(self):
+        master, slave, base = market_world()
+        sold(slave, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)])
+        struct.pack_into("<2H", slave, layout.club_off(C) + layout.SHIRTS_REL, 9, 1)
+        struct.pack_into("<H", master, layout.club_off(C) + layout.SHIRTS_REL, 1)
+        out, _, _ = self.carry(master, slave, base)
+        self.assertEqual(shirts(out, C)[:2], [1, 2])
+
+    def test_purchase_removes_him_from_the_seller(self):
+        master, slave, base = market_world()
+        syncfake.put_player(master, 7, 87, C)
+        syncfake.put_squad(master, C, [(8, 88), (7, 87)])
+        ai.sheet(master, C, [1, 0])
+        syncfake.put_player(slave, 8, 88, B)
+        syncfake.put_squad(slave, B, [(5, 77), (6, 78), (8, 88)])
+        syncfake.put_squad(slave, C, [])
+        out, partial, moves = self.carry(master, slave, base)
+        self.assertEqual(moves, (aimoves.MarketMove(8, 88, "arrival", C, B),))
+        self.assertEqual(clubs.squad(out, C), [(7, 87)])           # the master's own C kept
+        self.assertEqual(ai.sheet_list(out, C)[:2], [0, 0xFF])     # 87 now index 0
+        self.assertEqual(clubs.squad(out, B), [(5, 77), (6, 78), (8, 88)])
+        self.assertEqual(ai.sheet_list(out, B)[:3], [0, 1, 2])
+        self.assertFalse(partial)
+        self.assertEqual(market.check_carried(out, bytes(slave), A, B, moves), [])
+
+    def test_free_agent_and_release_touch_no_other_list(self):
+        master, slave, base = market_world()
+        syncfake.put_player(slave, 9, 90, B)
+        sold(slave, 6, 78, NONE, [(5, 77), (9, 90)], None)
+        mark(slave, 9, 0x44)
+        out, partial, moves = self.carry(master, slave, base)
+        self.assertEqual(moves, (aimoves.MarketMove(6, 78, "departure", B, NONE),
+                                 aimoves.MarketMove(9, 90, "arrival", NONE, B)))
+        self.assertEqual(clubs.squad(out, B), [(5, 77), (9, 90)])
+        self.assertEqual(clubs.squad(out, C), [(8, 88)])
+        self.assertEqual((own(out, 6), own(out, 9)), (own(slave, 6), own(slave, 9)))
+        self.assertEqual(market.check_carried(out, bytes(slave), A, B, moves), [])
+
+    def test_row8_moves_him_from_the_masters_holder(self):
+        master, slave, base = market_world()
+        sold(master, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)], D(2026, 8, 11))
+        ai.sheet(master, C, [1, 0])
+        ai.sheet(master, B, [0])
+        sold(slave, 6, 78, E, [(5, 77)], [(6, 78)])
+        out, _, moves = self.carry(master, slave, base)
+        self.assertEqual(clubs.squad(out, C), [(8, 88)])
+        self.assertEqual(clubs.squad(out, E), [(6, 78)])
+        self.assertEqual((ai.sheet_list(out, C)[:2], ai.sheet_list(out, E)[:2]), ([0, 0xFF], [0, 0xFF]))
+        self.assertEqual(market.check_carried(out, bytes(slave), A, B, moves), [])
+        # the same club on both sides: the list stays, the record is the slave's
+        master, slave, base = market_world()
+        sold(master, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)], D(2026, 8, 11))
+        sold(slave, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)])
+        mark(slave, 6, 0x33)
+        before = clubs.squad_words(bytes(master), C)
+        out, _, moves = self.carry(master, slave, base)
+        self.assertEqual(clubs.squad_words(out, C), before)
+        self.assertEqual(own(out, 6), own(slave, 6))
+
+    def test_transit_moves_him_from_the_first_seller_to_the_last_buyer(self):
+        master, slave, base = market_world()
+        sold(slave, 8, 88, E, [(5, 77), (6, 78)], [(8, 88)])
+        syncfake.put_squad(slave, C, [])
+        out, _, moves = self.carry(master, slave, base)
+        self.assertEqual(moves, (aimoves.MarketMove(8, 88, "transit", C, E),))
+        self.assertEqual((clubs.squad(out, C), clubs.squad(out, E)), ([], [(8, 88)]))
+        self.assertEqual(market.check_carried(out, bytes(slave), A, B, moves), [])
+
+    def test_ai_undo_and_carry_on_one_club_in_one_pass(self):
+        # the master's AI sold B's 78 to C (undone: out of C) and the slave bought C's 88
+        # (carried: out of C): C's sheet is remapped once, from the master's own old list
+        master, slave, base = ai.ai_world()
+        base = bytearray(base)
+        syncfake.set_date(base, BASE_DAY)
+        ai.without_ai(master)
+        sold(master, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)], D(2026, 8, 11))
+        ai.sheet(master, C, [1, 0])
+        ai.sheet(master, B, [0])
+        syncfake.put_player(slave, 8, 88, B)
+        syncfake.put_squad(slave, B, [(5, 77), (6, 78), (8, 88)])
+        syncfake.put_squad(slave, C, [])
+        got = diff(master, slave, base)
+        self.assertEqual(got.ai, (aimoves.AiMove(6, 78, "departure", C, B),))
+        self.assertEqual(got.market, (aimoves.MarketMove(8, 88, "arrival", C, B),))
+        calls = []
+        real_remap = squads.remap
+
+        def remap(out, list_off, old, new):
+            calls.append(list_off)
+            return real_remap(out, list_off, old, new)
+        with unittest.mock.patch.object(squads, "remap", side_effect=remap):
+            out, partial = market.carry(bytes(master), bytes(slave), bytes(base), A, B, got.ai, got.market)
+        self.assertEqual(calls.count(squads.sheet_list_off(out, C)), 1)
+        self.assertEqual(clubs.squad(out, C), [])
+        self.assertEqual(clubs.squad(out, B), [(5, 77), (6, 78), (8, 88)])
+        self.assertFalse(partial)
+        self.assertEqual(market.check_carried(out, bytes(slave), A, B, got.market), [])
+
+    # -- refusals and guards ----------------------------------------------------------------
+    def test_a_full_buyer_refuses_before_any_write(self):
+        master, slave, base = market_world()
+        full = [(100 + i, 1000 + i) for i in range(layout.SQUAD_MAX)]
+        for slot, pid in full:
+            syncfake.put_player(master, slot, pid, E)
+        syncfake.put_squad(master, E, full)
+        sold(slave, 6, 78, E, [(5, 77)], [(6, 78)])
+        moves = diff(master, slave, base).market
+        self.assertEqual(codes(market.refusals(bytes(master), bytes(slave), A, B, moves)),
+                         [("market_full", gate.STOP, (78, E))])
+        with self.assertRaisesRegex(SyncError, "market_full"):
+            market.carry(bytes(master), bytes(slave), bytes(base), A, B, (), moves)
+        # one leaving the same club makes room
+        self.assertEqual(market.refusals(bytes(master), bytes(slave), A, B,
+                                         moves + (aimoves.MarketMove(100, 1000, "arrival", E, B),)), [])
+
+    def test_a_deal_after_the_masters_date_is_refused(self):
+        master, slave, base = market_world()
+        sold(slave, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)], SAME + datetime.timedelta(days=1))
+        moves = diff(master, slave, base).market
+        self.assertEqual(codes(market.refusals(bytes(master), bytes(slave), A, B, moves)),
+                         [("market_future", gate.STOP, (78, SAME + datetime.timedelta(days=1)))])
+
+    def test_the_carry_needs_the_same_date_and_never_touches_a(self):
+        master, slave, base = market_world(D(2026, 8, 20), SAME)
+        sold(slave, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)])
+        with self.assertRaisesRegex(SyncError, "same date"):
+            market.carry(bytes(master), bytes(slave), bytes(base), A, B, (), diff(master, slave, base).market)
+        master, slave, base = market_world()
+        with self.assertRaisesRegex(SyncError, "club A"):
+            market.carry(bytes(master), bytes(slave), bytes(base), A, B, (),
+                         (aimoves.MarketMove(6, 78, "departure", B, A),))
+
+    def test_a_remap_false_on_an_ai_club_raises(self):
+        master, slave, base = market_world()
+        sold(slave, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)])
+        real_remap = squads.remap
+        c_sheet = squads.sheet_list_off(bytes(master), C)
+
+        def remap(out, list_off, old, new):
+            done = real_remap(out, list_off, old, new)
+            return False if list_off == c_sheet else done
+        with unittest.mock.patch.object(squads, "remap", side_effect=remap):
+            with self.assertRaisesRegex(SyncError, "team sheet of club 0x%X" % C):
+                self.carry(master, slave, base)
+
+    def test_check_carried_sees_every_missing_write(self):
+        master, slave, base = market_world()
+        sold(slave, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)])
+        out, _, moves = self.carry(master, slave, base)
+        self.assertEqual(market.check_carried(out, bytes(slave), A, B, moves), [])
+        stop = [("market_not_carried", gate.STOP, (78,))]
+        for name, edit in (
+                ("not at the slave's club", lambda o: struct.pack_into(
+                    "<I", o, layout.player_off(6) + layout.PLAYER_CLUB_FIELD, B)),
+                ("another record", lambda o: mark(o, 6, 0x77)),
+                ("not listed by the buyer", lambda o: squads.club_remove(o, C, 78)),
+                ("still listed by B", lambda o: syncfake.put_squad(o, B, [(5, 77), (6, 78)])),
+                ("a broken list", lambda o: syncfake.put_squad(o, C, [(8, 88), (6, 78), (0xFFFF, 0)]))):
+            with self.subTest(name):
+                broken = bytearray(out)
+                edit(broken)
+                self.assertEqual(codes(market.check_carried(broken, bytes(slave), A, B, moves)), stop)
 
 
 if __name__ == "__main__":

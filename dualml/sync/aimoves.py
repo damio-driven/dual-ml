@@ -370,6 +370,16 @@ def undo(master: bytes, slave: bytes, base: bytes, a: int, b: int,
                         "slave %s)" % (dm, ds))
     out = bytearray(master)
     touched = {b: clubs.squad(master, b)}
+    undo_moves(out, master, slave, base, a, moves, touched)
+    return out, squad_writes(out, slave, b, touched)
+
+
+def undo_moves(out: bytearray, master: bytes, slave: bytes, base: bytes, a: int,
+               moves: tuple[AiMove, ...], touched: dict[int, list[tuple[int, int]]]) -> None:
+    """`undo`'s per-move writes on `out` (mutated): each move's record fields and its other
+    club's squad entry; every club whose list it edits gets its squad in `master` (before
+    any write) in `touched`, unless already there. SyncError for a move of club A or of an
+    unknown kind."""
     for mv in moves:
         if a in (mv.club_now, mv.club_back):
             raise SyncError("player %d moved to or from club A 0x%X: not an AI move" % (mv.player, a))
@@ -386,6 +396,14 @@ def undo(master: bytes, slave: bytes, base: bytes, a: int, b: int,
             _restore(out, slave, mv.slot)
         else:
             raise SyncError("unknown move kind %r" % (mv.kind,))
+
+
+def squad_writes(out: bytearray, slave: bytes, b: int, touched: dict[int, list[tuple[int, int]]]) -> bool:
+    """The end of `undo` (and of `market.carry`, one pass on one block): B's squad parts
+    from the slave, then the team sheet of every club of `touched` (club: its squad before
+    any write) whose squad changed remapped from that squad to its squad in `out`. Returns
+    `b_sheet_partial`: B's own remap gave False (ruling R8); False on any other club raises
+    SyncError (ruling R6). Mutates `out`."""
     club = L.club_off(b)
     for lo, hi in L.SQUAD_PARTS_REL:
         out[club + lo:club + hi] = slave[club + lo:club + hi]
@@ -398,4 +416,4 @@ def undo(master: bytes, slave: bytes, base: bytes, a: int, b: int,
             raise SyncError("team sheet of club 0x%X: the squad order changed, newcomers not "
                             "placed" % token)
         partial = True
-    return out, partial
+    return partial
