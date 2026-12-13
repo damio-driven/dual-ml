@@ -105,6 +105,147 @@ def classify(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
     return tuple(moves), tuple(stops)
 
 
+TRANSIT = "transit"
+
+
+@dataclass(frozen=True)
+class MarketMove:
+    """One deal of club B with a third club made in the slave world (ruling R167,
+    b-market-design.md sec 3): the master is to hold the player as the slave does.
+    `kind`: "departure" (B's player in the base, gone in the slave: rows 6 and 8),
+    "arrival" (in the slave's B, never in the base's: row 7) or "transit" (bought and
+    sold again by B between two syncs: row 9). `club_master` / `club_slave`: his club
+    field in each world (`L.NO_TOKEN` for none). `slot` is his record slot."""
+    slot: int
+    player: int
+    kind: str
+    club_master: int
+    club_slave: int
+
+
+@dataclass(frozen=True)
+class Differences:
+    """`differences`' answer: the master AI's moves, the slave's market moves, the stops."""
+    ai: tuple[AiMove, ...]
+    market: tuple[MarketMove, ...]
+    stops: tuple[gate.Finding, ...]
+
+
+def _listed(block: bytes, club: int, player: int) -> bool:
+    return player in [pid for _, pid in clubs.squad(block, club)]
+
+
+def _list_agrees(block: bytes, player: int, club: int, b: int) -> bool:
+    """The record's club field `club` and the squad lists agree on `player`: he is in B's
+    list exactly when `club` is B, and in `club`'s list when `club` is another club. A free
+    agent (`L.NO_TOKEN`) needs no list (national-team lists are never read)."""
+    if _listed(block, b, player) != (club == b):
+        return False
+    return club in (b, L.NO_TOKEN) or _listed(block, club, player)
+
+
+def _joined(block: bytes, slot: int) -> datetime.date | None:
+    return blockmap.date_at(block, L.player_off(slot) + L.PLAYER_JOINED)
+
+
+def _base_club(base: bytes, slot: int, player: int) -> int | None:
+    """His club field in the base, None when the base's slot holds another id."""
+    return clubs.player_club(base, slot) if clubs.player_id(base, slot) == player else None
+
+
+def _market(master: bytes, slave: bytes, a: int, b: int, slot: int, player: int, kind: str,
+            club_m: int, club_s: int) -> MarketMove | gate.Finding:
+    """The market move of one candidate, or its refusal (sec 3): at A in the slave, a
+    deal between the two clubs (`user_clubs_deal`, as before R167); at A in the master,
+    the owner as A took the same player (`market_clash_a`); a record whose club field
+    and squad lists disagree in either world, a move the game has not finished writing
+    (`market_half_written`, player, world: item 51, wait one day)."""
+    if club_s == a:
+        return gate.Finding("user_clubs_deal", gate.STOP, (player, club_m, club_s))
+    if club_m == a:
+        return gate.Finding("market_clash_a", gate.STOP, (player,))
+    for world, block, club in (("master", master, club_m), ("slave", slave, club_s)):
+        if not _list_agrees(block, player, club, b):
+            return gate.Finding("market_half_written", gate.STOP, (player, world))
+    return MarketMove(slot, player, kind, club_m, club_s)
+
+
+def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
+                explained: frozenset[int] = frozenset()) -> Differences:
+    """Ruling R167 (b-market-design.md sec 3): club B's differences between the three
+    worlds, with the slave's deals with third clubs as market moves instead of stops.
+
+    `classify` runs first (its rows 1-4 unchanged: deals explained, `user_clubs_deal`,
+    the master AI's arrivals and departures, `ai_move_no_base` without a base). Then:
+    - its stop `slave_departure` (in the master's and the base's B, not in the slave's:
+      row 6) is a market move "departure"; its stop `slave_arrival` (in the slave's B
+      only: row 7) a market move "arrival";
+    - its stop `user_clubs_deal` of a player outside the master's B, at A in the master,
+      whom the base holds at a third club or free, is `market_clash_a` (the owner as A
+      signed the player B signed in the slave);
+    - with a base, row 8: a player of the base's B in neither world's B, not explained,
+      whose club differs between the worlds or whose slave record joined later
+      (+0x138) than the master's: a market move "departure" (the master's AI sold him
+      while the slave sold him elsewhere: the slave world owns B);
+    - with a base, row 9 (transit): a record of the slave whose previous club (+0x130)
+      is B, joined after the base's date, at a club other than A and B, the player in no
+      B list of the three worlds and not explained, his club or joined date differing
+      from the master's: a market move "transit".
+    Each market candidate is judged by `_market` (refusals `user_clubs_deal`,
+    `market_clash_a`, `market_half_written`). Without a base no market move is found
+    (rows 6-9 cannot be told from the master AI's moves: `classify`'s `ai_move_no_base`).
+    Moves and stops keep `classify`'s order, then rows 8 and 9. Inputs are never mutated."""
+    moves, found = classify(master, slave, base, a, b, explained)
+    in_master, in_slave = _members(master, b), _members(slave, b)
+    in_base = _members(base, b) if base is not None else {}
+    market: list[MarketMove] = []
+    stops: list[gate.Finding] = []
+
+    def judge(slot: int, pid: int, kind: str) -> None:
+        got = _market(master, slave, a, b, slot, pid, kind,
+                      _club_of(master, slot, pid, "master"), _club_of(slave, slot, pid, "slave"))
+        (market if isinstance(got, MarketMove) else stops).append(got)
+
+    for f in found:
+        pid = f.data[0] if f.data else None
+        if f.code == "slave_departure":
+            judge(in_master[pid], pid, DEPARTURE)
+        elif f.code == "slave_arrival":
+            judge(in_slave[pid], pid, ARRIVAL)
+        elif (f.code == "user_clubs_deal" and base is not None and pid not in in_master
+              and f.data[1] == a and _base_club(base, in_slave[pid], pid) not in (None, a, b)):
+            stops.append(gate.Finding("market_clash_a", gate.STOP, (pid,)))
+        else:
+            stops.append(f)
+    if base is None:
+        return Differences(moves, (), tuple(stops))
+    for pid, slot in in_base.items():                                       # row 8
+        if pid in in_master or pid in in_slave or pid in explained:
+            continue
+        club_m, club_s = _club_of(master, slot, pid, "master"), _club_of(slave, slot, pid, "slave")
+        js, jm = _joined(slave, slot), _joined(master, slot)
+        newer = js is not None and (jm is None or js > jm)
+        if club_m == club_s and not newer and a not in (club_m, club_s):
+            continue
+        judge(slot, pid, DEPARTURE)
+    since = blockmap.current_date(base)
+    listed = set(in_master) | set(in_slave) | set(in_base)
+    for slot in range(L.PLAYER_COUNT):                                     # row 9
+        p = L.player_off(slot)
+        if struct.unpack_from("<I", slave, p + L.PLAYER_PREV_CLUB)[0] != b:
+            continue
+        pid, club_s = clubs.player_id(slave, slot), clubs.player_club(slave, slot)
+        js = _joined(slave, slot)
+        if (club_s in (a, b) or pid in listed or pid in explained or js is None
+                or since is None or js <= since):
+            continue
+        club_m = _club_of(master, slot, pid, "master")
+        if club_m == club_s and _joined(master, slot) == js:
+            continue
+        judge(slot, pid, TRANSIT)
+    return Differences(moves, tuple(market), tuple(stops))
+
+
 def loan_ends(master: bytes, slave: bytes, a: int, b: int
               ) -> tuple[frozenset[int], tuple[gate.Finding, ...], tuple[gate.Finding, ...]]:
     """(the ids to leave out of `classify`, the notes, the stops) of a loan that ends
