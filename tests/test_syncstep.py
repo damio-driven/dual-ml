@@ -1049,9 +1049,8 @@ class TabelleTest(SyncStepCase):
 
     def test_tabelle_refused_while_switched_off(self):
         game = self.tabelle_env()
-        self.assertFalse(syncstep.proven.TABLE_COPY)
         for argv in (["tabelle"], ["tabelle", "--si"]):
-            with self.subTest(argv=argv):
+            with self.subTest(argv=argv), mock.patch.object(syncstep.proven, "TABLE_COPY", False):
                 self.out.clear()
                 self.assertEqual(self.run_cmd(argv), 1)
                 self.assertEqual(self.out, [synctext.NOT_PROVEN])

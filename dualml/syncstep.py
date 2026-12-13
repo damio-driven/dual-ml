@@ -46,8 +46,8 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
             region, through `syncwrite.write_region` (the whole region saved to
             `sync\tabelle_prima.bin.z` and a backup version first); the written
             region joins the transplant's pending, and `verifica` then checks
-            the copied blocks too. While `proven.TABLE_COPY` is off it runs only
-            with `--prova-tabelle`.
+            the copied blocks too. While `proven.TABLE_COPY` is off (it is on since 13/12/2026) it runs
+            only with `--prova-tabelle`.
 
 `run` is the testable core; `env` (an `Env`) holds everything it touches:
 `cfg` (config.Config), `game` (the `game` of `syncwrite.write_block`), `snaps`

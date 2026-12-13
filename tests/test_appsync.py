@@ -662,7 +662,7 @@ class PreflightTest(ControllerTest):
         out = edited(self.live)
         p_move, p_master, p_slave = self.patched(giro.Move("slave", "b_match_first", True, None, None),
                                                  step_of(out), step_of(edited(self.photo), recipe="loop_slave"))
-        with p_move, p_master, p_slave:
+        with p_move, p_master, p_slave, mock.patch.object(proven, "TABLE_COPY", False):   # the chain without the copy
             pre = c.preflight(loaded("master"), CURRENT)
         self.assertEqual(pre, appsync.Preflight(syncchain.plan("master", "slave", True)))
         self.assertEqual(len(pre.stages), 7)
@@ -863,9 +863,8 @@ class PreflightTest(ControllerTest):
         return c, self.patched(to_slave, None, step_of(edited(self.photo), recipe="loop_slave"))
 
     def test_switch_off_plans_no_tables(self):
-        self.assertFalse(proven.TABLE_COPY)
         c, (p_move, p_master, p_slave) = self.tables_ctl()
-        with p_move, p_master, p_slave:
+        with p_move, p_master, p_slave, mock.patch.object(proven, "TABLE_COPY", False):
             pre = c.preflight(loaded("master"), CURRENT)
         self.assertEqual(pre, appsync.Preflight(syncchain.plan("master", "slave", False)))
         self.assertEqual(self.snaps.region_infos, [])          # not even looked at
@@ -1946,7 +1945,8 @@ class WriteSideTest(ControllerTest):
         self.assert_no_region_write(live_region)
         # switched off: refused before anything is read
         c = self.tables_ready(master_region, live_region)
-        result, lines = c.do_tables(self.status(), CURRENT)
+        with mock.patch.object(proven, "TABLE_COPY", False):
+            result, lines = c.do_tables(self.status(), CURRENT)
         self.assertEqual((result, self.log), ("failed", []))
         self.assertNotIn(synctext.TABLES_SKIPPED, lines)
         self.assert_no_region_write(live_region)
@@ -2010,8 +2010,9 @@ class WriteSideTest(ControllerTest):
         stay = giro.Move("slave", "b_match_first", True, None, None)
         with mock.patch.object(giro, "next_move", return_value=stay):
             # switched off: no tables
-            self.assertEqual(c.preflight(self.status(), CURRENT),
-                             appsync.Preflight(syncchain.plan("slave", "slave", True)))
+            with mock.patch.object(proven, "TABLE_COPY", False):
+                self.assertEqual(c.preflight(self.status(), CURRENT),
+                                 appsync.Preflight(syncchain.plan("slave", "slave", True)))
             with mock.patch.object(proven, "TABLE_COPY", True):
                 pre = c.preflight(self.status(), CURRENT)
                 self.assertEqual(pre, appsync.Preflight(syncchain.plan("slave", "slave", True,
@@ -2909,7 +2910,8 @@ class NoiseOnlyControllerTest(unittest.TestCase):
         asks = [f for f in step.verdict.findings if f.kind == gate.ASK]
         clash = gate.Finding("clash_kept_b", gate.ASK, (D(2027, 2, 1), stp.CLASH))
         self.assertEqual([f.code for f in asks], ["jump", "clash_kept_b"])
-        pre = c.preflight(loaded("slave"), CURRENT)
+        with mock.patch.object(proven, "TABLE_COPY", False):                # the plan without the copy
+            pre = c.preflight(loaded("slave"), CURRENT)
         self.assertEqual(pre, appsync.Preflight(syncchain.plan("slave", "slave", True),
                                                 question=synctext.question(asks, names),
                                                 accepted=frozenset({"jump", "clash_kept_b"})))
@@ -2927,18 +2929,20 @@ class NoiseOnlyControllerTest(unittest.TestCase):
         master, slave = stp.stage21("m14_2027-02-04", "J_s_0201_jump_pre")
         held = stp.master_holding_b(master, slave, stp.RB)
         c = self.ctl(stp.RA, stp.RB, held, slave, overlay.club_digest(slave, stp.RB))
-        pre = c.preflight(loaded("slave"), CURRENT)
+        with mock.patch.object(proven, "TABLE_COPY", False):
+            pre = c.preflight(loaded("slave"), CURRENT)
         self.assertEqual((pre.stop, pre.accepted), ("", frozenset({"jump"})))
         self.assertNotIn("scontro diretto", pre.question)
 
 
 class ProvenTest(unittest.TestCase):
-    def test_every_switch_is_off_and_the_module_imports_nothing(self):
+    def test_table_copy_is_on_the_other_switches_are_off_and_the_module_imports_nothing(self):
         import ast
         import inspect
-        self.assertIs(proven.TABLE_COPY, False)
+        self.assertIs(proven.TABLE_COPY, True)           # on the owner's word of 13/12/2026 (T-1, T-2)
         self.assertEqual(proven.DEAL_KINDS, frozenset())
         self.assertIs(proven.SEASON_CHANGE, False)
+        self.assertIs(proven.CLASH_LEG_ACCEPT, False)
         tree = ast.parse(inspect.getsource(proven))
         self.assertFalse([n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))])
 
@@ -3206,8 +3210,9 @@ class DealWiringTest(DealControllerTest):
                                           step_needed=False, press_asked=True))
         pre = c.preflight(self.status(), current)
         self.assertEqual([(s.kind, s.role) for s in pre.stages],
-                         [("switch", "slave"), ("write", "slave"), ("reload", "slave"), ("verify", "slave")])
-        # second press, in the slave, whatever the switch (R42): delivered and checked
+                         [("switch", "slave"), ("write", "slave"), ("tables", "slave"),   # TABLE_COPY on (13/12/2026)
+                          ("reload", "slave"), ("verify", "slave")])
+        # second press, in the slave, whatever the deal switch (R42): delivered and checked
         c = self.ctl(slave, "slave", reloaded, current)
         result, lines = c.do_write(self.status(), frozenset(), current)
         self.assertEqual(result, "ok")

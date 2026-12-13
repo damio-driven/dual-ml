@@ -23,7 +23,8 @@ The switches:
   assists into the slave with the transplant (the chain's stage `TABLES`).
   Acceptance checks T-1 (the copy after a transplant: `syncstep esegui`,
   `syncstep tabelle --prova-tabelle`, save, reload, `syncstep verifica`) and
-  T-2 (a matchday played on top of the copy); T-3 is the turning on.
+  T-2 (a matchday played on top of the copy); T-3 is the turning on. On since
+  13/12/2026 on the owner's word (session 26, S2: T-1 and T-2 seen; M-4 not seen).
 - `DEAL_KINDS`: the deal functions between the two user clubs the window
   writes (`deals.FUNCTIONS` names). The window writes a recorded deal only
   when its function is in `DEAL_KINDS`. The check of each function:
@@ -54,7 +55,7 @@ The switches:
 Pure: this module imports nothing.
 """
 
-TABLE_COPY = False
+TABLE_COPY = True
 DEAL_KINDS: frozenset[str] = frozenset()
 PROBED_DEALS: frozenset[str] = frozenset({
     "sale_ab", "sale_ba", "swap", "loan_ab_1231", "loan_ab_0630", "loan_ba_1231",
