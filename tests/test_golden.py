@@ -23,9 +23,10 @@ REQUIRED = [
     "season_t3_s13",
     "deal_s8_loan6", "deal_s8_option_m", "deal_s8_slave_loans", "deal_s8_option_s",
     "deal_s18_loan_ba", "deal_s18_option_m", "deal_s18_option_s",
+    "market_r167_windass",
 ]
 DUMP_CASES = [c for c in REQUIRED if not c.startswith("stops_")]
-BLOCK_KINDS = ("block", "undo", "deal_master", "deal_slave", "season")
+BLOCK_KINDS = ("block", "undo", "deal_master", "deal_slave", "season", "market")
 COMMON_KEYS = {"id", "kind", "source", "tool", "sha256"}
 KIND_KEYS = {
     "undo": {"live_before", "written", "slave", "base", "a", "b", "same_league"},
@@ -33,6 +34,8 @@ KIND_KEYS = {
     "deal_slave": {"live_before", "written", "master", "a", "b", "rows_from", "template"},
     "region": {"master", "live_before", "written", "reloaded", "verdicts"},
     "season": {"master", "live_before", "written", "reloaded", "a", "b"},
+    # R167: the owner's real pair, DualML's own base and snapshots (b-market-design.md sec 0)
+    "market": {"base", "master", "slave", "a", "b", "same_league"},
 }
 DEAL_KEYS = {"kind", "player", "fee", "wage", "contract_end", "loan_end", "other_player",
              "other_wage", "other_contract_end"}
@@ -125,6 +128,7 @@ class ManifestTest(unittest.TestCase):
                          ["undo_ai_jan_s13", "undo_ai_jan_s14"])
         self.assertEqual(len(golden.cases("block")), 14)
         self.assertEqual([c["id"] for c in golden.cases("season")], ["season_t3_s13"])
+        self.assertEqual([c["id"] for c in golden.cases("market")], ["market_r167_windass"])
         self.assertEqual(golden.cases(None), golden.cases())
         self.assertEqual(golden.cases("no-such-kind"), [])
 

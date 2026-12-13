@@ -4430,6 +4430,24 @@
     "s18_S3_ex_pre": "d8c52f7a1a81c6724a92238f2064322dd8e7aa12b186635a51da5afcb759701b",
     "s18_S3_tr1118_written": "38dae57ffb77cea9b2a388b83256d17cf30f145cabc27b1143a746f392dd8beb"
    }
+  },
+  {
+   "id": "market_r167_windass",
+   "kind": "market",
+   "source": "the owner's real pair (AS Roma / Wrexham, ruling R167): DualML's own blocks, copied read-only from the gioco worktree on 14/12/2026 (b-market-design.md sec 0): sync/base-fd91fa3d....bin.z, snapshots/master.bin.z, snapshots/slave.bin.z",
+   "tool": "none: the base and the two snapshots DualML itself took (never the save slots)",
+   "note": "club B's market with third clubs made in the slave world between the base (01/08/2026) and the slave (20/08/2026): Josh Windass (121432) sold to Southampton FC (0x33C108) on 12/08, free agents Icardi (46637), Guerreiro (59835), Malcom (101120), Rodri Sanchez (138014) signed on 05/08; the master (Roma, 01/08) holds B as the base. Game-made blocks: the owner's career data, git-ignored like every golden block",
+   "base": "r167_base_0801",
+   "master": "r167_master_0801",
+   "slave": "r167_slave_0820",
+   "a": 2048035,
+   "b": 99434767,
+   "same_league": false,
+   "sha256": {
+    "r167_base_0801": "fd91fa3dd27a651d38ff15f413887e5cb565bcf029bd740888175441d3bcde71",
+    "r167_master_0801": "f3b1ac6d43bf7abe920d704ab6e11b65c11de7df55120539eeca4235ffaafe7c",
+    "r167_slave_0820": "e7bf0ba1a4a46a320c49c06228542b4aac16cd294eceb335eb5573dd3a3b8a33"
+   }
   }
  ]
 }
