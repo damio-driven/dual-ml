@@ -322,6 +322,18 @@ class DifferencesTest(unittest.TestCase):
                          (aimoves.MarketMove(6, 78, "departure", B, C),
                           aimoves.MarketMove(8, 88, "transit", C, E)))
 
+    def test_explained_player_is_no_row8_move(self):
+        master, slave, base = market_world()
+        sold(master, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)], D(2026, 8, 11))
+        sold(slave, 6, 78, E, [(5, 77)], [(6, 78)])
+        self.assertEqual(diff(master, slave, base, explained=frozenset({78})), aimoves.Differences((), (), ()))
+
+    def test_row9_back_to_the_same_club_with_a_new_contract(self):
+        # bought from C and sold back to C: the club is the same, the slave's joined date not
+        master, slave, base = market_world()
+        sold(slave, 8, 88, C, [(5, 77), (6, 78)], [(8, 88)])
+        self.assertEqual(diff(master, slave, base).market, (aimoves.MarketMove(8, 88, "transit", C, C),))
+
     def test_without_a_base_the_stop_as_before(self):
         master, slave, base = market_world()
         sold(slave, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)])
@@ -384,6 +396,10 @@ class DifferencesTest(unittest.TestCase):
         syncfake.put_squad(slave, B, [(5, 77), (6, 78), (8, 88)])
         syncfake.put_squad(slave, C, [])
         syncfake.put_squad(master, C, [])                         # the master's C dropped him
+        self.assertEqual(codes(diff(master, slave, base).stops),
+                         [("market_half_written", gate.STOP, (88, "master"))])
+        # the master's AI bought him too: his record moved to B, B's list not yet written
+        syncfake.put_player(master, 8, 88, B)
         self.assertEqual(codes(diff(master, slave, base).stops),
                          [("market_half_written", gate.STOP, (88, "master"))])
 
@@ -491,7 +507,7 @@ class CarryTest(unittest.TestCase):
         self.assertEqual(market.check_carried(out, bytes(slave), A, B, moves), [])
         # the same club on both sides: the list stays, the record is the slave's
         master, slave, base = market_world()
-        sold(master, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)], D(2026, 8, 11))
+        sold(master, 6, 78, C, [(5, 77)], [(6, 78), (8, 88)], D(2026, 8, 11))   # him first
         sold(slave, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)])
         mark(slave, 6, 0x33)
         before = clubs.squad_words(bytes(master), C)
