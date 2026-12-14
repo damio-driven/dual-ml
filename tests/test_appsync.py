@@ -2286,6 +2286,68 @@ class WriteSideTest(ControllerTest):
                 mock.patch.object(steps, "slave_step", return_value=none):
             self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("nothing", []))
 
+    def test_m7_do_write_with_the_switch_off_runs_no_season_step_and_writes_nothing(self):
+        """T14 fix round, m7 (mutant M16): the real turn rule, not a mock. Both worlds at 01/07 and a
+        base of the old season: with `proven.SEASON_CHANGE` off the move is blocked, so `do_write`
+        takes the loop's step and neither season step runs."""
+        master, slave, base = bytearray(self.master), bytearray(self.before), bytearray(self.before)
+        syncfake.set_date(master, D(2027, 7, 1))
+        syncfake.set_date(slave, D(2027, 7, 1))
+        syncfake.set_date(base, D(2027, 6, 30))
+        none = steps.Step("none", None, gate.verdict([]))
+        for role in ("master", "slave"):
+            with self.subTest(role=role):
+                live, other = (bytes(master), bytes(slave)) if role == "master" else (bytes(slave), bytes(master))
+                self.born(b_digest="old", base_sha256="e" * 64)
+                c = self.ctl(live, role, other)
+                armed = giro.season_move(bytes(master), bytes(slave), A, B, bytes(base), season_change=True)
+                self.assertEqual((armed.reason, armed.blocked), ("season_transplant", ""))   # the switch alone holds it
+                with mock.patch.object(proven, "SEASON_CHANGE", False), \
+                        mock.patch.object(appsync.SyncController, "_base", return_value=bytes(base)), \
+                        mock.patch.object(steps, "season_step", side_effect=AssertionError("season step")), \
+                        mock.patch.object(steps, "season_carry_step", side_effect=AssertionError("season carry")), \
+                        mock.patch.object(steps, "season_master_step", side_effect=AssertionError("master leg")), \
+                        mock.patch.object(steps, "master_step", return_value=none), \
+                        mock.patch.object(steps, "slave_step", return_value=none):
+                    got = c.do_write(self.status(role), frozenset(), CURRENT)
+                self.assertEqual(got, ("nothing", []))
+                self.assertEqual(self.game.writes, [])
+
+    def test_n1_a_season_step_with_nothing_to_write_in_the_other_world_says_it_in_italian(self):
+        c = self.season_ctl("master", "season_transplant")
+        none = steps.Step(steps.NONE, None, gate.verdict([]))
+        with mock.patch.object(giro, "next_move", return_value=self.season_move("season_transplant")), \
+                mock.patch.object(steps, "season_step", return_value=none):
+            got = c.preflight(self.status("master"), CURRENT)
+        self.assertEqual(got.stages, ())
+        self.assertIn("non ha niente da scrivere", got.stop)
+        self.assertNotIn("has nothing to write", got.stop)
+
+    def test_n3_with_new_base_and_no_store_clears_the_after_change_flag_too(self):
+        p = pair.with_base(pair.Pair(a=A, b=B, born=True), "e" * 64, 9, date=D(2027, 7, 1), after_change=True)
+        q = appsync.with_new_base(p, None, b"", None, backups=None)
+        self.assertEqual((q.base_sha256, q.base_date, q.base_after_change), (None, None, False))
+
+    def test_n6_the_view_runs_the_season_step_only_in_its_own_world(self):
+        """T14 fix round, n6 (mutant M20): the carry is the master's step, the transplant the slave's;
+        the other world loaded gets no season step in the view."""
+        for reason, own, other in (("season_carry", "master", "slave"), ("season_transplant", "slave", "master")):
+            for loaded in (own, other):
+                with self.subTest(reason=reason, loaded=loaded):
+                    c = self.season_ctl(loaded, reason)
+                    live = self.master if loaded == "master" else self.before
+                    none = steps.Step("none", None, gate.verdict([]))
+                    move = self.season_move(reason, own)
+                    with mock.patch.object(giro, "next_move", return_value=move), \
+                            mock.patch.object(steps, "season_step", return_value=none) as season, \
+                            mock.patch.object(steps, "season_carry_step", return_value=none) as carry, \
+                            mock.patch.object(steps, "master_step", return_value=none), \
+                            mock.patch.object(steps, "slave_step", return_value=none):
+                        c._compute(loaded, live, CURRENT)
+                    ran = (season.called, carry.called)
+                    want = (reason == "season_transplant", reason == "season_carry") if loaded == own else (False, False)
+                    self.assertEqual(ran, want)
+
     def test_the_stages_of_the_season_moves(self):
         tr, ca = steps.SEASON_SLAVE, steps.SEASON_CARRY
         step = lambda recipe: steps.Step(recipe, self.written_block, gate.verdict([]))
@@ -2339,18 +2401,61 @@ class WriteSideTest(ControllerTest):
         c = self.ctl(self.master, "master", self.before)
         self.born(base_sha256="e" * 64, bases=((9, "e" * 64),), base_date=D(2027, 7, 1))
         c = self.controller()
-        with mock.patch.object(steps, "league_check", return_value=[]):
-            self.assertEqual(c._master_leg_verified(["x"], CURRENT), ("ok", ["x", synctext.VERIFIED]))
+        self.assertEqual(c._master_leg_verified(["x"], []), ("ok", ["x", synctext.VERIFIED]))
         self.assertTrue(pair.load(self.pair_path).base_after_change)
         bad = [gate.Finding("league_not_equal", gate.STOP, (0x11,))]
-        with mock.patch.object(steps, "league_check", return_value=bad), \
-                mock.patch.object(appsync, "season_sync_copy", return_value=9):
-            got = c._master_leg_verified([], CURRENT)
+        with mock.patch.object(appsync, "season_sync_copy", return_value=9):
+            got = c._master_leg_verified([], bad)
         text = synctext.blocked("league_not_equal", names(), (0x11,), 9)
         self.assertEqual(got, ("failed", [text]))
         self.assertIn("copia n. 9", text)
         p = pair.load(self.pair_path)
         self.assertEqual((p.blocked, appsync.decode_detail(p.blocked_detail)), ("league_not_equal", ((0x11,), 9)))
+
+    def master_leg_ready(self):
+        """T14 fix round (m3, m6): a pending `season_master` write of the master, loaded, with the
+        slave's photograph held; the check of the pending is mocked to a good reload."""
+        c = self.ctl(self.master, "master", self.before)
+        number = self.predumps.save("master", A, "Roma", self.master, blockmap.current_date(self.master)).number
+        self.pending = pair.Pending("master", steps.SEASON_MASTER, self.written.save(self.master), number, 12,
+                                    "digest")
+        self.born(b_digest="old", pending=self.pending, base_sha256="e" * 64, bases=((9, "e" * 64),),
+                  base_date=D(2027, 7, 1))
+        good = appsync.PendingCheck("verified", self.master)
+        return self.controller(), mock.patch.object(appsync, "check_pending", return_value=good)
+
+    def test_m6_do_verify_of_the_master_leg_runs_the_league_check_and_blocks_on_failure(self):
+        """The dispatch from `do_verify` to the master leg's league check: a reload that is good but
+        a league that is not equal blocks the pair `league_not_equal`; equal sets `base_after_change`."""
+        c, check = self.master_leg_ready()
+        bad = [gate.Finding("league_not_equal", gate.STOP, (0x11,))]
+        with check, mock.patch.object(steps, "league_check", return_value=bad) as called, \
+                mock.patch.object(appsync, "season_sync_copy", return_value=9):
+            got = c.do_verify(self.status("master"), CURRENT)
+        called.assert_called_once()
+        self.assertEqual(got[0], "failed")
+        self.assertIn(synctext.blocked("league_not_equal", names(), (0x11,), 9), got[1])
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.blocked, p.pending, p.base_after_change), ("league_not_equal", None, False))
+        c, check = self.master_leg_ready()
+        with check, mock.patch.object(steps, "league_check", return_value=[]) as called:
+            got = c.do_verify(self.status("master"), CURRENT)
+        called.assert_called_once()
+        self.assertEqual(got[0], "ok")
+        self.assertTrue(pair.load(self.pair_path).base_after_change)
+
+    def test_m3_an_unreadable_slave_photograph_keeps_the_pending(self):
+        """The league check is decided before the pending is cleared: with no photograph of the slave
+        the command fails and nothing is saved, so the check can run again."""
+        c, check = self.master_leg_ready()
+        c.snaps = snapshots.SnapshotStore(os.path.join(self.dir, "empty_snapshots"))   # nothing held
+        before = pair.load(self.pair_path)
+        with check, mock.patch.object(steps, "league_check") as called:
+            got = c.do_verify(self.status("master"), CURRENT)
+        called.assert_not_called()
+        self.assertEqual(got[0], "failed")
+        self.assertEqual(pair.load(self.pair_path), before)
+        self.assertEqual(pair.load(self.pair_path).pending, self.pending)
 
     def test_the_masters_step_gets_after_change(self):
         for flag in (False, True):

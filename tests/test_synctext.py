@@ -260,6 +260,8 @@ class TextTest(unittest.TestCase):
                      "season_not_masters_draw", "season_past_meeting"):
             with self.subTest(code):
                 self.assertIn("Nessuna scrittura", f(code))
+        for code in ("promotions_differ", "season_tables_moved"):     # T14 fix round, m4
+            self.assertIn("già portati nella master restano lì", f(code))
         self.assertIn("2 campionati", f("promotions_differ"))
         self.assertIn("3 classifiche", f("season_tables_moved"))
         self.assertIn("02/07/2027", f("season_past_meeting"))

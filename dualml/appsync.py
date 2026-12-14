@@ -136,7 +136,7 @@ def with_new_base(p: pair.Pair, store, block: bytes, version: int | None, backup
     backup `version`; the entries no listed backup needs are dropped. `after_change` (T14): the
     block is the season block of a verified `season_slave` write (`Pair.base_after_change`)."""
     if store is None:
-        return dataclasses.replace(p, base_sha256=None, bases=(), base_date=None)
+        return dataclasses.replace(p, base_sha256=None, bases=(), base_date=None, base_after_change=False)
     return pair.with_base(p, store.save(block), version, backup_numbers(backups),
                           date=blockmap.current_date(block), after_change=after_change)
 
@@ -1713,7 +1713,7 @@ class SyncController:
         if step.block is None:
             if loaded == role:
                 return Preflight(())
-            return Preflight((), stop=self._error("the %s has nothing to write" % move.reason))
+            return Preflight((), stop=self._error("il passaggio «%s» non ha niente da scrivere" % move.reason))
         tables, notes = False, ()
         if move.reason == "season_transplant" and proven.TABLE_COPY:
             tables = self._master_tables_photographed()
@@ -2620,6 +2620,12 @@ class SyncController:
                     if photo is not None:
                         pm, ps = (live, photo) if role == "master" else (photo, live)
                 kept, events = verified_deals(p, pend, pm, ps)
+                league = []
+                if pend.recipe == steps.SEASON_MASTER:      # T14 fix round, m3: decided before any file changes
+                    other = self._photograph("slave", current.get("slave"))
+                    if other is None:                       # the pending stays: the check can run again
+                        return FAILED, [self._no_snapshot("slave")]
+                    league = steps.league_check(live, other, p.b)
                 lines = save_photographs(self.snaps, role, live, date, sha, region)
                 digest = pend.b_digest if pend.b_digest is not None else p.b_digest
                 self._set_pair(self._new_base(dataclasses.replace(p, pending=None, b_digest=digest,
@@ -2631,7 +2637,7 @@ class SyncController:
                 lines += synctext.reload_notes(check.notes)
                 lines += event_lines(events, names, p.a, p.b)
                 if pend.recipe == steps.SEASON_MASTER:
-                    return self._master_leg_verified(lines, current)
+                    return self._master_leg_verified(lines, league)
                 if pend.recipe == steps.LOOP_SLAVE:
                     return OK, lines + [synctext.transplant_done(names, date,
                                                                  tables=pend.region_sha256 is not None)]
@@ -2640,16 +2646,13 @@ class SyncController:
         except Exception as e:
             return FAILED, [self._failed(e)]
 
-    def _master_leg_verified(self, lines: list[str], current: dict[str, str | None]) -> tuple[str, list[str]]:
-        """T14, Task 18 row 3f: the master leg's reload checked good; now the proof that the master
-        holds the slave's league (`steps.league_check`, byte for byte, after the reload). Equal:
-        `base_after_change` (both legs verified). Not equal: the pair is blocked `league_not_equal`
-        with the copy of the season write to restore (no world may advance)."""
+    def _master_leg_verified(self, lines: list[str], found: list) -> tuple[str, list[str]]:
+        """T14, Task 18 row 3f: the master leg's reload checked good; `found` = the proof that the
+        master holds the slave's league (`steps.league_check`, byte for byte, after the reload),
+        read before the pending was cleared (T14 fix round, m3). Equal (none): `base_after_change`
+        (both legs verified). Not equal: the pair is blocked `league_not_equal` with the copy of
+        the season write to restore (no world may advance)."""
         p = self.pair
-        photo = self._photograph("slave", current.get("slave"))
-        if photo is None:
-            return FAILED, lines + [self._no_snapshot("slave")]
-        found = steps.league_check(self._read_live(), photo, p.b)
         if found:
             version = season_sync_copy(p, p.base_date, self.backups, days=((7, 1),))
             self._set_pair(dataclasses.replace(p, blocked="league_not_equal",

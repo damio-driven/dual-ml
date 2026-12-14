@@ -302,7 +302,13 @@ class PairFileTests(unittest.TestCase):
             raw = json.load(f)
         self.assertIs(raw["base_after_change"], True)
         self.assertFalse(pair.with_base(p, S2, 20).base_after_change)                    # a later loop's base
-        self.assertFalse(pair.after_restore(p, 15, newest=16).base_after_change)
+        # T14 fix round, m1: a restore that lands on the season block keeps the flag (fail closed:
+        # the undo after the change stays stopped); one that lands before it, or on another base, drops it
+        self.assertTrue(pair.after_restore(p, 15, newest=16).base_after_change)
+        self.assertFalse(pair.after_restore(p, 10, newest=16).base_after_change)
+        later = pair.with_base(p, S2, 20)
+        self.assertFalse(pair.after_restore(later, 25, newest=26).base_after_change)
+        self.assertFalse(pair.after_restore(later, 15, newest=26).base_after_change)
         del raw["base_after_change"]
         with open(self.path, "w", encoding="utf-8") as f:
             json.dump(raw, f)

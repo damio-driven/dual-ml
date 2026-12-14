@@ -296,9 +296,10 @@ class Real17Test(unittest.TestCase):
     def test_the_four_agreement_players_are_carried_and_the_season_step_goes(self):
         pisilli = deals.Deal(number=1, kind=deals.LOAN_AB, date=D(2026, 12, 1), player=160615, fee=1,
                              months=6, loan_end=D(2027, 6, 30), state="done")
-        with self.assertRaises(AssertionError):      # without the June loan explained: Pisilli is a stop
-            self.assertEqual(steps.season_carry_step(self.master, self.slave, ROMA, CAGLIARI,
-                                                     self.base).verdict.kind, gate.GO)
+        # without the June loan explained: Pisilli is the stop `user_clubs_deal` (T14 fix round, n4)
+        bare = steps.season_carry_step(self.master, self.slave, ROMA, CAGLIARI, self.base)
+        self.assertEqual((bare.block is None, bare.verdict.kind, [f.code for f in bare.verdict.findings]),
+                         (True, gate.STOP, ["user_clubs_deal"]))
         carry = steps.season_carry_step(self.master, self.slave, ROMA, CAGLIARI, self.base, [pisilli])
         self.assertEqual((carry.recipe, carry.verdict.kind), (steps.SEASON_CARRY, gate.GO), codes(carry))
         self.assertEqual(sorted(f.data[0] for f in carry.verdict.findings if f.code == "market_carried"),

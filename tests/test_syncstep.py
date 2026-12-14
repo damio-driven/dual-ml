@@ -3819,15 +3819,60 @@ class SeasonStepTest(ProvaCaseMixin, SyncStepCase):
         self.set_pair(base_sha256="e" * 64, bases=((9, "e" * 64),), base_date=D(2027, 7, 1))
         self.env(self.master, "master", self.slave)
         p = self.pair_now()
-        with mock.patch.object(steps, "league_check", return_value=[]):
-            self.assertEqual(syncstep._master_leg_verified(self.e, p, self.master, NAMES, self.out.append), 0)
+        self.assertEqual(syncstep._master_leg_verified(self.e, p, [], NAMES, self.out.append), 0)
         self.assertTrue(self.pair_now().base_after_change)
         bad = [gate.Finding("league_not_equal", gate.STOP, (0x11,))]
-        with mock.patch.object(steps, "league_check", return_value=bad), \
-                mock.patch.object(appsync, "season_sync_copy", return_value=9):
+        with mock.patch.object(appsync, "season_sync_copy", return_value=9):
             self.out.clear()
-            self.assertEqual(syncstep._master_leg_verified(self.e, self.pair_now(), self.master, NAMES,
+            self.assertEqual(syncstep._master_leg_verified(self.e, self.pair_now(), bad, NAMES,
                                                            self.out.append), 1)
         q = self.pair_now()
         self.assertEqual((q.blocked, appsync.decode_detail(q.blocked_detail)), ("league_not_equal", ((0x11,), 9)))
         self.assertEqual(self.out, [synctext.blocked("league_not_equal", NAMES, (0x11,), 9)])
+
+
+class MasterLegVerificaTest(ProvaCaseMixin, SyncStepCase):
+    """T14 fix round (m3, m6): `verifica` of a pending `season_master` write: the league check is run
+    from `verifica` itself, before the pending is cleared."""
+
+    def setUp(self):
+        super().setUp()
+        self.master, self.slave = slave_go()
+
+    def pending_master_leg(self):
+        dumps = predump.PreDumpStore(os.path.join(self.root, "predump"))
+        number = dumps.save("master", A, "A", self.master, blockmap.current_date(self.master)).number
+        pending = pair.Pending("master", steps.SEASON_MASTER, self.written.save(self.master), number, VERSION,
+                               "digest")
+        self.set_pair(b_digest="old", pending=pending, base_sha256="e" * 64, bases=((9, "e" * 64),),
+                      base_date=D(2027, 7, 1))
+        self.env(self.master, "master", self.slave, predumps=dumps)
+        self.save_in_game("master")
+        return pending, mock.patch.object(appsync, "check_pending",
+                                          return_value=appsync.PendingCheck("verified", self.master))
+
+    def test_m6_verifica_runs_the_league_check_and_blocks_on_failure(self):
+        _pending, good = self.pending_master_leg()
+        bad = [gate.Finding("league_not_equal", gate.STOP, (0x11,))]
+        with good, mock.patch.object(steps, "league_check", return_value=bad) as called, \
+                mock.patch.object(appsync, "season_sync_copy", return_value=9):
+            self.assertEqual(self.run_cmd(["verifica"]), 1, self.out)
+        called.assert_called_once()
+        q = self.pair_now()
+        self.assertEqual((q.blocked, q.pending, q.base_after_change), ("league_not_equal", None, False))
+        self.assertIn(synctext.blocked("league_not_equal", NAMES, (0x11,), 9), self.out)
+        _pending, good = self.pending_master_leg()
+        with good, mock.patch.object(steps, "league_check", return_value=[]) as called:
+            self.assertEqual(self.run_cmd(["verifica"]), 0, self.out)
+        called.assert_called_once()
+        self.assertTrue(self.pair_now().base_after_change)
+
+    def test_m3_an_unreadable_slave_photograph_keeps_the_pending(self):
+        pending, good = self.pending_master_leg()
+        self.snaps.save("slave", self.slave, blockmap.current_date(self.slave), "0" * 64)   # not the slot file's
+        before = self.pair_now()
+        with good, mock.patch.object(steps, "league_check") as called:
+            self.assertEqual(self.run_cmd(["verifica"]), 1)
+        called.assert_not_called()
+        self.assertEqual(self.pair_now(), before)
+        self.assertEqual(self.pair_now().pending, pending)

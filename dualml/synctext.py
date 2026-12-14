@@ -706,7 +706,10 @@ SEASON18_STOPS = ("promotions_differ", "season_tables_moved", "season_no_tables"
                   "ai_move_after_change", "season_carry_missing", "season_case_unseen",
                   "league_case_changed", "playoffs_not_covered", "coach_changed_club",
                   "league_not_equal", "season_list_shape", "season_not_masters_draw")
-_RESTORE_JUNE = "Nessuna scrittura: non giocare la slave e ripristina con «Ripristina» l'ultima copia della slave del 30/06."
+# T14 fix round, m4: the carry may have been written in the master before these stops are read; it is the
+# owner's own agreement, so it stays there, and the text says so
+_RESTORE_JUNE = ("Nessuna scrittura: non giocare la slave e ripristina con «Ripristina» l'ultima copia della "
+                 "slave del 30/06. I giocatori degli accordi già portati nella master restano lì.")
 _ENDS = "La coppia finisce qui: la carriera di ciascun mondo può andare avanti da sola."
 
 

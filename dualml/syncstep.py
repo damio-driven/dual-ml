@@ -1579,6 +1579,13 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         except SyncError as e:
             say(synctext.finding(gate.Finding("sync_error", gate.STOP, (str(e),)), names))
             return 1
+        league = []
+        if pend.recipe == steps.SEASON_MASTER:             # T14 fix round, m3: decided before any file changes
+            other = _quiet_photo(env, "slave")
+            if other is None:                              # the pending stays: the check can run again
+                say(synctext.blocked("no_snapshot", names, (names.b, _world(env.cfg, "slave").slot)))
+                return 1
+            league = steps.league_check(live, other, p.b)
         if not _photograph(env, role, live, blockmap.current_date(live), sha, say, region):
             return 1
         digest = pend.b_digest if pend.b_digest is not None else p.b_digest
@@ -1601,7 +1608,7 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
         if pend.region_sha256 is not None:
             say(synctext.transplant_done(names, blockmap.current_date(live), tables=True))
         if pend.recipe == steps.SEASON_MASTER:
-            return _master_leg_verified(env, new, live, names, say)
+            return _master_leg_verified(env, new, league, names, say)
         say(synctext.VERIFIED)
         return 0
     code, data = appsync.reload_stop(check)            # ruling R31: the window's codes
@@ -1617,16 +1624,12 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
     return 1
 
 
-def _master_leg_verified(env: Env, p: pair.Pair, live: bytes, names: synctext.Names, say) -> int:
-    """T14, Task 18 row 3f, as `appsync.SyncController._master_leg_verified`: the reloaded master
-    must hold the slave's league byte for byte (`steps.league_check`; the slave's photograph): else
-    the pair is blocked `league_not_equal` with the copy of the season write; equal: the pair's
+def _master_leg_verified(env: Env, p: pair.Pair, found: list, names: synctext.Names, say) -> int:
+    """T14, Task 18 row 3f, as `appsync.SyncController._master_leg_verified`: `found` = the check
+    that the reloaded master holds the slave's league byte for byte (`steps.league_check` with the
+    slave's photograph, made before the pending was cleared, T14 fix round m3): else the pair is
+    blocked `league_not_equal` with the copy of the season write; equal: the pair's
     `base_after_change` (both legs verified)."""
-    photo = _quiet_photo(env, "slave")
-    if photo is None:
-        say(synctext.blocked("no_snapshot", names, (names.b, _world(env.cfg, "slave").slot)))
-        return 1
-    found = steps.league_check(live, photo, p.b)
     if found:
         version = appsync.season_sync_copy(p, p.base_date, env.backups, days=((7, 1),))
         _save_pair(dataclasses.replace(p, blocked="league_not_equal",

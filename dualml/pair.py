@@ -158,6 +158,7 @@ class Pair:
     base_date: datetime.date | None = None
     # T14, Task 18: True when the base came from a verified `season_slave` write (the season block);
     # False again when a later `loop_slave` or `birth_slave` write is verified, and after a restore
+    # that lands on any other base (a restore onto the season block itself keeps it, T14 fix round m1)
     base_after_change: bool = False
     # the deals between the two clubs the user recorded (Task 10), and the number of
     # the next one; files of before the deals: () and 1
@@ -795,7 +796,10 @@ def after_restore(p: Pair, version: int | None = None, newest: int | None = None
     out = Pair(a=p.a, b=p.b, born=p.born, born_on=p.born_on,
                birth_stage=p.birth_stage if p.born else "", born_version=p.born_version,
                base_sha256=base, bases=bases, deals=tuple(kept), next_deal=p.next_deal, b_digest=digest,
-               restores=marks, binding=p.binding, prova_mark=p.prova_mark)
+               restores=marks, binding=p.binding, prova_mark=p.prova_mark,
+               # T14 fix round, m1: the season block stays the season block (fail closed); any other
+               # base the restore lands on, or none, is not
+               base_after_change=p.base_after_change and base is not None and base == p.base_sha256)
     if not held:
         return out
     if partial and p.blocked == DEALS_UNKNOWN:               # R79 (3): the same hold

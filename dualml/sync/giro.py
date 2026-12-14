@@ -329,11 +329,13 @@ def season_move(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
     3c. Both in the same season with a base of an older season (the changes done, the season
         block not written): both on 01/07 -> slave (T14, M5: the write lands in the slave), `season_transplant`, no advance (switch off:
         blocked `season_change_unproven`); a world past 01/07 -> blocked `season_past_meeting`,
-        data = the worlds' names ("master", "slave").
+        data = the worlds' names ("master", "slave"). The base file gone with its date kept (T14 fix
+        round, M1): blocked `season_base_unknown`, before the Task 18a cases are read.
     3f. A different-league pair with the base of the meeting (the verified season write) whose
         master league is not yet the slave's (`season.league_equal`): the master on 01/07 ->
         master, `season_master_league`, no advance; the master past 01/07 -> blocked
-        `season_master_moved`, data (dm,): the master leg is never written over a later master.
+        `season_master_moved`, data (dm,): the master leg is never written over a later master. With
+        the switch off (T14 fix round, m2): blocked `season_change_unproven`, as in 3c.
     No base date known (no `base_date`, no readable `base`; T12 review S1) and the worlds in a
     season later than the one the pair was born in (`born_on`; None: not known) with a world before
     01/08: blocked `season_base_unknown`, nothing offered: the rows above cannot be told from the
@@ -396,6 +398,8 @@ def season_move(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
         return move("slave", "season_transplant", False)             # T14 M5: the write lands in the slave
     if base_date == first and matches.league_of(master, a) != matches.league_of(slave, b) \
             and not season.league_equal(master, slave, b):                   # 3f
+        if not season_change:                   # T14 fix round, m2: only a season write puts the pair here
+            return move("master", "", False, "season_change_unproven")
         if dm > first:
             return move("master", "", False, "season_master_moved", (dm,))
         return move("master", "season_master_league", False)

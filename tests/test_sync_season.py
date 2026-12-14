@@ -618,6 +618,18 @@ class MasterLeagueLegTest(unittest.TestCase):
         self.assertEqual((m.world, m.reason, m.may_advance, m.blocked),
                          ("master", "season_master_league", False, ""))
 
+    def test_m2_the_master_leg_is_never_offered_with_the_switch_off(self):
+        """T14 fix round, m2: a test pair after a season write, the switch off and no flag: the stop
+        `season_change_unproven` (as row 3c), never the master leg and never the moved-master stop."""
+        for dm in (MEET, D(2027, 7, 16)):
+            master, slave, digest = pair_at(dm, MEET)
+            self.swapped(master)
+            for switch in (False, None):
+                with self.subTest(dm=dm, switch=switch):
+                    m = smove(master, slave, digest, base_date=MEET, season_change=switch)
+                    self.assertEqual((m.world, m.reason, m.may_advance, m.blocked),
+                                     ("master", "", False, "season_change_unproven"))
+
     def test_equal_leagues_make_the_rows_normal(self):
         master, slave, digest = pair_at(MEET, MEET)
         m = smove(master, slave, digest, base_date=MEET, season_change=True)
