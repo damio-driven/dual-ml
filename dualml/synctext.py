@@ -92,7 +92,8 @@ SYNC_NEEDED = "Sincronizzazione necessaria prima di giocare: premi «Esegui pass
 # window shows such a reason in place of SYNC_NEEDED when the loaded world's step writes
 # (stage 24 D-c). Not "clash": its day text asks for the press after the match
 PRESS_REASONS = frozenset({"ai_moves_undo", "return_before_clash", "clash_jump",
-                           "deal_to_write", "deal_to_slave", "b_market_carry", "b_market_loop"})
+                           "deal_to_write", "deal_to_slave", "b_market_carry", "b_market_loop",
+                           "season_sync"})                 # T12 review S3: keeps «Non premere «Stagione successiva»»
 # F-11 (stage 23, D23; proposed, the owner decides: T4): the advice shown while a chain runs, in
 # place of one that says to press «Esegui passaggio» (the button is off until the chain ends)
 CHAIN_RUNNING = "Passaggio in corso: aspetta la fine, non serve premere niente."
@@ -617,18 +618,39 @@ def _club_arg(n: Names, value) -> str:
 # restores both slots, which is what the remedy needs); else the copy of the 30/06 passage is
 # described, never «Recupera slot» (it works only under a wrong-slot advice and picks its own copy)
 SEASON_STOPS = ("season_change_unproven", "season_skipped_change", "season_order",
-                "season_master_past_meeting", "season_past_meeting", "season_master_moved")
+                "season_master_past_meeting", "season_past_meeting", "season_master_moved",
+                "season_base_unknown", "season_unsynced")
+
+
+def _is_copy(version) -> bool:
+    return isinstance(version, int) and not isinstance(version, bool)
+
+
+# T12 review S4: the copy recorded with the 30/06 base (the last one made before the passage's write)
+_SYNC_COPY = "la copia n. %d (i due slot insieme, l'ultima fatta prima del passaggio del 30/06)"
 
 
 def _season_copy(version, found: str, missing: str) -> str:
-    return found % version if isinstance(version, int) and not isinstance(version, bool) else missing
+    return found % version if _is_copy(version) else missing
 
 
-def _season_stop(code: str, n: Names, data: tuple, version) -> str:
+def _season_stop(code: str, n: Names, data: tuple, version, sync_copy=None) -> str:
     if code == "season_change_unproven":
+        # data ("master",): row 3a, the master has changed already (T12 review M4)
+        stay = " e nella master non avanzare oltre il 01/07" if data and data[0] == "master" else ""
         return ("La coppia è arrivata al cambio di stagione. Il cambio della slave è stato provato sul "
                 "gioco una sola volta: resta spento finché l'accettazione non lo riprova. Per ora la "
-                "coppia si ferma qui: nella slave non premere «Stagione successiva».")
+                "coppia si ferma qui: nella slave non premere «Stagione successiva»%s." % stay)
+    if code == "season_unsynced":            # T12 review S3: row 3a without the 30/06 sync
+        return ("La master è passata alla nuova stagione prima del passaggio del 30/06 tra i due mondi: "
+                "la slave non ha ricevuto l'ultimo ritorno di %s. Nessuna scrittura: ripristina con "
+                "«Ripristina» l'ultima copia fatta prima del cambio della master, poi rifai il "
+                "passaggio del 30/06." % n.b)
+    if code == "season_base_unknown":        # T12 review S1: no base date known at the change
+        return ("La coppia è al cambio di stagione, ma DualML non sa più a che punto era la slave: la "
+                "base dell'ultimo passaggio non c'è più. Nessuna scrittura. Chiudi il gioco e ripristina "
+                "con «Ripristina» l'ultima copia fatta prima di «Stagione successiva»: poi rifai il "
+                "passaggio del 30/06 e il cambio di stagione.")
     if code == "season_skipped_change":
         return ("La master è passata alla nuova stagione mentre la slave non era al 30/06: questo caso "
                 "non è gestito. Nessuna scrittura: ripristina con «Ripristina» l'ultima copia della "
@@ -639,6 +661,9 @@ def _season_stop(code: str, n: Names, data: tuple, version) -> str:
                 "slave del 30/06.")
     if code == "season_master_past_meeting":
         head = "La master è andata oltre il 01/07. Nessuna scrittura. Chiudi il gioco e ripristina con «Ripristina» "
+        if not _is_copy(version) and _is_copy(sync_copy):
+            return (head + (_SYNC_COPY % sync_copy) + ", poi rifai il passaggio del 30/06 e il cambio "
+                    "della master: il gioco si ferma da solo al 01/07.")
         return head + _season_copy(
             version,
             "la copia n. %d (i due slot insieme): la master torna al 01/07, la slave resta al 30/06.",
@@ -650,6 +675,9 @@ def _season_stop(code: str, n: Names, data: tuple, version) -> str:
                else "La slave è andata" if worlds == ("slave",) else "La master è andata")
         head = ("%s oltre il 01/07 prima che DualML portasse il mondo nuovo nella slave. Nessuna scrittura. "
                 "Chiudi il gioco e ripristina con «Ripristina» " % who)
+        if not _is_copy(version) and _is_copy(sync_copy):
+            return (head + (_SYNC_COPY % sync_copy) + ", poi rifai il passaggio del 30/06 e i due cambi "
+                    "di stagione: il gioco si ferma da solo al 01/07.")
         return head + _season_copy(
             version,
             "la copia n. %d (i due slot insieme): i due mondi tornano al 01/07 con i loro cambi fatti.",
@@ -665,8 +693,11 @@ def _season_stop(code: str, n: Names, data: tuple, version) -> str:
         "della slave.")
 
 
-def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -> str:
-    """The sentence of a blocked state (`giro.Move.blocked`, `pair.blocked`).
+def blocked(code: str, n: Names, data: tuple = (), version: int | None = None,
+            sync_copy: int | None = None) -> str:
+    """The sentence of a blocked state (`giro.Move.blocked`, `pair.blocked`). `sync_copy` (T12 review
+    S4): the number of the copy recorded with the 30/06 base, said by the two season stops that
+    ask for «Ripristina» when no exact copy (`version`) is known.
 
     `data` per code: `no_snapshot` (club token or name, slot); `reload_differs`
     and `birth_differs` (number of unexpected differences,) with `version` the
@@ -690,7 +721,7 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
     if code == "sacked":                     # (role,); T12, Task 15 light: the pair ends
         return SACKED_TEXT.format(club=n.b if _at(data, 0) == "slave" else n.a)
     if code in SEASON_STOPS:                 # T12, Task 16: the season-change stops
-        return _season_stop(code, n, data, version)
+        return _season_stop(code, n, data, version, sync_copy)
     if code == "b_fixture_conflict":
         return ("Il calendario di %s è diverso nei due mondi e la master non può avanzare "
                 "senza superare una sua partita. Nessuna scrittura: serve un controllo." % n.b)
@@ -910,6 +941,17 @@ def _moved(count) -> str:
 SACKING_ADVICE_26_06 = ("Se il filmato del 26/06 parla del tuo curriculum, il 28/06 l'allenatore viene "
                         "esonerato e la coppia finisce. In quel mondo, a campionato finito, non c'è "
                         "più niente da fare.")
+
+
+def with_sacking_advice(text: str, *dates) -> str:
+    """T12 review S5: `text` with the 26/06 advice line while a world stands on a day from 26/06
+    to 30/06 (the film seen, the season not yet changed); once only, also with no text."""
+    shown = any((6, 26) <= (d.month, d.day) <= (6, 30) for d in dates if d is not None)
+    if not shown or SACKING_ADVICE_26_06 in text:
+        return text
+    return (text + " " + SACKING_ADVICE_26_06) if text else SACKING_ADVICE_26_06
+
+
 OBJECTIVE_ADVICE = ("Dopo il cambio il gioco ti fa la domanda sull'obiettivo della nuova stagione "
                     "(«Che ne dici di tentare…?»). Rispondi tu, in ciascun mondo: DualML non risponde "
                     "mai e non tocca gli obiettivi della slave.")
@@ -923,14 +965,14 @@ SACKED_TEXT = ("ATTENZIONE: l'allenatore di {club} è stato esonerato: la coppia
 
 
 def reason(move: giro.Move, n: Names, jump: tuple | None = None,
-           master_date: datetime.date | None = None) -> str:
+           master_date: datetime.date | None = None, sync_copy: int | None = None) -> str:
     """The sentence for a turn-rule move: its blocked text, else its reason's. `jump`:
     (from, to) of the jump the loaded slave's step would write (`jump_dates`), told
     before B's match (F-4, D6). `master_date` (F-3): the master's date, which tells the two
     forms of `ai_moves_meet` apart (W1, data (n, dm): the master ahead; G1, data (n, ds):
-    the master behind; without it the second)."""
+    the master behind; without it the second). `sync_copy` (T12 review S4): see `blocked`."""
     if move.blocked:
-        return blocked(move.blocked, n, move.data)
+        return blocked(move.blocked, n, move.data, None, sync_copy)
     r = move.reason
     d = move.data
     if r == "ai_moves_undo":                 # (n,); F-3 row M0
@@ -1046,10 +1088,10 @@ def reason(move: giro.Move, n: Names, jump: tuple | None = None,
                 "slave. Non avanzare in nessuno dei due mondi." % _at(move.data, 0))
     if r == "season_sync":                   # T12, Task 16: both worlds at 30/06, the normal passage
         return ("Fine stagione: prima i due mondi si allineano al 30/06 con il passaggio normale. "
-                "Non premere «Stagione successiva» in nessuno dei due. %s" % SACKING_ADVICE_26_06)
+                "Non premere «Stagione successiva» in nessuno dei due.")
     if r == "season_align":                  # the master waits at 30/06
         return ("Fine stagione: porta la slave fino al 30/06 e fermati lì, senza premere «Stagione "
-                "successiva». %s" % SACKING_ADVICE_26_06)
+                "successiva».")
     if r == "season_transplant":             # T12, Task 16 row 3c: the step itself is Task 17/18's
         return "Cambio stagione: %s riceve il mondo della nuova stagione della master." % n.b
     if r == "season_master_league":          # row 3f: the master leg itself is Task 18's

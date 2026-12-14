@@ -103,6 +103,21 @@ def backup_numbers(store) -> list[int] | None:
         return None
 
 
+SYNC_COPY_STOPS = ("season_master_past_meeting", "season_past_meeting")
+
+
+def season_sync_copy(p: pair.Pair, base_date: datetime.date | None, backups) -> int | None:
+    """T12 review S4: the copy recorded with the 30/06 base of the pair, the last one made before
+    the write of the passage (`Pair.bases`' version of the current base), when the base is dated
+    30/06 and the copy is still listed; None otherwise. The two season stops that ask for a restore
+    name it."""
+    if base_date is None or (base_date.month, base_date.day) != (6, 30) or p.base_sha256 is None:
+        return None
+    versions = [v for v, sha in p.bases if sha == p.base_sha256]
+    listed = backup_numbers(backups)
+    return max(versions) if versions and listed and max(versions) in listed else None
+
+
 def newest_backup(store) -> int | None:
     """The newest backup version `store` lists, None when none or not readable.
     Taken right before a write (`syncwrite.write_block`'s `before_write`), it is
@@ -117,8 +132,9 @@ def with_new_base(p: pair.Pair, store, block: bytes, version: int | None, backup
     (which may raise; None: no base is kept, the pair then has none), recorded with
     backup `version`; the entries no listed backup needs are dropped."""
     if store is None:
-        return dataclasses.replace(p, base_sha256=None, bases=())
-    return pair.with_base(p, store.save(block), version, backup_numbers(backups))
+        return dataclasses.replace(p, base_sha256=None, bases=(), base_date=None)
+    return pair.with_base(p, store.save(block), version, backup_numbers(backups),
+                          date=blockmap.current_date(block))
 
 
 def prune_bases(p: pair.Pair, store) -> None:
@@ -1063,6 +1079,7 @@ class SyncController:
         self.foreign = ""
         lines = self._bind()                # a save that failed is the F-5 stop (`unsaved`)
         self.adopted = lines[0] if lines else ""
+        self._fill_base_date()
         self._key = None
         self._view: advisor.SyncView | None = None
         # cost of a check (Task 22, I-1): the window checks on its own (Tk) thread once a
@@ -1616,6 +1633,33 @@ class SyncController:
             return None
         return self.base.load(sha)
 
+    def _fill_base_date(self) -> None:
+        """T12 review S1: a pair file with a base and no `base_date` (written before the field) takes
+        the date of its base block, when the base can be read now; saved at once. Quiet on failure
+        (the base block's own date is read at every use while it exists)."""
+        p = self.pair
+        if self.broken or self.unreadable or self.foreign or not p.born or p.base_date is not None:
+            return
+        try:
+            block = self._base()
+            date = blockmap.current_date(block) if block is not None else None
+            if date is not None:
+                self._set_pair(dataclasses.replace(p, base_date=date))
+        except Exception:
+            pass
+
+    def _known(self, base: bytes | None) -> dict:
+        """T12 review S1: what the pair knows about the season, for the turn rule and the steps:
+        the date of the base (its block's, else the one kept in the pair file) and the birth date."""
+        return {"base_date": blockmap.current_date(base) if base is not None else self.pair.base_date,
+                "born_on": self.pair.born_on}
+
+    def _sync_copy(self, move: giro.Move, base: bytes | None) -> int | None:
+        """T12 review S4: the copy number the restore stops of the season name (`season_sync_copy`)."""
+        if move.blocked not in SYNC_COPY_STOPS:
+            return None
+        return season_sync_copy(self.pair, self._known(base)["base_date"], self.backups)
+
     def _new_base(self, p: pair.Pair, pend: pair.Pending, written: bytes) -> pair.Pair:
         """`p` once `pend` is verified: a slave write of recipe "loop_slave" or
         "birth_slave" makes its written block the base, recorded with the pending's
@@ -1773,21 +1817,24 @@ class SyncController:
             raise ValueError("born pair without its clubs")
         names = self._names(master)
         base = self._base()                # F-3: the turn rule counts the AI moves with it
-        move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals, base=base)
+        move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals, base=base,
+                              **self._known(base))
         # Task 14-3: the turn rule's warning (a buy option due) goes with whatever the view is;
         # F-3: the early warnings of the permanent stops after a clash (`giro.ahead`) with it
         warning = "\n".join(t for t in [synctext.warning(move, names)] + synctext.ahead(move, names) if t)
         if move.blocked:
             return advisor.SyncView(world=move.world,
-                                    blocked=synctext.blocked(move.blocked, names, move.data),
+                                    blocked=synctext.blocked(move.blocked, names, move.data, None,
+                                                             self._sync_copy(move, base)),
                                     warning=warning)
         # the step of the loaded world: the master's always (it runs on arrival and
         # before leaving), the slave's only while the slave is the world to be in
         step = None
         if loaded == "master":
-            step = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals)
+            step = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals, **self._known(base))
         elif loaded == "slave" and move.world == "slave":
-            step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base, pending_deals=p.deals)
+            step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base, pending_deals=p.deals,
+                                       **self._known(base))
             if _stale_digest_only(step):
                 step = None
         # ruling R42: a deal the window may not write is a stop before any other; R74 (1)
@@ -1811,6 +1858,7 @@ class SyncController:
             notes += [synctext.finding(f, names) for f in step.verdict.findings
                       if f.kind == gate.NOTE and f.code in ALWAYS_VIEW_NOTES and f.code not in said]
         text = " ".join([synctext.reason(move, names, jump, blockmap.current_date(master))] + notes)
+        text = synctext.with_sacking_advice(text, blockmap.current_date(master), blockmap.current_date(slave))
         return advisor.SyncView(world=move.world, text=text,
                                 step_needed=step is not None and step.block is not None,
                                 warning=warning, press_asked=move.reason in synctext.PRESS_REASONS)
@@ -1886,16 +1934,18 @@ class SyncController:
             master, slave = (live, photo) if loaded == "master" else (photo, live)
             names = self._names(master)
             base = self._base()            # F-3: read before the turn rule, which counts moves
-            move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals, base=base)
+            move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals, base=base,
+                              **self._known(base))
             if move.blocked:
-                return Preflight((), stop=synctext.blocked(move.blocked, names, move.data))
+                return Preflight((), stop=synctext.blocked(move.blocked, names, move.data, None,
+                                                           self._sync_copy(move, base)))
             target = move.world
             here = None
             if loaded == "master":
-                here = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals)
+                here = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals, **self._known(base))
             elif target == "slave":
                 here = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base,
-                                        pending_deals=p.deals)
+                                        pending_deals=p.deals, **self._known(base))
                 if _stale_digest_only(here):          # staying: no transplant now
                     here = None
             # R42 first, then R74 (1)'s tables
@@ -1913,10 +1963,12 @@ class SyncController:
                     # a `new` deal in the master), one press may later
                     handed = (deals.with_master_written(p.deals, None)
                               if here is not None and here.recipe == steps.DEAL else p.deals)
-                    there = steps.slave_step(after, slave, p.a, p.b, digest, base, pending_deals=handed)
+                    there = steps.slave_step(after, slave, p.a, p.b, digest, base, pending_deals=handed,
+                                             **self._known(base))
                     stop = self._deal_stop(there, "slave", after, slave, names, handed)
                 else:                       # leaving the slave: it is saved as it is
-                    there = steps.master_step(master, after, p.a, p.b, base, pending_deals=p.deals)
+                    there = steps.master_step(master, after, p.a, p.b, base, pending_deals=p.deals,
+                                              **self._known(base))
                     stop = self._deal_stop(there, "master", master, after, names)
                 stop = stop or _step_stop(there, names)
                 if stop:
@@ -2015,9 +2067,10 @@ class SyncController:
             names = self._names(master)
             base = self._base()
             if role == "master":
-                step = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals)
+                step = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals, **self._known(base))
             else:
-                step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base, pending_deals=p.deals)
+                step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base, pending_deals=p.deals,
+                                       **self._known(base))
         except Exception as e:
             return FAILED, [self._failed(e)]
         # ruling R42 and R74 (1) first; then a stop's recipe is not reliable: the verdict decides

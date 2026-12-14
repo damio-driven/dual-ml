@@ -169,6 +169,11 @@ def _check_jump(master: bytes, slave: bytes, days: int) -> list[Finding]:
     if start is None or end is None:
         raise SyncError("a block has no valid date (master %s, slave %s)" % (end, start))
     crossed = lived_day_crossed(start, end)
+    if crossed is None and start < end and (end.month, end.day) == (6, 28):
+        # T12 review S6: 28/06 acts on ARRIVAL (the sacked bit shows when the world reaches it),
+        # so a jump that ends there skips the slave's own arrival; the other period days act on
+        # departure, where `lived_day_crossed` already counts them
+        crossed = end
     if crossed is not None:
         return [Finding("jump_across", STOP, (crossed,))]
     return [Finding("jump", ASK, (days, start, end)), Finding("jump_losses", NOTE, (days,))]

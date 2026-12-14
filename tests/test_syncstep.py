@@ -1712,7 +1712,7 @@ class NascitaTest(SyncStepCase):
         self.assertEqual(self.pair_now(), pair.Pair(a=A, b=B, born=True, born_on=D(2026, 8, 1),
                                                     b_digest=overlay.club_digest(reloaded, B),
                                                     born_version=VERSION,   # ruling F4
-                                                    base_sha256=sha(want),
+                                                    base_sha256=sha(want), base_date=D(2026, 8, 1),
                                                     bases=((VERSION, sha(want)),)))   # ruling R10
         self.assertIsNone(self.written.load(sha(want_m)))
         # born: nascita refuses, esegui now works on the pair

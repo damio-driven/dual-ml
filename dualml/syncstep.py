@@ -414,6 +414,13 @@ def _base(env: Env, p: pair.Pair) -> bytes | None:
     return store.load(p.base_sha256)
 
 
+def _known(p: pair.Pair, base: bytes | None) -> dict:
+    """T12 review S1 (as `appsync.SyncController._known`): the date of the base (its block's, else
+    the pair file's) and the birth date, for the turn rule and the steps."""
+    return {"base_date": blockmap.current_date(base) if base is not None else p.base_date,
+            "born_on": p.born_on}
+
+
 def _new_base(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes) -> pair.Pair:
     """`p` once `pend` is verified: a slave write of "loop_slave" or "birth_slave"
     makes its written block the base, recorded with the pending's backup version
@@ -646,7 +653,7 @@ def _without_steps_6_7(r: transplant.LoopResult, world: bytes) -> bytes:
 
 
 def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
-                     base: bytes | None = None, pending_deals=()) -> steps.Step:
+                     base: bytes | None = None, pending_deals=(), **known) -> steps.Step:
     """Acceptance check 10 only (`--prova-passi-6-7`): `steps.slave_step`, except that the
     stops `result_not_returned` / `result_not_in_master` and `master_played_b` coming from the loop's
     `kept_b_matches` / `replaced_master_results` become notes, and the overlay check
@@ -661,7 +668,7 @@ def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str 
     which stays a stop. `pending_deals`: every deal of the pair (R66 (6)); a step that
     delivers a deal (`master_written` deals) is returned as the product gives it.
     """
-    step = steps.slave_step(master, slave, a, b, b_digest, base, pending_deals=pending_deals)
+    step = steps.slave_step(master, slave, a, b, b_digest, base, pending_deals=pending_deals, **known)
     if any(d.state == "master_written" for d in pending_deals):
         return step                                    # no acceptance shortcut over a delivery
     if any(f.code == "clash_leg_b_match" for f in step.verdict.findings):
@@ -707,11 +714,12 @@ def _step(role: str, live: bytes, photo: bytes, p: pair.Pair, prova: bool,
     the master's step carries club B's market with `proven.B_MARKET` off."""
     if role == "master":
         return steps.master_step(live, photo, p.a, p.b, base, pending_deals=p.deals,
-                                 accept_b_market=market)
+                                 accept_b_market=market, **_known(p, base))
     if prova:
-        return prova_slave_step(photo, live, p.a, p.b, p.b_digest, base, pending_deals=p.deals)
+        return prova_slave_step(photo, live, p.a, p.b, p.b_digest, base, pending_deals=p.deals,
+                                **_known(p, base))
     return steps.slave_step(photo, live, p.a, p.b, p.b_digest, base, pending_deals=p.deals,
-                            accept_clash_leg=accept)
+                            accept_clash_leg=accept, **_known(p, base))
 
 
 def _finding_text(f: gate.Finding, names: synctext.Names, prova: bool) -> str:
@@ -776,7 +784,8 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     master, slave = (live, photo) if role == "master" else (photo, live)
     try:
         base = _base(env, p)
-        move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals, base=base)
+        move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals, base=base,
+                              **_known(p, base))
         step = _step(role, live, photo, p, False, base)
     except Exception as e:
         say(synctext.blocked("unreadable", names, (str(e),)))
@@ -790,7 +799,12 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     stops = shown and step.verdict.kind == gate.STOP
     jump = (synctext.jump_dates(step.verdict.findings)
             if role == "slave" and step.block is not None else None)
-    text = synctext.reason(move, names, jump, blockmap.current_date(master))
+    copy = (appsync.season_sync_copy(p, _known(p, base)["base_date"], env.backups)
+            if move.blocked in appsync.SYNC_COPY_STOPS else None)
+    text = synctext.reason(move, names, jump, blockmap.current_date(master), copy)
+    if not move.blocked:                                # T12 review S5: the 26/06 advice, by the dates
+        text = synctext.with_sacking_advice(text, blockmap.current_date(master),
+                                            blockmap.current_date(slave))
     # R76 (m-6): as the window, a deal the window may not write (R42, its switches) or whose
     # receiving tables have no place (R74 (1)) is a stop before the step's own
     deal_stop = (appsync.deal_switch_stop(step, p.deals, names, proven.DEAL_KINDS, proven.DEAL_TERMS)
@@ -843,7 +857,8 @@ def _measure_compute(env: Env, role: str, live: bytes, p: pair.Pair | None) -> f
         photo = found[0]
         master, slave = (live, photo) if role == "master" else (photo, live)
         base = _base(env, p)
-        giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals, base=base)
+        giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals, base=base,
+                       **_known(p, base))
         _step(role, live, photo, p, False, base)
     except Exception:
         return None
@@ -964,8 +979,9 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
     # R76 (m-6): the turn rule's deal rows act here as in the window, before the step (a
     # turn rule that raises leaves the step's own stops, as before: no row covered it)
     try:
+        base = _base(env, p)
         move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals,
-                              base=_base(env, p))
+                              base=base, **_known(p, base))
     except Exception:
         move = None
     refused = _deal_row_stop(move, role, names)

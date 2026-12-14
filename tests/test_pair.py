@@ -272,6 +272,32 @@ class PairFileTests(unittest.TestCase):
             json.dump(raw, f)
         self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
 
+    def test_base_date_round_trip_and_old_files(self):
+        """T12 review S1: the date of the base is kept with it; a file of before has none."""
+        p = pair.Pair(a=3, b=7, born=True, base_sha256="9a" * 32, base_date=datetime.date(2027, 6, 30))
+        pair.save(p, self.path)
+        self.assertEqual(pair.load(self.path), p)
+        with open(self.path, encoding="utf-8") as f:
+            raw = json.load(f)
+        self.assertEqual(raw["base_date"], "2027-06-30")
+        del raw["base_date"]                      # a pair file of before the field
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        q = pair.load(self.path)
+        self.assertEqual((q.base_date, q.base_sha256), (None, "9a" * 32))
+        raw["base_date"] = "not a date"
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
+
+    def test_with_base_sets_the_date_and_a_restore_clears_it(self):
+        d = datetime.date(2027, 6, 30)
+        p = pair.with_base(pair.Pair(a=3, b=7, born=True), S1, 10, date=d)
+        self.assertEqual(p.base_date, d)
+        self.assertEqual(pair.with_base(p, S2, 20).base_date, None)          # a base of unknown date
+        self.assertEqual(pair.with_base(p, S2, None, date=d).base_date, d)
+        self.assertIsNone(pair.after_restore(p, 15, newest=16).base_date)    # the restored base is another
+
     def test_pending_with_the_tables_round_trip_and_old_files(self):
         pend = pair.Pending("slave", "loop_slave", "cd" * 32, 12, 5, None,
                             region_sha256="ee" * 32, region_blocks=(3, 5, 7))

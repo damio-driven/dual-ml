@@ -152,6 +152,10 @@ class Pair:
     # restore landing there finds no base. Files of before R10: () (their base,
     # with no version, holds until a restore).
     bases: tuple[tuple[int, str | None], ...] = ()
+    # T12 review S1: the date of the block `base_sha256` names, kept with it so the season rows still
+    # know it when the base file is gone (None: not known; files of before the field, and after
+    # a restore: the base's own block says it while it can be read)
+    base_date: datetime.date | None = None
     # the deals between the two clubs the user recorded (Task 10), and the number of
     # the next one; files of before the deals: () and 1
     deals: tuple[Deal, ...] = ()
@@ -310,25 +314,27 @@ def _base_below(bases, version: int) -> str | None:
     return below[-1] if below else None
 
 
-def with_base(p: Pair, sha: str, version: int | None, listed=None) -> Pair:
+def with_base(p: Pair, sha: str, version: int | None, listed=None,
+              date: datetime.date | None = None) -> Pair:
     """`p` with the base `sha`, produced by a write made after backup `version` (the
     newest one then), as its current base. Entries of `version` or later are replaced.
     `version` None (no backup at all): the base is current but no restore can tell
     which base its files hold, so every entry goes (fail closed). `listed`: the
     numbers of the backups that still exist (None or empty: not known, nothing
-    pruned). Only a prefix is pruned (ruling R16): the entries below the one the
+    pruned); `date`: the date of the base block (T12 review S1; None: not known). Only a
+    prefix is pruned (ruling R16): the entries below the one the
     oldest listed backup needs (the one with the greatest version below it); from
     that entry up everything is kept, markers included, so a copy missing from the
     listing for a moment (its meta.json locked) never loses its base."""
     marks = prune_marks(p.restores, listed)
     if version is None:
-        return dataclasses.replace(p, base_sha256=sha, bases=(), restores=marks)
+        return dataclasses.replace(p, base_sha256=sha, bases=(), restores=marks, base_date=date)
     bases = tuple(e for e in p.bases if e[0] < version) + ((version, sha),)
     if listed:
         below = [i for i, e in enumerate(bases) if e[0] < min(listed)]
         if below:
             bases = bases[below[-1]:]
-    return dataclasses.replace(p, base_sha256=sha, bases=bases, restores=marks)
+    return dataclasses.replace(p, base_sha256=sha, bases=bases, restores=marks, base_date=date)
 
 
 def prune_marks(marks: tuple[RestoreMark, ...], listed) -> tuple[RestoreMark, ...]:
@@ -1023,11 +1029,16 @@ def _pair_from_dict(d) -> Pair:
                 blocked=blocked, blocked_detail=detail,
                 born_version=_opt(d, "born_version", _is_int),
                 base_sha256=_opt(d, "base_sha256", _str),
+                base_date=_date_from(_opt(d, "base_date", _str)),
                 bases=_bases_from(d.get("bases")), deals=deals, next_deal=next_deal,
                 restores=_marks_from(d.get("restores"), next_deal,
                                      d.get("digest_unit") == DIGEST_UNIT),
                 binding=_binding_from(d.get("binding")),
                 prova_mark=_prova_mark_from(d.get("test_pair")))
+
+
+def _date_from(raw: str | None) -> datetime.date | None:
+    return None if raw is None else datetime.date.fromisoformat(raw)
 
 
 def _prova_mark_from(raw) -> ProvaMark | None:
@@ -1182,6 +1193,7 @@ def save(p: Pair, path: str) -> None:
         "blocked": p.blocked, "blocked_detail": p.blocked_detail,
         "born_version": p.born_version, "digest_unit": p.digest_unit,
         "base_sha256": p.base_sha256,
+        "base_date": None if p.base_date is None else p.base_date.isoformat(),
         "bases": [[v, sha] for v, sha in p.bases],
         "deals": [_deal_to_dict(x) for x in p.deals], "next_deal": p.next_deal,
         "restores": [_mark_to_dict(m) for m in p.restores],

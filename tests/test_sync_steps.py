@@ -848,6 +848,7 @@ class PendingStateTest(unittest.TestCase):
 # ---------------------------------------------------------------- deals (Task 13)
 
 DEAL_DAY = D(2026, 8, 1)                 # the date of `loop.loop_pair`
+BORN = D(2026, 7, 1)                       # the birth season of the pair: no season change in these tests (T12 review S1)
 
 
 def _graft(block, source):
@@ -961,7 +962,7 @@ class DealMasterStepTest(unittest.TestCase):
                 syncfake.set_date(m, DEAL_DAY + datetime.timedelta(days))
                 for version in (None, 7):
                     pending = [dataclasses.replace(d, slave_version=version), new]
-                    step = steps.master_step(bytes(m), slave, A, B, None, pending)
+                    step = steps.master_step(bytes(m), slave, A, B, None, pending, born_on=BORN)
                     self.assertEqual(step, steps.Step("none", None, gate.verdict(
                         [gate.Finding("deal_needs_same_date", gate.STOP, (1,))])))
 
@@ -1066,8 +1067,8 @@ class DealMasterStepTest(unittest.TestCase):
 
 
 class DealSlaveStepTest(unittest.TestCase):
-    def step(self, master, slave, pending, base=None):
-        return steps.slave_step(master, slave, A, B, overlay.club_digest(slave, B), base, pending)
+    def step(self, master, slave, pending, base=None, **known):
+        return steps.slave_step(master, slave, A, B, overlay.club_digest(slave, B), base, pending, **known)
 
     def test_slave_step_receives_the_deal_without_a_moved_player_stop(self):
         for kind in (deals.SALE_AB, deals.SALE_BA, deals.SWAP, deals.LOAN_AB, deals.LOAN_BA, "a", "b"):
@@ -1271,7 +1272,7 @@ class DealSlaveStepTest(unittest.TestCase):
         # the slave at the deal's own date, the master behind it (a master copy restored)
         m = bytearray(after)
         syncfake.set_date(m, DEAL_DAY - datetime.timedelta(1))
-        self.assertEqual(self.step(bytes(m), slave, every), steps.Step("none", None, gate.verdict(
+        self.assertEqual(self.step(bytes(m), slave, every, born_on=BORN), steps.Step("none", None, gate.verdict(
             [gate.Finding("deal_needs_same_date", gate.STOP, (1,))])))
         # without a written deal the slave ahead still receives nothing
         self.assertEqual(self.step(after, bytes(s), [dataclasses.replace(d, state="done")]),

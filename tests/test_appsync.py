@@ -28,6 +28,7 @@ from tests import test_sync_steps as stp
 from tests.test_syncwrite import BASE, REGION_BASE, FakeBackups, FakeGame, RegionGame, tables_pair
 
 D = datetime.date
+KNOWN = {"base_date": None, "born_on": D(2026, 8, 1)}      # what the pair tells the turn rule (T12 review S1)
 A, B = stp.A, stp.B
 SHA_M, SHA_S, SHA_OLD = "a" * 64, "b" * 64, "0" * 64
 CURRENT = {"master": SHA_M, "slave": SHA_S}
@@ -125,6 +126,21 @@ class ControllerTest(unittest.TestCase):
         return appsync.SyncController(
             cfg(), pair_path=self.pair_path, written=pair.WrittenStore(os.path.join(self.dir, "sync")),
             snaps=self.snaps, predumps=object(), backups=NoCopies(), mon=self.mon, game=object())
+
+    def test_an_old_pair_file_gets_its_base_date_from_the_base_block(self):
+        """T12 review S1: a file with a base and no date loads, and the date is filled from the base
+        file when it can be read; with the base file gone the field stays empty."""
+        block = bytearray(syncfake.blank_block())
+        syncfake.set_date(block, D(2027, 6, 29))
+        sha = pair.base_store(pair.WrittenStore(os.path.join(self.dir, "sync"))).save(bytes(block))
+        self.born(base_sha256=sha, bases=((3, sha),))
+        c = self.make()
+        self.assertEqual(c.pair.base_date, D(2027, 6, 29))
+        self.assertEqual(pair.load(self.pair_path).base_date, D(2027, 6, 29))
+        self.born(base_sha256="e" * 64, bases=((3, "e" * 64),))
+        self.assertIsNone(self.make().pair.base_date)
+        self.born()
+        self.assertIsNone(self.make().pair.base_date)
 
     def test_view_records_timings(self):
         self.born()
@@ -742,6 +758,59 @@ class PreflightTest(ControllerTest):
         self.assertTrue(pre.question.endswith("Passo lo stesso?"))
         self.assertEqual(pre.accepted, frozenset({"jump", "friendly_lost"}))
 
+    # -- T12 review S1, S4, S5: what the pair tells the season rows, the copy, the advice ----
+    def test_the_turn_rule_and_the_steps_get_what_the_pair_knows_of_the_season(self):
+        """The pair's base date stands in for a base file that is gone; the base block's own date wins."""
+        c = self.ctl(base_date=D(2027, 6, 30), base_sha256="f" * 64)
+        p_move, p_master, p_slave = self.patched(giro.Move("master", "master_catches_up", True, None, None))
+        with p_move as move, p_master as m_step, p_slave:
+            c.view(loaded("master"), CURRENT)
+        self.assertEqual({k: move.call_args.kwargs[k] for k in ("base_date", "born_on")},
+                         {"base_date": D(2027, 6, 30), "born_on": D(2026, 8, 1)})
+        self.assertEqual(m_step.call_args.kwargs["base_date"], D(2027, 6, 30))
+        base = bytearray(self.live)
+        syncfake.set_date(base, D(2027, 6, 29))
+        sha = pair.base_store(pair.WrittenStore(os.path.join(self.dir, "sync"))).save(bytes(base))
+        c = self.ctl(base_date=D(2027, 6, 30), base_sha256=sha)
+        p_move, p_master, p_slave = self.patched(giro.Move("master", "master_catches_up", True, None, None))
+        with p_move as move, p_master, p_slave:
+            c.view(loaded("master"), CURRENT)
+        self.assertEqual(move.call_args.kwargs["base_date"], D(2027, 6, 29))
+
+    def test_season_sync_copy_is_the_base_entry_of_the_30_06_passage(self):
+        p = pair.Pair(a=A, b=B, born=True, base_sha256=SHA_S, bases=((4, SHA_OLD), (9, SHA_S)))
+        end = D(2027, 6, 30)
+        self.assertEqual(appsync.season_sync_copy(p, end, Listed(2, 4, 9, 11)), 9)
+        self.assertIsNone(appsync.season_sync_copy(p, end, Listed(2, 4, 11)))          # the copy is gone
+        self.assertIsNone(appsync.season_sync_copy(p, D(2027, 6, 29), Listed(9)))      # not the 30/06 base
+        self.assertIsNone(appsync.season_sync_copy(p, None, Listed(9)))
+        self.assertIsNone(appsync.season_sync_copy(dataclasses.replace(p, base_sha256=None), end, Listed(9)))
+        self.assertIsNone(appsync.season_sync_copy(p, end, NoCopies()))
+
+    def test_the_restore_stop_of_the_season_names_that_copy(self):
+        base = bytearray(self.live)
+        syncfake.set_date(base, D(2027, 6, 30))
+        sha = pair.base_store(pair.WrittenStore(os.path.join(self.dir, "sync"))).save(bytes(base))
+        c = self.ctl(base_sha256=sha, bases=((9, sha),), base_date=D(2027, 6, 30))
+        c.backups = Listed(9, 12)
+        stop = giro.Move("master", "", False, None, None, "season_master_past_meeting", (D(2027, 7, 5),))
+        p_move, p_master, p_slave = self.patched(stop)
+        with p_move, p_master, p_slave:
+            view = c.view(loaded("master"), CURRENT)
+            pre = c.preflight(loaded("master"), CURRENT)
+        self.assertIn("la copia n. 9 (i due slot insieme, l'ultima fatta prima del passaggio del 30/06)",
+                      view.blocked)
+        self.assertEqual(pre.stop, view.blocked)
+
+    def test_the_26_06_advice_goes_with_the_dates_of_the_worlds(self):
+        c = self.ctl()
+        move = giro.Move("slave", "boundary", True, None, None, "", (D(2027, 6, 28),))
+        p_move, p_master, p_slave = self.patched(move)
+        with p_move, p_master, p_slave, mock.patch.object(
+                synctext, "with_sacking_advice", wraps=synctext.with_sacking_advice) as spy:
+            c.view(loaded("master"), CURRENT)
+        self.assertEqual(spy.call_args.args[1:], (blockmap.current_date(self.live), blockmap.current_date(self.photo)))
+
     def test_preflight_predicts_the_slave_step_on_the_master_block_to_be_written(self):
         c = self.ctl(b_digest="old")
         out = edited(self.live)
@@ -749,13 +818,13 @@ class PreflightTest(ControllerTest):
         p_move, p_master, p_slave = self.patched(to_slave, step_of(out, digest="new"))
         with p_move, p_master as m_step, p_slave as s_step:
             c.preflight(loaded("master"), CURRENT)
-        m_step.assert_called_once_with(self.live, self.photo, A, B, None, pending_deals=())
-        s_step.assert_called_once_with(out, self.photo, A, B, "new", None, pending_deals=())
+        m_step.assert_called_once_with(self.live, self.photo, A, B, None, pending_deals=(), **KNOWN)
+        s_step.assert_called_once_with(out, self.photo, A, B, "new", None, pending_deals=(), **KNOWN)
         # nothing to write in the master: the slave's step runs on the live block
         p_move, p_master, p_slave = self.patched(to_slave, step_of(None))
         with p_move, p_master, p_slave as s_step:
             pre = c.preflight(loaded("master"), CURRENT)
-        s_step.assert_called_once_with(self.live, self.photo, A, B, "old", None, pending_deals=())
+        s_step.assert_called_once_with(self.live, self.photo, A, B, "old", None, pending_deals=(), **KNOWN)
         self.assertEqual(pre.stages, syncchain.plan("master", "slave", False))
         # leaving the slave: no slave step, the master's predicted on its photograph
         c = self.ctl("slave", b_digest="old")
@@ -763,7 +832,7 @@ class PreflightTest(ControllerTest):
         with p_move, p_master as m_step, p_slave as s_step:
             pre = c.preflight(loaded("slave"), CURRENT)
         s_step.assert_not_called()
-        m_step.assert_called_once_with(self.photo, self.live, A, B, None, pending_deals=())
+        m_step.assert_called_once_with(self.photo, self.live, A, B, None, pending_deals=(), **KNOWN)
         self.assertEqual(pre.stages, syncchain.plan("slave", "master", False))
 
     def test_master_step_in_the_window_passes_the_base(self):
