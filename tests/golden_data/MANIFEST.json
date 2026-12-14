@@ -4468,6 +4468,113 @@
     "q7r2_slave_0922": "e7edd595e3f608bf747304b76d661c019601a15387494b5663ef8ed52d200926",
     "q7r2_carry_written": "bf731bbbd9029da6a51419ec1c7a53847c41a18977eb34dc277bbda10e8356b4"
    }
+  },
+  {
+   "id": "season_t1_s17",
+   "kind": "season",
+   "source": "stage-17 report section 2.4 (T1, same league: Roma + Cagliari, both worlds at 10/07/2027 after their own change)",
+   "tool": "ssntransplant.py m17_0710_first --write",
+   "master": "s17_m17_0710_first",
+   "live_before": "s17_S_T1_pre",
+   "written": "s17_S_T1_written",
+   "reloaded": "s17_s18_0710_T1_reload",
+   "a": 2048035,
+   "b": 5242902,
+   "base": "s17_s18_0630_synced_written",
+   "tool_entry": {
+    "club": 3047445,
+    "player": 133191,
+    "entry": 22191,
+    "blocks": [
+     "s17_m17_0710_first",
+     "s17_S_T1_pre",
+     "s17_S_T1_written",
+     "s17_s18_0710_T1_reload",
+     "s17_s18_0630_synced_written"
+    ],
+    "note": "carries the old tool's entry: Ciocci (player 133191, slot 22191) in Bologna's squad list (club 0x002E8015) as 0x000056AF, written by the spike's pqundo of stage 13 (U1), not by the game, and carried by the career into stage 17 (T13, 14/12/2026: every block of this case holds it; the stage-20 career does not). Kept, not regenerated: the expected output copies the master's body raw and is right as a copy. A Phase-4 test must not take this entry as game-made nor assert entry = record word on it."
+   },
+   "sha256": {
+    "s17_m17_0710_first": "b2bebcc1f430d9ccb865463edaab7271e2e3979a981848a997a6b4ce1db60e5a",
+    "s17_S_T1_pre": "23b291222335a206690b570ca87f25a8c44f90663b767955a0ee6462417c9707",
+    "s17_S_T1_written": "6ebf6cc5f9544ccfce74a55ef13edd480e7dc5b58a314e5fe3138a363107e428",
+    "s17_s18_0710_T1_reload": "f2213ac2b8c91d5843474850678d0fd3dc7127241695dc947bf14a9c69cacaf1",
+    "s17_s18_0630_synced_written": "614671f619397a281cf562d22d4da277b74ca18adb52b460a3782093edf22af7"
+   }
+  },
+  {
+   "id": "tables_change_s17",
+   "kind": "region",
+   "source": "stage-17 report section 2.5 (table copy after T1)",
+   "tool": "prtab.py copy M_first_region S_T1_rl_region --write",
+   "master": "s17_M_first_region",
+   "live_before": "s17_S_T1_rl_region",
+   "written": "s17_S_T1_copied_region",
+   "reloaded": null,
+   "verdicts": {
+    "copy": 23,
+    "same": 163
+   },
+   "sha256": {
+    "s17_M_first_region": "95b1afb93b29ff6343b258afd84135856318a3247c84d53548da723cb28406f0",
+    "s17_S_T1_rl_region": "6cc1163054c01cd124b3dc8ffb5e18e0abfb94dc4e8f18635f1abb3fb79c4981",
+    "s17_S_T1_copied_region": "509fa8edabc658033133efd3e424d3c17e6e05e92795e9ac3b4ee89fb9e6e197"
+   }
+  },
+  {
+   "id": "season_w_s20",
+   "kind": "season",
+   "source": "stage 20f-1 (R108, 05/12): the season transplant W-A at 01/07/2027, different leagues (Roma Serie A, Wrexham Premier League), R = 36; the loaded slave of the write, its written block and its reload (T11, R180)",
+   "tool": "ssnw.ps1 (ssntransplant build + Wrexham first in the Premier League list), stage20\\ssnw_log.txt: WRITTEN r=36 moved=18",
+   "master": "s20_e_M_0701",
+   "live_before": "s20_f_S_0701_ssn_pre",
+   "written": "s20_f_S_0701_ssn_written",
+   "reloaded": "s20_f_S_ssn_reload",
+   "a": 2048035,
+   "b": 99434767,
+   "sha256": {
+    "s20_e_M_0701": "9504d2b369b8a70e68a7a2bc5fb24187e08445adf5e4b09b37b45f3f80531fdd",
+    "s20_f_S_0701_ssn_pre": "4de59db71ecaa206baffcd4ddc4373e061dbde4756c9eafc6b285ffc4c1b0968",
+    "s20_f_S_0701_ssn_written": "f130b3b37505c05c759de67059093feae12c06245b477b637156e6390b1621c0",
+    "s20_f_S_ssn_reload": "55dfe951f73205fb365cde76c293218d5890971c6a0a256b68a011be2b2e628d"
+   }
+  },
+  {
+   "id": "season_master_s20",
+   "kind": "season_master",
+   "source": "stage 20f-1b (S1m, R107): the master's league written from the slave's reloaded season block at 01/07/2027: 146 ranges / 1,408 bytes, no player",
+   "tool": "ssnm.ps1 (the lpsync.py birth-master league copy from the slave's reloaded season block)",
+   "season_block": "s20_f_S_ssn_tab",
+   "live_before": "s20_f_M_0701_s1m_pre",
+   "written": "s20_f_M_0701_s1m_written",
+   "reloaded": "s20_f_M_ssn_reload",
+   "a": 2048035,
+   "b": 99434767,
+   "sha256": {
+    "s20_f_S_ssn_tab": "55dfe951f73205fb365cde76c293218d5890971c6a0a256b68a011be2b2e628d",
+    "s20_f_M_0701_s1m_pre": "1889aaa9b42ced86dc1efa10e0848217995995bdeccf490e7351f4cc0f4a54f8",
+    "s20_f_M_0701_s1m_written": "82bbac6310188f00f3bb4c2a2a4ffea201295a064af74ffb6ae4b2474e7386e9",
+    "s20_f_M_ssn_reload": "be112c2f9d6f0fb9c41ac65c98ed94602cb705c5550cd83705d64f10b351b737"
+   }
+  },
+  {
+   "id": "tables_change_s20",
+   "kind": "region",
+   "source": "stage 20f-1 (the table copy after the season write, COPY 24)",
+   "tool": "prtab.py copy e_M_0701_snap_region f_S_ssn_s0_region --write",
+   "master": "s20_e_M_0701_snap_region",
+   "live_before": "s20_f_S_ssn_s0_region",
+   "written": "s20_f_S_ssn_tab_snap_region",
+   "reloaded": null,
+   "verdicts": {
+    "copy": 24,
+    "same": 162
+   },
+   "sha256": {
+    "s20_e_M_0701_snap_region": "c6a91348991d6ae8f05fc6fbd6212c09f77e94848038cb21cf48109f7ec48b65",
+    "s20_f_S_ssn_s0_region": "0f3a9452cf0fdc1c12594b9621cdba3bb3bb001f54b36956a033050686b0463d",
+    "s20_f_S_ssn_tab_snap_region": "fd60c4d50371f85c0efff8b8e09cd30c503c917b7bdd49eee3b10e9f10e71b4e"
+   }
   }
  ]
 }

@@ -24,9 +24,11 @@ REQUIRED = [
     "deal_s8_loan6", "deal_s8_option_m", "deal_s8_slave_loans", "deal_s8_option_s",
     "deal_s18_loan_ba", "deal_s18_option_m", "deal_s18_option_s",
     "market_r167_windass", "market_q7r2_carry",
+    # T13, Task 17: the season change of the pair (stage 17 same league, stage 20 different leagues)
+    "season_t1_s17", "tables_change_s17", "season_w_s20", "season_master_s20", "tables_change_s20",
 ]
 DUMP_CASES = [c for c in REQUIRED if not c.startswith("stops_")]
-BLOCK_KINDS = ("block", "undo", "deal_master", "deal_slave", "season", "market")
+BLOCK_KINDS = ("block", "undo", "deal_master", "deal_slave", "season", "season_master", "market")
 COMMON_KEYS = {"id", "kind", "source", "tool", "sha256"}
 KIND_KEYS = {
     "undo": {"live_before", "written", "slave", "base", "a", "b", "same_league"},
@@ -34,6 +36,8 @@ KIND_KEYS = {
     "deal_slave": {"live_before", "written", "master", "a", "b", "rows_from", "template"},
     "region": {"master", "live_before", "written", "reloaded", "verdicts"},
     "season": {"master", "live_before", "written", "reloaded", "a", "b"},
+    # T13: the master's league leg: `season_block` is the slave's season block (the input)
+    "season_master": {"season_block", "live_before", "written", "reloaded", "a", "b"},
     # R167: the owner's real pair, DualML's own base and snapshots (b-market-design.md sec 0)
     "market": {"base", "master", "slave", "a", "b", "same_league"},
 }
@@ -80,6 +84,15 @@ class ManifestTest(unittest.TestCase):
                 if kind == "region":
                     self.assertTrue(c["verdicts"])
 
+    def test_season_cases_carry_no_unknown_key(self):
+        """T13: a "season" case holds the documented fields and, besides, `base` (the block the
+        slave received at 30/06), `tool_entry` and `note`; a "season_master" case no extra."""
+        extra = {"season": {"base", "tool_entry", "note"}, "season_master": {"note"}}
+        for kind, more in extra.items():
+            for c in golden.cases(kind):
+                with self.subTest(c["id"]):
+                    self.assertLessEqual(set(c), COMMON_KEYS | KIND_KEYS[kind] | more)
+
     def check_deal(self, d, nested=False):
         """A deal object: every DEAL_KEYS key, only the optional keys besides; `loan` only
         on an `option`, itself a loan with its option set and no `loan` of its own."""
@@ -123,11 +136,13 @@ class ManifestTest(unittest.TestCase):
 
     def test_cases_of_a_kind(self):
         self.assertEqual([c["id"] for c in golden.cases("region")],
-                         ["tables_copy_s14", "tables_skip_s13"])
+                         ["tables_copy_s14", "tables_skip_s13", "tables_change_s17", "tables_change_s20"])
         self.assertEqual([c["id"] for c in golden.cases("undo")],
                          ["undo_ai_jan_s13", "undo_ai_jan_s14"])
         self.assertEqual(len(golden.cases("block")), 14)
-        self.assertEqual([c["id"] for c in golden.cases("season")], ["season_t3_s13"])
+        self.assertEqual([c["id"] for c in golden.cases("season")],
+                         ["season_t3_s13", "season_t1_s17", "season_w_s20"])
+        self.assertEqual([c["id"] for c in golden.cases("season_master")], ["season_master_s20"])
         self.assertEqual([c["id"] for c in golden.cases("market")],
                          ["market_r167_windass", "market_q7r2_carry"])
         self.assertEqual(golden.cases(None), golden.cases())
@@ -242,7 +257,9 @@ class DumpCaseTest(unittest.TestCase):
         labels = {c["id"]: c["tool_entry"] for c in golden.cases() if "tool_entry" in c}
         self.assertEqual({cid: t["blocks"] for cid, t in labels.items()}, {
             "undo_ai_jan_s13": ["s13_U1_undo_written"],
-            "season_t3_s13": ["s13_m3_0710_first", "s13_T3_pre", "s13_T3_written", "s13_s18_0710_T3_reload"]})
+            "season_t3_s13": ["s13_m3_0710_first", "s13_T3_pre", "s13_T3_written", "s13_s18_0710_T3_reload"],
+            "season_t1_s17": ["s17_m17_0710_first", "s17_S_T1_pre", "s17_S_T1_written", "s17_s18_0710_T1_reload",
+                              "s17_s18_0630_synced_written"]})
         labelled = {}
         for cid, t in labels.items():
             c = golden.case(cid)

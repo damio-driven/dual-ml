@@ -455,6 +455,14 @@ SEASON_FIRST_DAY = (7, 1)         # the day the game stops at after a season cha
 # `k_M_obs_0630`). The only product use: the stop that ends the pair, before any region read.
 SPELL_SACKED_OFF = 0x17B579B
 SPELL_SACKED_BIT = 0x80
+# T13, Task 17 (for Task 18a): the league level of the four pairs of leagues between which
+# clubs moved at the 2027 season change, 1 = the higher. Read from the stage-20 dumps, not
+# assumed: in `e_M_0630` -> `e_M_0701` (and the slave's `e_S_0630_synced` -> `e_S_0701`) the
+# clubs that went 0x11 -> 0x4F were those of final places 18, 19, 20 of 0x11, and those that
+# went 0x4F -> 0x11 places 1, 2, 6 of 0x4F; the same for 0x12 / 0x52 (18-20; 1, 2, 6),
+# 0x13 / 0x50 (18-20; 1, 2, 5) and 0x14 / 0x51 (17, 18; 1, 2). A league not listed is not
+# a league DualML has seen move clubs: Task 18a stops `season_case_unseen`.
+LEAGUE_LEVEL = {0x11: 1, 0x12: 1, 0x13: 1, 0x14: 1, 0x4F: 2, 0x50: 2, 0x51: 2, 0x52: 2}
 # Q5 = B (owner, 06/12): the generic objective reminder starts at this many league matches left
 SACKING_WARN_LEFT = 8
 

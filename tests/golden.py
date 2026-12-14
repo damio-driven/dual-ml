@@ -35,8 +35,8 @@ def cases(kind: str | None = None) -> list[dict]:
     """The manifest entries of `kind`, in manifest order (None: every entry).
 
     An entry without a `kind` field is a "block" case. The other kinds are "undo",
-    "deal_master", "deal_slave", "region" (tables-region dumps of `0x3B0000` bytes) and
-    "season"; see the manifest for the fields of each.
+    "deal_master", "deal_slave", "region" (tables-region dumps of `0x3B0000` bytes),
+    "season" and "season_master" (T13); see the manifest for the fields of each.
     """
     return [c for c in _manifest()["cases"] if kind is None or c.get("kind", "block") == kind]
 
