@@ -201,6 +201,8 @@ def unexpected_after_reload(written: bytes, reloaded: bytes,
     time-state date differs from its date and the reload holds `TIME_STATE_RESET_VALUE`
     there (`reload_notes` names it for the caller); in every other case it is judged
     as any byte.
+    Ruling R182: byte `L.TIME_STATE_LIVE_FLAG_OFF`, only written 1 -> reloaded 0 (the game
+    clears it on load); any other change there is judged as any byte.
     `also_allowed`: half-open ranges the caller expects to differ as well (meant
     differences of its recipe); they are excused before the team-sheet rule.
     """
@@ -209,6 +211,9 @@ def unexpected_after_reload(written: bytes, reloaded: bytes,
     allowed = list(also_allowed)
     if _time_state_reset(written, reloaded):
         allowed.append((L.TIME_STATE_STOP_BYTE_OFF, L.TIME_STATE_STOP_BYTE_OFF + 1))
+    live = L.TIME_STATE_LIVE_FLAG_OFF
+    if written[live] == 1 and reloaded[live] == 0:     # ruling R182: cleared by the load
+        allowed.append((live, live + 1))
     return drop_reload_noise(_subtract(diff_ranges(written, reloaded), allowed))
 
 

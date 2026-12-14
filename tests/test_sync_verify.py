@@ -189,6 +189,41 @@ class TimeStateResetTest(unittest.TestCase):
         self.assertEqual(verify.reload_notes(written, bytes(reloaded)), ())
 
 
+class TimeStateLiveFlagTest(unittest.TestCase):
+    """Ruling R182 (owner pair 14/12): byte `0x1789510` (`TIME_STATE_DATE_OFF + 0x88`) is 1
+    only in a live session after advancing; the game's load clears it. Excused only for
+    written 1 -> reloaded 0; every other change there, and its neighbours, stay unexpected."""
+
+    BYTE = L.TIME_STATE_LIVE_FLAG_OFF
+
+    def pair(self, before: int, after: int, *also: int):
+        written = bytearray(syncfake.blank_block())
+        written[self.BYTE] = before
+        reloaded = bytearray(written)
+        reloaded[self.BYTE] = after
+        for off in also:
+            reloaded[off] ^= 1
+        return bytes(written), bytes(reloaded)
+
+    def test_offset(self):
+        self.assertEqual(self.BYTE, 0x1789510)
+
+    def test_one_to_zero_is_excused(self):
+        self.assertEqual(verify.unexpected_after_reload(*self.pair(1, 0)), [])
+
+    def test_other_changes_are_unexpected(self):
+        for before, after in ((0, 1), (1, 2), (2, 0), (0, 0x80)):
+            with self.subTest(before=before, after=after):
+                self.assertEqual(verify.unexpected_after_reload(*self.pair(before, after)),
+                                 [(self.BYTE, self.BYTE + 1)])
+
+    def test_neighbours_stay_unexpected(self):
+        for other in (self.BYTE - 1, self.BYTE + 1, L.TIME_STATE_DATE_OFF + 0x90):
+            with self.subTest(other=hex(other)):
+                self.assertEqual(verify.unexpected_after_reload(*self.pair(1, 0, other)),
+                                 [(other, other + 1)])
+
+
 class RealJumpReloadTest(unittest.TestCase):
     """R65 on the game's own reloads (stage-19 analysis sec 2), skipped without the spike
     folder (`DUALML_SPIKE` or its place under the repo root). Jump pairs: the written

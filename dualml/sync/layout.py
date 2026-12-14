@@ -288,6 +288,9 @@ USER_CLUB_OFF = 0x1642A3C         # u32; 0xFFFFFFFF = main-menu template
 # TIME_STATE_DATE_OFF differs from DATE_OFF (measured 4 of 4 loads). Read only
 TIME_STATE_DATE_OFF = 0x1789488   # date4
 TIME_STATE_STOP_BYTE_OFF = 0x17894AA
+# u8 in the u32 list before the window flag 0x1789518: cleared (1 -> 0) by the game on load;
+# set only in a live session after advancing the master (ruling R182, owner pair 14/12)
+TIME_STATE_LIVE_FLAG_OFF = TIME_STATE_DATE_OFF + 0x88
 
 # Per-day calendar of the user club, sec 1.9.2 (proven)
 DAYCAL_OFF = 0x1642A40
