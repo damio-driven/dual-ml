@@ -629,6 +629,8 @@ class CarryTest(unittest.TestCase):
         self.assertEqual(codes(market.refusals(bytes(master), bytes(slave), A, B, got.market, got.ai)),
                          [("market_full", gate.STOP, (78, C))])
         self.assertEqual(market.refusals(bytes(master), bytes(slave), A, B, got.market), [])
+        with self.assertRaisesRegex(SyncError, "market_full"):            # the carry's own guard
+            market.carry(bytes(master), bytes(slave), bytes(base), A, B, got.ai, got.market)
         step = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base), accept_b_market=True)
         self.assertEqual(step, steps.Step("none", None, gate.verdict(
             [gate.Finding("market_full", gate.STOP, (78, C))])))
