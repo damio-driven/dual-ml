@@ -463,6 +463,9 @@ SPELL_SACKED_BIT = 0x80
 # 0x13 / 0x50 (18-20; 1, 2, 5) and 0x14 / 0x51 (17, 18; 1, 2). A league not listed is not
 # a league DualML has seen move clubs: Task 18a stops `season_case_unseen`.
 LEAGUE_LEVEL = {0x11: 1, 0x12: 1, 0x13: 1, 0x14: 1, 0x4F: 2, 0x50: 2, 0x51: 2, 0x52: 2}
+# Task 18a: the promotion play-off competitions seen (created 12/06 and 13/06, each world plays
+# its own, stage 20c): a club that is a member of one in its own world ends the pair (Q2 = A)
+PLAYOFF_COMPS = (0x53, 0x55)
 # Q5 = B (owner, 06/12): the generic objective reminder starts at this many league matches left
 SACKING_WARN_LEFT = 8
 

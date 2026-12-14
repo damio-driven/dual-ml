@@ -256,6 +256,16 @@ class SeasonResult:
     daycal_changed: int               # per-day calendar entries changed by the rebuild
 
 
+class SeasonRefused(SyncError):
+    """T14: a refusal of the season transplant that the owner is told in plain words
+    (`gate.sync_error` turns it into the stop `code`, data `data`) instead of the generic
+    technical sentence: T13 review S1 (`season_not_masters_draw`) and S3 (`season_list_shape`)."""
+
+    def __init__(self, code: str, data: tuple, message: str):
+        super().__init__(message)
+        self.code, self.data = code, data
+
+
 def _swap_in_list(out: bytearray, comp: int, first: int, second: int) -> bool:
     """Swap the entries holding the tokens `first` and `second` in `comp`'s order list of `out`;
     True when the list changed. A token that is not in the list raises SyncError."""
@@ -335,8 +345,9 @@ def season_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bo
         if struct.unpack_from("<I", out, lo)[0] != a:
             # T13 review S3: only "A at entry 0" has been seen (stage 17, stage 20e); where B should
             # go otherwise is unknown, so stop instead of guessing.
-            raise SyncError("unseen list shape: club 0x%X is not entry 0 of the order list of "
-                            "competition 0x%X in the master" % (a, league))
+            raise SeasonRefused("season_list_shape", (a, league),
+                                "unseen list shape: club 0x%X is not entry 0 of the order list of "
+                                "competition 0x%X in the master" % (a, league))
         swapped = _swap_in_list(out, league, a, b)
     else:
         swapped = _b_to_entry_0(out, league, b)
@@ -378,8 +389,9 @@ def season_master(master: bytes, season_block: bytes, a: int, b: int) -> bytearr
     # (the members need no check of their own: they are read from the array, which the byte
     # comparison covers, and `list_off` needs the list to match them)
     if not season.league_bytes_equal(bytes(expected), season_block, league):
-        raise SyncError("the season block's league 0x%X is not the master's own draw with club 0x%X "
-                        "first: the master's calendar is the one that counts" % (league, b))
+        raise SeasonRefused("season_not_masters_draw", (b, league),
+                            "the season block's league 0x%X is not the master's own draw with club 0x%X "
+                            "first: the master's calendar is the one that counts" % (league, b))
     out = bytearray(master)
     for lo, hi in _league_copy(master, season_block, league):
         out[lo:hi] = season_block[lo:hi]

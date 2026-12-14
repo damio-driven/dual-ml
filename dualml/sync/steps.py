@@ -11,10 +11,14 @@ from typing import Sequence
 
 from dualml import blockmap
 from dualml.sync import (SyncError, aimoves, bmatches, clubs, cups, deals, gate, giro, layout as L,
-                         market, matches, overlay, proven, returnb, season, transplant, turns, verify)
+                         market, matches, order, overlay, proven, returnb, season, transplant, turns,
+                         verify)
 
 NONE, RETURN_B, PLACE_CUP, LOOP_SLAVE = "none", "return_b", "place_cup", "loop_slave"
 DEAL = "deal"            # the master's write of a deal between the two user clubs (Task 13)
+# T14 (Phase 4, Task 18): the recipes of the season change. The carry (R187 (c)) is the master's
+# write before the transplant; the transplant is the slave's; the master leg comes after it
+SEASON_CARRY, SEASON_SLAVE, SEASON_MASTER = "season_carry", "season_slave", "season_master"
 
 
 @dataclass(frozen=True)
@@ -615,6 +619,190 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
         return _stop(recipe, held + [_not_in_master(e, pending_deals)])
     except SyncError as e:
         return _stop(recipe, held + [gate.sync_error(e)])
+
+
+def _season_common(master: bytes, slave: bytes, a: int, b: int, base: bytes | None,
+                   include_playoffs: bool = False) -> list[gate.Finding]:
+    """The stops every season step looks at first, in this order (T14): the coach's club
+    (Task 18a, before `overlay.check_pair`, which would raise a plain error), the pair, the sacked
+    flag (T12), the play-offs when asked, then what changed at the season change (Task 18a:
+    `season.case_stops`). A finding list means: stop, nothing written. SyncError propagates."""
+    found = season.coach_stop(master, slave, a, b)
+    if found:
+        return found
+    overlay.check_pair(master, slave, a, b)
+    found = _sacked_stop(master, slave)
+    if found:
+        return found
+    if include_playoffs:
+        found = season.playoffs_stop(master, slave, a, b)
+        if found:
+            return found
+    return season.case_stops(master, base, a, b)
+
+
+def _june_loans(master: bytes, slave: bytes, pending_deals: Sequence[deals.Deal]
+                ) -> tuple[frozenset[int], list[gate.Finding]]:
+    """P-4 (plan Task 18 step 4): the `done` loans between the clubs that ended on 30/06 of the old
+    season: (the players of those that `deals.loan_state` finds "ended" - both games end them by
+    themselves, so they are no moves to carry -, []); the first that is not ended gives
+    (empty, [stop `loan_not_ended` (number, player, loan end)])."""
+    ds = blockmap.current_date(slave)
+    if ds is None:
+        raise SyncError("the slave block has no valid current date")
+    old_end = datetime.date(ds.year, *L.SEASON_LAST_DAY)
+    ended: set[int] = set()
+    for d in sorted(pending_deals, key=lambda d: d.number):
+        if d.state == "done" and d.kind in deals.LOANS and d.loan_end == old_end:
+            if deals.loan_state(master, slave, d) != "ended":
+                return frozenset(), [gate.Finding("loan_not_ended", gate.STOP, (d.number, d.player, d.loan_end))]
+            ended.add(d.player)
+    return frozenset(ended), []
+
+
+def season_carry_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None,
+                      pending_deals: Sequence[deals.Deal] = (), *, accept_b_market: bool = False) -> Step:
+    """T14, R187 (c) (ledger R187, T13 review M1): the master's write at the 01/07 meeting that
+    carries the players club B lost in the slave at its own change (an agreement the owner
+    accepted there, `season.departures`) into the master, BEFORE the season transplant, so that
+    the transplant does not bring them back into B's squad with a lone `STATUS_LEFT` row.
+
+    The master (the loaded world, at 01/07) and the slave (its photograph, at 01/07, after its
+    own change) must be at one date. In this order, the first stop ends it with no block: the
+    coach's club, the pair, the sacked flag, `season.case_stops` (a relegation, a changed league
+    case), `season.squad_change`'s stops, `aimoves.differences`' stops. No departure to carry:
+    recipe "none", no block. The carry is `market.carry` with the slave's departures as market
+    moves (the same code as club B's market, R167; with `proven.B_MARKET` off, stop
+    `b_market_not_proven` unless `accept_b_market`), `market.refusals` first, then the notes
+    `market_carried`; `market.check_carried` and the cup-hole check on its block. Anything else
+    that differs in B's squads (the master AI's moves, another market move) is a SyncError, not
+    a carry: this step carries the agreement players and nothing more."""
+    recipe = NONE
+    try:
+        found = _season_common(master, slave, a, b, base)
+        if found:
+            return _stop(NONE, found)
+        agreed, stops = season.squad_change(master, slave, base, b)
+        if stops:
+            return _stop(NONE, list(stops))
+        if not agreed:
+            return Step(NONE, None, gate.verdict([]))
+        dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
+        if dm is None or dm != ds:
+            raise SyncError("the carry needs the two worlds at one date (master %s, slave %s)" % (dm, ds))
+        june, found = _june_loans(master, slave, pending_deals)
+        if found:
+            return _stop(NONE, found)
+        diff = aimoves.differences(master, slave, base, a, b,
+                                   explained=deals.explained(pending_deals) | june)
+        if diff.stops:
+            return _stop(NONE, list(diff.stops))
+        if diff.ai or {m.player for m in diff.market} != set(agreed) or any(
+                m.kind != aimoves.DEPARTURE or m.club_master != b for m in diff.market):
+            raise SyncError("the season carry takes only the agreement players %s: the squads differ "
+                            "in more (AI moves %d, market moves %d)"
+                            % (agreed, len(diff.ai), len(diff.market)))
+        if not (proven.B_MARKET or accept_b_market):
+            return _stop(NONE, [gate.Finding("b_market_not_proven", gate.STOP, (len(diff.market),))])
+        recipe = SEASON_CARRY
+        refused = market.refusals(master, slave, a, b, diff.market)
+        if refused:
+            return _stop(recipe, refused)
+        carried, _partial = market.carry(master, slave, base, a, b, (), diff.market)
+        findings = (_market_carried(diff.market) + list(diff.notes)
+                    + market.check_carried(carried, slave, a, b, diff.market) + _cup_hole(carried, "master", b))
+        return _step(recipe, carried, master, findings)
+    except SyncError as e:
+        return _stop(recipe, [gate.sync_error(e)])
+
+
+def season_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None,
+                master_region: bytes | None, slave_region: bytes | None,
+                pending_deals: Sequence[deals.Deal] = ()) -> Step:
+    """T14, Task 18 (steps 4a-4b; amended 09/12): the slave's block at the season change. `slave` =
+    the live slave at 01/07 (after its own change), `master` = the master's photograph at its first
+    stop (after the carry, `season_carry_step`), `master_region` its region photograph of the same
+    save, `slave_region` the live region, `base` the block the slave received at 30/06. In this
+    order, the first stop ends it with no block:
+    1. the coach's club, the pair, the sacked flag, `season.case_stops` (`_season_common`);
+    2. `season.change_check` (T13 review m6: after the sacked check, before the transplant);
+    3. `season.squad_change`: its stops; the slave's agreement players still in the master's B
+       (R187 (c): the carry did not run) are the stop `season_carry_missing` (they would come back
+       with a lone `STATUS_LEFT` row; the plan's note `season_agreement_undone` is not used);
+    4. every `done` loan of `pending_deals` that ended on 30/06 of the old season: `loan_state`
+       must be "ended", else stop `loan_not_ended` (P-4: both games end them by themselves);
+    5. `transplant.season_slave(master, slave, a, b, keep_b_players=False)`;
+    6. a note `season_received` (date, league); `verify.outside_overlay` of the result against the
+       master (the league ranges and the order list are expected to differ for a different-league
+       pair, the same-league one is put in the master's order) not empty: stop `outside_overlay`;
+       the cup-hole check.
+    Recipe "season_slave"; a SyncError is the stop `sync_error` (or its own code,
+    `transplant.SeasonRefused`)."""
+    recipe = NONE
+    try:
+        found = _season_common(master, slave, a, b, base, include_playoffs=True)
+        if found:
+            return _stop(NONE, found)
+        found = season.change_check(master, slave, master_region, slave_region, season.league_comps(master))
+        if found:
+            return _stop(NONE, found)
+        agreed, stops = season.squad_change(master, slave, base, b)
+        if stops:
+            return _stop(NONE, list(stops))
+        if agreed:
+            return _stop(NONE, [gate.Finding("season_carry_missing", gate.STOP, agreed)])
+        _, found = _june_loans(master, slave, pending_deals)
+        if found:
+            return _stop(NONE, found)
+        ds = blockmap.current_date(slave)
+        recipe = SEASON_SLAVE
+        r = transplant.season_slave(master, slave, a, b, keep_b_players=False)
+        findings = [gate.Finding("season_received", gate.NOTE, (ds, r.league))]
+        allowed = []
+        if not r.same_league:
+            lo = order.list_off(bytes(r.block), r.league)
+            allowed = [*order.league_ranges(bytes(r.block), r.league),
+                       (lo, lo + len(order.members(bytes(r.block), r.league)) * L.ORDER_TOKEN)]
+        outside = verify.outside_overlay(master, bytes(r.block), a, b, r.league if r.same_league else None,
+                                         also_allowed=allowed)
+        if outside:
+            findings.append(gate.Finding("outside_overlay", gate.STOP, (len(outside),)))
+        findings += _cup_hole(r.block, "slave")
+        return _step(recipe, r.block, slave, findings)
+    except SyncError as e:
+        return _stop(recipe, [gate.sync_error(e)])
+
+
+def season_master_step(master: bytes, slave: bytes, a: int, b: int) -> Step:
+    """T14, Task 18 row 3f (amended 09/12): the master leg of a different-league pair. `master` = the
+    live master at 01/07, `slave` = the slave's photograph after its season write was saved and
+    reloaded (the season block: B first, the master's own draw). The coach's club, the pair, the
+    sacked flag, `transplant.season_master` (its refusals: the master is not at the block's date,
+    the source is not the master's own draw, `SeasonRefused`); the cup-hole check on the result.
+    Recipe "season_master". The proof that the master then holds the slave's league is
+    `league_check` after the master's own reload."""
+    recipe = NONE
+    try:
+        found = _season_common(master, slave, a, b, None)
+        if found:
+            return _stop(NONE, found)
+        recipe = SEASON_MASTER
+        block = transplant.season_master(master, slave, a, b)
+        return _step(recipe, block, master, _cup_hole(block, "master", b))
+    except SyncError as e:
+        return _stop(recipe, [gate.sync_error(e)])
+
+
+def league_check(master_reloaded: bytes, slave: bytes, b: int) -> list[gate.Finding]:
+    """T14, row 3f, after the master leg's reload: the stop `league_not_equal` (b's league comp)
+    unless the master holds the slave's league `L` byte for byte (`season.league_bytes_equal`,
+    plan Task 17: the master leg's own proof) and B's pairings agree (`season.league_equal`)."""
+    league = matches.league_of(slave, b)
+    if league is None:
+        raise SyncError("club 0x%X has no league in the slave" % b)
+    if season.league_equal(master_reloaded, slave, b) and season.league_bytes_equal(master_reloaded, slave, league):
+        return []
+    return [gate.Finding("league_not_equal", gate.STOP, (league,))]
 
 
 def pending_state(written: bytes, before: bytes, live: bytes, saved: bool | None = None) -> str:

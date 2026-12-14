@@ -198,3 +198,68 @@ def find_copy(store, name: str, sha256: str, after: int | None = None) -> int | 
         if held is not None and held.get(name) == sha256:
             return version.number
     return None
+
+
+def departures(master: bytes, slave: bytes, base: bytes | None, b: int) -> tuple[int, ...]:
+    """T14 (R187 (c)): the players club B lost in the slave at its own change by an agreement the
+    owner accepted there (`squad_change`'s first tuple), when nothing else differs in B's squads;
+    () when there are none, no base, or `squad_change` stops (the season step reports those). Such
+    players are carried into the master before the transplant (`steps.season_carry_step`), so that
+    the transplant does not bring them back into B with a lone `STATUS_LEFT` row."""
+    if base is None:
+        return ()
+    agreed, stops = squad_change(master, slave, base, b)
+    return () if stops else agreed
+
+
+def coach_stop(master: bytes, slave: bytes, a: int, b: int) -> list[gate.Finding]:
+    """Task 18a: the user club of a world is not the club the pair is bound to (the coach took
+    another job): stop `coach_changed_club` (role, club token now), the slave's first. Read only,
+    before `overlay.check_pair`, which would raise a plain SyncError. A block that is not whole
+    gives no finding (the caller's own check raises)."""
+    found = []
+    for role, block, club in (("slave", slave, b), ("master", master, a)):
+        try:
+            check_size(block)
+            user = blockmap.user_club_token(block)
+        except SyncError:
+            continue
+        if user != club:
+            found.append(gate.Finding("coach_changed_club", gate.STOP, (role, user)))
+    return found
+
+
+def playoffs_stop(master: bytes, slave: bytes, a: int, b: int) -> list[gate.Finding]:
+    """Task 18a (Q2 = A): a club that is a member of a promotion play-off competition
+    (`layout.PLAYOFF_COMPS`) in its own world: stop `playoffs_not_covered` (role,), the slave's
+    first. The pair ends there: each world plays its own play-offs and the 30/06 sync would carry
+    the master's winner over a promotion won in the slave."""
+    found = []
+    for role, block, club in (("slave", slave, b), ("master", master, a)):
+        if any(club in order.members(block, comp) for comp in L.PLAYOFF_COMPS):
+            found.append(gate.Finding("playoffs_not_covered", gate.STOP, (role,)))
+    return found
+
+
+def case_stops(master: bytes, base: bytes | None, a: int, b: int) -> list[gate.Finding]:
+    """Task 18a, read at the season change (the master's new world against `base`, the 30/06 block
+    the slave received): a club of the pair in a lower league than at 30/06
+    (`layout.LEAGUE_LEVEL`; a league not listed counts as unseen when it changed): stop
+    `season_case_unseen` (role, club token), the slave's first, no write; the two clubs in one
+    league after the change when they were not before, or the reverse: `league_case_changed`.
+    Nothing without a base (the other stops say so)."""
+    if base is None:
+        return []
+    found = []
+    for role, club in (("slave", b), ("master", a)):
+        before, after = matches.league_of(base, club), matches.league_of(master, club)
+        if before is None or after is None or before == after:
+            continue
+        lv = L.LEAGUE_LEVEL
+        if before not in lv or after not in lv or lv[after] > lv[before]:
+            found.append(gate.Finding("season_case_unseen", gate.STOP, (role, club)))
+    same_before = matches.league_of(base, a) == matches.league_of(base, b)
+    same_after = matches.league_of(master, a) == matches.league_of(master, b)
+    if same_before != same_after:
+        found.append(gate.Finding("league_case_changed", gate.STOP, (same_after,)))
+    return found

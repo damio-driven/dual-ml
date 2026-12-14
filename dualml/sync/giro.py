@@ -380,6 +380,15 @@ def season_move(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
             return move("master", "", False, "season_past_meeting", past)
         if not season_change:
             return move("master", "", False, "season_change_unproven")
+        unseen = season.case_stops(master, base, a, b)                       # Task 18a: before any write
+        if unseen:
+            return move("master", "", False, unseen[0].code, unseen[0].data)
+        try:
+            carry = bool(season.departures(master, slave, base, b))
+        except SyncError:
+            carry = False                       # the season step stops with the reason
+        if carry:                               # R187 (c): the slave's agreements into the master first
+            return move("master", "season_carry", False)
         return move("master", "season_transplant", False)
     if base_date == first and matches.league_of(master, a) != matches.league_of(slave, b) \
             and not season.league_equal(master, slave, b):                   # 3f
@@ -494,6 +503,13 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
 
     First of all (before every row, T12): the pair is checked, then the coach's sacked flag of
     each world (the slave's first): blocked `sacked`, data = (role,), the pair ends there.
+    With `season_change` on (Task 18a): before all of it the coach's club (`season.coach_stop`:
+    blocked `coach_changed_club`, data (role, token)), after the sacked check a club in the
+    promotion play-offs (`season.playoffs_stop`: blocked `playoffs_not_covered`, data (role,)).
+    Row 3c (T14): with the switch on, a club of the pair relegated or the league case changed
+    (`season.case_stops`) is blocked by that stop's code; the slave's agreement players still in the
+    master's B (`season.departures`, R187 (c)): master, `season_carry`, no advance, before
+    `season_transplant`.
     Then the season-change rows 3a-3c and 3f (`season_move`, with `base_date` - read from `base`
     when not given - `born_on` (the pair's birth date, T12 review S1) and `season_change`,
     `proven.SEASON_CHANGE` when not given), which return
@@ -505,10 +521,22 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
     B's digest is not the slave's, slave `season_sync` while the base is older than 30/06, then
     master `season_master_change`, may advance.
     """
+    if season_change is None:
+        season_change = proven.SEASON_CHANGE
+    if season_change:
+        # Task 18a, behind the switch: the coach took another club (before the pair check, which
+        # would raise a plain error); a club in the play-offs ends the pair
+        seen = season.coach_stop(master, slave, a, b)
+        if seen:
+            return Move("master", "", False, None, None, seen[0].code, seen[0].data)
     overlay.check_pair(master, slave, a, b)
     for role, world in (("slave", slave), ("master", master)):
         if season.sacked(world):
             return Move("master", "", False, None, turns.next_stop(master), "sacked", (role,))
+    if season_change:
+        seen = season.playoffs_stop(master, slave, a, b)
+        if seen:
+            return Move("master", "", False, None, turns.next_stop(master), seen[0].code, seen[0].data)
     due = deals.option_due(pending_deals, blockmap.current_date(master))
     remind = season.objective_reminder(master, slave, a, b)
     warn = (("option_due", due[0]) if due else ("objective_reminder", remind) if remind else ("", ()))

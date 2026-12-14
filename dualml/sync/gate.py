@@ -46,7 +46,11 @@ def verdict(findings: Iterable[Finding]) -> Verdict:
 
 
 def sync_error(e: SyncError) -> Finding:
-    """A recipe that raised: a stop with the English detail."""
+    """A recipe that raised: a stop with the English detail. T14: a refusal that carries its own
+    named `code` and `data` (`transplant.SeasonRefused`) is that stop instead."""
+    code = getattr(e, "code", None)
+    if isinstance(code, str):
+        return Finding(code, STOP, tuple(getattr(e, "data", ())))
     return Finding("sync_error", STOP, (str(e),))
 
 
