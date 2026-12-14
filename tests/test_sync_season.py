@@ -711,7 +711,9 @@ class StepsHoldTest(unittest.TestCase):
         MasterLeagueLegTest.swapped(None, master)
         G.loop.play(master, G.B_LEAGUE[0], 1, 0)
         base = self.base_at(slave, MEET)
-        self.assertEqual(smove(master, slave, digest, base=base).blocked, "season_master_moved")
+        self.assertEqual(smove(master, slave, digest, base=base, season_change=True).blocked, "season_master_moved")
+        self.assertEqual(smove(master, slave, digest, base=base, season_change=False).blocked,
+                         "season_change_unproven")                       # T14 fix round, m2
         self.assertIsNone(giro.season_move(bytes(master), bytes(slave), A, B), "no base: no row")
         self.hold(master, slave, digest, base)
 
