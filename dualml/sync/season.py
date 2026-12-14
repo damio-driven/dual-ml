@@ -115,7 +115,9 @@ def change_check(master: bytes, slave: bytes, master_region: bytes | None, slave
        `season_tables_moved`, data `(their count,)`.
     Stops 2 to 4 are all reported when they all hold."""
     ds, dm = blockmap.current_date(slave), blockmap.current_date(master)
-    if ds != dm or ds is None:
+    if ds is None or dm is None:
+        raise SyncError("a block has no valid current date (master %s, slave %s)" % (dm, ds))
+    if ds != dm:
         return [gate.Finding("season_past_meeting", gate.STOP, (ds, dm))]
     found = []
     moved = same_promotions(master, slave, comps)

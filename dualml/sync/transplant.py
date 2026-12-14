@@ -8,7 +8,7 @@ import struct
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import SyncError, bmatches, clubs, layout as L, matches, order, overlay, standings
+from dualml.sync import SyncError, bmatches, clubs, layout as L, matches, order, overlay
 
 
 @dataclass(frozen=True)
@@ -321,6 +321,12 @@ def season_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bo
     world = order.reorder(master, league, b)
     out = overlay.start_from_master(world, slave, a, b)
     if same:
+        lo = order.list_off(bytes(out), league)
+        if struct.unpack_from("<I", out, lo)[0] != a:
+            # T13 review S3: only "A at entry 0" has been seen (stage 17, stage 20e); where B should
+            # go otherwise is unknown, so stop instead of guessing.
+            raise SyncError("unseen list shape: club 0x%X is not entry 0 of the order list of "
+                            "competition 0x%X in the master" % (a, league))
         swapped = _swap_in_list(out, league, a, b)
     else:
         lo = order.list_off(bytes(out), league)
@@ -355,6 +361,17 @@ def season_master(master: bytes, season_block: bytes, a: int, b: int) -> bytearr
     if matches.league_of(master, a) == league:
         raise SyncError("clubs 0x%X and 0x%X play the same league: the master leg is for different "
                         "leagues only" % (a, b))
+    # T13 review S1: the source must be the league the master itself gives (owner's Q1 = A: the
+    # master's calendar, B first, B at entry 0 of the list), not any season block, the slave's own
+    # draw included.
+    from dualml.sync import season          # late: season imports gate, which imports this module
+    expected = bytearray(order.reorder(master, league, b))
+    _swap_in_list(expected, league, struct.unpack_from("<I", expected, order.list_off(bytes(expected), league))[0], b)
+    # (the members need no check of their own: they are read from the array, which the byte
+    # comparison covers, and `list_off` needs the list to match them)
+    if not season.league_bytes_equal(bytes(expected), season_block, league):
+        raise SyncError("the season block's league 0x%X is not the master's own draw with club 0x%X "
+                        "first: the master's calendar is the one that counts" % (league, b))
     out = bytearray(master)
     for lo, hi in _league_copy(master, season_block, league):
         out[lo:hi] = season_block[lo:hi]

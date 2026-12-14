@@ -5,13 +5,12 @@ import datetime
 import hashlib
 import struct
 import unittest
-import zlib
+from unittest import mock
 
 from dualml import blockmap
-from dualml.sync import (SyncError, aimoves, clubs, gate, layout, matches, order, overlay, season,
-                         standings, transplant, verify)
+from dualml.sync import (SyncError, clubs, gate, layout, matches, order, overlay, season,
+                         standings, transplant, usertables, verify)
 from tests import golden, syncfake
-from tests import test_sync_same_league as same
 from tests.test_sync_season import dump17, dump20, needs20
 from tests.test_sync_turns import real_spike_dir
 
@@ -161,6 +160,24 @@ class SeasonMasterTest(unittest.TestCase):
         with self.assertRaises(SyncError):
             transplant.season_master(bytes(earlier), self.season, ROMA, WREXHAM)
 
+    def test_T13_review_S1_the_slaves_own_pre_write_draw_is_refused(self):
+        """T13 review S1: the slave's block before the write holds its own draw (Wrexham - Man City),
+        not the master's, B first. As the source it must stop (owner's Q1 = A: the master's calendar)."""
+        if not golden.available("season_w_s20"):
+            self.skipTest("golden case season_w_s20 not available")
+        own_draw = golden.load(golden.case("season_w_s20")["live_before"])
+        self.assertFalse(season.league_bytes_equal(self.out, own_draw, PREMIER))   # the probe can fail
+        with self.assertRaises(SyncError):
+            transplant.season_master(self.live, own_draw, ROMA, WREXHAM)
+
+    def test_T13_review_S1_the_expected_league_is_the_masters_own_draw_reordered(self):
+        """The guard changes no golden: the master's league, B first, equals the written source."""
+        world = order.reorder(self.live, PREMIER, WREXHAM)
+        expected = bytearray(world)
+        transplant._swap_in_list(expected, PREMIER, int.from_bytes(
+            expected[order.list_off(bytes(expected), PREMIER):][:4], "little"), WREXHAM)
+        self.assertTrue(season.league_bytes_equal(bytes(expected), self.season, PREMIER))
+
 
 class LeagueEqualRealTest(unittest.TestCase):
     @needs("season_w_s20", "season_master_s20")
@@ -199,8 +216,8 @@ class SameLeagueGoldenTest(unittest.TestCase):
         self.assertEqual((r.league, r.same_league, r.reordered, r.list_swapped), (0x12, True, 36, True))
 
     def test_the_block_is_the_written_block_outside_the_day_calendar(self):
-        """The 2028 dates of the day calendar: the spike's tool put them one index off (the 18 of the
-        report); Task 3b follows the game. Everything else byte for byte."""
+        """Everything outside the day calendar byte for byte; the calendar itself equals the tool's
+        too, entry for entry (the test below: 0 entries differ)."""
         out = bytes(self.result.block)
         cal = (layout.DAYCAL_OFF, layout.DAYCAL_OFF + layout.DAYCAL_COUNT * layout.DAYCAL_ENTRY)
         rest = [r for r in syncfake.diff_ranges(out, self.written) if not (cal[0] <= r[0] < cal[1])]
@@ -403,6 +420,81 @@ class Stage20RealTest(unittest.TestCase):
             self.assertEqual(sorted(ranked.index(k) for k in down),
                              list(range(len(ranked) - len(down), len(ranked))))
         self.assertEqual(set(layout.LEAGUE_LEVEL), {0x11, 0x12, 0x13, 0x14, 0x4F, 0x50, 0x51, 0x52})
+
+    def test_T13_review_M1_PRESENT_FACT_row_1_players_come_back_with_a_0xC3_row_only(self):
+        """T13 review M1, the fact as it is TODAY (R187 (c) is not built yet): the three agreement
+        players left Wrexham in the slave at its own change (squad_change row 1); `season_slave` puts
+        them back into B's squad, and in the slave's user tables each holds ONE row, the status 0xC3
+        (STATUS_LEFT), where in the 30/06 base each held 11 rows and status 0xC0.
+        T14 FLIPS THIS TEST when R187 (c) is built (the departure is carried into the master before
+        the transplant, so that row 1 never fires): then they are not in the result's squad, or hold
+        their own rows; change the assertions to that, do not delete them."""
+        agreed, _ = season.squad_change(self.master, self.slave, self.base, WREXHAM)
+        self.assertEqual(agreed, AGREEMENT_20E)
+        result = bytes(transplant.season_slave(self.master, self.slave, ROMA, WREXHAM).block)
+        for pid in agreed:
+            with self.subTest(pid):
+                self.assertNotIn(pid, [p for _, p in clubs.squad(self.slave, WREXHAM)])
+                (slot,) = [sl for sl, p in clubs.squad(self.base, WREXHAM) if p == pid]
+                self.assertEqual(len(usertables.rows_of(self.base, slot, pid)), 11)
+                self.assertEqual(usertables.status_of(self.base, slot, pid), [0xC0])     # 0xC0: in the squad, no move
+                (back,) = [sl for sl, p in clubs.squad(result, WREXHAM) if p == pid]
+                self.assertEqual(len(usertables.rows_of(result, back, pid)), 1)
+                self.assertEqual(usertables.status_of(result, back, pid), [layout.STATUS_LEFT])
+
+    def test_T13_review_S2_club_b_staying_in_the_championship_0x4F_at_01_07(self):
+        """T13 review S2, offline on the master's own 01/07 world: a pair whose B plays the English
+        Championship (0x4F, 46 matchdays, 24 clubs), as the owner's Wrexham does if it stays down.
+        The slave is the master's block with another user (a stand-in: only the league recipe is
+        looked at). Never written on the game (S5/S6 must show it)."""
+        champ = 0x4F
+        lo = order.list_off(self.master, champ)
+        members = list(struct.unpack_from("<24I", self.master, lo))
+        self.assertEqual((len(order.members(self.master, champ)), len(matches.league_matchdays(
+            self.master, champ))), (24, 46))
+        b = members[5]
+        slave = bytearray(self.master)
+        syncfake.set_user(slave, b)
+        r = transplant.season_slave(self.master, bytes(slave), ROMA, b)
+        block = bytes(r.block)
+        first = [md for md in matches.league_matchdays(self.master, champ)
+                 if not any(f.position == 0 and b in (f.home, f.away) for f in md.fixtures)]
+        self.assertEqual((r.league, r.same_league, r.reordered, r.list_swapped),
+                         (champ, False, len(first), True))
+        self.assertGreater(r.reordered, 0)
+        for md in matches.league_matchdays(block, champ):
+            mine = [f for f in md.fixtures if b in (f.home, f.away)]
+            self.assertEqual(mine[0].position, 0)
+        for old, new in zip(matches.league_matchdays(self.master, champ),
+                            matches.league_matchdays(block, champ)):
+            self.assertEqual(sorted((f.home, f.away) for f in old.fixtures),
+                             sorted((f.home, f.away) for f in new.fixtures))
+        tokens = list(struct.unpack_from("<24I", block, order.list_off(block, champ)))
+        self.assertEqual(tokens[0], b)
+        self.assertEqual(sorted(tokens), sorted(members))
+        self.assertEqual(tokens[5], members[0])                  # B and entry 0 swapped, no other entry
+        self.assertEqual([t for i, t in enumerate(tokens) if i not in (0, 5)],
+                         [t for i, t in enumerate(members) if i not in (0, 5)])
+        # the reorder is final: B is first everywhere, a second reorder changes nothing
+        self.assertEqual(bytes(order.reorder(block, champ, b)), block)
+        # nothing outside the league, its list, the day calendar and the overlay differs
+        array, details = order.league_ranges(self.master, champ)
+        cal = (layout.DAYCAL_OFF, layout.DAYCAL_OFF + layout.DAYCAL_COUNT * layout.DAYCAL_ENTRY)
+        allowed = [array, details, (lo, lo + 24 * layout.ORDER_TOKEN), cal]
+        rest = [x for x in verify.outside_overlay(self.master, block, ROMA, b)
+                if not any(a <= x[0] and x[1] <= e for a, e in allowed)]
+        self.assertEqual(rest, [])
+
+    def test_T13_review_S2_the_master_leg_takes_the_0x4F_calendar_from_the_masters_own_draw(self):
+        """The master leg for a Championship B: the source is the master's own draw with B first."""
+        champ = 0x4F
+        lo = order.list_off(self.master, champ)
+        b = struct.unpack_from("<24I", self.master, lo)[5]
+        slave = bytearray(self.master)
+        syncfake.set_user(slave, b)
+        season_block = transplant.season_slave(self.master, bytes(slave), ROMA, b).block
+        out = transplant.season_master(self.master, bytes(season_block), ROMA, b)
+        self.assertTrue(season.league_bytes_equal(bytes(out), bytes(season_block), champ))
 
 
 class Stage17SameLeagueRealTest(unittest.TestCase):
@@ -629,6 +721,37 @@ class SeasonSlaveSyntheticTest(unittest.TestCase):
         r = transplant.season_slave(bytes(master), bytes(slave), A_, B_)
         self.assertEqual(r.block[layout.player_off(5) + 0x100], 0)
 
+    def test_T13_review_S3_same_league_with_a_not_at_entry_0_is_an_unseen_shape(self):
+        """T13 review S3: only "A at entry 0" has been seen. With A elsewhere the rule A<->B and the
+        rule "B with entry 0" differ and nobody knows which the game wants: stop, never guess.
+        (Kills the mutant that always swaps B with entry 0 in the same-league branch.)"""
+        master, slave = season_pair(same=True)
+        put_list(master, LIST_ORDER, [C_, A_, E_, B_])
+        with self.assertRaises(SyncError) as ctx:
+            transplant.season_slave(bytes(master), bytes(slave), A_, B_)
+        self.assertIn("unseen list shape", str(ctx.exception))
+        put_list(master, LIST_ORDER, [A_, C_, E_, B_])             # the seen shape still runs
+        r = transplant.season_slave(bytes(master), bytes(slave), A_, B_)
+        self.assertEqual(list(struct.unpack_from("<4I", r.block, order.list_off(bytes(r.block), LB_))),
+                         [B_, C_, E_, A_])
+
+    def test_T13_review_m2_a_pair_that_is_no_pair_stops_before_anything_is_built(self):
+        """m2: `season_slave`'s own `check_pair` (the one in `start_from_master` comes later; the
+        stop must come before any league work)."""
+        master, slave = season_pair()
+        with mock.patch.object(overlay, "start_from_master", side_effect=AssertionError("reached")):
+            with self.assertRaises(SyncError):
+                transplant.season_slave(bytes(master), bytes(slave), A_, A_)
+
+    def test_T13_review_m1_a_block_without_a_date_is_a_sync_error_not_a_world_that_moved(self):
+        master, slave = season_pair()
+        blank = bytearray(master)
+        struct.pack_into("<HBB", blank, layout.DATE_OFF, 0, 0, 0)
+        self.assertIsNone(blockmap.current_date(bytes(blank)))
+        for m, s_ in ((blank, slave), (master, blank)):
+            with self.assertRaises(SyncError):
+                season.change_check(bytes(m), bytes(s_), None, None, ())
+
 
 class SeasonMasterSyntheticTest(unittest.TestCase):
     def pair(self):
@@ -687,6 +810,38 @@ class SeasonMasterSyntheticTest(unittest.TestCase):
         transplant.season_master(master, season_block, A_, B_)
         self.assertEqual((master, season_block), before)
 
+    def test_T13_review_S1_a_source_that_is_not_the_masters_own_draw_is_refused(self):
+        """S1: the slave's own draw (B first, but other pairings), a source with another member
+        list, and the master's own draw with B left out of first place, all stop."""
+        master, slave = season_pair()
+        mine = bytes(transplant.season_slave(bytes(master), bytes(slave), A_, B_).block)
+        draw = bytearray(master)                                  # the slave's own draw: other opponents
+        put_rounds(draw, LB_, ROUNDS, 3000, lambda r: [(B_, E_), (F_, G_)])      # B first, other pairs
+        draw = transplant.season_slave(bytes(draw), bytes(slave), A_, B_).block
+        self.assertNotEqual(bytes(draw), mine)
+        with self.assertRaises(SyncError):
+            transplant.season_master(bytes(master), bytes(draw), A_, B_)
+        other_list = bytearray(mine)
+        put_list(other_list, LIST_ORDER + 0x100, [B_, G_, F_, E_])   # same members, other order
+        with self.assertRaises(SyncError):
+            transplant.season_master(bytes(master), bytes(other_list), A_, B_)
+        not_first = bytearray(master)                                # the master's draw, not reordered
+        with self.assertRaises(SyncError):
+            transplant.season_master(bytes(master), bytes(not_first), A_, B_)
+        transplant.season_master(bytes(master), mine, A_, B_)         # the real one still goes
+
+    def test_T13_review_m2_a_block_that_is_not_a_loaded_career_is_refused(self):
+        master, season_block = self.pair()
+        for what in ("master", "season block"):
+            broken = bytearray(master if what == "master" else season_block)
+            syncfake.set_user(broken, 0)
+            self.assertFalse(blockmap.is_consistent(bytes(broken)))
+            with self.assertRaises(SyncError, msg=what):
+                if what == "master":
+                    transplant.season_master(bytes(broken), season_block, A_, B_)
+                else:
+                    transplant.season_master(master, bytes(broken), A_, B_)
+
 
 class LeagueBytesEqualSyntheticTest(unittest.TestCase):
     """`league_bytes_equal` looks at the array, the details and the order list, each by itself."""
@@ -731,6 +886,20 @@ class LeagueBytesEqualSyntheticTest(unittest.TestCase):
         put_list(other, LIST_ORDER + 0x100, [0, 0, 0, 0])
         put_list(other, LIST_ORDER + 0x200, [E_, F_, G_, B_])
         self.assertFalse(season.league_bytes_equal(self.block, bytes(other), LB_))
+
+    def test_T13_review_m2_a_league_with_more_rounds_in_one_block_is_not_equal(self):
+        """m2: the ranges differ (one more matchday and two more records in the master) though every
+        byte of the slave's ranges is the same in both: the offset check alone says False."""
+        longer = bytearray(self.block)
+        n = 3000 + 2 * ROUNDS
+        syncfake.put_detail(longer, n, LB_, ROUNDS, D(2028, 1, 1), E_, F_)
+        syncfake.put_detail(longer, n + 1, LB_, ROUNDS, D(2028, 1, 1), B_, G_)
+        syncfake.put_matchday(longer, md_off(2 * ROUNDS), LB_, ROUNDS, [(n, E_, F_), (n + 1, B_, G_)])
+        self.assertNotEqual(order.league_ranges(bytes(longer), LB_), order.league_ranges(self.block, LB_))
+        lo, hi = self.array
+        self.assertEqual(bytes(longer[lo:hi]), self.block[lo:hi])
+        self.assertFalse(season.league_bytes_equal(bytes(longer), self.block, LB_))
+        self.assertFalse(season.league_bytes_equal(self.block, bytes(longer), LB_))
 
 
 class LeagueCompsSyntheticTest(unittest.TestCase):
@@ -897,6 +1066,14 @@ class SquadChangeSyntheticTest(unittest.TestCase):
         master, slave, base = self.world((1,)), self.world((1, 2, 3)), self.world((1,))
         _, stops = season.squad_change(master, slave, base, B_)
         self.assertEqual([f.data[0] for f in stops], [78, 79])
+
+    def test_T13_review_m2_a_slot_that_holds_another_player_raises(self):
+        """m2: `_club_in`: the slave's arrival names slot 6, which holds another player in the master."""
+        master, slave, base = self.world((1,), others=(2,)), self.world((1, 2)), self.world((1,))
+        broken = bytearray(master)
+        syncfake.put_player(broken, 6, 999, E_)
+        with self.assertRaises(SyncError):
+            season.squad_change(bytes(broken), slave, base, B_)
 
 
 if __name__ == "__main__":
