@@ -757,6 +757,16 @@ def running_loan(block, end, mark=1):
     block[layout.player_off(9) + layout.PLAYER_LOAN_FLAG] = mark
 
 
+def far_behind():
+    """R177: the master at 02/09 with A's matches of 05/09, 12/09 and 19/09 unplayed (its stops
+    before 26/09), the slave at 26/09 where B's match of that day waits; the matches before 26/09
+    are played in both worlds."""
+    master, slave = at(D(2026, 9, 2), D(2026, 9, 26), played_before=D(2026, 9, 26))
+    for number in A_LEAGUE[2:5]:
+        unplay(master, number)
+    return master, slave
+
+
 def rw(m):
     return (m.world, m.reason, m.may_advance, m.blocked, m.data)
 
@@ -831,6 +841,24 @@ class MovesTest(unittest.TestCase):
         self.assertEqual(move(master, slave).reason, "cup_day")
         base = with_moves(master, slave)
         self.assertNotEqual(fmove(master, slave, base=base).reason, "cup_day")
+
+    def test_row_8_master_far_behind_is_told_to_advance(self):
+        # R177: a master several stops behind the slave (here 5/9, 12/9, 19/9 before 26/9) is not sent
+        # to the slave: row 8 is for a master one stop behind; the master advances (row 9)
+        master, slave = far_behind()
+        base = with_moves(master, slave)
+        got = fmove(master, slave, base=base)
+        self.assertEqual((got.world, got.reason, got.may_advance), ("master", "master_catches_up", True))
+        self.assertEqual(got.data, ())
+
+    def test_row_8_master_one_stop_behind_still_meets(self):
+        # the master's next stop 25/9, the one after it 26/9 (= ds): nothing between: row 8 as before
+        master, slave = at(D(2026, 9, 25), D(2026, 9, 26))
+        cup((master, slave), B_CUP, D(2026, 9, 25), A, C)
+        unplay(master, B_CUP)
+        base = with_moves(master, slave)
+        self.assertEqual(rw(fmove(master, slave, base=base)),
+                         ("slave", "b_match_meet", False, "", (D(2026, 9, 26), 2)))
 
 
 def with_market(master, slave):
@@ -917,6 +945,14 @@ class MarketMovesTest(unittest.TestCase):
         base = with_market(master, slave)
         self.assertEqual(rw(fmove(master, slave, base=base)),
                          ("slave", "b_match_meet", False, "", (D(2026, 9, 26), 0, 1)))
+
+    def test_row_8_master_far_behind_is_told_to_advance(self):
+        # R177 (owner pair: master far behind, slave waiting on B's match with market moves)
+        master, slave = far_behind()
+        base = with_market(master, slave)
+        got = fmove(master, slave, base=base)
+        self.assertEqual((got.world, got.reason, got.may_advance), ("master", "master_catches_up", True))
+        self.assertEqual(got.data, ())
 
 
 class BarrierTest(unittest.TestCase):

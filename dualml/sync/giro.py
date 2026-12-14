@@ -353,6 +353,13 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
     7. B's latest match played in the slave (friendlies left out, P11) is outside
        its league, dated on or after the slave's date: slave, `cup_day` (note 2).
     8. `eff` on or before `stop`: slave, `b_match_first` (design sec 5.3; note 4).
+       Just before it, the F-3 row "B's match on the slave's day while moves wait" (AI
+       moves or club B's market, master behind): slave, `b_match_meet`, no advance. R177: only
+       for a master one stop from the slave's date (`stop == ds`, or no master stop strictly
+       between `stop` and `ds`: `turns.first_stop_after(master, stop) >= ds`); a master further
+       behind goes to row 9 (advance, G1 rank 1 meet when it applies), else the slave would
+       be sent back at every master stop and playing the match would push it further ahead.
+       Row 7 needs no limit: it only yields to row 9 for such a master.
     In rows 6-8, when the slave's own next stop (`turns.next_stop(slave)`) is on
     or after 30/06 (the `end` of row 3): blocked `season_end` instead (P10),
     unless B has an unplayed match dated today in the slave (P13).
@@ -560,7 +567,9 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
             and not (dm < ds and (moves() > 0 or bought() > 0))):
         return slave_move("cup_day")
     # 8 (F-3: B's match on the slave's day while moves wait, the master not past it)
-    if dm < ds and eff is not None and eff.date == ds and stop <= ds and (moves() > 0 or bought() > 0):
+    if (dm < ds and eff is not None and eff.date == ds and stop <= ds
+            and (stop == ds or turns.first_stop_after(master, stop) >= ds)       # R177: one stop only
+            and (moves() > 0 or bought() > 0)):
         # R167 (M6 D1): club B's market waits the same way; its count third, only when there is one
         return move("slave", "b_match_meet", False,
                     data=(ds, moves()) + ((bought(),) if bought() else ()))
