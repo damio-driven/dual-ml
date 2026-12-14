@@ -3315,14 +3315,30 @@ class ProvaGateTest(ProvaCaseMixin, SyncStepCase):
     PROVA_ARGV = {syncstep.PROVA_FLAG: ["esegui", "--si", "--prova-passi-6-7"],
                   syncstep.PROVA_TABELLE_FLAG: ["tabelle", "--si", "--prova-tabelle"],
                   # F-3 [Q2-A] (Part 3.10): the acceptance-only accept path
-                  syncstep.PROVA_PARTITA_FLAG: ["esegui", "--si", "--prova-partita-simulata"]}
+                  syncstep.PROVA_PARTITA_FLAG: ["esegui", "--si", "--prova-partita-simulata"],
+                  # R167 (M6 review D3): the acceptance-only market carry
+                  syncstep.PROVA_MERCATO_FLAG: ["esegui", "--si", "--prova-mercato"]}
 
     def test_b12_every_test_flag_is_gated(self):
         # T2 (R137 (4)): the two flags that were left out are in the gate now
         self.assertEqual(syncstep._GATED, frozenset({syncstep.PROVA_AFFARI_FLAG, syncstep.PROVA_FLAG,
                                                      syncstep.PROVA_TABELLE_FLAG,
-                                                     syncstep.PROVA_PARTITA_FLAG}))
+                                                     syncstep.PROVA_PARTITA_FLAG,
+                                                     syncstep.PROVA_MERCATO_FLAG}))
         self.assertIn(syncstep.PROVA_PARTITA_FLAG, syncstep._COMMANDS["esegui"])
+        self.assertIn(syncstep.PROVA_MERCATO_FLAG, syncstep._COMMANDS["esegui"])
+
+    def test_r167_the_market_flag_reaches_the_master_step_only(self):
+        # M6 review D3: `--prova-mercato` passes `accept_b_market` to the master's step; the
+        # window never does
+        from dualml.sync import steps as st
+        p = pair.Pair(a=A, b=B, born=True)
+        with mock.patch.object(st, "master_step", return_value="step") as step:
+            syncstep._step("master", b"live", b"photo", p, False, None, False, True)
+        self.assertTrue(step.call_args.kwargs["accept_b_market"])
+        with mock.patch.object(st, "master_step", return_value="step") as step:
+            syncstep._step("master", b"live", b"photo", p, False, None)
+        self.assertFalse(step.call_args.kwargs["accept_b_market"])
 
     def test_f3_the_accept_flag_reaches_the_slave_step_only(self):
         # F-3 [Q2-A]: `--prova-partita-simulata` passes `accept_clash_leg` to the slave's step;

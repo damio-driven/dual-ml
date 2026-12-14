@@ -177,7 +177,7 @@ def _slave_day_first(master: bytes, slave: bytes, a: int, b: int, base: bytes | 
 
 
 def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None = None,
-                pending_deals: Sequence[deals.Deal] = ()) -> Step:
+                pending_deals: Sequence[deals.Deal] = (), *, accept_b_market: bool = False) -> Step:
     """The step of the master (`master` = the live block, `slave` = the other world).
 
     `pending_deals`: every deal of the pair (Task 13); none gives the step as before.
@@ -220,7 +220,9 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
     `market.check_carried` on the return's block; master later than the slave, a stop
     `b_market_jump` (count, the master's date); with a deal in `master_written`, a stop
     `deal_waits_b_market` (the lowest written number, the count) unless the AI moves' stop
-    comes first.
+    comes first. The carry runs only with `proven.B_MARKET` on or `accept_b_market` (the
+    acceptance-only `syncstep esegui --prova-mercato`); else at the same date a stop
+    `b_market_not_proven` (count), nothing written.
     Master later than the slave: only the cup winners (`place_cup_winners`; R19,
     `return_b` refuses there). Otherwise `return_b`, run once more on its own block
     when it placed a cup side and skipped a match (F14); at the same date the step
@@ -297,6 +299,9 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
                 notes.append(gate.Finding("ai_moves_waiting", gate.NOTE, (len(moves), ds)))
         if bought and dm < ds:
             notes.append(gate.Finding("b_market_waiting", gate.NOTE, (len(bought), ds)))
+        if dm == ds and bought and not (proven.B_MARKET or accept_b_market):
+            # M6 review D3: the carry is not proven on the game: nothing written
+            return _stop(NONE, [gate.Finding("b_market_not_proven", gate.STOP, (len(bought),))])
         if dm == ds and (moves or bought):
             # R167: the AI's undo and the market carry in one pass on one block, before the return
             refused = market.refusals(master, slave, a, b, bought, moves)

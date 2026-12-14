@@ -1538,7 +1538,8 @@ def _forgotten(n: Names, player) -> tuple | None:
 # deals with third clubs made in the slave, carried into the master
 MARKET_CODES = ("b_market_waiting", "market_carried", "market_not_carried", "market_clash_a",
                 "market_half_written", "market_full", "market_future", "b_market_to_carry",
-                "b_market_jump", "deal_waits_b_market", "market_master_moved", "market_not_b_deal")
+                "b_market_jump", "deal_waits_b_market", "market_master_moved", "market_not_b_deal",
+                "b_market_not_proven")
 
 
 def _market_carried(d: tuple, n: Names) -> str:
@@ -1608,6 +1609,11 @@ def _market(c: str, d: tuple, n: Names) -> str:
                 "della IA: nessuna scrittura. Per continuare ripristina una copia di sicurezza "
                 "della slave di prima di quel trasferimento."
                 % (n.player(_at(d, 0)), n.club(_at(d, 1, None)), n.b))
+    if c == "b_market_not_proven":           # (count,); M6 review D3, text 208
+        return ("Nella slave %s ha fatto affari con altri club (%s): portarli nella master è "
+                "pronto ma non ancora acceso, finché non sarà provato sul gioco. Nessuna "
+                "scrittura: la coppia resta a questa data; se non vuoi aspettare, ripristina una "
+                "copia di sicurezza della slave di prima degli affari." % (n.b, _moved(_at(d, 0))))
     # deal_waits_b_market: (number, count); the mirror of `deal_waits_ai_moves` (R66 (3))
     return ("L'affare n. %s è scritto nella master e aspetta la slave, ma intanto nella slave %s "
             "ha fatto affari con altri club. Nessuna scrittura: ripristina la copia di sicurezza di "

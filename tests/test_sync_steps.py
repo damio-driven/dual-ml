@@ -187,7 +187,7 @@ class MasterStepTest(unittest.TestCase):
             for token in (B, C):
                 entry = layout.sheet_off(token)
                 struct.pack_into("<I", block, entry + layout.SHEET_INDEX, token & layout.CLUB_INDEX_MASK)
-        step = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base))
+        step = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base), accept_b_market=True)
         self.assertEqual((step.recipe, step.verdict.kind), ("return_b", gate.GO))
         self.assertEqual(codes(step)[0], ("market_carried", gate.NOTE, (88, "arrival", C, B)))
         self.assertEqual((clubs.squad(step.block, C), clubs.squad(step.block, B)), ([], [(5, 77), (8, 88)]))

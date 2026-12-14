@@ -143,14 +143,14 @@ class RealStepsTest(unittest.TestCase):
     def setUpClass(cls):
         cls.base, cls.real_master, cls.slave, cls.a, cls.b = real()
         cls.master = master_at_slaves_date(cls.real_master, cls.slave)
-        cls.step = steps.master_step(cls.master, cls.slave, cls.a, cls.b, cls.base)
+        cls.step = steps.master_step(cls.master, cls.slave, cls.a, cls.b, cls.base, accept_b_market=True)
 
     @classmethod
     def tearDownClass(cls):
         cls.base = cls.real_master = cls.slave = cls.master = cls.step = None
 
     def test_roma_behind_gets_the_note_and_the_return_as_before(self):
-        step = steps.master_step(self.real_master, self.slave, self.a, self.b, self.base)
+        step = steps.master_step(self.real_master, self.slave, self.a, self.b, self.base, accept_b_market=True)
         self.assertEqual(step.verdict.kind, gate.GO)
         self.assertEqual(codes(step.verdict.findings)[0], ("b_market_waiting", gate.NOTE, (5, D(2026, 8, 20))))
         r = bytes(returnb.return_b(self.real_master, self.slave, self.a, self.b).block)
@@ -176,7 +176,7 @@ class RealStepsTest(unittest.TestCase):
         written = self.step.block
         self.assertEqual(aimoves.differences(written, self.slave, self.base, self.a, self.b),
                          aimoves.Differences((), (), ()))
-        again = steps.master_step(written, self.slave, self.a, self.b, self.base)
+        again = steps.master_step(written, self.slave, self.a, self.b, self.base, accept_b_market=True)
         self.assertEqual((again.recipe, again.block, again.verdict.kind), ("return_b", None, gate.GO))
         self.assertEqual(again.b_digest, self.step.b_digest)
 
@@ -629,7 +629,7 @@ class CarryTest(unittest.TestCase):
         self.assertEqual(codes(market.refusals(bytes(master), bytes(slave), A, B, got.market, got.ai)),
                          [("market_full", gate.STOP, (78, C))])
         self.assertEqual(market.refusals(bytes(master), bytes(slave), A, B, got.market), [])
-        step = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base))
+        step = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base), accept_b_market=True)
         self.assertEqual(step, steps.Step("none", None, gate.verdict(
             [gate.Finding("market_full", gate.STOP, (78, C))])))
 
@@ -692,7 +692,7 @@ class StepsTest(unittest.TestCase):
 
     def test_master_behind_notes_the_moves_and_returns_as_before(self):
         master, slave, base = self.sold_world(D(2026, 8, 20), SAME)
-        step = steps.master_step(master, slave, A, B, base)
+        step = steps.master_step(master, slave, A, B, base, accept_b_market=True)
         self.assertEqual(step.recipe, "return_b")
         self.assertEqual(codes(step.verdict.findings)[0], ("b_market_waiting", gate.NOTE, (1, SAME)))
         self.assertIsNone(step.b_digest)
@@ -701,7 +701,7 @@ class StepsTest(unittest.TestCase):
 
     def test_same_date_carry_before_the_return(self):
         master, slave, base = self.sold_world()
-        step = steps.master_step(master, slave, A, B, base)
+        step = steps.master_step(master, slave, A, B, base, accept_b_market=True)
         moves = aimoves.differences(master, slave, base, A, B).market
         carried, _ = market.carry(master, slave, base, A, B, (), moves)
         self.assertEqual((step.recipe, step.verdict.kind), ("return_b", gate.GO))
@@ -711,7 +711,7 @@ class StepsTest(unittest.TestCase):
                           ("players_returned", gate.NOTE, ())])
         self.assertEqual(step.b_digest, overlay.club_digest(slave, B))
         # the next steps: nothing left in the master, the slave's loop checks clean
-        again = steps.master_step(step.block, slave, A, B, base)
+        again = steps.master_step(step.block, slave, A, B, base, accept_b_market=True)
         self.assertEqual((again.block, again.verdict.kind), (None, gate.GO))
         loop_step = steps.slave_step(step.block, slave, A, B, step.b_digest, base)
         self.assertEqual(loop_step.recipe, "loop_slave")
@@ -727,7 +727,7 @@ class StepsTest(unittest.TestCase):
             syncfake.put_player(block, 9, 90, NONE)
         syncfake.put_player(slave, 9, 90, B)
         syncfake.put_squad(slave, B, [(5, 77), (6, 78), (9, 90)])
-        step = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base))
+        step = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base), accept_b_market=True)
         self.assertEqual(step.verdict.kind, gate.GO)
         self.assertEqual(codes(step.verdict.findings)[:3],
                          [("ai_undone", gate.NOTE, (88, "arrival", B, C)),
@@ -739,7 +739,7 @@ class StepsTest(unittest.TestCase):
     def test_master_later_stops(self):
         master, slave, base = self.sold_world(D(2026, 8, 27), SAME)
         with unittest.mock.patch.object(returnb, "place_cup_winners") as recipe:
-            step = steps.master_step(master, slave, A, B, base)
+            step = steps.master_step(master, slave, A, B, base, accept_b_market=True)
         recipe.assert_not_called()
         self.assertEqual(step, steps.Step("none", None, gate.verdict(
             [gate.Finding("b_market_jump", gate.STOP, (1, D(2026, 8, 27)))])))
@@ -763,7 +763,7 @@ class StepsTest(unittest.TestCase):
         sold(slave, 6, 78, E, [(5, 77)], full[1:] + [(6, 78)])
         syncfake.put_player(slave, 100, 1000, NONE)               # E released one in the slave
         with unittest.mock.patch.object(returnb, "return_b") as recipe:
-            step = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base))
+            step = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base), accept_b_market=True)
         recipe.assert_not_called()
         self.assertEqual(step, steps.Step("none", None, gate.verdict(
             [gate.Finding("market_full", gate.STOP, (78, E))])))
@@ -771,14 +771,14 @@ class StepsTest(unittest.TestCase):
     def test_the_step_checks_the_carry_on_the_returns_block(self):
         master, slave, base = self.sold_world()
         with unittest.mock.patch.object(squads, "club_add", return_value=1):   # the append lost
-            step = steps.master_step(master, slave, A, B, base)
+            step = steps.master_step(master, slave, A, B, base, accept_b_market=True)
         self.assertEqual((step.block, step.verdict.kind, step.b_digest), (None, gate.STOP, None))
         self.assertIn(("market_not_carried", gate.STOP, (78,)), codes(step.verdict.findings))
 
     def test_a_stop_of_the_classification_comes_first(self):
         master, slave, base = market_world()
         sold(slave, 6, 78, C, [(5, 77)], [(8, 88)])               # half written in the slave
-        for step in (steps.master_step(bytes(master), bytes(slave), A, B, bytes(base)),
+        for step in (steps.master_step(bytes(master), bytes(slave), A, B, bytes(base), accept_b_market=True),
                      steps.slave_step(bytes(master), bytes(slave), A, B, None, bytes(base))):
             self.assertEqual((step.block, codes(step.verdict.findings)),
                              (None, [("market_half_written", gate.STOP, (78, "slave"))]))
@@ -789,14 +789,14 @@ class StepsTest(unittest.TestCase):
         # master step stops, E's list keeps him
         master, slave, base = market_world()
         sold(slave, 6, 78, NONE, [(5, 77)], None)
-        first = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base))
+        first = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base), accept_b_market=True)
         self.assertEqual(codes(first.verdict.findings)[0], ("market_carried", gate.NOTE, (78, "departure", B, NONE)))
         written = bytearray(first.block)
         syncfake.put_player(written, 6, 78, E)
         put_joined(written, 6, D(2026, 8, 24))
         syncfake.put_squad(written, E, [(6, 78)])
         with unittest.mock.patch.object(market, "carry", side_effect=AssertionError("carried")):
-            step = steps.master_step(bytes(written), bytes(slave), A, B, bytes(base))
+            step = steps.master_step(bytes(written), bytes(slave), A, B, bytes(base), accept_b_market=True)
         self.assertEqual(step, steps.Step("none", None, gate.verdict(
             [gate.Finding("market_master_moved", gate.STOP, (78,))])))
 
@@ -805,9 +805,29 @@ class StepsTest(unittest.TestCase):
         deal = unittest.mock.Mock(state="master_written", number=3, date=SAME, kind="sale_ab", player=1)
         with unittest.mock.patch.object(deals, "explained", return_value=frozenset()), \
                 unittest.mock.patch.object(market, "carry", side_effect=AssertionError("carried")):
-            step = steps.master_step(master, slave, A, B, base, [deal])
+            step = steps.master_step(master, slave, A, B, base, [deal], accept_b_market=True)
         self.assertEqual(step, steps.Step("none", None, gate.verdict(
             [gate.Finding("deal_waits_b_market", gate.STOP, (3, 1))])))
+
+    def test_d3_the_switch_off_stops_at_the_same_date_and_writes_nothing(self):
+        from dualml.sync import proven
+        self.assertFalse(proven.B_MARKET)
+        master, slave, base = self.sold_world()
+        with unittest.mock.patch.object(market, "carry", side_effect=AssertionError("carried")), \
+                unittest.mock.patch.object(returnb, "return_b", side_effect=AssertionError("returned")):
+            step = steps.master_step(master, slave, A, B, base)
+        self.assertEqual(step, steps.Step("none", None, gate.verdict(
+            [gate.Finding("b_market_not_proven", gate.STOP, (1,))])))
+        # behind: the waiting note and the return as before
+        m1, s1, b1 = self.sold_world(D(2026, 8, 20), SAME)
+        off = steps.master_step(m1, s1, A, B, b1)
+        self.assertEqual(off, steps.master_step(m1, s1, A, B, b1, accept_b_market=True))
+        self.assertEqual(codes(off.verdict.findings)[0], ("b_market_waiting", gate.NOTE, (1, SAME)))
+        # the switch on: the carry without the flag
+        with unittest.mock.patch.object(proven, "B_MARKET", True):
+            on = steps.master_step(master, slave, A, B, base)
+        self.assertEqual(on, steps.master_step(master, slave, A, B, base, accept_b_market=True))
+        self.assertEqual(codes(on.verdict.findings)[0], ("market_carried", gate.NOTE, (78, "departure", B, C)))
 
     def test_the_turn_rule_counts_only_the_ais_moves(self):
         # design sec 4.1: market moves never enter giro's `n`

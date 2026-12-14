@@ -8,8 +8,8 @@ acceptance flag only, and is full). Each change of a switch is one commit.
 
 Who may change a switch:
 
-- `TABLE_COPY`, `SEASON_CHANGE`, `PROBED_DEALS` and `DEAL_TERMS` change only on
-  the user's word.
+- `TABLE_COPY`, `SEASON_CHANGE`, `PROBED_DEALS`, `DEAL_TERMS` and `B_MARKET` change
+  only on the user's word.
 - `DEAL_KINDS` gains a function under the user's standing go-ahead of 03/12
   (Decision 7 of Phase 3): its on-game check passed cleanly, the controller
   reports to the user what was seen, and probes P-10 (cards and suspensions
@@ -52,6 +52,14 @@ The switches:
   of F-3 design sec 2.8.5 (`syncstep esegui --prova-partita-simulata` on a test
   pair, session S1); one commit per change.
 
+- `B_MARKET` (ruling R167, M6 review D3): the master's step at one date carries club B's
+  deals with third clubs made in the slave (`market.carry`: the record, the AI clubs'
+  lists and line-ups). The append to an AI club's list has never run on the game. Off,
+  that step stops `b_market_not_proven` with nothing written (the note
+  `b_market_waiting` still comes while the master is behind). It changes only on the
+  user's word, after the game check of b-market-design.md sec 5 (`syncstep esegui
+  --prova-mercato` on a test pair, session M7); one commit per change.
+
 Pure: this module imports nothing.
 """
 
@@ -63,3 +71,4 @@ PROBED_DEALS: frozenset[str] = frozenset({
 DEAL_TERMS: frozenset[str] = frozenset()
 SEASON_CHANGE = False
 CLASH_LEG_ACCEPT = False
+B_MARKET = False

@@ -2,6 +2,7 @@
 
     python -m dualml.syncstep stato
     python -m dualml.syncstep esegui [--si] [--prova-passi-6-7] [--prova-partita-simulata]
+                                     [--prova-mercato]
     python -m dualml.syncstep verifica
     python -m dualml.syncstep fotografa
     python -m dualml.syncstep nascita [--si] [--coppia-di-prova [--conferma-slot N]]
@@ -36,10 +37,12 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
             the master's slot number asked (or `--conferma-slot N`; `--si` never
             skips it) before the first save. Only a test pair whose mark fits takes
             a test flag (`--prova-affari`, `--prova-passi-6-7`, `--prova-tabelle`,
-            `--prova-partita-simulata`: `_GATED`, `_gate_ok`). F-3 [Q2-A]: `esegui
+            `--prova-partita-simulata`, `--prova-mercato`: `_GATED`, `_gate_ok`). F-3 [Q2-A]: `esegui
             --prova-partita-simulata` runs the slave's accept path of a match the master's
             game simulated after a clash (`steps.slave_step`'s `accept_clash_leg`) with
-            `proven.CLASH_LEG_ACCEPT` off (the game check of F-3 design sec 2.8.5).
+            `proven.CLASH_LEG_ACCEPT` off (the game check of F-3 design sec 2.8.5). R167:
+            `esegui --prova-mercato` runs the master's carry of club B's market with
+            `proven.B_MARKET` off (`steps.master_step`'s `accept_b_market`; session M7).
 `tabelle`   the master's tables copied into the slave right after `esegui`
             wrote its transplant, before the save and reload (acceptance check
             T-1): the copy rule on the master's region photograph and the live
@@ -187,11 +190,15 @@ PROVA_AFFARI_FLAG = "--prova-affari"
 # F-3 [Q2-A] (R96, design sec 2.8.5): the acceptance-only accept path of a match the master's game
 # simulated after a clash, with `proven.CLASH_LEG_ACCEPT` off; on a test pair only (`_GATED`)
 PROVA_PARTITA_FLAG = "--prova-partita-simulata"
+# R167 (M6 review D3): the acceptance-only carry of club B's market with `proven.B_MARKET` off;
+# on a test pair only (`_GATED`)
+PROVA_MERCATO_FLAG = "--prova-mercato"
 TEST_BIRTH_FLAG = "--coppia-di-prova"     # ruling R91: `nascita` of a test pair
 # R74 (7): the master's slot, only with --prova-affari (`esegui`, `affare`, `riscatto`) or with
 # --coppia-di-prova (`nascita`)
 SLOT_OPTION = "--conferma-slot"
-_COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG, PROVA_AFFARI_FLAG, PROVA_PARTITA_FLAG),
+_COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG, PROVA_AFFARI_FLAG, PROVA_PARTITA_FLAG,
+                                     PROVA_MERCATO_FLAG),
              "verifica": (),
              "fotografa": (), "nascita": (YES_FLAG, TEST_BIRTH_FLAG),
              "tabelle": (YES_FLAG, PROVA_TABELLE_FLAG), "misura": ()}
@@ -199,8 +206,9 @@ _COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG, PROVA_AFFARI_FLAG, PR
 _SLOT_NEEDS = {"esegui": PROVA_AFFARI_FLAG, "nascita": TEST_BIRTH_FLAG}
 # ruling R91: the test flags that run only on a test pair whose mark fits (`_gate_ok`). T2 (R137
 # (4)): PROVA_FLAG and PROVA_TABELLE_FLAG too - `_esegui` and `_tabelle` call the gate; F-3:
-# PROVA_PARTITA_FLAG (`_esegui`)
-_GATED = frozenset({PROVA_AFFARI_FLAG, PROVA_FLAG, PROVA_TABELLE_FLAG, PROVA_PARTITA_FLAG})
+# PROVA_PARTITA_FLAG (`_esegui`); R167: PROVA_MERCATO_FLAG (`_esegui`)
+_GATED = frozenset({PROVA_AFFARI_FLAG, PROVA_FLAG, PROVA_TABELLE_FLAG, PROVA_PARTITA_FLAG,
+                    PROVA_MERCATO_FLAG})
 VOLTE_FLAG = "--volte"
 MISURA_DEFAULT = 20
 
@@ -692,12 +700,14 @@ def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str 
 
 
 def _step(role: str, live: bytes, photo: bytes, p: pair.Pair, prova: bool,
-          base: bytes | None, accept: bool = False) -> steps.Step:
+          base: bytes | None, accept: bool = False, market: bool = False) -> steps.Step:
     """The step of the loaded world, every deal of the pair passed (R66 (6)). `accept` (F-3
     [Q2-A], `--prova-partita-simulata`): the slave's step takes the accept path of a match the
-    master's game simulated after a clash, the switch off."""
+    master's game simulated after a clash, the switch off. `market` (R167, `--prova-mercato`):
+    the master's step carries club B's market with `proven.B_MARKET` off."""
     if role == "master":
-        return steps.master_step(live, photo, p.a, p.b, base, pending_deals=p.deals)
+        return steps.master_step(live, photo, p.a, p.b, base, pending_deals=p.deals,
+                                 accept_b_market=market)
     if prova:
         return prova_slave_step(photo, live, p.a, p.b, p.b_digest, base, pending_deals=p.deals)
     return steps.slave_step(photo, live, p.a, p.b, p.b_digest, base, pending_deals=p.deals,
@@ -963,7 +973,8 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
         say(refused)
         return 1
     try:
-        step = _step(role, live, photo, p, prova, _base(env, p), PROVA_PARTITA_FLAG in flags)
+        step = _step(role, live, photo, p, prova, _base(env, p), PROVA_PARTITA_FLAG in flags,
+                     PROVA_MERCATO_FLAG in flags)
     except fileio.Unreadable as e:                     # a base held now (F-5)
         say(synctext.file_busy(e, synctext.AGAIN_COMMAND))
         return 1

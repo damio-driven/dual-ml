@@ -115,7 +115,7 @@ class ClassifyTest(unittest.TestCase):
         moves, stops = aimoves.classify(bytes(master), bytes(slave), base, A, B)
         self.assertEqual((moves, codes(stops)), ((), [("slave_departure", gate.STOP, (78, C))]))
         with mock.patch.object(aimoves, "undo") as undo:
-            step = steps.master_step(bytes(master), bytes(slave), A, B, base)
+            step = steps.master_step(bytes(master), bytes(slave), A, B, base, accept_b_market=True)
         undo.assert_not_called()
         self.assertEqual((step.verdict.kind, codes(step.verdict.findings)[0]),
                          (gate.GO, ("market_carried", gate.NOTE, (78, "departure", B, C))))
@@ -130,7 +130,7 @@ class ClassifyTest(unittest.TestCase):
         syncfake.put_squad(slave, C, [])
         moves, stops = aimoves.classify(bytes(master), bytes(slave), base, A, B)
         self.assertEqual((moves, codes(stops)), ((), [("slave_arrival", gate.STOP, (88, C))]))
-        step = steps.master_step(bytes(master), bytes(slave), A, B, base)
+        step = steps.master_step(bytes(master), bytes(slave), A, B, base, accept_b_market=True)
         self.assertEqual((step.verdict.kind, codes(step.verdict.findings)[0]),
                          (gate.GO, ("market_carried", gate.NOTE, (88, "arrival", C, B))))
         self.assertEqual(clubs.squad(step.block, C), [])

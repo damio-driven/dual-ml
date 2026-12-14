@@ -83,6 +83,7 @@ GATE = {
     "deal_waits_b_market": (gate.STOP, (3, 5)),
     "market_master_moved": (gate.STOP, (88,)),
     "market_not_b_deal": (gate.STOP, (88, C_TOK)),
+    "b_market_not_proven": (gate.STOP, (5,)),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -168,6 +169,13 @@ class MarketTextTest(unittest.TestCase):
                          "Nella slave Giulio Vinciati è passato a Torino, ma non riesco a capire se "
                          "l'affare è di Benevento o della IA: nessuna scrittura. Per continuare "
                          "ripristina una copia di sicurezza della slave di prima di quel trasferimento.")
+
+    def test_m6_not_proven(self):
+        self.assertEqual(self.f("b_market_not_proven"),
+                         "Nella slave Benevento ha fatto affari con altri club (5 giocatori): portarli "
+                         "nella master è pronto ma non ancora acceso, finché non sarà provato sul gioco. "
+                         "Nessuna scrittura: la coppia resta a questa data; se non vuoi aspettare, "
+                         "ripristina una copia di sicurezza della slave di prima degli affari.")
 
     def test_short_data_does_not_raise(self):
         for code in T.MARKET_CODES:
