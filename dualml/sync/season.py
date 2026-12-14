@@ -1,11 +1,19 @@
-"""The season's end as the product sees it (Phase 4, Task 15 light; T12, 14/12/2026).
+"""The season's end as the product sees it (Phase 4: Task 15 light and Task 17).
 
-Two read-only facts and nothing else: the coach's `sacked` flag, and how many league matches
-a club has left (the generic objective reminder, Q5 = B). The owner decided (R143, choice 3)
+Task 15 light (T12, 14/12/2026): two read-only facts, the coach's `sacked` flag and how many league
+matches a club has left (the generic objective reminder, Q5 = B). The owner decided (R143, choice 3)
 that DualML does not watch places or zones: no standing, no table, no objective is read here.
+Task 17 (T13, 14/12/2026): the comparison before the season-change transplant (`change_check`,
+`same_promotions`, `league_comps`), club B's squad at the change (`squad_change`) and the proof that
+the master holds the slave's league (`league_bytes_equal`). The transplants themselves are
+`transplant.season_slave` and `transplant.season_master`.
 Pure: whole blocks in, plain values out; inputs are never mutated.
 """
-from dualml.sync import SyncError, bmatches, check_size, layout as L, matches
+from collections.abc import Iterable
+
+from dualml import blockmap
+from dualml.sync import (SyncError, bmatches, check_size, clubs, gate, layout as L, matches,
+                         order, standings)
 
 
 def sacked(block: bytes) -> bool:
@@ -51,6 +59,125 @@ def league_equal(master: bytes, slave: bytes, b: int) -> bool:
     if league is None:
         raise SyncError("club 0x%X has no league in the slave" % b)
     return bmatches.league_pairings(master, league) == bmatches.league_pairings(slave, league)
+
+
+def league_bytes_equal(master: bytes, slave: bytes, comp: int) -> bool:
+    """Task 17 (T13): True when competition `comp` is byte for byte the same in the two blocks: its
+    matchday array range, its detail records range and its order list (`transplant._league_copy`'s
+    three ranges). The ranges must lie at the same offsets in both blocks, else False (a calendar
+    written elsewhere is not equal); a competition without a league range raises SyncError.
+    Read only. The stronger sibling of `league_equal` (which compares pairings by B's club): the
+    master leg's own proof, plan Task 17's `league_equal(master, slave, L)`."""
+    ranges = order.league_ranges(slave, comp)
+    if order.league_ranges(master, comp) != ranges:
+        return False
+    off = order.list_off(slave, comp)
+    if order.list_off(master, comp) != off:
+        return False
+    span = [*ranges, (off, off + len(order.members(slave, comp)) * L.ORDER_TOKEN)]
+    return all(master[lo:hi] == slave[lo:hi] for lo, hi in span)
+
+
+def league_comps(block: bytes) -> tuple[int, ...]:
+    """Task 17 (T13): the leagues of `block`, in competition order: the competitions of its matchday
+    array in which some club has at least `LEAGUE_MIN_RECORDS` records, the definition of
+    `matches.league_of` (proven). The two-club qualifier ties, which the two worlds draw each for
+    itself at the change (stage 20e: `0x0402` ... `0x2002`, eight, 2 clubs and 1 matchday), are no
+    league and so are left out. Measured on `e_M_0701`: 99 competitions in the array, 21 leagues,
+    none of the eight among them."""
+    records: dict[int, dict[int, int]] = {}
+    for md in matches.matchdays(block):
+        per_club = records.setdefault(md.comp, {})
+        for f in md.fixtures:
+            for club in (f.home, f.away):
+                per_club[club] = per_club.get(club, 0) + 1
+    return tuple(sorted(comp for comp, per_club in records.items()
+                        if max(per_club.values()) >= L.LEAGUE_MIN_RECORDS))
+
+
+def same_promotions(master: bytes, slave: bytes, comps: Iterable[int]) -> list[int]:
+    """Task 17: the competitions of `comps` whose member set (`order.members`) differs between the
+    two blocks, in the order given. A competition one block does not hold has no members there:
+    it differs unless both are empty."""
+    return [c for c in comps if order.members(master, c) != order.members(slave, c)]
+
+
+def change_check(master: bytes, slave: bytes, master_region: bytes | None, slave_region: bytes | None,
+                 comps: Iterable[int]) -> list[gate.Finding]:
+    """Task 17, step 4a: what must hold before the season transplant. Empty list = the comparison
+    holds. In this order:
+    1. the dates differ (a world moved between the advice and the write): stop `season_past_meeting`,
+       data `(slave's date, master's date)`; nothing else is compared. The seasons of two blocks
+       with the same date are the same (`standings.season_year`): no separate check;
+    2. `same_promotions` not empty: stop `promotions_differ`, data = the competitions;
+    3. a region None: stop `season_no_tables`;
+    4. both regions there and `standings.plan_copy` holds a SKIP or a COPY_DIR: stop
+       `season_tables_moved`, data `(their count,)`.
+    Stops 2 to 4 are all reported when they all hold."""
+    ds, dm = blockmap.current_date(slave), blockmap.current_date(master)
+    if ds != dm or ds is None:
+        return [gate.Finding("season_past_meeting", gate.STOP, (ds, dm))]
+    found = []
+    moved = same_promotions(master, slave, comps)
+    if moved:
+        found.append(gate.Finding("promotions_differ", gate.STOP, tuple(moved)))
+    if master_region is None or slave_region is None:
+        found.append(gate.Finding("season_no_tables", gate.STOP))
+    else:
+        bad = [v for v in standings.plan_copy(master_region, slave_region)
+               if v.verdict in (standings.SKIP, standings.COPY_DIR)]
+        if bad:
+            found.append(gate.Finding("season_tables_moved", gate.STOP, (len(bad),)))
+    return found
+
+
+def _club_in(block: bytes, slot: int, player: int) -> int:
+    """The club field of record `slot` of `block`; SyncError unless the slot holds `player`."""
+    found = clubs.player_id(block, slot)
+    if found != player:
+        raise SyncError("slot %d holds player %d, expected %d" % (slot, found, player))
+    return clubs.player_club(block, slot)
+
+
+def squad_change(master: bytes, slave: bytes, base: bytes | None, b: int
+                 ) -> tuple[tuple[int, ...], tuple[gate.Finding, ...]]:
+    """Task 17: club B's squad at the season change, by player id (`clubs.squad`, slots masked), in
+    the master, the slave and `base` (the block the slave received at 30/06):
+    - in the master's and the base's B, not in the slave's: the slave's pending agreement was
+      executed by its own change (stage 17: Kofler, Trepy, Sulev, Akarakiri; stage 20e: three
+      players): the player is in the first tuple, in id order; the master is the world (design
+      section 9, decision 1) and he comes back into B's squad with the transplant;
+    - in the base's and the slave's B, not in the master's: stop `ai_move_at_change` (player,):
+      the master's AI took him since 30/06;
+    - in the master's B only: stop `ai_move_at_change` (player,): the master's AI brought him;
+    - in the slave's B only: stop `slave_arrival` (player, his club in the master), as Task 6.
+    `base` None with any difference: one stop `ai_move_no_base` (the number of players), and no
+    first tuple. Stops in player-id order. A slot that holds another player than the squad says
+    raises SyncError."""
+    in_master = {pid: slot for slot, pid in clubs.squad(master, b)}
+    in_slave = {pid: slot for slot, pid in clubs.squad(slave, b)}
+    in_base = {pid for _, pid in clubs.squad(base, b)} if base is not None else set()
+    agreed: list[int] = []
+    stops: list[gate.Finding] = []
+    unbased = 0
+    for pid in sorted(set(in_master) | set(in_slave)):
+        m, s = pid in in_master, pid in in_slave
+        if m and s:
+            continue
+        if base is None:
+            unbased += 1
+        elif m and pid in in_base:
+            agreed.append(pid)
+        elif s and pid in in_base:
+            stops.append(gate.Finding("ai_move_at_change", gate.STOP, (pid,)))
+        elif m:
+            stops.append(gate.Finding("ai_move_at_change", gate.STOP, (pid,)))
+        else:
+            stops.append(gate.Finding("slave_arrival", gate.STOP,
+                                      (pid, _club_in(master, in_slave[pid], pid))))
+    if unbased:
+        return (), (gate.Finding("ai_move_no_base", gate.STOP, (unbased,)),)
+    return tuple(agreed), tuple(stops)
 
 
 def find_copy(store, name: str, sha256: str, after: int | None = None) -> int | None:

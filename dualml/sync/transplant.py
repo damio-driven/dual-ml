@@ -4,10 +4,11 @@ Inputs are never mutated. A recipe that cannot run safely raises SyncError and
 returns nothing. The live pointer of the receiving block is never changed.
 """
 import datetime
+import struct
 from dataclasses import dataclass
 
 from dualml import blockmap
-from dualml.sync import SyncError, bmatches, clubs, layout as L, order, overlay
+from dualml.sync import SyncError, bmatches, clubs, layout as L, matches, order, overlay, standings
 
 
 @dataclass(frozen=True)
@@ -242,3 +243,119 @@ def loop_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool
     lost = bmatches.lost_placements(slave, bytes(out), b, league)
     return LoopResult(out, days, done.kept, daycal, agenda, recomputed, done.skipped, ai_played,
                       lost, records_differ, squad_differs, done.overwritten, needs_timestate)
+
+
+@dataclass(frozen=True)
+class SeasonResult:
+    """Output of `season_slave`: the block to write and what the recipe did."""
+    block: bytearray
+    league: int                       # B's league `L` in the master (the new season's draw)
+    same_league: bool                 # A plays `L` too
+    reordered: int                    # matchdays of `L` whose first record changed (B first)
+    list_swapped: bool                # `L`'s order list was changed (a swap was made)
+    daycal_changed: int               # per-day calendar entries changed by the rebuild
+
+
+def _swap_in_list(out: bytearray, comp: int, first: int, second: int) -> bool:
+    """Swap the entries holding the tokens `first` and `second` in `comp`'s order list of `out`;
+    True when the list changed. A token that is not in the list raises SyncError."""
+    lo = order.list_off(bytes(out), comp)
+    count = len(order.members(bytes(out), comp))
+    tokens = list(struct.unpack_from("<%dI" % count, out, lo))
+    for token in (first, second):
+        if token not in tokens:
+            raise SyncError("club 0x%X is not in the order list of competition 0x%X" % (token, comp))
+    i, j = tokens.index(first), tokens.index(second)
+    if i == j:
+        return False
+    tokens[i], tokens[j] = tokens[j], tokens[i]
+    struct.pack_into("<%dI" % count, out, lo, *tokens)
+    return True
+
+
+def season_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool = False, *,
+                 allow_skipped_change: bool = False) -> SeasonResult:
+    """Task 17 (Phase 4), step 4b: the slave's block at the season change (sec 4 of the
+    reference "season-change transplant"; run on the game as `ssntransplant.py --write`, stage 17
+    section 2.4, same league, and as stage 20f-1's `ssnw`, different leagues, R = 36).
+
+    `master` = the master's photograph at 01/07 after its own change; `slave` = the live slave at
+    the same date after its own change. Both at the same date, else SyncError, unless
+    `allow_skipped_change` (the T3 case: the slave jumped across the change from inside the
+    season; never passed by product code, the stage-13 golden only), which needs the master not
+    earlier than the slave. Steps:
+    1. `L` = B's league in the master, the new season's draw.
+    2. World = the master with `L` reordered B-first (`order.reorder`): R matchdays change, 36 of
+       38 for Roma + Wrexham and for Roma + Cagliari, 0 when B is already first (T3). Same league
+       or not, the same reorder.
+    3. `overlay.start_from_master(world, slave, a, b)`: the master's whole block; the slave's
+       tail (the objective table included, R142), user formation and both user clubs' markers;
+       the live pointer never written.
+    4. `L`'s order list, in the master's: same league, A and B swapped (T1: "live user at 5 ->
+       0"); different leagues, B swapped with entry 0 (W-A: Wrexham was entry 18; T3: already 0).
+       `list_swapped` = a swap changed the list.
+    5. `overlay.copy_date`; TIMESTATE never.
+    6. `keep_b_players` True: B's player records and squad parts from the slave
+       (`overlay.keep_club_players`, which refuses a player whose club differs between the
+       worlds); the product passes False: B's records are the master's, as T1 ran.
+    7. `overlay.rebuild_daycal(out, b)` (the season rule, Task 3b).
+    Inputs are never mutated. Not done here: the table copy (a region), the master's league leg
+    (`season_master`), any write into a game."""
+    overlay.check_pair(master, slave, a, b)
+    dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
+    if dm is None or ds is None:
+        raise SyncError("a block has no valid current date (master %s, slave %s)" % (dm, ds))
+    if allow_skipped_change:
+        if dm < ds:
+            raise SyncError("the master's date %s is earlier than the slave's %s" % (dm, ds))
+    elif dm != ds:
+        raise SyncError("the worlds are at different dates (master %s, slave %s): both must stand "
+                        "at the date of the season change" % (dm, ds))
+    league = matches.league_of(master, b)
+    if league is None:
+        raise SyncError("club 0x%X has no league in the master" % b)
+    same = matches.league_of(master, a) == league
+    reordered = sum(1 for md in matches.league_matchdays(master, league)
+                    if any(b in (f.home, f.away) for f in md.fixtures)
+                    and not any(f.position == 0 and b in (f.home, f.away) for f in md.fixtures))
+    world = order.reorder(master, league, b)
+    out = overlay.start_from_master(world, slave, a, b)
+    if same:
+        swapped = _swap_in_list(out, league, a, b)
+    else:
+        lo = order.list_off(bytes(out), league)
+        entry0 = struct.unpack_from("<I", out, lo)[0]
+        swapped = _swap_in_list(out, league, entry0, b)
+    overlay.copy_date(out, master)
+    if keep_b_players:
+        overlay.keep_club_players(out, slave, master, b)
+    daycal = overlay.rebuild_daycal(out, b)
+    return SeasonResult(out, league, same, reordered, swapped, daycal)
+
+
+def season_master(master: bytes, season_block: bytes, a: int, b: int) -> bytearray:
+    """Task 17 (Phase 4), row 3f: the master's block with B's league `L` written from the written
+    season block (the slave's, B first): `L`'s matchday array, detail records and order list
+    (`_league_copy`), nothing else. No player record, no squad part (stage 20f-1b: the S1m
+    first attempt wrote 29 stale `+0x113` bytes when it copied B's records). Different leagues
+    only (a same-league master holds `L` as it is): SyncError otherwise. The master must stand
+    at the season block's date (the 01/07 photograph): a later master would lose its own played
+    records of `L`, an earlier one is not at the change; either raises SyncError. With R = 0
+    (B already first in the master's draw) the result equals the input. Inputs never mutated."""
+    for what, block in (("master", master), ("season block", season_block)):
+        if not blockmap.is_consistent(block):
+            raise SyncError("the %s is not a loaded career" % what)
+    dm, ds = blockmap.current_date(master), blockmap.current_date(season_block)
+    if dm is None or dm != ds:
+        raise SyncError("the master is at %s, the season block at %s: the master leg is written "
+                        "only into the master of the same date" % (dm, ds))
+    league = matches.league_of(season_block, b)
+    if league is None:
+        raise SyncError("club 0x%X has no league in the season block" % b)
+    if matches.league_of(master, a) == league:
+        raise SyncError("clubs 0x%X and 0x%X play the same league: the master leg is for different "
+                        "leagues only" % (a, b))
+    out = bytearray(master)
+    for lo, hi in _league_copy(master, season_block, league):
+        out[lo:hi] = season_block[lo:hi]
+    return out
