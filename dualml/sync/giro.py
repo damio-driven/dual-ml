@@ -470,6 +470,13 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
 
     First of all (before every row, T12): the pair is checked, then the coach's sacked flag of
     each world (the slave's first): blocked `sacked`, data = (role,), the pair ends there.
+    Then the season-change rows 3a-3c and 3f (`season_move`, with `base_date` - read from `base`
+    when not given - and `season_change`, `proven.SEASON_CHANGE` when not given), which return
+    before row 1. Row 3 (T12): the master on 30/06 with the slave before it: slave,
+    `season_align`, may advance; a master stop after 30/06: blocked `season_end`. Row 3d, after
+    the deal rows and the master's moves (M0): both on 30/06: master `season_sync` while club
+    B's digest is not the slave's, slave `season_sync` while the base is older than 30/06, then
+    master `season_master_change`, may advance.
     """
     overlay.check_pair(master, slave, a, b)
     for role, world in (("slave", slave), ("master", master)):

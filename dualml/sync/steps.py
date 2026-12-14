@@ -92,13 +92,13 @@ def _sacked_stop(master: bytes, slave: bytes) -> list[gate.Finding]:
 
 
 def _season_hold(master: bytes, slave: bytes, a: int, b: int, base: bytes | None,
-                 slave_side: bool) -> bool:
+                 for_slave: bool) -> bool:
     """T12, Task 16: while the turn rule is in a season-change state (`giro.season_move`: rows
     3a-3c, 3f), and for the slave while the master waits on 30/06 (`giro.season_align`), the
     steps write nothing: the owner presses «Stagione successiva» (the transplant and the
     master leg are the season step's, not these steps')."""
     return (giro.season_move(master, slave, a, b, base) is not None
-            or (slave_side and giro.season_align(master, slave)))
+            or (for_slave and giro.season_align(master, slave)))
 
 
 def _master_written(pending_deals: Sequence[deals.Deal]) -> list[deals.Deal]:
