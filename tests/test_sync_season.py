@@ -288,6 +288,13 @@ def smove(master, slave, digest=None, **kw):
     return giro.next_move(bytes(master), bytes(slave), A, B, digest, **kw)
 
 
+def base_at(slave, day):
+    """A base block for a row that needs one: the slave's block dated `day` (T14 fix round, M1)."""
+    base = bytearray(slave)
+    syncfake.set_date(base, day)
+    return bytes(base)
+
+
 def pair_at(dm, ds):
     """The synthetic pair of `giro` tests with the two dates; B's digest of the slave."""
     master, slave = G.at(dm, ds)
@@ -529,9 +536,10 @@ class SeasonChangeRowsTest(unittest.TestCase):
 
     def test_both_at_01_07_ask_the_season_transplant(self):
         master, slave, digest = pair_at(MEET, MEET)
-        m = smove(master, slave, digest, base_date=END, season_change=True)
+        base = base_at(slave, END)
+        m = smove(master, slave, digest, base=base, base_date=END, season_change=True)
         self.assertEqual((m.world, m.reason, m.may_advance, m.blocked), ("slave", "season_transplant", False, ""))
-        m = smove(master, slave, digest, base_date=END, season_change=False)
+        m = smove(master, slave, digest, base=base, base_date=END, season_change=False)
         self.assertEqual((m.blocked, m.may_advance), ("season_change_unproven", False))
 
     def test_a_base_of_the_new_season_is_no_transplant(self):
@@ -558,7 +566,7 @@ class SeasonChangeRowsTest(unittest.TestCase):
         base = bytearray(slave)
         syncfake.set_date(base, END)
         a = smove(master, slave, digest, base=bytes(base), season_change=True)
-        b = smove(master, slave, digest, base_date=END, season_change=True)
+        b = smove(master, slave, digest, base=bytes(base), base_date=END, season_change=True)
         self.assertEqual(a, b)
         self.assertEqual(a.reason, "season_transplant")
         # an explicit base_date wins over the base block's
@@ -955,9 +963,10 @@ class RealSeasonRowsTest(unittest.TestCase):
     def test_both_at_01_07_ask_the_transplant(self):
         master, slave = dump20("e_M_0701"), dump20("e_S_0701")
         a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
-        m = giro.next_move(master, slave, a, b, None, base_date=END, season_change=True)
+        base = base_at(slave, END)
+        m = giro.next_move(master, slave, a, b, None, base=base, base_date=END, season_change=True)
         self.assertEqual((m.world, m.reason, m.may_advance, m.blocked), ("slave", "season_transplant", False, ""))
-        m = giro.next_move(master, slave, a, b, None, base_date=END, season_change=False)
+        m = giro.next_move(master, slave, a, b, None, base=base, base_date=END, season_change=False)
         self.assertEqual(m.blocked, "season_change_unproven")
 
     @needs20("e_M_first", "e_S_0701")
@@ -1083,8 +1092,9 @@ class BaseUnknownTest(unittest.TestCase):
 
     def test_a_known_date_decides_as_before(self):
         master, slave, digest = pair_at(MEET, MEET)
-        self.assertEqual(smove(master, slave, digest, base_date=END).blocked, "season_change_unproven")
-        self.assertEqual(smove(master, slave, digest, base_date=END, season_change=True).reason,
+        base = base_at(slave, END)
+        self.assertEqual(smove(master, slave, digest, base=base, base_date=END).blocked, "season_change_unproven")
+        self.assertEqual(smove(master, slave, digest, base=base, base_date=END, season_change=True).reason,
                          "season_transplant")
 
     def test_the_birth_season_needs_no_base(self):

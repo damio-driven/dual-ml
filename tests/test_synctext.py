@@ -265,6 +265,8 @@ class TextTest(unittest.TestCase):
         self.assertIn("02/07/2027", f("season_past_meeting"))
         self.assertIn("01/07/2027", f("season_past_meeting"))
         self.assertIn(N.b, f("playoffs_not_covered"))
+        # R190: the stop also holds with the switch off, so it says plainly to stop and wait for an update
+        self.assertIn("aspetta un aggiornamento", f("playoffs_not_covered"))
         self.assertIn(N.a, f("coach_changed_club"))
         self.assertIn(N.b, f("season_received"))
         self.assertIn("«Esegui passaggio»", f("season_carry_missing"))

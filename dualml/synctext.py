@@ -749,7 +749,7 @@ def _season18(code: str, n: Names, data: tuple, version=None) -> str:
     if code == "playoffs_not_covered":                   # (role,)
         return ("%s è ai play-off: DualML non sa ancora portare i play-off nella master. La coppia "
                 "finisce qui: la carriera della slave può andare avanti da sola, ma non più al passo "
-                "con la master." % _role_club(n, _at(data, 0, "slave")))
+                "con la master. Per ora fermati qui e aspetta un aggiornamento di DualML." % _role_club(n, _at(data, 0, "slave")))
     if code == "coach_changed_club":                     # (role, token now)
         role = _at(data, 0, "slave")
         return ("Nella %s l'allenatore non allena più %s: la coppia è legata ai due club e finisce "

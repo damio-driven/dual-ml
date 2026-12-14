@@ -382,6 +382,8 @@ def season_move(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
             return move("master", "", False, "season_past_meeting", past)
         if not season_change:
             return move("master", "", False, "season_change_unproven")
+        if base is None:                        # T14 fix round, M1: the base file is gone, its date kept
+            return move("master", "", False, "season_base_unknown")
         unseen = season.case_stops(master, base, a, b)                       # Task 18a: before any write
         if unseen:
             return move("master", "", False, unseen[0].code, unseen[0].data)
@@ -506,8 +508,9 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
     First of all (before every row, T12): the pair is checked, then the coach's sacked flag of
     each world (the slave's first): blocked `sacked`, data = (role,), the pair ends there.
     With `season_change` on (Task 18a): before all of it the coach's club (`season.coach_stop`:
-    blocked `coach_changed_club`, data (role, token)), after the sacked check a club in the
-    promotion play-offs (`season.playoffs_stop`: blocked `playoffs_not_covered`, data (role,)).
+    blocked `coach_changed_club`, data (role, token)). After the sacked check, whatever the switch
+    says (R190: read only, it protects season 1 from the 30/06 sync), a club in the promotion
+    play-offs (`season.playoffs_stop`: blocked `playoffs_not_covered`, data (role,)).
     Row 3c (T14): with the switch on, a club of the pair relegated or the league case changed
     (`season.case_stops`) is blocked by that stop's code; the slave's agreement players still in the
     master's B (`season.departures`, R187 (c)): master, `season_carry`, no advance, before
@@ -527,7 +530,7 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
         season_change = proven.SEASON_CHANGE
     if season_change:
         # Task 18a, behind the switch: the coach took another club (before the pair check, which
-        # would raise a plain error); a club in the play-offs ends the pair
+        # would raise a plain error)
         seen = season.coach_stop(master, slave, a, b)
         if seen:
             return Move("master", "", False, None, None, seen[0].code, seen[0].data)
@@ -535,10 +538,9 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
     for role, world in (("slave", slave), ("master", master)):
         if season.sacked(world):
             return Move("master", "", False, None, turns.next_stop(master), "sacked", (role,))
-    if season_change:
-        seen = season.playoffs_stop(master, slave, a, b)
-        if seen:
-            return Move("master", "", False, None, turns.next_stop(master), seen[0].code, seen[0].data)
+    seen = season.playoffs_stop(master, slave, a, b)         # R190: read only, whatever the switch says
+    if seen:
+        return Move("master", "", False, None, turns.next_stop(master), seen[0].code, seen[0].data)
     due = deals.option_due(pending_deals, blockmap.current_date(master))
     remind = season.objective_reminder(master, slave, a, b)
     warn = (("option_due", due[0]) if due else ("objective_reminder", remind) if remind else ("", ()))

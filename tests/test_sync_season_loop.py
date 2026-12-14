@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 
 from dualml import blockmap
-from dualml.sync import clubs, gate, layout, order, season
+from dualml.sync import clubs, gate, giro, layout, order, season
 from tests import syncfake
 from tests.test_sync_season import dump17, dump20, needs20
 
@@ -80,6 +80,33 @@ class PlayoffsStopTest(unittest.TestCase):
             found = season.playoffs_stop(m, s, ROMA, WREXHAM)
         self.assertEqual([(f.code, f.data) for f in found],
                          [("playoffs_not_covered", ("slave",)), ("playoffs_not_covered", ("master",))])
+
+
+class PlayoffsSwitchOffTest(unittest.TestCase):
+    """T14 fix round, R190 (M2): the play-off stop is read only and protects season 1, so the turn
+    rule applies it whatever `SEASON_CHANGE` says."""
+
+    @needs20("c_M_0628_load", "c_S_0613")
+    def test_a_play_off_club_stops_the_turn_rule_with_the_switch_off(self):
+        m, s = dump20("c_M_0628_load"), dump20("c_S_0613")
+        real = order.members
+
+        def members(block, comp):
+            got = list(real(block, comp))
+            if comp == layout.PLAYOFF_COMPS[0]:
+                got.append(ROMA if block is m else WREXHAM)
+            return got
+        for switch in (False, True, None):
+            with self.subTest(switch=switch), mock.patch.object(order, "members", members):
+                move = giro.next_move(m, s, ROMA, WREXHAM, None, season_change=switch)
+            self.assertEqual((move.world, move.reason, move.may_advance, move.blocked, move.data),
+                             ("master", "", False, "playoffs_not_covered", ("slave",)))
+
+    @needs20("c_M_0628_load", "c_S_0613")
+    def test_no_play_off_club_leaves_the_switch_off_rule_as_it_was(self):
+        m, s = dump20("c_M_0628_load"), dump20("c_S_0613")
+        move = giro.next_move(m, s, ROMA, WREXHAM, None, season_change=False)
+        self.assertNotEqual(move.blocked, "playoffs_not_covered")
 
 
 class CaseStopsTest(unittest.TestCase):

@@ -637,8 +637,7 @@ def _season_common(master: bytes, slave: bytes, a: int, b: int, base: bytes | No
                    include_playoffs: bool = False) -> list[gate.Finding]:
     """The stops every season step looks at first, in this order (T14): the coach's club
     (Task 18a, before `overlay.check_pair`, which would raise a plain error), the pair, the sacked
-    flag (T12), the play-offs when asked, then what changed at the season change (Task 18a:
-    `season.case_stops`). A finding list means: stop, nothing written. SyncError propagates."""
+    flag (T12), the play-offs when asked, then what changed at the season change (Task 18a: `season.case_stops`). A finding list means: stop, nothing written. SyncError propagates."""
     found = season.coach_stop(master, slave, a, b)
     if found:
         return found
@@ -651,6 +650,13 @@ def _season_common(master: bytes, slave: bytes, a: int, b: int, base: bytes | No
         if found:
             return found
     return season.case_stops(master, base, a, b)
+
+
+def _no_base_stop(base: bytes | None) -> list[gate.Finding]:
+    """T14 fix round, M1: the carry and the season transplant need the 30/06 block (it tells the
+    agreement players from the AI's moves and `season.case_stops` reads the relegation and the league
+    case against it): without it, stop `season_base_unknown`, nothing written."""
+    return [] if base is not None else [gate.Finding("season_base_unknown", gate.STOP)]
 
 
 def _june_loans(master: bytes, slave: bytes, pending_deals: Sequence[deals.Deal]
@@ -691,7 +697,7 @@ def season_carry_step(master: bytes, slave: bytes, a: int, b: int, base: bytes |
     a carry: this step carries the agreement players and nothing more."""
     recipe = NONE
     try:
-        found = _season_common(master, slave, a, b, base)
+        found = _season_common(master, slave, a, b, base) or _no_base_stop(base)
         if found:
             return _stop(NONE, found)
         agreed, stops = season.squad_change(master, slave, base, b)
@@ -736,7 +742,8 @@ def season_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None,
     stop (after the carry, `season_carry_step`), `master_region` its region photograph of the same
     save, `slave_region` the live region, `base` the block the slave received at 30/06. In this
     order, the first stop ends it with no block:
-    1. the coach's club, the pair, the sacked flag, `season.case_stops` (`_season_common`);
+    1. the coach's club, the pair, the sacked flag, the play-offs, `season.case_stops`
+       (`_season_common`), then no base: stop `season_base_unknown` (M1);
     2. `season.change_check` (T13 review m6: after the sacked check, before the transplant);
     3. `season.squad_change`: its stops; the slave's agreement players still in the master's B
        (R187 (c): the carry did not run) are the stop `season_carry_missing` (they would come back
@@ -752,7 +759,7 @@ def season_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None,
     `transplant.SeasonRefused`)."""
     recipe = NONE
     try:
-        found = _season_common(master, slave, a, b, base, include_playoffs=True)
+        found = _season_common(master, slave, a, b, base, include_playoffs=True) or _no_base_stop(base)
         if found:
             return _stop(NONE, found)
         found = season.change_check(master, slave, master_region, slave_region, season.league_comps(master))

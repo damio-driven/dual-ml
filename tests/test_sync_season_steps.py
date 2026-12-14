@@ -142,6 +142,26 @@ class Real20eTest(unittest.TestCase):
             step = self.season(master=self.carry.block)
         self.assertEqual([(f.code, f.data) for f in step.verdict.findings], [("playoffs_not_covered", ("slave",))])
 
+    # -- T14 fix round, M1: the base is gone, the base date is kept ----------------------------
+    def test_M1_no_base_the_carry_and_the_season_step_stop_and_write_nothing(self):
+        """The 20e pair with equal squads (after the carry) and no base: the plan's relegation and
+        league-case stops cannot be read, so nothing is written."""
+        for name, step in (("carry", steps.season_carry_step(self.master, self.slave, ROMA, WREXHAM, None)),
+                           ("season", self.season_no_base(self.carry.block))):
+            with self.subTest(name):
+                self.assertEqual((step.recipe, step.block is None, step.verdict.kind),
+                                 (steps.NONE, True, gate.STOP))
+                self.assertEqual(codes(step), [("season_base_unknown", gate.STOP)])
+
+    def season_no_base(self, master):
+        return steps.season_step(master, self.slave, ROMA, WREXHAM, None, self.mreg, self.sreg)
+
+    def test_M1_no_base_row_3c_blocks_instead_of_offering_the_transplant(self):
+        m = giro.next_move(self.carry.block, self.slave, ROMA, WREXHAM, None, base=None,
+                           base_date=D(2027, 6, 30), season_change=True)
+        self.assertEqual((m.world, m.reason, m.may_advance, m.blocked),
+                         ("master", "", False, "season_base_unknown"))
+
     def test_a_june_loan_that_did_not_end_stops_and_one_that_ended_goes(self):
         loan = deals.Deal(number=3, kind=deals.LOAN_AB, date=D(2026, 12, 1), player=5003, fee=1,
                           months=6, loan_end=D(2027, 6, 30), state="done")
@@ -186,10 +206,13 @@ class Real20eTest(unittest.TestCase):
 
     def test_without_the_base_a_difference_in_B_s_squad_is_a_named_stop(self):
         """The transplant needs the base to tell the departures from the master AI's moves: with the base
-        file gone, `ai_move_no_base`, nothing written (the carry and the season step alike)."""
+        file gone, `season_base_unknown` (T14 fix round, M1), nothing written (the carry and the season
+        step alike); `ai_move_no_base` stays the squad rule's own stop."""
         for step in (steps.season_carry_step(self.master, self.slave, ROMA, WREXHAM, None),
                      self.season_with_no_base()):
-            self.assertEqual((step.block, [c for c, _ in codes(step)]), (None, ["ai_move_no_base"]))
+            self.assertEqual((step.block, [c for c, _ in codes(step)]), (None, ["season_base_unknown"]))
+        self.assertEqual([f.code for f in season.squad_change(self.master, self.slave, None, WREXHAM)[1]],
+                         ["ai_move_no_base"])
 
     def season_with_no_base(self):
         return steps.season_step(self.master, self.slave, ROMA, WREXHAM, None, self.mreg, self.sreg)
@@ -230,9 +253,9 @@ class Real20eTest(unittest.TestCase):
         with mock.patch.object(season, "playoffs_stop", return_value=po) as called:
             m = giro.next_move(self.master, self.slave, ROMA, WREXHAM, None, base=self.base, season_change=True)
             self.assertEqual((m.blocked, m.data), ("playoffs_not_covered", ("master",)))
-            called.reset_mock()
-            giro.next_move(self.master, self.slave, ROMA, WREXHAM, None, base=self.base, season_change=False)
-            called.assert_not_called()                          # nothing changes while the switch is off
+            # R190 (T14 fix round, M2): the play-off stop is read only, it applies with the switch off too
+            m = giro.next_move(self.master, self.slave, ROMA, WREXHAM, None, base=self.base, season_change=False)
+            self.assertEqual((m.blocked, m.data), ("playoffs_not_covered", ("master",)))
         down = [gate.Finding("season_case_unseen", gate.STOP, ("slave", WREXHAM))]
         with mock.patch.object(season, "case_stops", return_value=down):
             m = giro.next_move(self.master, self.slave, ROMA, WREXHAM, None, base=self.base, season_change=True)
