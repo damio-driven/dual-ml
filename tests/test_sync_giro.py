@@ -804,7 +804,7 @@ class MovesTest(unittest.TestCase):
             with self.subTest(dm=dm):
                 master, slave = at(dm, D(2026, 9, 26))
                 base = with_moves(master, slave)
-                if dm == D(2026, 9, 25):        # the master's stop before ds (stop < ds)
+                if dm == D(2026, 9, 25):        # the master's stop before ds (stop < ds; its next stop is 26/9 = ds)
                     cup((master, slave), B_CUP, D(2026, 9, 25), A, C)
                     unplay(master, B_CUP)
                 self.assertEqual(rw(fmove(master, slave, base=base)),
@@ -852,13 +852,27 @@ class MovesTest(unittest.TestCase):
         self.assertEqual(got.data, ())
 
     def test_row_8_master_one_stop_behind_still_meets(self):
-        # the master's next stop 25/9, the one after it 26/9 (= ds): nothing between: row 8 as before
+        # the master at 25/9 (stop 25/9: the cup match), the next stop after it 26/9 (= ds; `next_stop`
+        # takes dates strictly after today): nothing between: row 8 as before
         master, slave = at(D(2026, 9, 25), D(2026, 9, 26))
         cup((master, slave), B_CUP, D(2026, 9, 25), A, C)
         unplay(master, B_CUP)
         base = with_moves(master, slave)
         self.assertEqual(rw(fmove(master, slave, base=base)),
                          ("slave", "b_match_meet", False, "", (D(2026, 9, 26), 2)))
+
+    def test_row_8_next_stop_branch_meets(self):
+        # R179: the master at 13/9 (stop 19/9, a stop short of ds = 26/9): the stop after it is 26/9
+        # (= ds), or, A's 26/9 match moved to 2/10, jumps past ds; both meet (`first_stop_after >= ds`)
+        for moved in (None, D(2026, 10, 2)):
+            with self.subTest(a_26_9_moved_to=moved):
+                master, slave = far_behind()
+                syncfake.set_date(master, D(2026, 9, 13))
+                if moved:
+                    redate((master,), A_LEAGUE[5], moved)
+                base = with_moves(master, slave)
+                self.assertEqual(rw(fmove(master, slave, base=base)),
+                                 ("slave", "b_match_meet", False, "", (D(2026, 9, 26), 2)))
 
 
 def with_market(master, slave):
