@@ -124,5 +124,17 @@ class CaseStopsTest(unittest.TestCase):
         self.assertIn(("league_case_changed", (True,)), [(f.code, f.data) for f in found])
 
 
+class SwitchesTest(unittest.TestCase):
+    def test_season_change_needs_the_table_copy(self):
+        """Plan Task 18: the switch is turned on only with the table copy already on (the walked order
+        copied the tables at 30/06 and at the change). T14: both as they stand today."""
+        from dualml.sync import proven
+        self.assertTrue(not proven.SEASON_CHANGE or proven.TABLE_COPY)
+        self.assertFalse(proven.SEASON_CHANGE)           # off until the acceptance sessions
+        self.assertFalse(proven.CLASH_LEG_ACCEPT)
+        self.assertEqual(proven.DEAL_KINDS, frozenset())
+        self.assertTrue(proven.B_MARKET and proven.TABLE_COPY)
+
+
 if __name__ == "__main__":
     unittest.main()

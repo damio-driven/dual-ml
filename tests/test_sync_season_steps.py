@@ -217,11 +217,34 @@ class Real20eTest(unittest.TestCase):
         m = giro.next_move(self.master, self.slave, ROMA, WREXHAM, None, base=self.base, season_change=False)
         self.assertEqual((m.reason, m.blocked), ("", "season_change_unproven"))
 
-    def test_the_turn_rule_names_a_relegation_before_any_write(self):
-        m = giro.next_move(dump20("e_S_0630_synced"), self.slave, ROMA, WREXHAM, None,
-                           base=dump20("e_M_0701"), base_date=D(2027, 6, 30), season_change=True)
-        # the master at 30/06 is not at the change: the row of the case is read at 01/07 only
-        self.assertNotEqual(m.reason, "season_carry")
+    def test_the_turn_rule_names_the_cases_of_task_18a_before_any_write(self):
+        """Behind the switch: a coach at another club, a play-off club, a relegation at the change."""
+        other = bytearray(self.slave)
+        syncfake.set_user(other, 0x040F40C6)
+        m = giro.next_move(self.master, bytes(other), ROMA, WREXHAM, None, base=self.base, season_change=True)
+        self.assertEqual((m.world, m.may_advance, m.blocked, m.data), ("master", False, "coach_changed_club",
+                                                                       ("slave", 0x040F40C6)))
+        with self.assertRaises(SyncError):                      # switch off: the old plain error stands
+            giro.next_move(self.master, bytes(other), ROMA, WREXHAM, None, base=self.base, season_change=False)
+        po = [gate.Finding("playoffs_not_covered", gate.STOP, ("master",))]
+        with mock.patch.object(season, "playoffs_stop", return_value=po) as called:
+            m = giro.next_move(self.master, self.slave, ROMA, WREXHAM, None, base=self.base, season_change=True)
+            self.assertEqual((m.blocked, m.data), ("playoffs_not_covered", ("master",)))
+            called.reset_mock()
+            giro.next_move(self.master, self.slave, ROMA, WREXHAM, None, base=self.base, season_change=False)
+            called.assert_not_called()                          # nothing changes while the switch is off
+        down = [gate.Finding("season_case_unseen", gate.STOP, ("slave", WREXHAM))]
+        with mock.patch.object(season, "case_stops", return_value=down):
+            m = giro.next_move(self.master, self.slave, ROMA, WREXHAM, None, base=self.base, season_change=True)
+            self.assertEqual((m.world, m.blocked, m.data), ("master", "season_case_unseen", ("slave", WREXHAM)))
+            m = giro.next_move(self.master, self.slave, ROMA, WREXHAM, None, base=self.base, season_change=False)
+            self.assertEqual(m.blocked, "season_change_unproven")
+
+    def test_a_slave_sacked_is_still_the_first_stop_with_the_switch_on(self):
+        sacked = bytearray(self.slave)
+        sacked[layout.SPELL_SACKED_OFF] |= layout.SPELL_SACKED_BIT
+        m = giro.next_move(self.master, bytes(sacked), ROMA, WREXHAM, None, base=self.base, season_change=True)
+        self.assertEqual((m.blocked, m.data), ("sacked", ("slave",)))
 
 
 def codes_of(step):
@@ -300,6 +323,21 @@ class MasterLegTest(unittest.TestCase):
                 mock.patch.object(season, "league_bytes_equal", return_value=False):
             found = steps.league_check(dump20("f_M_ssn_reload"), self.slave, WREXHAM)
         self.assertEqual([f.code for f in found], ["league_not_equal"])
+
+    def test_master_leg_refused_when_the_master_moved_past_the_block_date(self):
+        later = dump20("e_M_first")
+        if later is None:
+            self.skipTest("e_M_first not available")
+        step = steps.season_master_step(later, self.slave, ROMA, WREXHAM)
+        self.assertEqual((step.recipe, step.block, step.verdict.kind), (steps.SEASON_MASTER, None, gate.STOP))
+
+    def test_the_master_leg_is_for_different_leagues_only(self):
+        """A pair in one league never has a master leg: the step stops, nothing written."""
+        m, s = dump17("M_first_block"), dump17("S_first_block")
+        if m is None or s is None:
+            self.skipTest("stage-17 dumps not available")
+        step = steps.season_master_step(m, s, ROMA, CAGLIARI)
+        self.assertEqual((step.block, step.verdict.kind), (None, gate.STOP))
 
     def test_a_wrong_source_is_a_named_stop_not_a_write(self):
         own = dump20("f_S_0701_ssn_pre")             # the slave's own draw

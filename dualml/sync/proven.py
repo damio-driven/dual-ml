@@ -40,7 +40,10 @@ The switches:
 - `DEAL_TERMS`: the terms of an offer (`deals.TERMS`) the window writes. No
   write recipe: Task 14a blocked, probes P-8, P-9; then check D-9.
 - `SEASON_CHANGE`: the transplant across the season change (Task 16), after
-  check S-2.
+  check S-2 (`syncstep esegui --prova-stagione` on a test pair: the carry of the slave's agreement
+  players into the master, the slave's season step with the tables, the master leg of a
+  different-league pair and its league check; T14). It is turned on only with `TABLE_COPY`
+  already on (the walked order copied the tables at 30/06 and at the change).
 - `CLASH_LEG_ACCEPT` (F-3 [Q2-A], ruling R96, owner's choice A2 of R137 (1)): after
   a direct clash, a match of club B against a third club that the master's game
   simulated in the days it made by itself after the clash (P3) is accepted as

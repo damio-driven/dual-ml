@@ -1,8 +1,8 @@
 """Command line: one sync step on the loaded world, through the window's write gate.
 
-    python -m dualml.syncstep stato
+    python -m dualml.syncstep stato [--prova-stagione]
     python -m dualml.syncstep esegui [--si] [--prova-passi-6-7] [--prova-partita-simulata]
-                                     [--prova-mercato]
+                                     [--prova-mercato] [--prova-stagione]
     python -m dualml.syncstep verifica
     python -m dualml.syncstep fotografa
     python -m dualml.syncstep nascita [--si] [--coppia-di-prova [--conferma-slot N]]
@@ -43,6 +43,15 @@ an automatic switch) refuses every command that writes, as in `restoredump`.
             `proven.CLASH_LEG_ACCEPT` off (the game check of F-3 design sec 2.8.5). R167:
             `esegui --prova-mercato` runs the master's carry of club B's market with
             `proven.B_MARKET` off (`steps.master_step`'s `accept_b_market`; session M7).
+            T14, Task 18: with `--prova-stagione` (on a test pair, `_GATED`) `stato` and `esegui`
+            run the turn rule with `proven.SEASON_CHANGE` as if on (`next_move(season_change=True)`)
+            and the season step as the window would build it (`steps.season_carry_step` with the
+            master loaded, `steps.season_step` with the slave loaded, `steps.season_master_step`
+            for the master leg); the master's step undoes the AI's moves after the change
+            (`accept_season`). Without the flag a season state is refused: the turn rule's own stop
+            and `synctext.NOT_PROVEN_SEASON`. `verifica` of a verified season write makes it the
+            base (`Pair.base_after_change` when both legs are verified) and checks the master leg's
+            league after its reload (`steps.league_check`).
 `tabelle`   the master's tables copied into the slave right after `esegui`
             wrote its transplant, before the save and reload (acceptance check
             T-1): the copy rule on the master's region photograph and the live
@@ -87,7 +96,7 @@ from dataclasses import dataclass
 from . import (appsync, backups, blockmap, config, fileio, instance, monitor, pair, predump,
                restoredump, snapshots, synctext)
 from . import syncwrite
-from .sync import (SyncError, birthcheck, bmatches, clubs, gate, giro, layout as L, overlay, proven,
+from .sync import (SyncError, birthcheck, bmatches, clubs, gate, giro, layout as L, matches, overlay, proven,
                    steps, transplant, verify)
 
 APP_DIR = restoredump.APP_DIR
@@ -96,8 +105,8 @@ CFG_PATH = os.path.join(APP_DIR, "dualml.json")
 PAIR_PATH = os.path.join(APP_DIR, "coppia.json")
 
 # Italian lines of this command line only (the sync's own texts live in synctext).
-USAGE = ("Uso: python -m dualml.syncstep stato | esegui [--si] [--prova-passi-6-7] "
-         "[--prova-affari [--conferma-slot N]] "
+USAGE = ("Uso: python -m dualml.syncstep stato [--prova-stagione] | esegui [--si] [--prova-passi-6-7] "
+         "[--prova-stagione] [--prova-affari [--conferma-slot N]] "
          "| verifica | fotografa | nascita [--si] [--coppia-di-prova [--conferma-slot N]] "
          "| tabelle [--si] [--prova-tabelle] | misura [--volte N] "
          "| affare cessione GIOCATORE --costo N --ingaggio N --anni N [--si] [--prova-affari "
@@ -193,12 +202,16 @@ PROVA_PARTITA_FLAG = "--prova-partita-simulata"
 # R167 (M6 review D3): the acceptance-only carry of club B's market with `proven.B_MARKET` off;
 # on a test pair only (`_GATED`)
 PROVA_MERCATO_FLAG = "--prova-mercato"
+# T14, Task 18 (check S-2): the acceptance-only season change with `proven.SEASON_CHANGE` off; on a
+# test pair only (`_GATED`)
+PROVA_STAGIONE_FLAG = "--prova-stagione"
 TEST_BIRTH_FLAG = "--coppia-di-prova"     # ruling R91: `nascita` of a test pair
 # R74 (7): the master's slot, only with --prova-affari (`esegui`, `affare`, `riscatto`) or with
 # --coppia-di-prova (`nascita`)
 SLOT_OPTION = "--conferma-slot"
-_COMMANDS = {"stato": (), "esegui": (YES_FLAG, PROVA_FLAG, PROVA_AFFARI_FLAG, PROVA_PARTITA_FLAG,
-                                     PROVA_MERCATO_FLAG),
+_COMMANDS = {"stato": (PROVA_STAGIONE_FLAG,),
+             "esegui": (YES_FLAG, PROVA_FLAG, PROVA_AFFARI_FLAG, PROVA_PARTITA_FLAG, PROVA_MERCATO_FLAG,
+                        PROVA_STAGIONE_FLAG),
              "verifica": (),
              "fotografa": (), "nascita": (YES_FLAG, TEST_BIRTH_FLAG),
              "tabelle": (YES_FLAG, PROVA_TABELLE_FLAG), "misura": ()}
@@ -208,7 +221,10 @@ _SLOT_NEEDS = {"esegui": PROVA_AFFARI_FLAG, "nascita": TEST_BIRTH_FLAG}
 # (4)): PROVA_FLAG and PROVA_TABELLE_FLAG too - `_esegui` and `_tabelle` call the gate; F-3:
 # PROVA_PARTITA_FLAG (`_esegui`); R167: PROVA_MERCATO_FLAG (`_esegui`)
 _GATED = frozenset({PROVA_AFFARI_FLAG, PROVA_FLAG, PROVA_TABELLE_FLAG, PROVA_PARTITA_FLAG,
-                    PROVA_MERCATO_FLAG})
+                    PROVA_MERCATO_FLAG, PROVA_STAGIONE_FLAG})
+# T14: the flag of `_GATED` that a read-only command (`stato`) may take: it only changes which move and
+# step are shown, nothing is ever written
+_READ_ONLY_FLAGS = frozenset({PROVA_STAGIONE_FLAG})
 VOLTE_FLAG = "--volte"
 MISURA_DEFAULT = 20
 
@@ -428,8 +444,12 @@ def _new_base(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes) -> pai
     write keeps the pair's."""
     if pend.recipe not in (steps.LOOP_SLAVE, appsync.BIRTH_SLAVE, steps.SEASON_SLAVE):
         return p
+    # as the window (`SyncController._new_base`): a different-league pair's master leg sets
+    # `base_after_change` once its league is checked; a same-league pair has one leg
+    after = (pend.recipe == steps.SEASON_SLAVE and p.a is not None and p.b is not None
+             and matches.league_of(written, p.a) == matches.league_of(written, p.b))
     return appsync.with_new_base(p, pair.base_store(env.written), written, pend.version, env.backups,
-                                 after_change=pend.recipe == steps.SEASON_SLAVE)
+                                 after_change=after)
 
 
 def _club(names: synctext.Names, role: str) -> str:
@@ -707,15 +727,35 @@ def prova_slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str 
     return steps.Step(steps.LOOP_SLAVE, block, verdict, keep_b=step.keep_b)
 
 
+def _season_step(env: Env, p: pair.Pair, reason: str, role: str, live: bytes, photo: bytes,
+                 base: bytes | None) -> steps.Step:
+    """T14: the step of a season move for the loaded world, as the window builds it
+    (`appsync.SyncController._season_step`): the master's region photograph of its save file, the
+    slave's live region (the slave loaded) or its photograph."""
+    master, slave = (live, photo) if role == "master" else (photo, live)
+    if reason == "season_carry":
+        return steps.season_carry_step(master, slave, p.a, p.b, base, p.deals)
+    if reason == "season_master_league":
+        return steps.season_master_step(master, slave, p.a, p.b)
+    found = env.region() if role == "slave" else None
+    sreg = found[1] if found is not None else (
+        None if role == "slave" else appsync.master_region(env.snaps, _slot_sha(env.cfg, "slave"), "slave"))
+    return steps.season_step(master, slave, p.a, p.b, base,
+                             appsync.master_region(env.snaps, _slot_sha(env.cfg, "master")), sreg, p.deals)
+
+
 def _step(role: str, live: bytes, photo: bytes, p: pair.Pair, prova: bool,
-          base: bytes | None, accept: bool = False, market: bool = False) -> steps.Step:
+          base: bytes | None, accept: bool = False, market: bool = False,
+          season: bool = False) -> steps.Step:
     """The step of the loaded world, every deal of the pair passed (R66 (6)). `accept` (F-3
     [Q2-A], `--prova-partita-simulata`): the slave's step takes the accept path of a match the
     master's game simulated after a clash, the switch off. `market` (R167, `--prova-mercato`):
-    the master's step carries club B's market with `proven.B_MARKET` off."""
+    the master's step carries club B's market with `proven.B_MARKET` off. `season` (T14,
+    `--prova-stagione`): the master's undo after a season change is allowed with the switch off."""
     if role == "master":
         return steps.master_step(live, photo, p.a, p.b, base, pending_deals=p.deals,
-                                 accept_b_market=market, **_known(p, base))
+                                 accept_b_market=market, after_change=p.base_after_change,
+                                 accept_season=season, **_known(p, base))
     if prova:
         return prova_slave_step(photo, live, p.a, p.b, p.b_digest, base, pending_deals=p.deals,
                                 **_known(p, base))
@@ -785,9 +825,13 @@ def _stato(env: Env, flags, say, ask, clock) -> int:
     master, slave = (live, photo) if role == "master" else (photo, live)
     try:
         base = _base(env, p)
+        season = PROVA_STAGIONE_FLAG in flags
         move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals, base=base,
-                              **_known(p, base))
-        step = _step(role, live, photo, p, False, base)
+                              season_change=True if season else None, **_known(p, base))
+        if move.reason in appsync.SEASON_STEP_ROLE and appsync.SEASON_STEP_ROLE[move.reason] == role:
+            step = _season_step(env, p, move.reason, role, live, photo, base)
+        else:
+            step = _step(role, live, photo, p, False, base, season=season)
     except Exception as e:
         say(synctext.blocked("unreadable", names, (str(e),)))
         return 1
@@ -979,19 +1023,26 @@ def _esegui(env: Env, flags, say, ask, clock) -> int:
     master, slave = (live, photo) if role == "master" else (photo, live)
     # R76 (m-6): the turn rule's deal rows act here as in the window, before the step (a
     # turn rule that raises leaves the step's own stops, as before: no row covered it)
+    season = PROVA_STAGIONE_FLAG in flags
     try:
         base = _base(env, p)
         move = giro.next_move(master, slave, p.a, p.b, p.b_digest, pending_deals=p.deals,
-                              base=base, **_known(p, base))
+                              base=base, season_change=True if season else None, **_known(p, base))
     except Exception:
         move = None
     refused = _deal_row_stop(move, role, names)
     if refused:
         say(refused)
         return 1
+    if move is not None and move.blocked == "season_change_unproven" and not season:
+        say(synctext.NOT_PROVEN_SEASON)                # T14: a season step needs the acceptance flag
+        return 1
     try:
-        step = _step(role, live, photo, p, prova, _base(env, p), PROVA_PARTITA_FLAG in flags,
-                     PROVA_MERCATO_FLAG in flags)
+        if move is not None and appsync.SEASON_STEP_ROLE.get(move.reason) == role:
+            step = _season_step(env, p, move.reason, role, live, photo, _base(env, p))
+        else:
+            step = _step(role, live, photo, p, prova, _base(env, p), PROVA_PARTITA_FLAG in flags,
+                         PROVA_MERCATO_FLAG in flags, season)
     except fileio.Unreadable as e:                     # a base held now (F-5)
         say(synctext.file_busy(e, synctext.AGAIN_COMMAND))
         return 1
@@ -1549,6 +1600,8 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
             say(line)
         if pend.region_sha256 is not None:
             say(synctext.transplant_done(names, blockmap.current_date(live), tables=True))
+        if pend.recipe == steps.SEASON_MASTER:
+            return _master_leg_verified(env, new, live, names, say)
         say(synctext.VERIFIED)
         return 0
     code, data = appsync.reload_stop(check)            # ruling R31: the window's codes
@@ -1562,6 +1615,28 @@ def _verifica(env: Env, flags, say, ask, clock) -> int:
                                    blocked_detail=appsync.encode_detail(data, pend.version)), env, say)
     say(synctext.blocked(code, names, data, version=pend.version))
     return 1
+
+
+def _master_leg_verified(env: Env, p: pair.Pair, live: bytes, names: synctext.Names, say) -> int:
+    """T14, Task 18 row 3f, as `appsync.SyncController._master_leg_verified`: the reloaded master
+    must hold the slave's league byte for byte (`steps.league_check`; the slave's photograph): else
+    the pair is blocked `league_not_equal` with the copy of the season write; equal: the pair's
+    `base_after_change` (both legs verified)."""
+    photo = _quiet_photo(env, "slave")
+    if photo is None:
+        say(synctext.blocked("no_snapshot", names, (names.b, _world(env.cfg, "slave").slot)))
+        return 1
+    found = steps.league_check(live, photo, p.b)
+    if found:
+        version = appsync.season_sync_copy(p, p.base_date, env.backups, days=((7, 1),))
+        _save_pair(dataclasses.replace(p, blocked="league_not_equal",
+                                       blocked_detail=appsync.encode_detail(found[0].data, version)), env, say)
+        say(synctext.blocked("league_not_equal", names, found[0].data, version))
+        return 1
+    if not _save_pair(dataclasses.replace(p, base_after_change=True), env, say):
+        return 1
+    say(synctext.VERIFIED)
+    return 0
 
 
 def _fotografa(env: Env, flags, say, ask, clock) -> int:
@@ -1863,7 +1938,7 @@ def _guarded(command, flags, env: Env, out, ask, clock) -> int:
     such a flag), so a command that forgets its own gate fails closed."""
     gated = bool(_GATED & set(flags))
     if command in _READ_ONLY:
-        if gated:
+        if _GATED & set(flags) - _READ_ONLY_FLAGS:
             out(_not_marked(flags))
             return 1
     else:

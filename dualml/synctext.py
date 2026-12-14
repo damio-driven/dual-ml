@@ -77,6 +77,10 @@ TABLES_SKIPPED = ("Le classifiche non sono state copiate. Il trapianto è già s
 # `syncstep tabelle` over a transplant whose tables are already copied
 TABLES_ALREADY = ("Le classifiche sono già state copiate: salva nel gioco, ricarica e poi esegui "
                   "«verifica».")
+# T14, Task 18: the season change as a command (`syncstep esegui` without `--prova-stagione`)
+NOT_PROVEN_SEASON = ("Il cambio di stagione della coppia è stato provato sul gioco una sola volta: "
+                     "resta spento finché l'accettazione non lo riprova. Per la prova di "
+                     "accettazione: --prova-stagione.")
 # a function built and written on the game once: off until its acceptance check
 NOT_PROVEN = ("Questa funzione è stata provata una sola volta sul gioco: resta spenta finché "
               "l'accettazione non la riprova. Per la prova di accettazione: --prova-tabelle.")

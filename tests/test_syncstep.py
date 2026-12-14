@@ -3317,14 +3317,19 @@ class ProvaGateTest(ProvaCaseMixin, SyncStepCase):
                   # F-3 [Q2-A] (Part 3.10): the acceptance-only accept path
                   syncstep.PROVA_PARTITA_FLAG: ["esegui", "--si", "--prova-partita-simulata"],
                   # R167 (M6 review D3): the acceptance-only market carry
-                  syncstep.PROVA_MERCATO_FLAG: ["esegui", "--si", "--prova-mercato"]}
+                  syncstep.PROVA_MERCATO_FLAG: ["esegui", "--si", "--prova-mercato"],
+                  # T14, Task 18: the acceptance-only season change
+                  syncstep.PROVA_STAGIONE_FLAG: ["esegui", "--si", "--prova-stagione"]}
 
     def test_b12_every_test_flag_is_gated(self):
         # T2 (R137 (4)): the two flags that were left out are in the gate now
         self.assertEqual(syncstep._GATED, frozenset({syncstep.PROVA_AFFARI_FLAG, syncstep.PROVA_FLAG,
                                                      syncstep.PROVA_TABELLE_FLAG,
                                                      syncstep.PROVA_PARTITA_FLAG,
-                                                     syncstep.PROVA_MERCATO_FLAG}))
+                                                     syncstep.PROVA_MERCATO_FLAG,
+                                                     syncstep.PROVA_STAGIONE_FLAG}))
+        self.assertIn(syncstep.PROVA_STAGIONE_FLAG, syncstep._COMMANDS["esegui"])
+        self.assertIn(syncstep.PROVA_STAGIONE_FLAG, syncstep._COMMANDS["stato"])
         self.assertIn(syncstep.PROVA_PARTITA_FLAG, syncstep._COMMANDS["esegui"])
         self.assertIn(syncstep.PROVA_MERCATO_FLAG, syncstep._COMMANDS["esegui"])
 
@@ -3705,3 +3710,124 @@ class ProvaBirthStepTest(ProvaCaseMixin, SyncStepCase):
                 self.assertEqual(self.out, [syncstep.USAGE])
         self.assertEqual(self.log, [])
         self.assertFalse(os.path.exists(self.pair_path))
+
+
+class SeasonStepTest(ProvaCaseMixin, SyncStepCase):
+    """T14, Task 18: `--prova-stagione` runs the season step as the window builds it; without it a
+    season state is refused; the write is verified and becomes the base."""
+
+    def setUp(self):
+        super().setUp()
+        self.master, self.slave = slave_go()
+        self.block = bytes(transplant.loop_slave(self.master, self.slave, A, B).block)  # a valid slave block
+        self.move = giro.Move("slave", "season_transplant", False, None, None)
+
+    def marked(self, **fields):
+        pair.save(self.seeded(b_digest=overlay.club_digest(self.slave, B), **fields), self.pair_path)
+
+    def season_patches(self):
+        step = steps.Step(steps.SEASON_SLAVE, self.block, gate.verdict([]))
+        return (mock.patch.object(giro, "next_move", return_value=self.move),
+                mock.patch.object(steps, "season_step", return_value=step))
+
+    def test_esegui_prova_stagione_writes_the_season_step(self):
+        self.marked()
+        self.env(self.slave, "slave", self.master)
+        move_patch, step_patch = self.season_patches()
+        with move_patch as nm, step_patch as season_step:
+            self.assertEqual(self.run_cmd(["esegui", "--si", "--prova-stagione"]), 0, self.out)
+        self.assertTrue(nm.call_args.kwargs["season_change"])
+        season_step.assert_called_once()
+        p = self.pair_now()
+        self.assertEqual((p.pending.role, p.pending.recipe), ("slave", "season_slave"))
+        self.assertEqual(self.game.memory[self.game.base], self.block)
+
+    def test_esegui_without_the_flag_refuses_a_season_state(self):
+        self.marked()
+        self.env(self.slave, "slave", self.master)
+        blocked = giro.Move("master", "", False, None, None, "season_change_unproven")
+        with mock.patch.object(giro, "next_move", return_value=blocked) as nm, \
+                mock.patch.object(steps, "season_step", side_effect=AssertionError("step built")):
+            self.assertEqual(self.run_cmd(["esegui", "--si"]), 1)
+        self.assertIsNone(nm.call_args.kwargs["season_change"])          # the switch decides
+        self.assertIn(synctext.NOT_PROVEN_SEASON, self.out)
+        self.assert_no_write()
+
+    def test_stato_prova_stagione_shows_the_season_move(self):
+        self.marked()
+        for flag, want in (("--prova-stagione", True), (None, None)):
+            with self.subTest(flag=flag):
+                self.env(self.slave, "slave", self.master)
+                self.out.clear()
+                move_patch, step_patch = self.season_patches()
+                with move_patch as nm, step_patch as season_step:
+                    self.assertEqual(self.run_cmd(["stato"] + ([flag] if flag else [])), 0)
+                self.assertEqual(nm.call_args.kwargs["season_change"], want)
+                self.assertEqual(season_step.called, True)
+                self.assertTrue(any(synctext.reason(self.move, NAMES) in line for line in self.out), self.out)
+
+    def test_stato_asks_the_master_step_for_nothing_in_a_season_move_of_the_slave(self):
+        self.marked()
+        self.env(self.master, "master", self.slave)
+        none = steps.Step("none", None, gate.verdict([]))
+        move_patch, step_patch = self.season_patches()
+        with move_patch, step_patch as season_step, \
+                mock.patch.object(steps, "master_step", return_value=none) as m_step:
+            self.run_cmd(["stato", "--prova-stagione"])
+        season_step.assert_not_called()
+        self.assertIs(m_step.call_args.kwargs["accept_season"], True)
+
+    def test_the_flag_reaches_the_masters_undo_only_with_the_flag(self):
+        p = pair.Pair(a=A, b=B, born=True, base_after_change=True)
+        with mock.patch.object(steps, "master_step", return_value="step") as m_step:
+            syncstep._step("master", b"live", b"photo", p, False, None)
+            self.assertEqual((m_step.call_args.kwargs["after_change"], m_step.call_args.kwargs["accept_season"]),
+                             (True, False))
+            syncstep._step("master", b"live", b"photo", p, False, None, season=True)
+            self.assertIs(m_step.call_args.kwargs["accept_season"], True)
+
+    def test_a_pending_season_write_waits_for_its_tables_like_a_loop(self):
+        pend = pair.Pending("slave", "season_slave", self.written.save(self.block), 1, 12, "d")
+        self.marked(pending=pend)
+        self.env(self.block, "slave", self.master)
+        self.run_cmd(["tabelle", "--si"])
+        self.assertNotIn(syncstep.TABLES_NOT_NOW, self.out)
+        other = dataclasses.replace(pend, recipe="season_carry", role="master")
+        self.marked(pending=other)
+        self.out.clear()
+        self.run_cmd(["tabelle", "--si"])
+        self.assertIn(syncstep.TABLES_NOT_NOW, self.out)
+
+    def test_verifica_of_the_season_write_is_the_base_after_change_for_one_league(self):
+        dumps = predump.PreDumpStore(os.path.join(self.root, "predump"))
+        number = dumps.save("slave", B, "B", self.slave, blockmap.current_date(self.slave)).number
+        pending = pair.Pending("slave", "season_slave", self.written.save(self.block), number, VERSION, "digest")
+        noise = [layout.POINTER[0] + 2, layout.player_off(5) + layout.PLAYER_FLAGS_REL]
+        for same, want in ((True, True), (False, False)):
+            with self.subTest(same_league=same):
+                self.set_pair(b_digest="old", pending=pending)
+                self.env(ts.noisy(self.block, noise), "slave", predumps=dumps)
+                self.save_in_game("slave")
+                with mock.patch.object(syncstep.matches, "league_of",
+                                       side_effect=lambda block, club: 0x12 if same or club == A else 0x11):
+                    self.assertEqual(self.run_cmd(["verifica"]), 0, self.out)
+                p = self.pair_now()
+                self.assertEqual((p.base_sha256, p.base_after_change), (sha(self.block), want))
+                self.written.save(self.block)
+
+    def test_the_master_leg_is_checked_after_its_reload(self):
+        self.set_pair(base_sha256="e" * 64, bases=((9, "e" * 64),), base_date=D(2027, 7, 1))
+        self.env(self.master, "master", self.slave)
+        p = self.pair_now()
+        with mock.patch.object(steps, "league_check", return_value=[]):
+            self.assertEqual(syncstep._master_leg_verified(self.e, p, self.master, NAMES, self.out.append), 0)
+        self.assertTrue(self.pair_now().base_after_change)
+        bad = [gate.Finding("league_not_equal", gate.STOP, (0x11,))]
+        with mock.patch.object(steps, "league_check", return_value=bad), \
+                mock.patch.object(appsync, "season_sync_copy", return_value=9):
+            self.out.clear()
+            self.assertEqual(syncstep._master_leg_verified(self.e, self.pair_now(), self.master, NAMES,
+                                                           self.out.append), 1)
+        q = self.pair_now()
+        self.assertEqual((q.blocked, appsync.decode_detail(q.blocked_detail)), ("league_not_equal", ((0x11,), 9)))
+        self.assertEqual(self.out, [synctext.blocked("league_not_equal", NAMES, (0x11,), 9)])
