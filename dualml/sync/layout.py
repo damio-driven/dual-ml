@@ -339,7 +339,10 @@ DEADLINE_DAYS = ((8, 31), (1, 31))
 # Last days of a period (month, day) that a world lives itself, never jumped: 31/12
 # (year change: +0x168 of every player, seen once), the transfer deadline days 31/01
 # and 31/08 (inferred, as DEADLINE_DAYS). Read only
-PERIOD_LAST_DAYS = ((12, 31), (1, 31), (8, 31))
+# plus (T12, Task 16): 28/06, the day the game evaluates the coach's season (the sacking box,
+# seen six times, stages 12-20): the slave lives it itself, as in stage 17, and a jump across it
+# is the gate's `jump_across`. It is no month's last day.
+PERIOD_LAST_DAYS = ((12, 31), (1, 31), (8, 31), (6, 28))
 # Season end (sec 5 predictor, measured: a fixed stop); the season change is not synced
 SEASON_LAST_DAY = (6, 30)
 # Transfer windows by date, ((first month, day), (last month, day)): summer, then winter
@@ -445,6 +448,7 @@ PREV_ROWS_REL = 0x6DC             # previous table, after its row count (seen)
 SCORERS_REL = 0xAD8               # 40 rows (proven)
 ASSISTS_REL = 0xE04               # 40 rows (proven)
 SEASON_FIRST_MONTH = 7            # season year = year if month >= 7 else year - 1 (inferred)
+SEASON_FIRST_DAY = (7, 1)         # the day the game stops at after a season change (seen 6 of 6, stage 20)
 # T12, Task 15 (light): the sacked flag of the user coach's club spell. Not in the reference;
 # read only. Bit 0x80 set in the six sackings of stages 12-16 and in every 20c/20k sacked world
 # (dump), clear in the kept worlds (stage 17 at 28/06 and 30/06; stage 20 `e_M_0630`,

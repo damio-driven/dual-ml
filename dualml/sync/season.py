@@ -5,7 +5,7 @@ a club has left (the generic objective reminder, Q5 = B). The owner decided (R14
 that DualML does not watch places or zones: no standing, no table, no objective is read here.
 Pure: whole blocks in, plain values out; inputs are never mutated.
 """
-from dualml.sync import SyncError, check_size, layout as L, matches
+from dualml.sync import SyncError, bmatches, check_size, layout as L, matches
 
 
 def sacked(block: bytes) -> bool:
@@ -37,4 +37,35 @@ def objective_reminder(master: bytes, slave: bytes, a: int, b: int) -> tuple[str
             continue
         if left == L.SACKING_WARN_LEFT:
             return role, left
+    return None
+
+
+def league_equal(master: bytes, slave: bytes, b: int) -> bool:
+    """T12, Task 16 (row 3f): True when the master holds club B's league `L` (the slave's) as the
+    slave does: the same matchday records, in the same places, with the same numbers and clubs
+    (`bmatches.league_pairings`; dates and results are not compared: the master's own game
+    plays its results, and the days are the master's). Read only. SyncError when B has no
+    league in the slave. A different-league pair after the season change: False until the
+    master leg has written the slave's calendar of `L` into the master (stage 20f)."""
+    league = matches.league_of(slave, b)
+    if league is None:
+        raise SyncError("club 0x%X has no league in the slave" % b)
+    return bmatches.league_pairings(master, league) == bmatches.league_pairings(slave, league)
+
+
+def find_copy(store, name: str, sha256: str, after: int | None = None) -> int | None:
+    """T12, Task 16 (RM1): the number of the newest complete copy of `store` (a
+    `backups.BackupStore`) whose file `name` has `sha256`, looking only above copy `after`
+    (None: every copy). It is the copy a restore text names: «Ripristina» restores both slots
+    and the world of that copy holds the master as it was at 01/07 (the hash checked, never
+    the newest copy taken blindly). None when there is none. `fileio.Unreadable` and OSError
+    of the store propagate."""
+    for version in sorted(store.list(), key=lambda v: v.number, reverse=True):
+        if after is not None and version.number <= after:
+            break
+        if version.incomplete:
+            continue
+        held = store.hashes(version.number)
+        if held is not None and held.get(name) == sha256:
+            return version.number
     return None

@@ -16,13 +16,21 @@ A, B = G.A, G.B
 N = synctext.Names("Milan", "Benevento", {A: "Milan", B: "Benevento"}, {})
 
 
-def dump20(name: str) -> bytes | None:
-    """A stage-20 dump read in place (None when the spike folder or the file is absent)."""
+def dump(folder: str, name: str) -> bytes | None:
+    """A spike dump read in place (None when the spike folder or the file is absent)."""
     spike = real_spike_dir()
-    path = spike / "dumps20" / (name + ".bin.z") if spike else None
+    path = spike / folder / (name + ".bin.z") if spike else None
     if path is None or not path.is_file():
         return None
     return zlib.decompress(path.read_bytes())
+
+
+def dump20(name: str) -> bytes | None:
+    return dump("dumps20", name)
+
+
+def dump17(name: str) -> bytes | None:
+    return dump("dumps17", name)
 
 
 def needs20(*names):
@@ -275,6 +283,607 @@ class RealDataTest(unittest.TestCase):
         a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
         self.assertEqual(season.league_left(slave, b), 13)
         self.assertNotEqual(giro.next_move(master, slave, a, b, None).warning, "objective_reminder")
+
+
+# ------------------------------------------------------------------------------------ Task 16
+
+END, MEET = D(2027, 6, 30), D(2027, 7, 1)
+
+
+def smove(master, slave, digest=None, **kw):
+    """`giro.next_move` with the season keywords (`base_date`, `season_change`)."""
+    return giro.next_move(bytes(master), bytes(slave), A, B, digest, **kw)
+
+
+def pair_at(dm, ds):
+    """The synthetic pair of `giro` tests with the two dates; B's digest of the slave."""
+    master, slave = G.at(dm, ds)
+    return master, slave, G.digest_of(slave)
+
+
+class ThirtyJuneRowsTest(unittest.TestCase):
+    def test_worlds_go_to_30_06_and_stop_there(self):
+        master, slave, _ = pair_at(END, D(2027, 6, 26))
+        m = smove(master, slave)
+        self.assertEqual((m.world, m.reason, m.may_advance, m.blocked), ("slave", "season_align", True, ""))
+
+    def test_the_master_at_30_06_never_advances_while_the_slave_is_behind(self):
+        for ds in (D(2027, 5, 20), D(2027, 6, 26), D(2027, 6, 29)):
+            with self.subTest(ds=ds):
+                master, slave, _ = pair_at(END, ds)
+                m = smove(master, slave)
+                self.assertEqual(m.world, "slave")
+                self.assertNotEqual(m.reason, "master_catches_up")
+
+    def test_slave_lives_28_06_itself(self):
+        master, slave, _ = pair_at(D(2027, 6, 26), D(2027, 6, 26))
+        m = smove(master, slave)
+        self.assertEqual((m.world, m.reason, m.data, m.may_advance, m.blocked),
+                         ("slave", "boundary", (D(2027, 6, 28),), True, ""))
+        master, slave, _ = pair_at(D(2027, 6, 28), D(2027, 6, 28))
+        self.assertEqual(smove(master, slave).data, (D(2027, 6, 28),))        # the day itself
+        master, slave, _ = pair_at(D(2027, 6, 29), D(2027, 6, 29))
+        self.assertNotEqual(smove(master, slave).reason, "boundary")
+
+    def test_sync_at_30_06_return_first(self):
+        master, slave, digest = pair_at(END, END)
+        for stale in (None, "old"):
+            with self.subTest(digest=stale):
+                m = smove(master, slave, stale, base_date=D(2027, 6, 29))
+                self.assertEqual((m.world, m.reason, m.may_advance, m.blocked),
+                                 ("master", "season_sync", False, ""))
+
+    def test_sync_at_30_06_transplant_second(self):
+        master, slave, digest = pair_at(END, END)
+        for base_date in (D(2027, 6, 29), None):
+            with self.subTest(base_date=base_date):
+                m = smove(master, slave, digest, base_date=base_date)
+                self.assertEqual((m.world, m.reason, m.may_advance, m.blocked),
+                                 ("slave", "season_sync", False, ""))
+
+    def test_master_changes_after_the_sync_at_30_06(self):
+        master, slave, digest = pair_at(END, END)
+        for switch in (False, True):
+            with self.subTest(season_change=switch):
+                m = smove(master, slave, digest, base_date=END, season_change=switch)
+                self.assertEqual((m.world, m.reason, m.may_advance, m.blocked),
+                                 ("master", "season_master_change", True, ""))
+
+    def test_a_stale_digest_at_30_06_goes_back_to_the_return_even_with_the_base_of_the_day(self):
+        master, slave, _ = pair_at(END, END)
+        m = smove(master, slave, "old", base_date=END)
+        self.assertEqual((m.world, m.reason), ("master", "season_sync"))
+
+    def test_the_30_06_sync_uses_the_bases_own_date(self):
+        master, slave, digest = pair_at(END, END)
+        base = bytearray(slave)
+        syncfake.set_date(base, END)
+        self.assertEqual(smove(master, slave, digest, base=bytes(base)).reason, "season_master_change")
+        syncfake.set_date(base, D(2027, 6, 29))
+        self.assertEqual(smove(master, slave, digest, base=bytes(base)).reason, "season_sync")
+
+    def test_unreturned_b_match_keeps_season_end(self):
+        """A match of B the master's AI played that the slave did not: row 1 first."""
+        master, slave, digest = pair_at(END, END)
+        G.cup((master, slave), G.B_CUP, D(2027, 6, 10), B, G.C)
+        G.loop.play(master, G.B_CUP, 1, 0)
+        m = smove(master, slave, digest, base_date=END)
+        self.assertEqual((m.blocked, m.data), ("master_played_b", (G.B_CUP,)))
+
+    def test_deals_come_before_the_30_06_rows(self):
+        master, slave, digest = pair_at(END, END)
+        m = G.dmove(master, slave, digest, [G.dl(4, date=END)])
+        self.assertEqual((m.world, m.reason), ("master", "deal_to_write"))
+
+    def test_the_slave_waiting_at_30_06_lets_the_master_catch_up(self):
+        master, slave, digest = pair_at(D(2027, 6, 1), END)
+        m = smove(master, slave, digest)
+        self.assertEqual((m.world, m.reason, m.blocked), ("master", "master_catches_up", ""))
+        self.assertTrue(m.may_advance)
+
+    def test_a_master_stop_after_30_06_is_still_season_end(self):
+        master, slave, _ = pair_at(D(2027, 6, 1), D(2027, 6, 1))
+        syncfake.put_agenda(master, 0, layout.AGENDA_KIND_STOP, D(2027, 7, 3))
+        self.assertEqual(turns.next_stop(bytes(master)), END)      # the fixed 30/06 comes first
+        # a stop after 30/06 only exists when 30/06 is today: nothing to block before it
+        self.assertEqual(smove(master, slave).blocked, "")
+
+    def test_slave_may_reach_30_06_but_not_pass_it(self):
+        """P10 (10): the slave's next stop on 30/06 is allowed; after 30/06 is season_end."""
+        final = D(2027, 5, 23)
+        master, slave, _ = pair_at(final, final)
+        G.cup((master, slave), G.B_CUP, final, B, G.C)
+        G.loop.play(slave, G.B_CUP, 1, 0)
+        syncfake.put_agenda(master, 0, layout.AGENDA_KIND_STOP, D(2027, 6, 1))
+        self.assertEqual(turns.next_stop(bytes(slave)), END)
+        m = smove(master, slave)
+        self.assertEqual((m.world, m.reason, m.blocked), ("slave", "cup_day", ""))
+
+    def test_the_26_06_line_is_in_the_30_06_advice_only(self):
+        master, slave, digest = pair_at(END, D(2027, 6, 26))
+        text = synctext.reason(smove(master, slave), N)
+        self.assertIn("filmato del 26/06", text)
+        self.assertNotIn("filmato del 26/06", synctext.reason(giro.Move("master", "master_catches_up", True,
+                                                                        None, None), N))
+
+
+class SeasonChangeRowsTest(unittest.TestCase):
+    """Rows 3a-3c: the worlds at the season change (they come before every comparison)."""
+
+    def test_master_past_its_change_blocks_while_unproven(self):
+        master, slave, digest = pair_at(MEET, END)
+        m = smove(master, slave, digest, base_date=END)
+        self.assertEqual((m.blocked, m.may_advance), ("season_change_unproven", False))
+        m = smove(master, slave, digest, base_date=END, season_change=False)
+        self.assertEqual(m.blocked, "season_change_unproven")
+
+    def test_the_switch_default_is_proven_season_change(self):
+        from dualml.sync import proven
+        master, slave, digest = pair_at(MEET, END)
+        with mock.patch.object(proven, "SEASON_CHANGE", True):
+            self.assertEqual(smove(master, slave, digest, base_date=END).reason, "season_slave_change")
+        with mock.patch.object(proven, "SEASON_CHANGE", False):
+            self.assertEqual(smove(master, slave, digest, base_date=END).blocked, "season_change_unproven")
+
+    def test_master_past_its_change_sends_the_slave_when_proven(self):
+        master, slave, digest = pair_at(MEET, END)
+        m = smove(master, slave, digest, base_date=END, season_change=True)
+        self.assertEqual((m.world, m.reason, m.data, m.may_advance, m.blocked),
+                         ("slave", "season_slave_change", (MEET,), True, ""))
+
+    def test_master_changed_before_the_slave_reached_30_06_is_a_stop(self):
+        for ds in (D(2027, 6, 20), D(2027, 6, 29), D(2027, 3, 1)):
+            with self.subTest(ds=ds):
+                master, slave, digest = pair_at(MEET, ds)
+                m = smove(master, slave, digest, season_change=True)
+                self.assertEqual((m.blocked, m.may_advance), ("season_skipped_change", False))
+
+    def test_slave_changed_first_is_a_stop(self):
+        master, slave, digest = pair_at(END, MEET)
+        m = smove(master, slave, digest, base_date=END, season_change=True)
+        self.assertEqual((m.blocked, m.may_advance), ("season_order", False))
+
+    def test_master_past_01_07_is_a_stop(self):
+        for dm in (D(2027, 7, 2), D(2027, 7, 10), D(2027, 8, 23)):
+            for switch in (False, True):
+                with self.subTest(dm=dm, switch=switch):
+                    master, slave, digest = pair_at(dm, END)
+                    m = smove(master, slave, digest, base_date=END, season_change=switch)
+                    self.assertEqual((m.blocked, m.data), ("season_master_past_meeting", (dm,)))
+
+    def test_slave_past_01_07_is_a_stop(self):
+        master, slave, digest = pair_at(MEET, D(2027, 7, 5))
+        m = smove(master, slave, digest, base_date=END, season_change=True)
+        self.assertEqual((m.blocked, m.data), ("season_past_meeting", ("slave",)))
+
+    def test_both_past_01_07_name_both(self):
+        master, slave, digest = pair_at(D(2027, 7, 10), D(2027, 7, 10))
+        m = smove(master, slave, digest, base_date=END, season_change=True)
+        self.assertEqual((m.blocked, m.data), ("season_past_meeting", ("master", "slave")))
+
+    def test_master_alone_past_01_07_after_both_changed_names_the_master(self):
+        master, slave, digest = pair_at(D(2027, 7, 2), MEET)
+        m = smove(master, slave, digest, base_date=END, season_change=True)
+        self.assertEqual((m.blocked, m.data), ("season_past_meeting", ("master",)))
+
+    def test_both_at_01_07_ask_the_season_transplant(self):
+        master, slave, digest = pair_at(MEET, MEET)
+        m = smove(master, slave, digest, base_date=END, season_change=True)
+        self.assertEqual((m.world, m.reason, m.may_advance, m.blocked), ("master", "season_transplant", False, ""))
+        m = smove(master, slave, digest, base_date=END, season_change=False)
+        self.assertEqual((m.blocked, m.may_advance), ("season_change_unproven", False))
+
+    def test_a_base_of_the_new_season_is_no_transplant(self):
+        """Rows are normal after the season transplant (the base is the season block, 01/07)."""
+        master, slave, digest = pair_at(D(2027, 7, 10), D(2027, 7, 10))
+        for base_date in (MEET, D(2027, 7, 10), None):
+            with self.subTest(base_date=base_date):
+                m = smove(master, slave, digest, base_date=base_date, season_change=True)
+                self.assertEqual(m.blocked, "", m)
+                self.assertNotIn(m.reason, ("season_transplant", "season_align", "season_sync"))
+
+    def test_season_rows_come_before_the_match_comparisons(self):
+        """A record played in the master and unplayed in the slave across a change means nothing."""
+        master, slave, digest = pair_at(MEET, END)
+        G.unplay(master, G.B_LEAGUE[-1])
+        G.loop.play(slave, G.B_LEAGUE[-1], 1, 0)
+        G.unplay(slave, G.B_LEAGUE[-1])
+        G.loop.play(master, G.B_LEAGUE[-1], 1, 0)
+        m = smove(master, slave, digest, base_date=END, season_change=True)
+        self.assertEqual((m.world, m.reason, m.blocked), ("slave", "season_slave_change", ""))
+
+    def test_base_date_comes_from_the_base_block(self):
+        master, slave, digest = pair_at(MEET, MEET)
+        base = bytearray(slave)
+        syncfake.set_date(base, END)
+        a = smove(master, slave, digest, base=bytes(base), season_change=True)
+        b = smove(master, slave, digest, base_date=END, season_change=True)
+        self.assertEqual(a, b)
+        self.assertEqual(a.reason, "season_transplant")
+        # an explicit base_date wins over the base block's
+        c = smove(master, slave, digest, base=bytes(base), base_date=MEET, season_change=True)
+        self.assertNotEqual(c.reason, "season_transplant")
+
+    def test_sacked_still_comes_first_at_the_change(self):
+        master, slave, digest = pair_at(MEET, END)
+        mark_sacked(master)
+        self.assertEqual(smove(master, slave, digest, base_date=END, season_change=True).blocked, "sacked")
+
+    def test_the_steps_write_nothing_in_a_season_state(self):
+        for dm, ds in ((MEET, END), (END, MEET), (MEET, D(2027, 6, 20)), (D(2027, 7, 5), END)):
+            with self.subTest(dm=dm, ds=ds):
+                master, slave, digest = pair_at(dm, ds)
+                for step in (steps.master_step(bytes(master), bytes(slave), A, B, None),
+                             steps.slave_step(bytes(master), bytes(slave), A, B, digest)):
+                    self.assertEqual((step.recipe, step.block), (steps.NONE, None))
+                    self.assertNotEqual(step.verdict.kind, gate.ASK)
+
+    def test_the_slave_behind_the_master_at_30_06_is_not_jumped(self):
+        master, slave, digest = pair_at(END, D(2027, 6, 26))
+        step = steps.slave_step(bytes(master), bytes(slave), A, B, digest)
+        self.assertEqual((step.recipe, step.block, step.verdict.findings), (steps.NONE, None, ()))
+
+
+class MasterLeagueLegTest(unittest.TestCase):
+    """Row 3f: after the verified season write of a different-league pair, the master's league
+    is not yet the slave's: the master leg first, never over a later master."""
+
+    @staticmethod
+    def unequal(master):
+        """The master's league L with one record's clubs swapped: not the slave's calendar."""
+        number = G.B_LEAGUE[0]
+        off = layout.detail_off(number)
+        home, away = (bytes(master[off + layout.DETAIL_HOME:off + layout.DETAIL_HOME + 4]),
+                      bytes(master[off + layout.DETAIL_AWAY:off + layout.DETAIL_AWAY + 4]))
+        return number, home, away
+
+    def pair(self, dm, ds=MEET):
+        master, slave, digest = pair_at(dm, ds)
+        return master, slave, digest
+
+    def make_unequal(self, master):
+        md = matches.league_matchdays(bytes(master), matches.league_of(bytes(master), B))[0]
+        fx = md.fixtures[0]
+        entries = [(f.home, f.away) for f in md.fixtures]
+        self.assertGreater(len(entries), 0)
+        off = md.off + layout.MATCHDAY_FIXTURES + 0 * layout.MATCHDAY_FIXTURE_STRIDE if hasattr(
+            layout, "MATCHDAY_FIXTURES") else None
+        return fx, off
+
+    def test_the_synthetic_pair_has_equal_leagues(self):
+        master, slave, _ = pair_at(MEET, MEET)
+        self.assertTrue(season.league_equal(bytes(master), bytes(slave), B))
+
+    def swapped(self, master):
+        """A copy of `master` whose league L differs from the slave's (one fixture's clubs swapped)."""
+        league = matches.league_of(bytes(master), B)
+        md = matches.league_matchdays(bytes(master), league)[0]
+        syncfake.put_matchday(master, md.off, league, 1,
+                              [(md.fixtures[0].number, md.fixtures[0].away, md.fixtures[0].home)]
+                              + [(f.number, f.home, f.away) for f in md.fixtures[1:]])
+        return master
+
+    def test_master_league_leg_before_any_advance(self):
+        master, slave, digest = pair_at(MEET, MEET)
+        self.swapped(master)
+        self.assertFalse(season.league_equal(bytes(master), bytes(slave), B))
+        m = smove(master, slave, digest, base_date=MEET, season_change=True)
+        self.assertEqual((m.world, m.reason, m.may_advance, m.blocked),
+                         ("master", "season_master_league", False, ""))
+
+    def test_equal_leagues_make_the_rows_normal(self):
+        master, slave, digest = pair_at(MEET, MEET)
+        m = smove(master, slave, digest, base_date=MEET, season_change=True)
+        self.assertNotEqual(m.reason, "season_master_league")
+        self.assertEqual(m.blocked, "")
+
+    def test_master_leg_refused_past_01_07(self):
+        for dm in (D(2027, 7, 16), D(2027, 8, 23)):
+            with self.subTest(dm=dm):
+                master, slave, digest = pair_at(dm, MEET)
+                self.swapped(master)
+                if dm == D(2027, 8, 23):        # md1 already played in the master
+                    G.loop.play(master, G.B_LEAGUE[0], 1, 0)
+                m = smove(master, slave, digest, base_date=MEET, season_change=True)
+                self.assertEqual((m.blocked, m.may_advance), ("season_master_moved", False))
+
+    def test_the_master_leg_check_needs_the_base_of_the_meeting(self):
+        """3f only follows the verified season write: the base is the season block of 01/07."""
+        master, slave, digest = pair_at(MEET, MEET)
+        self.swapped(master)
+        self.assertNotEqual(smove(master, slave, digest, base_date=D(2027, 7, 5), season_change=True).reason,
+                            "season_master_league")
+
+    def test_same_league_has_no_master_leg(self):
+        from tests import test_sync_same_league as same
+        master, slave = same.same_league_pair()
+        master, slave = bytearray(master), bytearray(slave)
+        syncfake.set_date(master, MEET)
+        syncfake.set_date(slave, MEET)
+        a, b = same.A, same.B
+        m = giro.next_move(bytes(master), bytes(slave), a, b, None, base_date=MEET, season_change=True)
+        self.assertNotIn(m.reason, ("season_master_league",))
+        self.assertNotEqual(m.blocked, "season_master_moved")
+
+    def test_the_slave_may_have_moved_between_the_legs(self):
+        """Not detected by 3f: it reads the base's date, not the live slave's (inferred harmless)."""
+        master, slave, digest = pair_at(MEET, D(2027, 7, 3))
+        self.swapped(master)
+        m = smove(master, slave, digest, base_date=MEET, season_change=True)
+        self.assertEqual((m.reason, m.blocked), ("season_master_league", ""))
+
+
+class SeasonTextsTest(unittest.TestCase):
+    """The Italian texts of the season rows (DRAFT, on the owner's reading list)."""
+
+    def test_every_season_stop_and_reason_has_a_text(self):
+        for code, data in (("season_change_unproven", ()), ("season_skipped_change", (MEET, END)),
+                           ("season_order", ()), ("season_master_past_meeting", (MEET,)),
+                           ("season_past_meeting", ("master",)), ("season_master_moved", (MEET,))):
+            for version in (None, 14):
+                text = synctext.blocked(code, N, data, version)
+                with self.subTest(code=code, version=version):
+                    self.assertTrue(text)
+                    self.assertNotIn("Dettaglio tecnico", text)
+                    self.assertNotIn("Recupera slot", text)
+        for reason in ("season_sync", "season_align", "season_master_change", "season_slave_change",
+                       "season_transplant", "season_master_league"):
+            text = synctext.reason(giro.Move("master", reason, True, None, None, "", (MEET,)), N)
+            self.assertTrue(text)
+            self.assertNotIn("Dettaglio tecnico", text, reason)
+
+    def test_the_texts_the_plan_gives_word_for_word(self):
+        self.assertEqual(synctext.blocked("season_order", N),
+                         "La slave è passata alla nuova stagione prima della master: questo ordine non è "
+                         "mai stato provato. Nessuna scrittura: ripristina con «Ripristina» l'ultima copia "
+                         "della slave del 30/06.")
+        self.assertTrue(synctext.blocked("season_skipped_change", N).startswith(
+            "La master è passata alla nuova stagione mentre la slave non era al 30/06"))
+        self.assertIn("nella slave non premere «Stagione successiva»", synctext.blocked("season_change_unproven", N))
+        self.assertEqual(synctext.reason(giro.Move("master", "season_transplant", False, None, None), N),
+                         "Cambio stagione: Benevento riceve il mondo della nuova stagione della master.")
+        self.assertEqual(synctext.reason(giro.Move("master", "season_master_league", False, None, None), N),
+                         "Carica la master senza farla avanzare: DualML scrive il calendario del campionato "
+                         "di Benevento nell'ordine della slave.")
+
+    def test_restore_texts_name_the_copy_by_number_and_say_ripristina_for_both_slots(self):
+        for code, data in (("season_master_past_meeting", (MEET,)), ("season_past_meeting", ("slave",)),
+                           ("season_master_moved", (MEET,))):
+            with self.subTest(code=code):
+                with_n = synctext.blocked(code, N, data, 14)
+                self.assertIn("la copia n. 14 (i due slot insieme)", with_n)
+                self.assertIn("«Ripristina»", with_n)
+                fallback = synctext.blocked(code, N, data, None)
+                self.assertNotIn("n. ", fallback)
+                self.assertIn("la copia fatta dopo il passaggio del 30/06 (i due slot insieme)", fallback)
+
+    def test_past_meeting_names_the_world(self):
+        self.assertTrue(synctext.blocked("season_past_meeting", N, ("master",)).startswith("La master è andata"))
+        self.assertTrue(synctext.blocked("season_past_meeting", N, ("slave",)).startswith("La slave è andata"))
+        self.assertTrue(synctext.blocked("season_past_meeting", N, ("master", "slave")).startswith(
+            "La master e la slave sono andate"))
+
+    def test_master_moved_text_names_the_slaves_club(self):
+        self.assertIn("calendario di Benevento", synctext.blocked("season_master_moved", N, (MEET,), 3))
+
+    def test_the_26_06_advice_is_the_plans_sentence(self):
+        self.assertEqual(synctext.SACKING_ADVICE_26_06,
+                         "Se il filmato del 26/06 parla del tuo curriculum, il 28/06 l'allenatore viene "
+                         "esonerato e la coppia finisce. In quel mondo, a campionato finito, non c'è più "
+                         "niente da fare.")
+
+
+class FakeStore:
+    """The part of `backups.BackupStore` that `season.find_copy` reads."""
+
+    def __init__(self, copies):
+        self.copies = copies             # {number: ({name: sha}, incomplete)}
+
+    def list(self):
+        import types
+        return [types.SimpleNamespace(number=n, incomplete=inc) for n, (_, inc) in self.copies.items()]
+
+    def hashes(self, number):
+        return self.copies[number][0]
+
+
+class CopyFinderTest(unittest.TestCase):
+    NAME = "master.sav"
+
+    def store(self):
+        return FakeStore({
+            3: ({self.NAME: "h30", "slave.sav": "s30"}, False),     # the 30/06 passage
+            5: ({self.NAME: "h01", "slave.sav": "s30"}, False),     # master saved at 01/07
+            6: ({self.NAME: "h01", "slave.sav": "s01"}, False),     # slave saved after DualML's write
+            7: ({self.NAME: "h09", "slave.sav": "s01"}, False),     # the master went on
+            8: ({self.NAME: "h01", "slave.sav": "s01"}, True),      # incomplete
+        })
+
+    def test_master_moved_names_the_copy_number(self):
+        """The newest complete copy after the base entry whose master file still has the
+        01/07 photograph's hash."""
+        self.assertEqual(season.find_copy(self.store(), self.NAME, "h01", after=5), 6)
+        self.assertEqual(season.find_copy(self.store(), self.NAME, "h01"), 6)
+        text = synctext.blocked("season_master_moved", N, (MEET,), season.find_copy(self.store(), self.NAME, "h01", 5))
+        self.assertIn("la copia n. 6", text)
+
+    def test_master_moved_fallback_when_no_copy(self):
+        self.assertIsNone(season.find_copy(self.store(), self.NAME, "h01", after=6))
+        self.assertIsNone(season.find_copy(self.store(), self.NAME, "nope"))
+        text = synctext.blocked("season_master_moved", N, (MEET,), season.find_copy(self.store(), self.NAME, "nope"))
+        self.assertNotIn("n. ", text)
+        self.assertIn("la copia fatta dopo il passaggio del 30/06", text)
+
+    def test_the_hash_is_checked_never_the_newest_copy_taken(self):
+        self.assertNotEqual(season.find_copy(self.store(), self.NAME, "h01"), 8)    # the newest, incomplete
+        self.assertNotEqual(season.find_copy(self.store(), self.NAME, "h01"), 7)    # newer, other hash
+
+    def test_full_restore_of_the_named_copy_keeps_the_base(self):
+        """`pair.after_restore`: the base after a full restore is the entry with the greatest
+        version below the copy: the copy saved after DualML's season write (6) keeps the base
+        recorded at the copy before the write (5); a copy older than the write drops it."""
+        from dualml import pair
+        p = pair.Pair(base_sha256="season", bases=((2, "older"), (5, "season")))
+        kept = pair.after_restore(p, version=6, newest=8)
+        self.assertEqual(kept.base_sha256, "season")
+        dropped = pair.after_restore(p, version=5, newest=8)
+        self.assertEqual(dropped.base_sha256, "older")
+        self.assertIsNone(pair.after_restore(p, version=2, newest=8).base_sha256)
+
+
+class MayRuleTest(unittest.TestCase):
+    """Design sec 5.4, second bullet: no world passes a league match of B the other lacks."""
+
+    def pair(self):
+        day = D(2027, 5, 10)
+        master, slave = G.at(day, day, {G.B_LEAGUE[-1]: D(2027, 5, 15)})
+        for block in (master, slave):
+            G.unplay(block, G.B_LEAGUE[-1])
+        return master, slave
+
+    def test_may_rule_master_never_passes_an_unreturned_league_match_in_may(self):
+        master, slave = self.pair()
+        G.loop.play(slave, G.B_LEAGUE[-1], 1, 0)
+        syncfake.put_agenda(master, 0, layout.AGENDA_KIND_STOP, D(2027, 5, 20))
+        syncfake.put_agenda(slave, 0, layout.AGENDA_KIND_STOP, D(2027, 5, 20))
+        m = smove(master, slave, G.digest_of(slave))
+        self.assertFalse(m.world == "master" and m.may_advance, m)
+
+    def test_may_rule_slave_never_jumps_over_a_b_match_in_may(self):
+        master, slave = self.pair()
+        syncfake.put_agenda(master, 0, layout.AGENDA_KIND_STOP, D(2027, 5, 20))
+        m = smove(master, slave, G.digest_of(slave))
+        self.assertEqual((m.world, m.reason), ("slave", "b_match_first"))
+
+
+class GateTest(unittest.TestCase):
+    def test_28_06_is_a_lived_day(self):
+        from dualml.sync import gate as g
+        self.assertEqual(g.lived_day_crossed(D(2027, 6, 26), D(2027, 6, 30)), D(2027, 6, 28))
+        self.assertEqual(g.lived_day_crossed(D(2027, 6, 28), D(2027, 6, 29)), D(2027, 6, 28))
+        self.assertIsNone(g.lived_day_crossed(D(2027, 6, 29), D(2027, 6, 30)))
+        self.assertIn((6, 28), layout.PERIOD_LAST_DAYS)
+
+
+class RealSeasonRowsTest(unittest.TestCase):
+    """Stage-20 (different leagues) and stage-17 (same league) dumps, in place."""
+
+    @needs20("e_M_0701", "e_S_0701")
+    def test_both_at_01_07_ask_the_transplant(self):
+        master, slave = dump20("e_M_0701"), dump20("e_S_0701")
+        a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
+        m = giro.next_move(master, slave, a, b, None, base_date=END, season_change=True)
+        self.assertEqual((m.world, m.reason, m.may_advance, m.blocked), ("master", "season_transplant", False, ""))
+        m = giro.next_move(master, slave, a, b, None, base_date=END, season_change=False)
+        self.assertEqual(m.blocked, "season_change_unproven")
+
+    @needs20("e_M_first", "e_S_0701")
+    def test_master_at_02_07_is_past_the_meeting_naming_the_master(self):
+        master, slave = dump20("e_M_first"), dump20("e_S_0701")
+        a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
+        self.assertEqual(blockmap.current_date(master), D(2027, 7, 2))
+        m = giro.next_move(master, slave, a, b, None, base_date=END, season_change=True)
+        self.assertEqual((m.blocked, m.data), ("season_past_meeting", ("master",)))
+
+    @needs20("e_M_first", "e_S_0630_tab")
+    def test_master_past_the_meeting_with_the_slave_at_30_06(self):
+        master, slave = dump20("e_M_first"), dump20("e_S_0630_tab")
+        a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
+        for switch in (False, True):
+            m = giro.next_move(master, slave, a, b, None, base_date=END, season_change=switch)
+            self.assertEqual(m.blocked, "season_master_past_meeting")
+
+    @needs20("e_M_0701", "e_S_0630_tab")
+    def test_master_at_01_07_sends_the_slave(self):
+        master, slave = dump20("e_M_0701"), dump20("e_S_0630_tab")
+        a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
+        m = giro.next_move(master, slave, a, b, None, base_date=END, season_change=True)
+        self.assertEqual((m.world, m.reason, m.data), ("slave", "season_slave_change", (MEET,)))
+        self.assertEqual(giro.next_move(master, slave, a, b, None, base_date=END,
+                                        season_change=False).blocked, "season_change_unproven")
+
+    @needs20("f_M_0701_s1m_pre", "f_S_ssn_reload", "f_S_0701_ssn_written")
+    def test_master_league_leg_on_the_real_pair(self):
+        master, slave = dump20("f_M_0701_s1m_pre"), dump20("f_S_ssn_reload")
+        base = dump20("f_S_0701_ssn_written")
+        a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
+        self.assertEqual(blockmap.current_date(base), MEET)
+        m = giro.next_move(master, slave, a, b, None, base=base, season_change=True)
+        self.assertEqual((m.world, m.reason, m.may_advance, m.blocked),
+                         ("master", "season_master_league", False, ""))
+
+    @needs20("f_M_0701_s1m_written", "f_S_ssn_reload", "f_S_0701_ssn_written")
+    def test_master_league_written_makes_the_rows_normal(self):
+        master, slave = dump20("f_M_0701_s1m_written"), dump20("f_S_ssn_reload")
+        base = dump20("f_S_0701_ssn_written")
+        a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
+        self.assertTrue(season.league_equal(master, slave, b))
+        m = giro.next_move(master, slave, a, b, None, base=base, season_change=True)
+        self.assertNotEqual(m.reason, "season_master_league")
+        self.assertEqual(m.blocked, "")
+
+    @needs20("e_M_first", "e_S_0701")
+    def test_master_leg_refused_when_the_real_master_has_moved(self):
+        """The master at 02/07 (past the meeting) against the slave's 01/07 season block: its
+        league is not the slave's yet, so the master leg is `season_master_moved`, no write."""
+        master, slave = dump20("e_M_first"), dump20("e_S_0701")
+        a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
+        self.assertFalse(season.league_equal(master, slave, b))
+        m = giro.next_move(master, slave, a, b, None, base_date=MEET, season_change=True)
+        self.assertEqual((m.blocked, m.data, m.may_advance),
+                         ("season_master_moved", (D(2027, 7, 2),), False))
+
+    @needs20("e_M_0630", "e_S_0630_synced")
+    def test_f1_kept_at_30_06_both_synced(self):
+        """F1 kept at 30/06 (bit 0, no stop): both worlds at 30/06 with the base of the day:
+        the master changes."""
+        master, slave = dump20("e_M_0630"), dump20("e_S_0630_synced")
+        a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
+        digest = overlay.club_digest(slave, b)
+        m = giro.next_move(master, slave, a, b, digest, base_date=END)
+        self.assertEqual((m.world, m.reason, m.may_advance, m.blocked), ("master", "season_master_change", True, ""))
+        m = giro.next_move(master, slave, a, b, digest, base_date=D(2027, 6, 29))
+        self.assertEqual((m.world, m.reason), ("slave", "season_sync"))
+        self.assertIn("filmato del 26/06", synctext.reason(m, N))
+
+    @needs20("e_M_0630", "e_S_0630_synced")
+    def test_the_26_06_advice_on_real_dumps(self):
+        """The advice line rides the two 30/06 reasons on the stage-20 worlds."""
+        master, slave = dump20("e_M_0630"), dump20("e_S_0630_synced")
+        a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
+        m = giro.next_move(master, slave, a, b, "stale", base_date=D(2027, 6, 29))
+        self.assertEqual(m.reason, "season_sync")
+        self.assertTrue(synctext.reason(m, N).endswith(synctext.SACKING_ADVICE_26_06))
+
+    @needs20("0724_20270626_s", "0699_20270626_s")
+    def test_26_06_on_the_real_pair_and_the_advice_at_30_06(self):
+        """The 20c worlds on 26/06 (kept, flag clear): the slave lives 28/06; with the master at
+        30/06 (its date set, nothing else touched) the slave walks to 30/06 with the 26/06 advice."""
+        master, slave = dump20("0724_20270626_s"), dump20("0699_20270626_s")
+        a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
+        m = giro.next_move(master, slave, a, b, None)
+        self.assertEqual((m.world, m.reason, m.data), ("slave", "boundary", (D(2027, 6, 28),)))
+        later = bytearray(master)
+        syncfake.set_date(later, END)
+        m = giro.next_move(bytes(later), slave, a, b, None)
+        self.assertEqual((m.world, m.reason, m.may_advance), ("slave", "season_align", True))
+        self.assertTrue(synctext.reason(m, N).endswith(synctext.SACKING_ADVICE_26_06))
+
+    def test_stage_17_same_league_both_at_10_07_is_past_the_meeting(self):
+        master, slave = dump17("M_first_block"), dump17("S_first_block")
+        if master is None or slave is None:
+            self.skipTest("stage-17 dumps not available")
+        a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
+        m = giro.next_move(master, slave, a, b, None, base_date=END, season_change=True)
+        self.assertEqual((m.blocked, m.data), ("season_past_meeting", ("master", "slave")))
+
+    def test_stage_17_master_first_slave_at_30_06_is_master_past_the_meeting(self):
+        master, slave = dump17("M_first_block"), dump17("S_0630_rl_block")
+        if master is None or slave is None:
+            self.skipTest("stage-17 dumps not available")
+        a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
+        m = giro.next_move(master, slave, a, b, None, base_date=END, season_change=True)
+        self.assertEqual(m.blocked, "season_master_past_meeting")
 
 
 if __name__ == "__main__":

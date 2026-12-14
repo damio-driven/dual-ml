@@ -309,24 +309,29 @@ class FixtureUnknownTest(unittest.TestCase):
 
 
 class SeasonEndTest(unittest.TestCase):
-    def test_season_end_blocks(self):
+    """T12 (Task 16): the old row 3 `season_end` gave way to the 30/06 rows; what stays of it."""
+
+    def test_30_06_is_no_longer_a_stop_the_worlds_may_reach(self):
         june = D(2027, 6, 1)
         end = D(2027, 6, 30)
         master, slave = at(june, june)
         m = move(master, slave)
-        self.assertEqual((m.blocked, m.may_advance, m.master_stop), ("season_end", False, end))
+        self.assertEqual((m.blocked, m.master_stop), ("", end))          # was `season_end` until T12
         syncfake.put_agenda(master, 0, layout.AGENDA_KIND_STOP, D(2027, 6, 20))
-        m = move(master, slave)                                  # the last stop before 30/06
+        m = move(master, slave)
         self.assertEqual((m.world, m.reason, m.may_advance, m.blocked),
-                         ("master", "master_catches_up", True, ""))
-        for dm, ds in ((end, june), (june, end), (june, D(2027, 7, 1))):
+                         ("master", "master_catches_up", True, ""))       # the last stop before 30/06
+        for dm, ds, want in ((end, june, ("slave", "season_align", "")),
+                             (june, end, ("master", "master_catches_up", "")),
+                             (june, D(2027, 7, 1), ("master", "", "season_order"))):
             with self.subTest(dm=dm, ds=ds):
                 master, slave = at(dm, ds)
-                self.assertEqual(move(master, slave).blocked, "season_end")
+                m = move(master, slave)
+                self.assertEqual((m.world, m.reason, m.blocked), want)
 
-    def test_slave_never_reaches_30_06(self):
-        """P10: B's last match played (cup final) or played today (league), the
-        slave's next stop is 30/06: blocked instead of a slave move."""
+    def test_slave_may_reach_30_06_and_not_pass_it(self):
+        """P10 (T12: after, not on or after): the slave's next stop on 30/06 is allowed; with
+        the slave on 30/06 itself its next stop (01/07) is `season_end`."""
         end = D(2027, 6, 30)
         final = D(2027, 5, 23)
         master, slave = at(final, final)
@@ -335,19 +340,24 @@ class SeasonEndTest(unittest.TestCase):
         syncfake.put_agenda(master, 0, layout.AGENDA_KIND_STOP, D(2027, 6, 1))
         self.assertEqual(turns.next_stop(bytes(slave)), end)
         self.assertEqual(move(master, slave),
-                         giro.Move("master", "", False, None, D(2027, 6, 1), "season_end"))
-        syncfake.put_agenda(slave, 0, layout.AGENDA_KIND_STOP, D(2027, 6, 10))
-        self.assertEqual(move(master, slave),                      # a stop before 30/06: allowed
                          giro.Move("slave", "cup_day", True, None, D(2027, 6, 1)))
+        syncfake.put_agenda(slave, 0, layout.AGENDA_KIND_STOP, D(2027, 6, 10))
+        self.assertEqual(move(master, slave),
+                         giro.Move("slave", "cup_day", True, None, D(2027, 6, 1)))
+        # the slave on 30/06 with a cup match of B played that day: its next stop is 01/07
+        master, slave = at(D(2027, 6, 20), end)
+        cup((master, slave), B_CUP, end, B, C)
+        loop.play(slave, B_CUP, 1, 0)
+        self.assertEqual(turns.next_stop(bytes(slave)), D(2027, 7, 1))
+        self.assertEqual(move(master, slave).blocked, "season_end")
 
     def test_last_match_of_the_season_stays_playable(self):
-        """P13: B's last match is today in the slave: the slave plays it, though its
-        next stop is 30/06 (playing does not move the date); once played, P10 blocks."""
-        end = D(2027, 6, 30)
+        """P13: B's last match is today in the slave: the slave plays it (playing does not move
+        the date); once played the master catches up (T12: not `season_end` any more)."""
         last = D(2027, 6, 1)
         master, slave = at(last, last, {B_LEAGUE[-1]: last})
         syncfake.put_agenda(master, 0, layout.AGENDA_KIND_STOP, D(2027, 6, 5))
-        self.assertEqual(turns.next_stop(bytes(slave)), end)
+        self.assertEqual(turns.next_stop(bytes(slave)), D(2027, 6, 30))
         self.assertEqual(move(master, slave),
                          giro.Move("slave", "b_match_first", True, last, D(2027, 6, 5)))
         loop.play(slave, B_LEAGUE[-1], 1, 0)                   # league: no slave row any more
@@ -360,9 +370,9 @@ class SeasonEndTest(unittest.TestCase):
         syncfake.put_agenda(master, 0, layout.AGENDA_KIND_STOP, D(2027, 6, 1))
         self.assertEqual(move(master, slave),
                          giro.Move("slave", "b_match_first", True, final, D(2027, 6, 1)))
-        loop.play(slave, B_CUP, 1, 0)                            # played: cup_day would reach 30/06
+        loop.play(slave, B_CUP, 1, 0)             # played: cup_day reaches 30/06, which is allowed
         self.assertEqual(move(master, slave),
-                         giro.Move("master", "", False, None, D(2027, 6, 1), "season_end"))
+                         giro.Move("slave", "cup_day", True, None, D(2027, 6, 1)))
 
 
 class CupHoleTest(unittest.TestCase):
@@ -559,10 +569,8 @@ class DealRowsTest(unittest.TestCase):
         played_m, played_s = at(D(2026, 8, 25), D(2026, 8, 20), played_before=D(2026, 8, 1))
         loop.play(played_m, A_LEAGUE[0], 1, 0)
         loop.play(played_m, B_LEAGUE[0], 0, 2)
-        june = at(D(2027, 6, 1), D(2027, 6, 1))
         for label, (master, slave), code in (("master_played_b", (played_m, played_s), "master_played_b"),
-                                             ("cup_hole", (hole_m, hole_s), "cup_hole"),
-                                             ("season_end", june, "season_end")):
+                                             ("cup_hole", (hole_m, hole_s), "cup_hole")):
             dm = blockmap.current_date(bytes(master))
             for pending in ([dl(1, date=dm)], [dl(1, date=D(2026, 1, 1))],
                             [dl(1, "master_written", master_version=3)],
@@ -571,6 +579,17 @@ class DealRowsTest(unittest.TestCase):
                     m = dmove(master, slave, None, pending)
                     self.assertEqual(m.blocked, code)
                     self.assertEqual(plain(m), dmove(master, slave))
+
+    def test_the_30_06_align_row_comes_before_the_deal_rows(self):
+        """T12: the master waiting on 30/06 for the slave is the row that was `season_end`; a
+        deal waits behind it, as it did."""
+        master, slave = at(D(2027, 6, 30), D(2027, 6, 26))
+        base = dmove(master, slave)
+        self.assertEqual((base.world, base.reason, base.blocked), ("slave", "season_align", ""))
+        for pending in ([dl(1, date=D(2027, 6, 30))], [dl(1, date=D(2026, 1, 1))],
+                        [dl(1, "master_written", master_version=3)]):
+            with self.subTest(state=pending[0].state):
+                self.assertEqual(plain(dmove(master, slave, None, pending)), base)
 
     def test_loan_not_ended_blocks(self):
         master, slave = at(DAY, DAY)

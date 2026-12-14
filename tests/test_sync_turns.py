@@ -121,7 +121,9 @@ class FirstStopAfterTest(unittest.TestCase):
 
 class CalendarDaysTest(unittest.TestCase):
     def test_period_and_season_days(self):
-        for month, day in layout.PERIOD_LAST_DAYS + (layout.SEASON_LAST_DAY,):
+        # T12: 28/06 (the day the game evaluates the coach's season) is the one that is no month's last day
+        self.assertIn((6, 28), layout.PERIOD_LAST_DAYS)
+        for month, day in tuple(d for d in layout.PERIOD_LAST_DAYS if d != (6, 28)) + (layout.SEASON_LAST_DAY,):
             following = D(2027, month, day) + datetime.timedelta(days=1)
             self.assertEqual(following.day, 1)               # each is the last day of its month
         self.assertLessEqual(set(layout.DEADLINE_DAYS), set(layout.PERIOD_LAST_DAYS))

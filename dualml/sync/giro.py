@@ -293,8 +293,90 @@ def ahead(master: bytes, slave: bytes, a: int, b: int,
     return tuple(found)
 
 
+def _season_world_dates(master: bytes, slave: bytes) -> tuple[datetime.date, datetime.date]:
+    dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
+    if dm is None or ds is None:
+        raise SyncError("the %s block has no valid date" % ("master" if dm is None else "slave"))
+    return dm, ds
+
+
+def season_move(master: bytes, slave: bytes, a: int, b: int, base: bytes | None = None,
+                base_date: datetime.date | None = None, season_change: bool | None = None,
+                warn: tuple = ("", ())) -> Move | None:
+    """Phase 4, Task 16 (T12; amended 09/12, rows 3a-3c and 3f): the rows of the season change, which
+    come before every row that compares the two worlds' records (the two games drew different
+    calendars, stage 17 sec 2.3). None when none applies. `base_date`: the date of the base (the
+    world the slave last received), read from `base` when not given; `season_change`:
+    `proven.SEASON_CHANGE` when None. `Sm`, `Ss`: `standings.season_year` of the master's and the
+    slave's dates; the meeting is 01/07 of the slave's season's end (the day the game stops at by
+    itself after a change, seen 6 of 6).
+
+    3b. The slave in a later season than the master: blocked `season_order` (never walked).
+    3a. The master in a later season (`Sm > Ss`): the slave before 30/06 -> blocked
+        `season_skipped_change` (T3, data (dm, ds)); the master on 01/07 -> slave,
+        `season_slave_change`, data (01/07,), may advance (the owner presses «Stagione successiva»
+        there), or, with the switch off, blocked `season_change_unproven`; the master past 01/07
+        -> blocked `season_master_past_meeting`, data (dm,).
+    3c. Both in the same season with a base of an older season (the changes done, the season
+        block not written): both on 01/07 -> master, `season_transplant`, no advance (switch off:
+        blocked `season_change_unproven`); a world past 01/07 -> blocked `season_past_meeting`,
+        data = the worlds' names ("master", "slave").
+    3f. A different-league pair with the base of the meeting (the verified season write) whose
+        master league is not yet the slave's (`season.league_equal`): the master on 01/07 ->
+        master, `season_master_league`, no advance; the master past 01/07 -> blocked
+        `season_master_moved`, data (dm,): the master leg is never written over a later master.
+    Same-league pairs never meet 3f. Whole blocks in, nothing mutated; a raise propagates."""
+    dm, ds = _season_world_dates(master, slave)
+    sm, ss = standings.season_year(dm), standings.season_year(ds)
+    if season_change is None:
+        season_change = proven.SEASON_CHANGE
+    if base_date is None and base is not None:
+        base_date = blockmap.current_date(base)
+    stop = turns.next_stop(master)
+
+    def move(world: str, reason: str, may: bool, blocked: str = "", data: tuple = ()) -> Move:
+        return Move(world, reason, may, None, stop, blocked, data, *warn)
+
+    if ss > sm:                                                              # 3b
+        return move("master", "", False, "season_order")
+    if sm > ss:                                                              # 3a
+        end, meeting = datetime.date(ss + 1, *L.SEASON_LAST_DAY), datetime.date(ss + 1, *L.SEASON_FIRST_DAY)
+        if ds < end:
+            return move("master", "", False, "season_skipped_change", (dm, ds))
+        if dm > meeting:
+            return move("master", "", False, "season_master_past_meeting", (dm,))
+        if not season_change:
+            return move("master", "", False, "season_change_unproven")
+        return move("slave", "season_slave_change", True, data=(meeting,))
+    first = datetime.date(sm, *L.SEASON_FIRST_DAY)
+    if base_date is None or dm < first or ds < first:
+        return None                                  # in season (or before its own change)
+    if standings.season_year(base_date) < sm:                                # 3c
+        past = tuple(role for role, day in (("master", dm), ("slave", ds)) if day > first)
+        if past:
+            return move("master", "", False, "season_past_meeting", past)
+        if not season_change:
+            return move("master", "", False, "season_change_unproven")
+        return move("master", "season_transplant", False)
+    if base_date == first and matches.league_of(master, a) != matches.league_of(slave, b) \
+            and not season.league_equal(master, slave, b):                   # 3f
+        if dm > first:
+            return move("master", "", False, "season_master_moved", (dm,))
+        return move("master", "season_master_league", False)
+    return None
+
+
+def season_align(master: bytes, slave: bytes) -> bool:
+    """True while the master waits on 30/06 and the slave is still before it (`next_move`'s row
+    `season_align`): the slave walks there itself, DualML writes nothing in between."""
+    dm, ds = _season_world_dates(master, slave)
+    end = datetime.date(standings.season_year(min(dm, ds)) + 1, *L.SEASON_LAST_DAY)
+    return dm == end and ds < end
+
+
 def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
-              pending_deals: Sequence[deals.Deal] = (), base: bytes | None = None) -> Move:
+              pending_deals: Sequence[deals.Deal] = (), base: bytes | None = None,
+              base_date: datetime.date | None = None, season_change: bool | None = None) -> Move:
     """The product's turn rule; the first row that applies decides.
 
     `b_digest`: club B's digest the last master step gave (`steps.Step.b_digest`).
@@ -393,6 +475,14 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
     for role, world in (("slave", slave), ("master", master)):
         if season.sacked(world):
             return Move("master", "", False, None, turns.next_stop(master), "sacked", (role,))
+    due = deals.option_due(pending_deals, blockmap.current_date(master))
+    remind = season.objective_reminder(master, slave, a, b)
+    warn = (("option_due", due[0]) if due else ("objective_reminder", remind) if remind else ("", ()))
+    changing = season_move(master, slave, a, b, base, base_date, season_change, warn)
+    if changing is not None:                       # rows 3a-3c, 3f: before every comparison
+        return changing
+    if base_date is None and base is not None:
+        base_date = blockmap.current_date(base)
     passed = turns.master_passed_b_match(master, slave, a, b)     # checks the pair
     world, league, _ = bmatches.master_world(master, slave, a, b)
     dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
@@ -400,9 +490,6 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
     eff = _effective_b_match(world, slave, a, b)
     b_match = eff.date if eff is not None else None
     end = datetime.date(standings.season_year(min(dm, ds)) + 1, *L.SEASON_LAST_DAY)
-    due = deals.option_due(pending_deals, dm)
-    remind = season.objective_reminder(master, slave, a, b)
-    warn = (("option_due", due[0]) if due else ("objective_reminder", remind) if remind else ("", ()))
     early = ahead(master, slave, a, b, pending_deals)
     loan_stops = aimoves.loan_ends(master, slave, a, b)[2]
     cache: dict = {}
@@ -439,7 +526,7 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
         end (P10, Plan decision 5: the worlds never reach 30/06). A match of B dated
         today in the slave stays playable (P13: playing it does not move the date)."""
         today = any(not d.played and d.date == ds for d in matches.club_details(slave, b))
-        if not today and turns.next_stop(slave) >= end:
+        if not today and turns.next_stop(slave) > end:
             return move("master", "", False, "season_end")
         return move("slave", reason, True, data=data)
 
@@ -500,8 +587,10 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
         found = cups.holes(block, until, outside)
         if found:
             return move("master", "", False, "cup_hole", cups.hole_data(found, where))
-    # 3
-    if dm >= end or ds >= end or stop >= end:
+    # 3 (T12; 3d at both 30/06 comes after the deals and the master's moves)
+    if dm == end and ds < end:                    # the master waits at 30/06: the slave walks there itself
+        return move("slave", "season_align", True)
+    if dm < end and stop > end:                   # not expected: 30/06 is a stop of the game
         return move("master", "", False, "season_end")
     # D1-D5: the deals (Task 14)
     row = _deal_row(master, slave, b, b_digest, dm, ds, pending_deals)
@@ -521,6 +610,13 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
         due = _loop_due(slave, a, b, base, pending_deals)
         if due:
             return move("slave", "b_market_loop", False, data=(due,))
+    # 3d (T12): both at 30/06 - the passage with tables as always, then the master changes
+    if dm == end and ds == end:
+        if b_digest is None or b_digest != overlay.club_digest(slave, b):
+            return move("master", "season_sync", False)                   # the return first
+        if base_date is None or base_date < end:
+            return move("slave", "season_sync", False)                    # then the slave's sync
+        return move("master", "season_master_change", True)
     # C (F-3): after a clash, by the advice
     leg = get_leg()
     if leg is not None:

@@ -287,11 +287,18 @@ class LoopGateTest(unittest.TestCase):
                           ("jump_losses", gate.NOTE, (3,))])
 
     def test_jump_across_the_other_period_days_and_the_season_end(self):
-        for day in (D(2027, 1, 31), D(2026, 8, 31), D(2027, 6, 30)):
+        for day in (D(2027, 1, 31), D(2026, 8, 31), D(2027, 6, 28), D(2027, 6, 30)):
             with self.subTest(day=day):
-                master, slave, r = self.jump_pair(day - datetime.timedelta(days=2),
+                master, slave, r = self.jump_pair(day - datetime.timedelta(days=1 if day.day == 30 else 2),
                                                   day + datetime.timedelta(days=1))
                 self.assertEqual(self.check(master, slave, r), [("jump_across", gate.STOP, (day,))])
+
+    def test_jump_across_28_06_is_a_stop(self):
+        """T12 (Task 16): the evaluation day is lived by the slave itself, like a period's last day."""
+        master, slave, r = self.jump_pair(D(2027, 6, 26), D(2027, 6, 30))
+        self.assertEqual(self.check(master, slave, r), [("jump_across", gate.STOP, (D(2027, 6, 28),))])
+        master, slave, r = self.jump_pair(D(2027, 6, 29), D(2027, 6, 30))
+        self.assertEqual([c for c, *_ in self.check(master, slave, r)], ["jump", "jump_losses"])
 
     def test_jump_across_reports_the_first_day(self):
         master, slave, r = self.jump_pair(D(2027, 1, 30), D(2027, 7, 2))

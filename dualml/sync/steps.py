@@ -91,6 +91,16 @@ def _sacked_stop(master: bytes, slave: bytes) -> list[gate.Finding]:
     return []
 
 
+def _season_hold(master: bytes, slave: bytes, a: int, b: int, base: bytes | None,
+                 slave_side: bool) -> bool:
+    """T12, Task 16: while the turn rule is in a season-change state (`giro.season_move`: rows
+    3a-3c, 3f), and for the slave while the master waits on 30/06 (`giro.season_align`), the
+    steps write nothing: the owner presses «Stagione successiva» (the transplant and the
+    master leg are the season step's, not these steps')."""
+    return (giro.season_move(master, slave, a, b, base) is not None
+            or (slave_side and giro.season_align(master, slave)))
+
+
 def _master_written(pending_deals: Sequence[deals.Deal]) -> list[deals.Deal]:
     """The deals in state `master_written`, in deal-number order."""
     return sorted((d for d in pending_deals if d.state == "master_written"), key=lambda d: d.number)
@@ -245,6 +255,8 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
         sacked = _sacked_stop(master, slave)
         if sacked:
             return _stop(NONE, sacked)
+        if _season_hold(master, slave, a, b, base, False):
+            return Step(NONE, None, gate.verdict([]))
         dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
         written = _master_written(pending_deals)
         if written and dm != ds:
@@ -438,6 +450,8 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
         sacked = _sacked_stop(master, slave)
         if sacked:
             return _stop(NONE, sacked)
+        if _season_hold(master, slave, a, b, base, True):
+            return Step(NONE, None, gate.verdict([]))
         dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
         written = _master_written(pending_deals)
         # R76 (A-I-4): a written deal is checked before `dm < ds` (the slave ahead too)
