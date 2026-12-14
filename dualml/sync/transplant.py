@@ -273,6 +273,16 @@ def _swap_in_list(out: bytearray, comp: int, first: int, second: int) -> bool:
     return True
 
 
+def _b_to_entry_0(out: bytearray, league: int, b: int) -> bool:
+    """T13 review n1: the one recipe of "the master's draw, B first, B at entry 0 of the order
+    list" for the different-league pair (W-A: Wrexham was entry 18; T3: already 0): swap B with
+    the club at entry 0 of `league`'s list in `out`. True when the list changed. `season_slave`
+    (the slave's block) and `season_master` (the guard on its source) both use it, so that the
+    two cannot drift apart."""
+    entry0 = struct.unpack_from("<I", out, order.list_off(bytes(out), league))[0]
+    return _swap_in_list(out, league, entry0, b)
+
+
 def season_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bool = False, *,
                  allow_skipped_change: bool = False) -> SeasonResult:
     """Task 17 (Phase 4), step 4b: the slave's block at the season change (sec 4 of the
@@ -329,9 +339,7 @@ def season_slave(master: bytes, slave: bytes, a: int, b: int, keep_b_players: bo
                             "competition 0x%X in the master" % (a, league))
         swapped = _swap_in_list(out, league, a, b)
     else:
-        lo = order.list_off(bytes(out), league)
-        entry0 = struct.unpack_from("<I", out, lo)[0]
-        swapped = _swap_in_list(out, league, entry0, b)
+        swapped = _b_to_entry_0(out, league, b)
     overlay.copy_date(out, master)
     if keep_b_players:
         overlay.keep_club_players(out, slave, master, b)
@@ -366,7 +374,7 @@ def season_master(master: bytes, season_block: bytes, a: int, b: int) -> bytearr
     # draw included.
     from dualml.sync import season          # late: season imports gate, which imports this module
     expected = bytearray(order.reorder(master, league, b))
-    _swap_in_list(expected, league, struct.unpack_from("<I", expected, order.list_off(bytes(expected), league))[0], b)
+    _b_to_entry_0(expected, league, b)
     # (the members need no check of their own: they are read from the array, which the byte
     # comparison covers, and `list_off` needs the list to match them)
     if not season.league_bytes_equal(bytes(expected), season_block, league):

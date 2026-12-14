@@ -442,6 +442,21 @@ class Stage20RealTest(unittest.TestCase):
                 self.assertEqual(len(usertables.rows_of(result, back, pid)), 1)
                 self.assertEqual(usertables.status_of(result, back, pid), [layout.STATUS_LEFT])
 
+    def test_T14_n1_one_recipe_puts_b_at_entry_0_of_the_list(self):
+        """T13 re-check n1: `transplant._b_to_entry_0` is the one place the 'B at entry 0' swap is
+        written; it changes the list once (second call False) and moves nothing else."""
+        out = bytearray(self.master)
+        before = struct.unpack_from("<I", out, order.list_off(self.master, PREMIER))[0]
+        self.assertNotEqual(before, WREXHAM)
+        self.assertTrue(transplant._b_to_entry_0(out, PREMIER, WREXHAM))
+        self.assertEqual(struct.unpack_from("<I", out, order.list_off(bytes(out), PREMIER))[0], WREXHAM)
+        self.assertFalse(transplant._b_to_entry_0(out, PREMIER, WREXHAM))
+        lo = order.list_off(self.master, PREMIER)
+        n = len(order.members(self.master, PREMIER))
+        self.assertEqual(syncfake.diff_ranges(self.master, bytes(out)) and
+                         [r for r in syncfake.diff_ranges(self.master, bytes(out))
+                          if not (lo <= r[0] and r[1] <= lo + 4 * n)], [])
+
     def test_T13_review_S2_club_b_staying_in_the_championship_0x4F_at_01_07(self):
         """T13 review S2, offline on the master's own 01/07 world: a pair whose B plays the English
         Championship (0x4F, 46 matchdays, 24 clubs), as the owner's Wrexham does if it stays down.
