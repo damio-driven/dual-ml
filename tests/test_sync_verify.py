@@ -499,3 +499,59 @@ class GoldenVerifyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QualifierHeaderTest(unittest.TestCase):
+    """T11 h6: the u16 at +0x12 of an unplayed 0x__29 detail record, written 0x1D and reloaded 0x06 or
+    0x46, is the game's own load-time value; nothing wider is excused."""
+
+    REC = L.DETAIL_OFF + 40 * L.DETAIL_STRIDE
+
+    def pair(self, comp=0x1029, flags=L.FLAGS_UNPLAYED, was=0x1D, now=0x06, reload_flags=None):
+        w = bytearray(syncfake.blank_block())
+        r = bytearray(w)
+        w[self.REC + L.DETAIL_COMP:self.REC + L.DETAIL_COMP + 2] = comp.to_bytes(2, "little")
+        r[self.REC + L.DETAIL_COMP:self.REC + L.DETAIL_COMP + 2] = comp.to_bytes(2, "little")
+        w[self.REC + L.DETAIL_FLAGS] = flags
+        r[self.REC + L.DETAIL_FLAGS] = flags if reload_flags is None else reload_flags
+        off = self.REC + L.DETAIL_QUALIFIER_HEADER
+        w[off:off + 2] = was.to_bytes(2, "little")
+        r[off:off + 2] = now.to_bytes(2, "little")
+        return bytes(w), bytes(r)
+
+    def test_the_seen_rewrite_is_excused_for_every_comp_of_the_family(self):
+        for comp in (0x429, 0x829, 0xC29, 0x1029, 0x1429, 0x1829):
+            for now in (0x06, 0x46):
+                with self.subTest(comp=hex(comp), now=hex(now)):
+                    self.assertEqual(verify.unexpected_after_reload(*self.pair(comp=comp, now=now)), [])
+
+    def test_anything_wider_is_unexpected(self):
+        off = self.REC + L.DETAIL_QUALIFIER_HEADER
+        cases = {
+            "another comp": self.pair(comp=0x0402),
+            "a played record": self.pair(flags=L.FLAGS_PLAYED),
+            "played in the reload": self.pair(reload_flags=L.FLAGS_PLAYED),
+            "another written value": self.pair(was=0x1C),
+            "another reloaded value": self.pair(now=0x07),
+        }
+        for what, (w, r) in cases.items():
+            with self.subTest(what):
+                self.assertTrue(verify.unexpected_after_reload(w, r), what)
+        w, r = self.pair()
+        w2 = bytearray(w)
+        w2[off + 2] ^= 1                                  # the byte after the header
+        self.assertEqual(verify.unexpected_after_reload(bytes(w2), r), [(off + 2, off + 3)])
+        r2 = bytearray(r)
+        r2[off + 1] = 1                                   # the high half of the u16 is not zero
+        self.assertTrue(verify.unexpected_after_reload(w, bytes(r2)))
+
+    def test_the_rewrite_of_the_s6_pair_is_excused_and_nothing_else_there(self):
+        from tests.test_sync_season import dump20
+        w, r = dump20("f_S_0827_synced_written"), dump20("f_S_0827_synced_reload")
+        if w is None or r is None:
+            self.skipTest("stage-20 dumps not available")
+        self.assertEqual(verify.unexpected_after_reload(w, r), [])
+        self.assertEqual(len(verify._qualifier_header_bytes(w, r, verify.diff_ranges(w, r))), 8)
+        bad = bytearray(r)
+        bad[verify.diff_ranges(w, r)[0][0] + 5] ^= 1      # any other byte stays a stop
+        self.assertTrue(verify.unexpected_after_reload(w, bytes(bad)))

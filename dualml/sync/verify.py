@@ -189,6 +189,30 @@ def reload_notes(written: bytes, reloaded: bytes) -> tuple[str, ...]:
     return (TIME_STATE_RESET,) if _time_state_reset(written, reloaded) else ()
 
 
+def _qualifier_header_bytes(written: bytes, reloaded: bytes, ranges: list[Range]) -> list[Range]:
+    """T11 h6: the u16 at `+0x12` of the detail records that the game's load rewrites (see
+    `L.DETAIL_QUALIFIER_HEADER`), as narrow as the evidence: only a record of a competition whose
+    low byte is 0x29, unplayed in the written block and in the reload, whose u16 was written
+    `L.DETAIL_QUALIFIER_WRITTEN` and reloaded as one of `L.DETAIL_QUALIFIER_RELOADED`. Any other
+    change there is judged as any byte."""
+    out: list[Range] = []
+    end = L.DETAIL_OFF + L.DETAIL_SCAN_COUNT * L.DETAIL_STRIDE
+    for lo, hi in _intersect(ranges, L.DETAIL_OFF, end):
+        for i in range((lo - L.DETAIL_OFF) // L.DETAIL_STRIDE, (hi - 1 - L.DETAIL_OFF) // L.DETAIL_STRIDE + 1):
+            rec = L.DETAIL_OFF + i * L.DETAIL_STRIDE
+            comp = int.from_bytes(written[rec + L.DETAIL_COMP:rec + L.DETAIL_COMP + 2], "little")
+            if comp & 0xFF != L.DETAIL_QUALIFIER_COMP_LOW:
+                continue
+            if (written[rec + L.DETAIL_FLAGS] | reloaded[rec + L.DETAIL_FLAGS]) & L.FLAG_PLAYED:
+                continue
+            off = rec + L.DETAIL_QUALIFIER_HEADER
+            was = int.from_bytes(written[off:off + 2], "little")
+            now = int.from_bytes(reloaded[off:off + 2], "little")
+            if was == L.DETAIL_QUALIFIER_WRITTEN and now in L.DETAIL_QUALIFIER_RELOADED:
+                out.append((off, off + 2))
+    return out
+
+
 def unexpected_after_reload(written: bytes, reloaded: bytes,
                             also_allowed: Iterable[Range] = ()) -> list[Range]:
     """Differing ranges between a written block and its reload that sec 6 does not expect.
@@ -203,6 +227,7 @@ def unexpected_after_reload(written: bytes, reloaded: bytes,
     as any byte.
     Ruling R182: byte `L.TIME_STATE_LIVE_FLAG_OFF`, only written 1 -> reloaded 0 (the game
     clears it on load); any other change there is judged as any byte.
+    T11 h6: the qualifier header of unplayed `0x__29` match records (`_qualifier_header_bytes`).
     `also_allowed`: half-open ranges the caller expects to differ as well (meant
     differences of its recipe); they are excused before the team-sheet rule.
     """
@@ -214,7 +239,9 @@ def unexpected_after_reload(written: bytes, reloaded: bytes,
     live = L.TIME_STATE_LIVE_FLAG_OFF
     if written[live] == 1 and reloaded[live] == 0:     # ruling R182: cleared by the load
         allowed.append((live, live + 1))
-    return drop_reload_noise(_subtract(diff_ranges(written, reloaded), allowed))
+    ranges = diff_ranges(written, reloaded)
+    allowed += _qualifier_header_bytes(written, reloaded, ranges)
+    return drop_reload_noise(_subtract(ranges, allowed))
 
 
 def outside_overlay(master: bytes, slave: bytes, a: int, b: int,

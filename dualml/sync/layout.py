@@ -201,6 +201,14 @@ DETAIL_AWAY_GOALS = 0x1F          # u8 (proven)
 DETAIL_HOME_EXTRA_GOALS = 0x1D
 DETAIL_AWAY_EXTRA_GOALS = 0x20
 FLAG_PLAYED = 0x40
+# T11 h6 (stage 20, the S6 pair): the u16 at +0x12 of the detail record of an UNPLAYED qualifier match
+# of a competition whose low byte is 0x29 (comps 0x429, 0x829, 0xC29, 0x1029, 0x1429, 0x1829): written
+# 0x1D, the game's load rewrites it to 0x06 or 0x46 (8 of 8 records, only these values), a load-time
+# value of its own. Read by `verify.unexpected_after_reload` only, to excuse exactly that.
+DETAIL_QUALIFIER_HEADER = 0x12
+DETAIL_QUALIFIER_COMP_LOW = 0x29
+DETAIL_QUALIFIER_WRITTEN = 0x1D
+DETAIL_QUALIFIER_RELOADED = (0x06, 0x46)
 FLAGS_UNPLAYED = 0x20
 FLAGS_PLAYED = 0x60
 # Body of a detail record that a same-league reorder moves between two numbers:
