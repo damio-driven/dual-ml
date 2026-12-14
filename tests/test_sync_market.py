@@ -976,16 +976,18 @@ class StepsTest(unittest.TestCase):
 
     def test_d3_the_switch_off_stops_at_the_same_date_and_writes_nothing(self):
         from dualml.sync import proven
-        self.assertFalse(proven.B_MARKET)
+        self.assertTrue(proven.B_MARKET)
         master, slave, base = self.sold_world()
-        with unittest.mock.patch.object(market, "carry", side_effect=AssertionError("carried")), \
+        with unittest.mock.patch.object(proven, "B_MARKET", False), \
+                unittest.mock.patch.object(market, "carry", side_effect=AssertionError("carried")), \
                 unittest.mock.patch.object(returnb, "return_b", side_effect=AssertionError("returned")):
             step = steps.master_step(master, slave, A, B, base)
         self.assertEqual(step, steps.Step("none", None, gate.verdict(
             [gate.Finding("b_market_not_proven", gate.STOP, (1,))])))
         # behind: the waiting note and the return as before
         m1, s1, b1 = self.sold_world(D(2026, 8, 20), SAME)
-        off = steps.master_step(m1, s1, A, B, b1)
+        with unittest.mock.patch.object(proven, "B_MARKET", False):
+            off = steps.master_step(m1, s1, A, B, b1)
         self.assertEqual(off, steps.master_step(m1, s1, A, B, b1, accept_b_market=True))
         self.assertEqual(codes(off.verdict.findings)[0], ("b_market_waiting", gate.NOTE, (1, SAME)))
         # the switch on: the carry without the flag

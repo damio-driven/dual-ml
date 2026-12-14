@@ -58,7 +58,8 @@ The switches:
   that step stops `b_market_not_proven` with nothing written (the note
   `b_market_waiting` still comes while the master is behind). It changes only on the
   user's word, after the game check of b-market-design.md sec 5 (`syncstep esegui
-  --prova-mercato` on a test pair, session M7); one commit per change.
+  --prova-mercato` on a test pair, session M7); one commit per change. Turned on by the
+  owner's word of 14/12/2026 after the on-game check M7 (stage 27, ruling R175) passed.
 
 Pure: this module imports nothing.
 """
@@ -71,4 +72,4 @@ PROBED_DEALS: frozenset[str] = frozenset({
 DEAL_TERMS: frozenset[str] = frozenset()
 SEASON_CHANGE = False
 CLASH_LEG_ACCEPT = False
-B_MARKET = False
+B_MARKET = True
