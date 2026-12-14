@@ -4248,6 +4248,12 @@ class BirthChainTest(unittest.TestCase):
         self.assertEqual(self.calls, ["birth_preflight"])
         self.assertIn(app.AUTO_REFUSED, self.lines(a))
 
+    def test_birth_start_is_logged(self):
+        # 13/12 first run: the log had no line for the birth's start
+        a = self.birth_app()
+        a._start_birth()
+        self.assertIn("Nascita della coppia: inizio (master slot 1, slave slot 2).", self.lines(a))
+
     def test_birth_chain_stage_order(self):
         a = self.birth_app()
         a._start_birth()

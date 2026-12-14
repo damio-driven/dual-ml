@@ -33,12 +33,18 @@ def _not_day_zero(block: bytes) -> bool:
     return date is not None and first is not None and date >= first
 
 
-def _different_setup(master: bytes, slave: bytes) -> bool:
-    """Other clubs, or another player id in any slot (design sec 5.2 same settings)."""
+def _different_setup(master: bytes, slave: bytes, a: int, b: int) -> bool:
+    """Other clubs, another player id in any slot, or another squad for either user club
+    (design sec 5.2 same settings). The user clubs' squads catch a career started with the
+    Master League default squads (13/12 first run: same player ids, other players at the
+    user's club). Not the AI clubs' squads: two real careers differ there by the game's own
+    day-zero transfers (16 players in the golden pairs)."""
     if set(blockmap.clubs(master)) != set(blockmap.clubs(slave)):
         return True
-    return any(clubs.player_id(master, slot) != clubs.player_id(slave, slot)
-               for slot in range(L.PLAYER_COUNT))
+    if any(clubs.player_id(master, slot) != clubs.player_id(slave, slot)
+           for slot in range(L.PLAYER_COUNT)):
+        return True
+    return any(sorted(clubs.squad(master, t)) != sorted(clubs.squad(slave, t)) for t in (a, b))
 
 
 def _league(block: bytes, club: int, out: list[Refusal]) -> int | None:
@@ -69,7 +75,7 @@ def refusals(master: bytes, slave: bytes, a: int, b: int) -> list[Refusal]:
     for block, club in ((master, a), (slave, b)):
         if _not_day_zero(block):
             out.append(Refusal("not_day_zero", (club,)))
-    if _different_setup(master, slave):
+    if _different_setup(master, slave, a, b):
         out.append(Refusal("different_setup"))
     la = _league(master, a, out)
     lb = _league(slave, b, out)

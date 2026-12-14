@@ -2,7 +2,7 @@ import datetime
 import unittest
 
 from dualml import blockmap
-from dualml.sync import birthcheck, layout
+from dualml.sync import birthcheck, clubs, layout
 from dualml.sync.birthcheck import Refusal
 from tests import golden, syncfake
 from tests import test_sync_birth as diff
@@ -13,6 +13,17 @@ D = datetime.date
 
 def fresh():
     master, slave = diff.pair()
+    return master, slave
+
+
+def squad_pair():
+    """`fresh()` with real squads in both worlds: B holds players 1-3, C player 4 (B is a user club, C an AI club)."""
+    master, slave = fresh()
+    for block in (master, slave):
+        for slot, club in ((1, B), (2, B), (3, B), (4, C)):
+            syncfake.put_player(block, slot, 1000 + slot, club)
+        syncfake.put_squad(block, B, [(1, 1001), (2, 1002), (3, 1003)])
+        syncfake.put_squad(block, C, [(4, 1004)])
     return master, slave
 
 
@@ -61,6 +72,27 @@ class RefusalsTest(unittest.TestCase):
         master, slave = fresh()
         syncfake.put_player(slave, 1, 77, 0x4000)
         self.assertEqual(refuse(master, slave), [Refusal("different_setup")])
+
+    def test_ml_default_squad_is_different_setup(self):
+        # 13/12 first run: the slave career made with the Master League default squad: the same
+        # player ids in the slots, but other players at the user club B
+        master, slave = squad_pair()
+        self.assertEqual(refuse(master, slave), [])
+        syncfake.put_player(slave, 3, 1003, C)
+        syncfake.put_squad(slave, B, [(1, 1001), (2, 1002)])
+        syncfake.put_squad(slave, C, [(4, 1004), (3, 1003)])
+        self.assertEqual(refuse(master, slave), [Refusal("different_setup")])
+
+    def test_other_squad_list_is_different_setup(self):
+        master, slave = squad_pair()
+        syncfake.put_squad(slave, B, [(1, 1001)])
+        self.assertEqual(refuse(master, slave), [Refusal("different_setup")])
+
+    def test_an_ai_clubs_other_squad_is_not(self):
+        # two real careers differ in the AI clubs by the game's own day-zero transfers
+        master, slave = squad_pair()
+        syncfake.put_squad(slave, C, [])
+        self.assertEqual(refuse(master, slave), [])
 
     def test_other_set_of_clubs_is_different_setup(self):
         master, slave = fresh()

@@ -1615,6 +1615,8 @@ class App(tk.Tk):
                 self._update_auto_buttons()
                 return
             self._lost_redo = False
+            self.log("Nascita della coppia: inizio (master slot %d, slave slot %d)."
+                     % (self.cfg.master.slot, self.cfg.slave.slot))
             self._start_chain(status, birth=True)
         except Exception as e:
             if self._auto_running():

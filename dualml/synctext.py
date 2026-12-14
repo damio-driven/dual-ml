@@ -1887,8 +1887,9 @@ def refusal(r, n: Names) -> str:
                 "già avanzato. Crea due Master League nuove e salvale senza avanzare."
                 % n.club(_at(d, 0, None)))
     if c == "different_setup":
-        return ("I due salvataggi non sono stati creati con le stesse impostazioni (club o "
-                "giocatori diversi).")
+        return ("I due salvataggi non sono stati creati con le stesse impostazioni (club, giocatori o "
+                "rose diversi). Crea le due carriere con le rose reali in tutte e due e con la stessa "
+                "valuta: le rose predefinite della Master League non sono gestite.")
     if c == "no_league":
         return ("Il campionato di %s non è ancora gestito (campionati in due fasi o su anno "
                 "solare)." % n.club(_at(d, 0, None)))

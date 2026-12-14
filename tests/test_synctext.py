@@ -766,8 +766,9 @@ class TextTest(unittest.TestCase):
             "avanzato. Crea due Master League nuove e salvale senza avanzare.")
         self.assertEqual(
             T.refusal(R("different_setup"), N),
-            "I due salvataggi non sono stati creati con le stesse impostazioni (club o "
-            "giocatori diversi).")
+            "I due salvataggi non sono stati creati con le stesse impostazioni (club, giocatori o "
+            "rose diversi). Crea le due carriere con le rose reali in tutte e due e con la stessa "
+            "valuta: le rose predefinite della Master League non sono gestite.")
         self.assertEqual(
             T.refusal(R("no_league", (B_TOK,)), N),
             "Il campionato di Benevento non è ancora gestito (campionati in due fasi o su "
