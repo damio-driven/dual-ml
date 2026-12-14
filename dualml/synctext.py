@@ -1534,11 +1534,11 @@ def _forgotten(n: Names, player) -> tuple | None:
         return None
 
 
-# R167 (b-market-design.md, texts 196-205 of testi-f3-addendum.md): club B's deals with third
-# clubs made in the slave, carried into the master
+# R167 (b-market-design.md; texts 196-213 of testi-f3-addendum.md, sections J and K): club B's
+# deals with third clubs made in the slave, carried into the master
 MARKET_CODES = ("b_market_waiting", "market_carried", "market_not_carried", "market_clash_a",
                 "market_half_written", "market_full", "market_future", "b_market_to_carry",
-                "b_market_jump", "deal_waits_b_market")
+                "b_market_jump", "deal_waits_b_market", "market_master_moved")
 
 
 def _market_carried(d: tuple, n: Names) -> str:
@@ -1561,7 +1561,7 @@ def _market_carried(d: tuple, n: Names) -> str:
 
 
 def _market(c: str, d: tuple, n: Names) -> str:
-    """The texts of `MARKET_CODES` (196-205)."""
+    """The texts of `MARKET_CODES` (196-213)."""
     if c == "b_market_waiting":              # (count, the slave's date)
         return ("Nella slave %s ha fatto affari con altri club (%s da portare nella master): li "
                 "porto quando i due mondi saranno fermi nello stesso giorno, il %s. La master non "
@@ -1598,6 +1598,11 @@ def _market(c: str, d: tuple, n: Names) -> str:
                 "data della slave: si portano solo con i due mondi alla stessa data. Nessuna "
                 "scrittura: avanza con %s fino al %s, la data della master, poi esegui il "
                 "passaggio nella master." % (n.b, _moved(_at(d, 0)), n.b, _date(_at(d, 1, None))))
+    if c == "market_master_moved":           # (player,); M6 review D2, text 206
+        return ("%s è stato spostato anche nella master dopo l'affare fatto nella slave: i due "
+                "mondi non sono d'accordo e DualML non sceglie al posto tuo. Nessuna scrittura: "
+                "ripristina una copia di sicurezza della master di prima di quello spostamento."
+                % n.player(_at(d, 0)))
     # deal_waits_b_market: (number, count); the mirror of `deal_waits_ai_moves` (R66 (3))
     return ("L'affare n. %s è scritto nella master e aspetta la slave, ma intanto nella slave %s "
             "ha fatto affari con altri club. Nessuna scrittura: ripristina la copia di sicurezza di "

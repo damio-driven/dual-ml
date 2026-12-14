@@ -81,6 +81,7 @@ GATE = {
     "b_market_to_carry": (gate.STOP, (5,)),
     "b_market_jump": (gate.STOP, (5, D(2026, 8, 27))),
     "deal_waits_b_market": (gate.STOP, (3, 5)),
+    "market_master_moved": (gate.STOP, (88,)),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -91,7 +92,7 @@ def move(reason, world="master", may=True, b_match=D(2026, 9, 19), stop=D(2026, 
 
 
 class MarketTextTest(unittest.TestCase):
-    """R167 M4: texts 196-205 (testi-f3-addendum.md, section L)."""
+    """R167 M4: texts 196-213 (testi-f3-addendum.md, sections J and K)."""
 
     def f(self, code, data=None, n=N):
         kind, given = GATE[code]
@@ -153,6 +154,13 @@ class MarketTextTest(unittest.TestCase):
         self.assertEqual(self.f("market_future"),
                          "L'affare di Giulio Vinciati nella slave è del 21/08/2026, dopo la data della "
                          "master: nessuna scrittura.")
+
+    def test_m6_master_moved(self):
+        self.assertEqual(self.f("market_master_moved"),
+                         "Giulio Vinciati è stato spostato anche nella master dopo l'affare fatto nella "
+                         "slave: i due mondi non sono d'accordo e DualML non sceglie al posto tuo. "
+                         "Nessuna scrittura: ripristina una copia di sicurezza della master di prima di "
+                         "quello spostamento.")
 
     def test_short_data_does_not_raise(self):
         for code in T.MARKET_CODES:

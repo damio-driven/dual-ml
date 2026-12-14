@@ -149,6 +149,13 @@ def joined(block: bytes, slot: int) -> datetime.date | None:
     return blockmap.date_at(block, L.player_off(slot) + L.PLAYER_JOINED)
 
 
+def _later(slave: bytes, master: bytes, slot: int) -> bool:
+    """The slave's record of `slot` joined (+0x138) after the master's (a master record with
+    no joined date counts as the earliest): only then is the slave's deal the later one."""
+    js, jm = joined(slave, slot), joined(master, slot)
+    return js is not None and (jm is None or js > jm)
+
+
 def _base_club(base: bytes, slot: int, player: int) -> int | None:
     """His club field in the base, None when the base's slot holds another id."""
     return clubs.player_club(base, slot) if clubs.player_id(base, slot) == player else None
@@ -187,11 +194,15 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
     - with a base, row 8: a player of the base's B in neither world's B, not explained,
       whose club differs between the worlds or whose slave record joined later
       (+0x138) than the master's: a market move "departure" (the master's AI sold him
-      while the slave sold him elsewhere: the slave world owns B);
+      while the slave sold him elsewhere: the slave world owns B). M6 review D2: only when
+      the slave's record joined after the master's; else, the clubs differing, a stop
+      `market_master_moved` (player): the master's world moved him after the slave's deal
+      (an earlier carry, then a move of the master's AI before the slave's loop);
     - with a base, row 9 (transit): a record of the slave whose previous club (+0x130)
       is B, joined after the base's date, at a club other than A and B, the player in no
       B list of the three worlds and not explained, his club or joined date differing
-      from the master's: a market move "transit".
+      from the master's: a market move "transit"; M6 D2 as in row 8 (the same club with
+      the master's record not older: nothing).
     Each market candidate is judged by `_market` (refusals `user_clubs_deal`,
     `market_clash_a`, `market_half_written`). Without a base no market move is found
     (rows 6-9 cannot be told from the master AI's moves: `classify`'s `ai_move_no_base`).
@@ -224,9 +235,10 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
         if pid in in_master or pid in in_slave or pid in explained:
             continue
         club_m, club_s = _club_of(master, slot, pid, "master"), _club_of(slave, slot, pid, "slave")
-        js, jm = joined(slave, slot), joined(master, slot)
-        newer = js is not None and (jm is None or js > jm)
-        if club_m == club_s and not newer and a not in (club_m, club_s):
+        newer = _later(slave, master, slot)
+        if a not in (club_m, club_s) and not newer:
+            if club_m != club_s:        # M6 D2: the master's world moved him after the slave's deal
+                stops.append(gate.Finding("market_master_moved", gate.STOP, (pid,)))
             continue
         judge(slot, pid, DEPARTURE)
     since = blockmap.current_date(base)
@@ -241,7 +253,9 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
                 or since is None or js <= since):
             continue
         club_m = _club_of(master, slot, pid, "master")
-        if club_m == club_s and joined(master, slot) == js:
+        if club_m != a and not _later(slave, master, slot):
+            if club_m != club_s:        # M6 D2: the master's world moved him after the slave's deal
+                stops.append(gate.Finding("market_master_moved", gate.STOP, (pid,)))
             continue
         judge(slot, pid, TRANSIT)
     return Differences(moves, tuple(market), tuple(stops))

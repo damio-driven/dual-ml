@@ -386,6 +386,29 @@ class DifferencesTest(unittest.TestCase):
         self.assertEqual(codes(diff(master, slave, base).stops),
                          [("user_clubs_deal", gate.STOP, (78, C, A))])
 
+    def test_d2_a_later_move_of_the_masters_ai_is_never_undone(self):
+        # M6 review D2: row 8 carries only a slave's deal later than the master's own move
+        master, slave, base = market_world()
+        sold(master, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)], D(2026, 8, 13))   # the master's AI, later
+        sold(slave, 6, 78, E, [(5, 77)], [(6, 78)], D(2026, 8, 12))
+        self.assertEqual(diff(master, slave, base),
+                         aimoves.Differences((), (), (gate.Finding("market_master_moved", gate.STOP, (78,)),)))
+        put_joined(master, 6, D(2026, 8, 12))                                   # the same day: no carry
+        self.assertEqual(codes(diff(master, slave, base).stops), [("market_master_moved", gate.STOP, (78,))])
+        # row 9: the master's AI moved him to E after the slave's resale to C
+        master, slave, base = market_world()
+        syncfake.put_player(master, 8, 88, E)
+        put_joined(master, 8, D(2026, 8, 14))
+        syncfake.put_squad(master, C, [])
+        syncfake.put_squad(master, E, [(8, 88)])
+        sold(slave, 8, 88, C, [(5, 77), (6, 78)], [(8, 88)], D(2026, 8, 12))    # bought, sold back to C
+        self.assertEqual(codes(diff(master, slave, base).stops), [("market_master_moved", gate.STOP, (88,))])
+        # the same club, the master's contract later: nothing to carry
+        syncfake.put_player(master, 8, 88, C)
+        syncfake.put_squad(master, C, [(8, 88)])
+        syncfake.put_squad(master, E, [])
+        self.assertEqual(diff(master, slave, base), aimoves.Differences((), (), ()))
+
     def test_half_written_moves_wait(self):
         master, slave, base = market_world()
         sold(slave, 6, 78, C, [(5, 77)], [(8, 88)])               # C's list not yet written
@@ -720,6 +743,23 @@ class StepsTest(unittest.TestCase):
                      steps.slave_step(bytes(master), bytes(slave), A, B, None, bytes(base))):
             self.assertEqual((step.block, codes(step.verdict.findings)),
                              (None, [("market_half_written", gate.STOP, (78, "slave"))]))
+
+    def test_d2_the_masters_ai_signs_a_carried_free_agent_before_the_loop(self):
+        # M6 review probe: B releases 78 in the slave, the carry writes him free in the
+        # master; with no loop yet (the base stale) the master's AI signs him for E: the next
+        # master step stops, E's list keeps him
+        master, slave, base = market_world()
+        sold(slave, 6, 78, NONE, [(5, 77)], None)
+        first = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base))
+        self.assertEqual(codes(first.verdict.findings)[0], ("market_carried", gate.NOTE, (78, "departure", B, NONE)))
+        written = bytearray(first.block)
+        syncfake.put_player(written, 6, 78, E)
+        put_joined(written, 6, D(2026, 8, 24))
+        syncfake.put_squad(written, E, [(6, 78)])
+        with unittest.mock.patch.object(market, "carry", side_effect=AssertionError("carried")):
+            step = steps.master_step(bytes(written), bytes(slave), A, B, bytes(base))
+        self.assertEqual(step, steps.Step("none", None, gate.verdict(
+            [gate.Finding("market_master_moved", gate.STOP, (78,))])))
 
     def test_a_written_deal_waits_without_a_carry(self):
         master, slave, base = self.sold_world()
