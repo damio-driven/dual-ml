@@ -287,7 +287,7 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
             if (there.recipe, there.block, there.verdict) == (NONE, None, meet):
                 return Step(NONE, None, meet)
             return _stop(NONE, [gate.Finding("b_market_jump", gate.STOP, (len(bought), dm))])
-        notes = list(loan_notes)
+        notes = list(loan_notes) + list(found.notes)        # M6 re-check: told, nothing carried
         start = master
         if moves:
             if dm > ds:
@@ -492,7 +492,7 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
                 return Step(NONE, None, gate.verdict([gate.Finding("ai_moves_meet", gate.NOTE, (len(moves), dm))]))
             return _stop(recipe, held + [f for f in checked if f.kind == gate.STOP])
         returned = b_digest is not None and b_digest == overlay.club_digest(slave, b)
-        notes = list(held)
+        notes = list(held) + list(found.notes)              # M6 re-check: told, nothing carried
         if dm == ds:
             keep_b = False
             if not returned:

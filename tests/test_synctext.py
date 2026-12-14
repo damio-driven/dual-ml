@@ -81,7 +81,7 @@ GATE = {
     "b_market_to_carry": (gate.STOP, (5,)),
     "b_market_jump": (gate.STOP, (5, D(2026, 8, 27))),
     "deal_waits_b_market": (gate.STOP, (3, 5)),
-    "market_master_moved": (gate.STOP, (88,)),
+    "market_master_moved": (gate.NOTE, (88,)),
     "market_not_b_deal": (gate.STOP, (88, C_TOK)),
     "b_market_not_proven": (gate.STOP, (5,)),
     "b_market_meet": (gate.NOTE, (5, D(2026, 8, 27))),
@@ -160,10 +160,8 @@ class MarketTextTest(unittest.TestCase):
 
     def test_m6_master_moved(self):
         self.assertEqual(self.f("market_master_moved"),
-                         "Giulio Vinciati è stato spostato anche nella master dopo l'affare fatto nella "
-                         "slave: i due mondi non sono d'accordo e DualML non sceglie al posto tuo. "
-                         "Nessuna scrittura: ripristina una copia di sicurezza della master di prima di "
-                         "quello spostamento.")
+                         "Giulio Vinciati nella master si è già spostato di nuovo dopo l'affare fatto "
+                         "nella slave: resta come nella master.")
 
     def test_m6_not_b_deal(self):
         self.assertEqual(self.f("market_not_b_deal"),

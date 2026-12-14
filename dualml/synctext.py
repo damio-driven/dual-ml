@@ -1624,11 +1624,9 @@ def _market(c: str, d: tuple, n: Names) -> str:
                 "data della slave: si portano solo con i due mondi alla stessa data. Nessuna "
                 "scrittura: avanza con %s fino al %s, la data della master, poi esegui il "
                 "passaggio nella master." % (n.b, _moved(_at(d, 0)), n.b, _date(_at(d, 1, None))))
-    if c == "market_master_moved":           # (player,); M6 review D2, text 206
-        return ("%s è stato spostato anche nella master dopo l'affare fatto nella slave: i due "
-                "mondi non sono d'accordo e DualML non sceglie al posto tuo. Nessuna scrittura: "
-                "ripristina una copia di sicurezza della master di prima di quello spostamento."
-                % n.player(_at(d, 0)))
+    if c == "market_master_moved":           # (player,); a note since M6 re-check R1, text 206
+        return ("%s nella master si è già spostato di nuovo dopo l'affare fatto nella slave: resta "
+                "come nella master." % n.player(_at(d, 0)))
     if c == "market_not_b_deal":             # (player, club); M6 review D4, text 207
         return ("Nella slave %s è passato a %s, ma non riesco a capire se l'affare è di %s o "
                 "della IA: nessuna scrittura. Per continuare ripristina una copia di sicurezza "

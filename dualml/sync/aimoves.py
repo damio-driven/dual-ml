@@ -125,10 +125,12 @@ class MarketMove:
 
 @dataclass(frozen=True)
 class Differences:
-    """`differences`' answer: the master AI's moves, the slave's market moves, the stops."""
+    """`differences`' answer: the master AI's moves, the slave's market moves, the stops, and
+    the notes (M6 re-check R1-R3: a slave's move left as the master has it, told)."""
     ai: tuple[AiMove, ...]
     market: tuple[MarketMove, ...]
     stops: tuple[gate.Finding, ...]
+    notes: tuple[gate.Finding, ...] = ()
 
 
 def _listed(block: bytes, club: int, player: int) -> bool:
@@ -194,15 +196,17 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
     - with a base, row 8: a player of the base's B in neither world's B, not explained,
       whose club differs between the worlds or whose slave record joined later
       (+0x138) than the master's: a market move "departure" (the master's AI sold him
-      while the slave sold him elsewhere: the slave world owns B). M6 review D2: only when
-      the slave's record joined after the master's; else, the clubs differing, a stop
-      `market_master_moved` (player): the master's world moved him after the slave's deal
-      (an earlier carry, then a move of the master's AI before the slave's loop);
+      while the slave sold him elsewhere: the slave world owns B). M6 review D2 as corrected
+      by R1: when the master's record is not older, the clubs differing, it is carried only
+      when the master's +0x130 is B and the slave has him at a club (the master's AI sold
+      B's player out of B); else a told note `market_master_moved` (player), no carry: the
+      master's world moved him on after he left B (a carried player moved again before the
+      slave's loop, or a released one signed by the master's AI);
     - with a base, row 9 (transit): a record of the slave whose previous club (+0x130)
       is B, joined after the base's date, at a club other than A and B, the player in no
       B list of the three worlds and not explained, his club or joined date differing
-      from the master's: a market move "transit"; M6 D2 as in row 8 (the same club with
-      the master's record not older: nothing); M6 D4: the master's record with +0x130 B too
+      from the master's: a market move "transit"; the master's record not older: nothing
+      at the same club, else the note `market_master_moved` (M6 D2, R1); M6 D4: the master's record with +0x130 B too
       gives a stop `market_not_b_deal` (player, club in the slave), never a carry. M6
       review D5 (accepted for v1, noted for the guide): a transit whose buyer resold him in
       the slave before the sync is not found (the slave's +0x130 is then that buyer, not
@@ -217,6 +221,7 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
     in_base = _members(base, b) if base is not None else {}
     market: list[MarketMove] = []
     stops: list[gate.Finding] = []
+    notes: list[gate.Finding] = []
 
     def judge(slot: int, pid: int, kind: str) -> None:
         got = _market(master, slave, a, b, slot, pid, kind,
@@ -240,11 +245,18 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
         if pid in in_master or pid in in_slave or pid in explained:
             continue
         club_m, club_s = _club_of(master, slot, pid, "master"), _club_of(slave, slot, pid, "slave")
-        newer = _later(slave, master, slot)
-        if a not in (club_m, club_s) and not newer:
-            if club_m != club_s:        # M6 D2: the master's world moved him after the slave's deal
-                stops.append(gate.Finding("market_master_moved", gate.STOP, (pid,)))
-            continue
+        if a not in (club_m, club_s) and not _later(slave, master, slot):
+            if club_m == club_s:
+                continue
+            p = L.player_off(slot)
+            if (struct.unpack_from("<I", master, p + L.PLAYER_PREV_CLUB)[0] != b
+                    or club_s == L.NO_TOKEN):
+                # M6 D2 as corrected by R1: the master's world moved him on after he left B (a
+                # carried player moved again before the slave's loop; a released one signed by
+                # the master's AI keeps +0x130 B): no carry, told; the loop clears it
+                notes.append(gate.Finding("market_master_moved", gate.NOTE, (pid,)))
+                continue
+            # R1: the master's AI sold B's player out of B: the slave's world owns B, carried
         judge(slot, pid, DEPARTURE)
     since = blockmap.current_date(base)
     listed = set(in_master) | set(in_slave) | set(in_base)
@@ -259,8 +271,8 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
             continue
         club_m = _club_of(master, slot, pid, "master")
         if club_m != a and not _later(slave, master, slot):
-            if club_m != club_s:        # M6 D2: the master's world moved him after the slave's deal
-                stops.append(gate.Finding("market_master_moved", gate.STOP, (pid,)))
+            if club_m != club_s:        # M6 D2 / R1: the master's world moved him on: told
+                notes.append(gate.Finding("market_master_moved", gate.NOTE, (pid,)))
             continue
         if struct.unpack_from("<I", master, p + L.PLAYER_PREV_CLUB)[0] == b:
             # M6 review D4: an ex-B player in the master too; the slave's move may be its AI's
@@ -268,7 +280,7 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
             stops.append(gate.Finding("market_not_b_deal", gate.STOP, (pid, club_s)))
             continue
         judge(slot, pid, TRANSIT)
-    return Differences(moves, tuple(market), tuple(stops))
+    return Differences(moves, tuple(market), tuple(stops), tuple(notes))
 
 
 def loan_ends(master: bytes, slave: bytes, a: int, b: int
