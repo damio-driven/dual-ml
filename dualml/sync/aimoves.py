@@ -203,7 +203,11 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
       B list of the three worlds and not explained, his club or joined date differing
       from the master's: a market move "transit"; M6 D2 as in row 8 (the same club with
       the master's record not older: nothing); M6 D4: the master's record with +0x130 B too
-      gives a stop `market_not_b_deal` (player, club in the slave), never a carry.
+      gives a stop `market_not_b_deal` (player, club in the slave), never a carry. M6
+      review D5 (accepted for v1, noted for the guide): a transit whose buyer resold him in
+      the slave before the sync is not found (the slave's +0x130 is then that buyer, not
+      B); the master keeps him at his first club, a consistent state, and the owner's deal
+      is not told.
     Each market candidate is judged by `_market` (refusals `user_clubs_deal`,
     `market_clash_a`, `market_half_written`). Without a base no market move is found
     (rows 6-9 cannot be told from the master AI's moves: `classify`'s `ai_move_no_base`).
