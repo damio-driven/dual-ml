@@ -24,13 +24,15 @@ def _shirts(block: bytes, club: int) -> list[int]:
     return list(struct.unpack_from("<%dH" % L.SQUAD_MAX, block, L.club_off(club) + L.SHIRTS_REL))
 
 
-def refusals(master: bytes, slave: bytes, a: int, b: int,
-             moves: tuple[aimoves.MarketMove, ...]) -> list[gate.Finding]:
+def refusals(master: bytes, slave: bytes, a: int, b: int, moves: tuple[aimoves.MarketMove, ...],
+             ai_moves: tuple[aimoves.AiMove, ...] = ()) -> list[gate.Finding]:
     """The stops that forbid the carry, checked before any write (sec 3): `market_future`
     (player, his joined date) when the slave's record joined (+0x138) after the master's
     date (a guard: at the same date it cannot happen); `market_full` (player, club) when
-    an AI club's list in the master would pass `L.SQUAD_MAX` (its count, less the moves
-    leaving it, plus the moves joining it, in move order)."""
+    an AI club's list in the master would pass `L.SQUAD_MAX` at one of the carry's appends,
+    counted in the carry's own order (M6 review D6): the AI's undo first (an arrival back
+    to its club +1, a departure out of its club -1), then each market move (out of the
+    master's club -1, into the slave's club +1)."""
     check_size(master, "master block")
     check_size(slave, "slave block")
     found = []
@@ -40,14 +42,23 @@ def refusals(master: bytes, slave: bytes, a: int, b: int,
         if joined is not None and today is not None and joined > today:
             found.append(gate.Finding("market_future", gate.STOP, (mv.player, joined)))
     counts: dict[int, int] = {}
+
+    def step(club: int, delta: int, player: int) -> None:
+        counts[club] = counts.get(club, clubs.squad_count(master, club)) + delta
+        if delta > 0 and counts[club] > L.SQUAD_MAX:
+            found.append(gate.Finding("market_full", gate.STOP, (player, club)))
+    for mv in ai_moves:
+        if mv.kind == aimoves.ARRIVAL and _is_club(mv.club_back, a, b):
+            step(mv.club_back, +1, mv.player)
+        elif mv.kind == aimoves.DEPARTURE and _is_club(mv.club_now, a, b):
+            step(mv.club_now, -1, mv.player)
     for mv in moves:
-        if mv.club_master != mv.club_slave and _is_club(mv.club_master, a, b):
-            counts[mv.club_master] = counts.get(mv.club_master, clubs.squad_count(master, mv.club_master)) - 1
-    for mv in moves:
-        if mv.club_master != mv.club_slave and _is_club(mv.club_slave, a, b):
-            counts[mv.club_slave] = counts.get(mv.club_slave, clubs.squad_count(master, mv.club_slave)) + 1
-            if counts[mv.club_slave] > L.SQUAD_MAX:
-                found.append(gate.Finding("market_full", gate.STOP, (mv.player, mv.club_slave)))
+        if mv.club_master == mv.club_slave:
+            continue
+        if _is_club(mv.club_master, a, b):
+            step(mv.club_master, -1, mv.player)
+        if _is_club(mv.club_slave, a, b):
+            step(mv.club_slave, +1, mv.player)
     return found
 
 
@@ -109,7 +120,7 @@ def carry(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
                         "(master %s, slave %s)" % (dm, ds))
     if ai_moves and base is None:
         raise SyncError("the master AI's moves are undone only with the base")
-    refused = refusals(master, slave, a, b, moves)
+    refused = refusals(master, slave, a, b, moves, ai_moves)
     if refused:
         raise SyncError("market move refused: %s" % ", ".join("%s %s" % (f.code, f.data) for f in refused))
     out = bytearray(master)

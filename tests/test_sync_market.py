@@ -603,9 +603,35 @@ class CarryTest(unittest.TestCase):
                          [("market_full", gate.STOP, (78, E))])
         with self.assertRaisesRegex(SyncError, "market_full"):
             market.carry(bytes(master), bytes(slave), bytes(base), A, B, (), moves)
-        # one leaving the same club makes room
-        self.assertEqual(market.refusals(bytes(master), bytes(slave), A, B,
-                                         moves + (aimoves.MarketMove(100, 1000, "arrival", E, B),)), [])
+        # one leaving the same club before makes room; after, not (the carry writes in order)
+        leaving = (aimoves.MarketMove(100, 1000, "arrival", E, B),)
+        self.assertEqual(market.refusals(bytes(master), bytes(slave), A, B, leaving + moves), [])
+        self.assertEqual(codes(market.refusals(bytes(master), bytes(slave), A, B, moves + leaving)),
+                         [("market_full", gate.STOP, (78, E))])
+
+    def test_d6_the_ais_undo_counts_in_the_full_check(self):
+        # M6 review D6: the master's AI bought 88 from C (undone: back to C) and the slave sold
+        # 78 to C: C's 39 in the master + 1 + 1 > 40, refused by name, not by `club_add`
+        master, slave, base = market_world()
+        filler = [(100 + i, 1000 + i) for i in range(38)]
+        for block in (master, slave, base):
+            for slot, pid in filler:
+                syncfake.put_player(block, slot, pid, C)
+        syncfake.put_squad(base, C, [(8, 88)] + filler)
+        sold(slave, 6, 78, C, [(5, 77)], [(8, 88)] + filler + [(6, 78)])
+        syncfake.put_player(master, 8, 88, B)                             # the master's AI
+        syncfake.put_squad(master, B, [(5, 77), (6, 78), (8, 88)])
+        syncfake.put_player(master, 140, 1140, C)
+        syncfake.put_squad(master, C, filler + [(140, 1140)])
+        got = diff(master, slave, base)
+        self.assertEqual((got.ai, got.market), ((aimoves.AiMove(8, 88, "arrival", B, C),),
+                                                (aimoves.MarketMove(6, 78, "departure", B, C),)))
+        self.assertEqual(codes(market.refusals(bytes(master), bytes(slave), A, B, got.market, got.ai)),
+                         [("market_full", gate.STOP, (78, C))])
+        self.assertEqual(market.refusals(bytes(master), bytes(slave), A, B, got.market), [])
+        step = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base))
+        self.assertEqual(step, steps.Step("none", None, gate.verdict(
+            [gate.Finding("market_full", gate.STOP, (78, C))])))
 
     def test_a_deal_after_the_masters_date_is_refused(self):
         master, slave, base = market_world()

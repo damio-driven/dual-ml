@@ -299,7 +299,7 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
             notes.append(gate.Finding("b_market_waiting", gate.NOTE, (len(bought), ds)))
         if dm == ds and (moves or bought):
             # R167: the AI's undo and the market carry in one pass on one block, before the return
-            refused = market.refusals(master, slave, a, b, bought)
+            refused = market.refusals(master, slave, a, b, bought, moves)
             if refused:
                 return _stop(NONE, refused)
             carried, partial = market.carry(master, slave, base, a, b, moves, bought)
