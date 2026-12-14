@@ -207,7 +207,8 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
       B list of the three worlds and not explained, his club or joined date differing
       from the master's: a market move "transit"; the master's record not older: nothing
       at the same club, else the note `market_master_moved` (M6 D2, R1); M6 D4: the master's record with +0x130 B too
-      gives a stop `market_not_b_deal` (player, club in the slave), never a carry. M6
+      gives a told note `market_not_b_deal` (player, club in the slave), never a carry
+      (re-check R2). M6
       review D5 (accepted for v1, noted for the guide): a transit whose buyer resold him in
       the slave before the sync is not found (the slave's +0x130 is then that buyer, not
       B); the master keeps him at his first club, a consistent state, and the owner's deal
@@ -276,8 +277,9 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
             continue
         if struct.unpack_from("<I", master, p + L.PLAYER_PREV_CLUB)[0] == b:
             # M6 review D4: an ex-B player in the master too; the slave's move may be its AI's
-            # (a free-agent signing keeps +0x130): no carry, a stop (fail closed)
-            stops.append(gate.Finding("market_not_b_deal", gate.STOP, (pid, club_s)))
+            # (a free-agent signing keeps +0x130): no carry, told (re-check R2: a stop never
+            # cleared without a restore); the loop gives the slave the master's record
+            notes.append(gate.Finding("market_not_b_deal", gate.NOTE, (pid, club_s)))
             continue
         judge(slot, pid, TRANSIT)
     return Differences(moves, tuple(market), tuple(stops), tuple(notes))

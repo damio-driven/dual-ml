@@ -1627,11 +1627,9 @@ def _market(c: str, d: tuple, n: Names) -> str:
     if c == "market_master_moved":           # (player,); a note since M6 re-check R1, text 206
         return ("%s nella master si è già spostato di nuovo dopo l'affare fatto nella slave: resta "
                 "come nella master." % n.player(_at(d, 0)))
-    if c == "market_not_b_deal":             # (player, club); M6 review D4, text 207
-        return ("Nella slave %s è passato a %s, ma non riesco a capire se l'affare è di %s o "
-                "della IA: nessuna scrittura. Per continuare ripristina una copia di sicurezza "
-                "della slave di prima di quel trasferimento."
-                % (n.player(_at(d, 0)), n.club(_at(d, 1, None)), n.b))
+    if c == "market_not_b_deal":             # (player, club); a note since M6 re-check R2, text 213
+        return ("Nella slave %s è passato a %s, ma non riesco a capire se l'affare è di %s o della "
+                "IA: nella master resta com'è." % (n.player(_at(d, 0)), n.club(_at(d, 1, None)), n.b))
     if c == "b_market_not_proven":           # (count,); M6 review D3, text 208
         return ("Nella slave %s ha fatto affari con altri club (%s): portarli nella master è "
                 "pronto ma non ancora acceso, finché non sarà provato sul gioco. Nessuna "
