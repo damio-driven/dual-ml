@@ -85,6 +85,7 @@ GATE = {
     "market_not_b_deal": (gate.NOTE, (88, C_TOK)),
     "b_market_not_proven": (gate.STOP, (5,)),
     "b_market_meet": (gate.NOTE, (5, D(2026, 8, 27))),
+    "market_slot_differs": (gate.NOTE, (88,)),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -167,6 +168,11 @@ class MarketTextTest(unittest.TestCase):
         self.assertEqual(self.f("market_not_b_deal"),
                          "Nella slave Giulio Vinciati è passato a Torino, ma non riesco a capire se "
                          "l'affare è di Benevento o della IA: nella master resta com'è.")
+
+    def test_m6_slot_differs(self):
+        self.assertEqual(self.f("market_slot_differs"),
+                         "Non riesco a confrontare Giulio Vinciati tra i due mondi (al suo posto nella "
+                         "master c'è un altro giocatore): nella master resta com'è.")
 
     def test_m6_not_proven(self):
         self.assertEqual(self.f("b_market_not_proven"),

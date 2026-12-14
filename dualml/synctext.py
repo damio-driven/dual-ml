@@ -1564,7 +1564,7 @@ def _forgotten(n: Names, player) -> tuple | None:
 MARKET_CODES = ("b_market_waiting", "market_carried", "market_not_carried", "market_clash_a",
                 "market_half_written", "market_full", "market_future", "b_market_to_carry",
                 "b_market_jump", "deal_waits_b_market", "market_master_moved", "market_not_b_deal",
-                "b_market_not_proven")
+                "b_market_not_proven", "market_slot_differs")
 
 
 def _market_carried(d: tuple, n: Names) -> str:
@@ -1630,6 +1630,9 @@ def _market(c: str, d: tuple, n: Names) -> str:
     if c == "market_not_b_deal":             # (player, club); a note since M6 re-check R2, text 213
         return ("Nella slave %s è passato a %s, ma non riesco a capire se l'affare è di %s o della "
                 "IA: nella master resta com'è." % (n.player(_at(d, 0)), n.club(_at(d, 1, None)), n.b))
+    if c == "market_slot_differs":           # (player,); M6 re-check R3, text 214
+        return ("Non riesco a confrontare %s tra i due mondi (al suo posto nella master c'è un altro "
+                "giocatore): nella master resta com'è." % n.player(_at(d, 0)))
     if c == "b_market_not_proven":           # (count,); M6 review D3, text 208
         return ("Nella slave %s ha fatto affari con altri club (%s): portarli nella master è "
                 "pronto ma non ancora acceso, finché non sarà provato sul gioco. Nessuna "

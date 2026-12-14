@@ -208,7 +208,8 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
       from the master's: a market move "transit"; the master's record not older: nothing
       at the same club, else the note `market_master_moved` (M6 D2, R1); M6 D4: the master's record with +0x130 B too
       gives a told note `market_not_b_deal` (player, club in the slave), never a carry
-      (re-check R2). M6
+      (re-check R2); a master slot holding another id: the note `market_slot_differs`
+      (player), never a raise (re-check R3). M6
       review D5 (accepted for v1, noted for the guide): a transit whose buyer resold him in
       the slave before the sync is not found (the slave's +0x130 is then that buyer, not
       B); the master keeps him at his first club, a consistent state, and the owner's deal
@@ -270,7 +271,12 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
         if (club_s in (a, b) or pid in listed or pid in explained or js is None
                 or since is None or js <= since):
             continue
-        club_m = _club_of(master, slot, pid, "master")
+        if clubs.player_id(master, slot) != pid:
+            # M6 re-check R3: another player in the master's slot (a youth player or a regen
+            # made in one world): told, nothing carried, never a raise in the turn rule
+            notes.append(gate.Finding("market_slot_differs", gate.NOTE, (pid,)))
+            continue
+        club_m = clubs.player_club(master, slot)
         if club_m != a and not _later(slave, master, slot):
             if club_m != club_s:        # M6 D2 / R1: the master's world moved him on: told
                 notes.append(gate.Finding("market_master_moved", gate.NOTE, (pid,)))

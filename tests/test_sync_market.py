@@ -437,6 +437,19 @@ class DifferencesTest(unittest.TestCase):
         self.assertEqual(diff(master, slave, base),
                          aimoves.Differences((), (), (), (gate.Finding("market_not_b_deal", gate.NOTE, (90, E)),)))
 
+    def test_r3_a_transit_whose_master_slot_holds_another_player_is_told(self):
+        # M6 re-check R3: row 9 reads the master's slot; another id there (a youth player or a
+        # regen made in one world) is a told note, not a raise (the turn rule counts too)
+        master, slave, base = market_world()
+        syncfake.put_player(master, 9, 99, NONE)
+        syncfake.put_player(slave, 9, 90, E)
+        put_prev(slave, 9, B)
+        put_joined(slave, 9, D(2026, 8, 15))
+        syncfake.put_squad(slave, E, [(9, 90)])
+        note = gate.Finding("market_slot_differs", gate.NOTE, (90,))
+        self.assertEqual(diff(master, slave, base), aimoves.Differences((), (), (), (note,)))
+        self.assertEqual(giro.move_counts(bytes(master), bytes(slave), A, B, bytes(base)), (0, 0))
+
     def test_half_written_moves_wait(self):
         master, slave, base = market_world()
         sold(slave, 6, 78, C, [(5, 77)], [(8, 88)])               # C's list not yet written
