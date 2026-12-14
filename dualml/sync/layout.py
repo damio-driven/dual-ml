@@ -260,6 +260,12 @@ USER_SHEET = 731                  # entry 731, one past the last club = the user
 # 0x28..0x2D and 0x31 bytes after the list (inferred, sec 1.7). Written only as the recipe of
 # sec 4.h / 4.i did on the game (run four times), never on their own
 SHEET_ROLES_REL = ((0x248, 0x24E), (0x251, 0x252))
+# A sheet's line-up, half-open, relative to the entry: the formation presets and tactics, the
+# squad-index list and the role bytes, everything after the manager's head (index, manager id,
+# name, the bytes up to +0x3C). In every golden block and the stage-27 pair a club's own entry
+# and entry 731 for the same club differ before +0x40 only by the manager's head, and after it
+# only where the user changed his tactics or list (inferred)
+SHEET_LINEUP_REL = (0x40, SHEET_STRIDE)
 XI = 11                           # the first 11 list entries are the starting XI (sec 1.7) (proven)
 LIST_EMPTY = 0xFF                 # empty place of a squad-index list (proven)
 

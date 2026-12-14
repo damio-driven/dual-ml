@@ -5,7 +5,8 @@ move (`aimoves.MarketMove`, found by `aimoves.differences`) is carried by reconc
 final state, never by replaying the deal: the master gets the player's whole own record
 from the slave, B's squad parts from the slave, and only the player's own entry in the
 AI clubs' lists (removed from the club the master has him at, appended to the club the
-slave has him at), then one remap of every touched team sheet. No money is written (no AI
+slave has him at), then one remap of every touched AI club's team sheet, and B's line-up
+from the slave's user formation (entry 731). No money is written (no AI
 club money in the block; B is an AI club in the master). Inputs are never mutated.
 """
 import struct
@@ -108,10 +109,15 @@ def carry(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
     else SyncError before any write. First the AI's moves (`aimoves.undo_moves`, `base`
     needed when there are any), then each market move (`_carry_one`), then
     `aimoves.squad_writes`: B's squad parts from the slave and one remap of every touched
-    team sheet from its squad in `master` (a club touched by both gets one remap from its
-    true old list); B's own sheet may stay partial (ruling R8), any other False raises
-    (R6). B's records are then the return's (`returnb.return_b`, whose
-    `keep_club_players` finds the moved records already at the slave's club)."""
+    AI club's team sheet from its squad in `master` (a club touched by both gets one remap
+    from its true old list; a False raises, R6). With market moves B's own sheet is not
+    remapped: its line-up comes whole from the slave's user formation
+    (`squads.copy_user_lineup`; stage 27: the remap of the master's stale T(B) left a
+    goalkeeper at DC and no newcomer in the eleven), and `b_sheet_partial` is False. With
+    the AI's moves alone (`moves` empty: `aimoves.undo`'s writes) B's sheet is remapped as
+    the undo does, and may stay partial (ruling R8). B's records are then the return's
+    (`returnb.return_b`, whose `keep_club_players` finds the moved records already at the
+    slave's club)."""
     check_size(master, "master block")
     check_size(slave, "slave block")
     dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
@@ -124,12 +130,17 @@ def carry(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
     if refused:
         raise SyncError("market move refused: %s" % ", ".join("%s %s" % (f.code, f.data) for f in refused))
     out = bytearray(master)
-    touched = {b: clubs.squad(master, b)}
+    touched = {} if moves else {b: clubs.squad(master, b)}
     if ai_moves:
         aimoves.undo_moves(out, master, slave, base, a, ai_moves, touched)
     for mv in moves:
         _carry_one(out, master, slave, a, b, mv, touched)
-    return out, aimoves.squad_writes(out, slave, b, touched)
+    if moves:
+        touched.pop(b, None)                # B's sheet: the slave's line-up, not a remap
+    partial = aimoves.squad_writes(out, slave, b, touched)
+    if moves:
+        squads.copy_user_lineup(out, slave, b)
+    return out, partial
 
 
 def check_carried(block: bytes, slave: bytes, a: int, b: int,

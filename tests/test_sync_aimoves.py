@@ -47,6 +47,7 @@ def ai_world(master_date=SAME, slave_date=SAME):
         syncfake.put_squad(block, C, [(8, 88)])
         sheet(block, B, [0, 1])
         sheet(block, C, [0])
+    sheet(slave, layout.USER_SHEET, [0, 1])          # the slave's user formation: B's line-up
     base = bytes(slave)
     syncfake.put_player(master, 8, 88, B)
     syncfake.put_player(master, 6, 78, C)

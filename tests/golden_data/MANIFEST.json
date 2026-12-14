@@ -4448,6 +4448,26 @@
     "r167_master_0801": "f3b1ac6d43bf7abe920d704ab6e11b65c11de7df55120539eeca4235ffaafe7c",
     "r167_slave_0820": "e7bf0ba1a4a46a320c49c06228542b4aac16cd294eceb335eb5573dd3a3b8a33"
    }
+  },
+  {
+   "id": "market_q7r2_carry",
+   "kind": "market",
+   "source": "acceptance session M7 run 2 (stage 27, 14/12/2026) on the test pair of slots 8 / 9 (a copy of the owner's AS Roma / Wrexham pair): the spike's dumps25/q7r2C_carry_pre.bin.z (the master before the carry), q7r2D_loop_pre.bin.z (the slave, unchanged since its save at 22/09) and q7r2C_carry_scritto.bin.z (the block the carry wrote, reloaded equal); the base is the seed's fd91fa3d... (= r167_base_0801)",
+   "tool": "DualML sync-stagione 0a97396, syncstep esegui --prova-mercato (the step's block is the written one, byte for byte)",
+   "note": "both worlds at 22/09/2026; nine market moves carried: Vyner to Zenit, Matty James to Birmingham, Windass to Southampton, the free agents Icardi, Guerreiro, Malcom, Rodri Sanchez, Lloyd Kelly from Juventus, Lucas Hogsberg from Strasbourg. The written block's Wrexham team sheet was the AI remap of the master's stale list (Danny Ward, a goalkeeper, at DC; no newcomer in the eleven): the slave's line-up is its user formation, entry 731",
+   "base": "r167_base_0801",
+   "master": "q7r2_master_0922",
+   "slave": "q7r2_slave_0922",
+   "written": "q7r2_carry_written",
+   "a": 2048035,
+   "b": 99434767,
+   "same_league": false,
+   "sha256": {
+    "r167_base_0801": "fd91fa3dd27a651d38ff15f413887e5cb565bcf029bd740888175441d3bcde71",
+    "q7r2_master_0922": "c3d24be9d7e4c369f8dbe40cfcf611437a3443bffe0a0f44f73989f737e483f5",
+    "q7r2_slave_0922": "e7edd595e3f608bf747304b76d661c019601a15387494b5663ef8ed52d200926",
+    "q7r2_carry_written": "bf731bbbd9029da6a51419ec1c7a53847c41a18977eb34dc277bbda10e8356b4"
+   }
   }
  ]
 }

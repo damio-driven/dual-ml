@@ -5,6 +5,7 @@ and tools/dlwrite.py (remap, sheet_list). Writers mutate `out` and say so.
 """
 import struct
 
+from dualml import blockmap
 from dualml.sync import SyncError, check_size, clubs, layout as L
 
 
@@ -85,6 +86,27 @@ def sheet_list_off(block: bytes, token: int | None) -> int:
     if found != index:
         raise SyncError("team sheet %d: index field holds %d" % (index, found))
     return entry + L.SHEET_LIST_REL
+
+
+def copy_user_lineup(out: bytearray, slave: bytes, b: int) -> None:
+    """The line-up of club `b` (`L.SHEET_LINEUP_REL`: tactics, squad-index list, role bytes)
+    from the slave's user formation (entry 731) into `b`'s own team sheet in `out`; the
+    sheet's head (index, manager) stays `out`'s. Mutates `out`.
+
+    The slave's user club is B, so B's line-up there is entry 731: the game leaves the
+    user club's own entry as it was (stage 27: the slave's T(B) still held the birth list
+    after six arrivals and three departures). Call it once `out` holds B's squad parts from
+    the slave, whose order the list indexes. SyncError when the slave's user club is not
+    `b` or an entry's index field is not its index."""
+    check_size(out)
+    check_size(slave, "slave block")
+    user = blockmap.user_club_token(slave)
+    if user != b:
+        raise SyncError("the slave's user club is 0x%X, not club B 0x%X: no line-up of B to copy" % (user, b))
+    src = sheet_list_off(slave, None) - L.SHEET_LIST_REL
+    dst = sheet_list_off(out, b) - L.SHEET_LIST_REL
+    lo, hi = L.SHEET_LINEUP_REL
+    out[dst + lo:dst + hi] = slave[src + lo:src + hi]
 
 
 def _roles(list_off: int) -> list[int]:

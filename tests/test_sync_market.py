@@ -193,6 +193,95 @@ class RealStepsTest(unittest.TestCase):
         self.assertEqual(later, aimoves.Differences((), (), ()))
 
 
+CASE_Q7R2 = "market_q7r2_carry"
+WARD, VYNER = 45458, 111079                       # Danny Ward (a goalkeeper), Zak Vyner (a DC)
+NEWCOMERS = (46637, 59835, 101120, 138014, 114937, 160569)   # + Lloyd Kelly, Lucas Hogsberg
+
+
+def sheet_entry(block, index):
+    off = layout.SHEET_OFF + index * layout.SHEET_STRIDE
+    return bytes(block[off:off + layout.SHEET_STRIDE])
+
+
+def xi_ids(block, club, index):
+    """The player ids of the first eleven of team sheet `index`, read against `club`'s squad."""
+    ids = [pid for _, pid in clubs.squad(block, club)]
+    lst = sheet_entry(block, index)[layout.SHEET_LIST_REL:layout.SHEET_LIST_REL + layout.XI]
+    return [ids[k] for k in lst]
+
+
+@golden.needs(CASE_Q7R2)
+class RealSessionCarryTest(unittest.TestCase):
+    """Session M7 run 2 (stage 27): the carry of Wrexham's nine deals at 22/09/2026. On the
+    game the master's Wrexham line-up after it held no newcomer and Danny Ward (a goalkeeper)
+    at DC: `carry` had remapped the master's own stale T(B) as an AI club's. The slave's
+    line-up of B is its user formation (entry 731; the slave's own T(B) is still the birth
+    list), so the master's T(B) takes that line-up whole."""
+
+    @classmethod
+    def setUpClass(cls):
+        c = golden.case(CASE_Q7R2)
+        cls.base, cls.master, cls.slave, cls.written = (golden.load(c[k]) for k in
+                                                        ("base", "master", "slave", "written"))
+        cls.a, cls.b = c["a"], c["b"]
+        cls.step = steps.master_step(cls.master, cls.slave, cls.a, cls.b, cls.base, accept_b_market=True)
+        cls.moves = aimoves.differences(cls.master, cls.slave, cls.base, cls.a, cls.b).market
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.base = cls.master = cls.slave = cls.written = cls.step = None
+
+    def test_the_slaves_line_up_is_its_user_formation(self):
+        # the data behind the defect: the slave's T(B) is the base's list, its 731 is not
+        bi = self.b & layout.CLUB_INDEX_MASK
+        self.assertEqual(sheet_entry(self.slave, bi), sheet_entry(self.base, bi))
+        self.assertEqual(sheet_entry(self.master, bi), sheet_entry(self.base, bi))
+        xi = xi_ids(self.slave, self.b, layout.USER_SHEET)
+        self.assertLessEqual({160569, 114937, 59835, 138014, 101120, 46637}, set(xi))
+        self.assertNotIn(WARD, xi)
+
+    def test_the_masters_wrexham_line_up_is_the_slaves(self):
+        step = self.step
+        self.assertEqual((step.recipe, step.verdict.kind), ("return_b", gate.GO))
+        self.assertEqual(len([f for f in step.verdict.findings if f.code == "market_carried"]), 9)
+        bi = self.b & layout.CLUB_INDEX_MASK
+        lo, hi = layout.SHEET_LINEUP_REL
+        got = sheet_entry(step.block, bi)
+        self.assertEqual(got[lo:hi], sheet_entry(self.slave, layout.USER_SHEET)[lo:hi])
+        self.assertEqual(got[:lo], sheet_entry(self.master, bi)[:lo])      # index, manager kept
+        self.assertEqual(clubs.squad(step.block, self.b), clubs.squad(self.slave, self.b))
+        xi = xi_ids(step.block, self.b, bi)
+        self.assertEqual(xi, xi_ids(self.slave, self.b, layout.USER_SHEET))
+        self.assertNotIn(WARD, xi)
+        self.assertNotIn(VYNER, [pid for _, pid in clubs.squad(step.block, self.b)])
+
+    def test_only_wrexhams_line_up_differs_from_the_sessions_write(self):
+        start = layout.sheet_off(self.b) + layout.SHEET_LINEUP_REL[0]
+        end = layout.sheet_off(self.b) + layout.SHEET_LINEUP_REL[1]
+        found = syncfake.diff_ranges(self.written, bytes(self.step.block))
+        self.assertTrue(found)
+        for lo, hi in found:
+            self.assertTrue(start <= lo and hi <= end, hex(lo))
+
+    def test_the_other_clubs_sheets_stay_whole(self):
+        # a removed player is out of the list, every counted index is listed once, the
+        # eleven are counted players, and the session's write had them so already
+        others = {c for mv in self.moves for c in (mv.club_master, mv.club_slave)} - {self.b, NONE}
+        self.assertEqual(len(others), 5)
+        for club in others:
+            with self.subTest(club=hex(club)):
+                count = clubs.squad_count(self.step.block, club)
+                lst = ai.sheet_list(self.step.block, club)
+                self.assertEqual(sorted(k for k in lst if k < count), list(range(count)))
+                self.assertTrue(all(k < count for k in lst[:layout.XI]))
+                self.assertEqual(lst, ai.sheet_list(self.written, club))
+        self.assertEqual(market.check_carried(self.step.block, self.slave, self.a, self.b, self.moves), [])
+
+    def test_the_slaves_loop_after_it_checks_clean(self):
+        step = steps.slave_step(self.step.block, self.slave, self.a, self.b, self.step.b_digest, self.base)
+        self.assertEqual((step.recipe, step.verdict), ("loop_slave", gate.verdict([])))
+
+
 # -- synthetic worlds -------------------------------------------------------------------------
 A, B, C, E = stp.A, stp.B, stp.C, stp.E
 NONE = layout.NO_TOKEN
@@ -216,7 +305,8 @@ def put_prev(block, slot, club):
 def market_world(master_date=SAME, slave_date=SAME):
     """(master, slave, base) with no move at all: B holds 77 (slot 5) and 78 (slot 6), C
     holds 88 (slot 8), E holds nobody, 90 (slot 9) is a free agent, in all three worlds;
-    the base is dated `BASE_DAY`."""
+    the base is dated `BASE_DAY`. The slave's user formation (entry 731, B's line-up
+    there) lists B's two."""
     master, slave = stp.dated(master_date, slave_date)
     for block in (master, slave):
         syncfake.put_player(block, 5, 77, B)
@@ -229,6 +319,7 @@ def market_world(master_date=SAME, slave_date=SAME):
         ai.sheet(block, B, [0, 1])
         ai.sheet(block, C, [0])
         ai.sheet(block, E, [])
+        ai.sheet(block, layout.USER_SHEET, [0, 1])
         for slot in (5, 6, 8, 9):
             put_joined(block, slot, D(2025, 7, 1))
     base = bytearray(slave)
@@ -505,6 +596,7 @@ class CarryTest(unittest.TestCase):
         for block in (master, slave, base):
             struct.pack_into("<I", block, layout.player_off(6) + layout.PLAYER_SQUAD_WORD_REL, word)
         sold(slave, 6, 78, C, [(5, 77)], [(8, 88), (word, 78)])
+        ai.sheet(slave, layout.USER_SHEET, [0])                   # the slave's line-up of B
         struct.pack_into("<2H", slave, layout.club_off(C) + layout.SHIRTS_REL, 9, 20)
         struct.pack_into("<H", master, layout.club_off(C) + layout.SHIRTS_REL, 9)
         mark(slave, 6, 0x55)
@@ -519,6 +611,40 @@ class CarryTest(unittest.TestCase):
         self.assertEqual((ai.sheet_list(out, B)[:2], ai.sheet_list(out, C)[:3]), ([0, 0xFF], [0, 1, 0xFF]))
         self.assertEqual(market.check_carried(out, s0, A, B, moves), [])
         self.assertEqual((bytes(master), bytes(slave)), (m0, s0))
+
+    def test_bs_line_up_comes_whole_from_the_slaves_user_formation(self):
+        # stage 27: T(B) is not remapped as an AI club's; from +0x40 to its end (tactics,
+        # list, role bytes) it is the slave's entry 731, its head (index, manager) the master's
+        master, slave, base = market_world()
+        sold(slave, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)])
+        tb, user = layout.sheet_off(B), layout.sheet_off(layout.USER_SHEET)
+        lo, hi = layout.SHEET_LINEUP_REL
+        self.assertEqual((lo, hi), (0x40, layout.SHEET_STRIDE))
+        master[tb + 0x10], master[tb + 0x50], master[tb + 0x248] = 0xAA, 0x11, 1
+        slave[user + 0x10], slave[user + 0x50], slave[user + 0x248] = 0xBB, 0x22, 0
+        ai.sheet(slave, layout.USER_SHEET, [0])
+        out, partial, _ = self.carry(master, slave, base)
+        self.assertFalse(partial)
+        self.assertEqual(out[tb + lo:tb + hi], slave[user + lo:user + hi])
+        self.assertEqual(out[tb:tb + lo], master[tb:tb + lo])
+        self.assertEqual((out[tb + 0x10], out[tb + 0x50], out[tb + 0x248]), (0xAA, 0x22, 0))
+        self.assertEqual(ai.sheet_list(out, B)[:2], [0, 0xFF])
+
+    def test_the_ais_moves_alone_are_the_undo(self):
+        # no market move: B's sheet is remapped as `aimoves.undo` does (R8), no line-up copy
+        master, slave, base = ai.ai_world()
+        moves, stops = aimoves.classify(master, slave, base, A, B)
+        self.assertEqual((len(moves), stops), (2, ()))
+        self.assertEqual(market.carry(bytes(master), bytes(slave), bytes(base), A, B, moves, ()),
+                         aimoves.undo(bytes(master), bytes(slave), bytes(base), A, B, moves))
+
+    def test_a_slave_whose_user_is_not_b_raises(self):
+        master, slave, base = market_world()
+        sold(slave, 6, 78, C, [(5, 77)], [(8, 88), (6, 78)])
+        moves = diff(master, slave, base).market
+        syncfake.set_user(slave, C)
+        with self.assertRaisesRegex(SyncError, "user club"):
+            market.carry(bytes(master), bytes(slave), bytes(base), A, B, (), moves)
 
     def test_a_taken_shirt_gives_the_lowest_free(self):
         master, slave, base = market_world()
@@ -536,12 +662,13 @@ class CarryTest(unittest.TestCase):
         syncfake.put_player(slave, 8, 88, B)
         syncfake.put_squad(slave, B, [(5, 77), (6, 78), (8, 88)])
         syncfake.put_squad(slave, C, [])
+        ai.sheet(slave, layout.USER_SHEET, [2, 0, 1])             # the slave's user put 88 first
         out, partial, moves = self.carry(master, slave, base)
         self.assertEqual(moves, (aimoves.MarketMove(8, 88, "arrival", C, B),))
         self.assertEqual(clubs.squad(out, C), [(7, 87)])           # the master's own C kept
         self.assertEqual(ai.sheet_list(out, C)[:2], [0, 0xFF])     # 87 now index 0
         self.assertEqual(clubs.squad(out, B), [(5, 77), (6, 78), (8, 88)])
-        self.assertEqual(ai.sheet_list(out, B)[:3], [0, 1, 2])
+        self.assertEqual(ai.sheet_list(out, B)[:4], [2, 0, 1, 0xFF])   # the slave's line-up
         self.assertFalse(partial)
         self.assertEqual(market.check_carried(out, bytes(slave), A, B, moves), [])
 
@@ -601,6 +728,7 @@ class CarryTest(unittest.TestCase):
         syncfake.put_player(slave, 8, 88, B)
         syncfake.put_squad(slave, B, [(5, 77), (6, 78), (8, 88)])
         syncfake.put_squad(slave, C, [])
+        ai.sheet(slave, layout.USER_SHEET, [0, 1, 2])
         got = diff(master, slave, base)
         self.assertEqual(got.ai, (aimoves.AiMove(6, 78, "departure", C, B),))
         self.assertEqual(got.market, (aimoves.MarketMove(8, 88, "arrival", C, B),))
@@ -757,6 +885,7 @@ class StepsTest(unittest.TestCase):
             syncfake.put_player(block, 9, 90, NONE)
         syncfake.put_player(slave, 9, 90, B)
         syncfake.put_squad(slave, B, [(5, 77), (6, 78), (9, 90)])
+        ai.sheet(slave, layout.USER_SHEET, [0, 1, 2])
         step = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base), accept_b_market=True)
         self.assertEqual(step.verdict.kind, gate.GO)
         self.assertEqual(codes(step.verdict.findings)[:3],

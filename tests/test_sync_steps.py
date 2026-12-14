@@ -184,7 +184,7 @@ class MasterStepTest(unittest.TestCase):
         self.assertEqual(codes(step), [("ai_move_no_base", gate.STOP, (1,))])
         # R167: with the base, the slave's purchase is carried (before: the stop `slave_arrival`)
         for block in (master, slave):
-            for token in (B, C):
+            for token in (B, C, layout.USER_SHEET):
                 entry = layout.sheet_off(token)
                 struct.pack_into("<I", block, entry + layout.SHEET_INDEX, token & layout.CLUB_INDEX_MASK)
         step = steps.master_step(bytes(master), bytes(slave), A, B, bytes(base), accept_b_market=True)
