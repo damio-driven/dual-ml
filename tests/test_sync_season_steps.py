@@ -191,7 +191,7 @@ class Real20eTest(unittest.TestCase):
         self.assertEqual((first.world, first.reason, first.may_advance, first.blocked),
                          ("master", "season_carry", False, ""))
         after = self.move(self.carry.block, self.slave)
-        self.assertEqual((after.world, after.reason, after.blocked), ("master", "season_transplant", ""))
+        self.assertEqual((after.world, after.reason, after.blocked), ("slave", "season_transplant", ""))
 
     def test_with_the_switch_off_the_carry_is_never_offered(self):
         m = giro.next_move(self.master, self.slave, ROMA, WREXHAM, None, base=self.base, season_change=False)

@@ -521,7 +521,7 @@ class SeasonChangeRowsTest(unittest.TestCase):
     def test_both_at_01_07_ask_the_season_transplant(self):
         master, slave, digest = pair_at(MEET, MEET)
         m = smove(master, slave, digest, base_date=END, season_change=True)
-        self.assertEqual((m.world, m.reason, m.may_advance, m.blocked), ("master", "season_transplant", False, ""))
+        self.assertEqual((m.world, m.reason, m.may_advance, m.blocked), ("slave", "season_transplant", False, ""))
         m = smove(master, slave, digest, base_date=END, season_change=False)
         self.assertEqual((m.blocked, m.may_advance), ("season_change_unproven", False))
 
@@ -943,7 +943,7 @@ class RealSeasonRowsTest(unittest.TestCase):
         master, slave = dump20("e_M_0701"), dump20("e_S_0701")
         a, b = blockmap.user_club_token(master), blockmap.user_club_token(slave)
         m = giro.next_move(master, slave, a, b, None, base_date=END, season_change=True)
-        self.assertEqual((m.world, m.reason, m.may_advance, m.blocked), ("master", "season_transplant", False, ""))
+        self.assertEqual((m.world, m.reason, m.may_advance, m.blocked), ("slave", "season_transplant", False, ""))
         m = giro.next_move(master, slave, a, b, None, base_date=END, season_change=False)
         self.assertEqual(m.blocked, "season_change_unproven")
 

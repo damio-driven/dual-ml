@@ -426,9 +426,10 @@ def _new_base(env: Env, p: pair.Pair, pend: pair.Pending, written: bytes) -> pai
     makes its written block the base, recorded with the pending's backup version
     (ruling R10; saved next to the written block, may raise OSError); any other
     write keeps the pair's."""
-    if pend.recipe not in (steps.LOOP_SLAVE, appsync.BIRTH_SLAVE):
+    if pend.recipe not in (steps.LOOP_SLAVE, appsync.BIRTH_SLAVE, steps.SEASON_SLAVE):
         return p
-    return appsync.with_new_base(p, pair.base_store(env.written), written, pend.version, env.backups)
+    return appsync.with_new_base(p, pair.base_store(env.written), written, pend.version, env.backups,
+                                 after_change=pend.recipe == steps.SEASON_SLAVE)
 
 
 def _club(names: synctext.Names, role: str) -> str:

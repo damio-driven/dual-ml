@@ -818,7 +818,7 @@ class PreflightTest(ControllerTest):
         p_move, p_master, p_slave = self.patched(to_slave, step_of(out, digest="new"))
         with p_move, p_master as m_step, p_slave as s_step:
             c.preflight(loaded("master"), CURRENT)
-        m_step.assert_called_once_with(self.live, self.photo, A, B, None, pending_deals=(), **KNOWN)
+        m_step.assert_called_once_with(self.live, self.photo, A, B, None, pending_deals=(), **KNOWN, after_change=False)
         s_step.assert_called_once_with(out, self.photo, A, B, "new", None, pending_deals=(), **KNOWN)
         # nothing to write in the master: the slave's step runs on the live block
         p_move, p_master, p_slave = self.patched(to_slave, step_of(None))
@@ -832,7 +832,7 @@ class PreflightTest(ControllerTest):
         with p_move, p_master as m_step, p_slave as s_step:
             pre = c.preflight(loaded("slave"), CURRENT)
         s_step.assert_not_called()
-        m_step.assert_called_once_with(self.photo, self.live, A, B, None, pending_deals=(), **KNOWN)
+        m_step.assert_called_once_with(self.photo, self.live, A, B, None, pending_deals=(), **KNOWN, after_change=False)
         self.assertEqual(pre.stages, syncchain.plan("slave", "master", False))
 
     def test_master_step_in_the_window_passes_the_base(self):
@@ -2214,6 +2214,143 @@ class WriteSideTest(ControllerTest):
 
 
 # -- birth of the pair (Task 14) -----------------------------------------------------
+
+    # -- T14, Task 18: the season chain -------------------------------------------------------
+    def season_move(self, reason, world="slave"):
+        return giro.Move(world, reason, False, None, None)
+
+    def season_ctl(self, role, reason):
+        """A controller whose turn rule is in the season move `reason` (the rows themselves are
+        giro's own tests), the step recipes mocked to give `self.written_block`."""
+        live, other = (self.before, self.master) if role == "slave" else (self.master, self.before)
+        self.born(b_digest="old", base_sha256="e" * 64)
+        return self.ctl(live, role, other)
+
+    def test_do_write_runs_the_season_step_of_the_world_the_move_names(self):
+        c = self.season_ctl("slave", "season_transplant")
+        step = steps.Step(steps.SEASON_SLAVE, self.written_block, gate.verdict([]))
+        with mock.patch.object(giro, "season_move", return_value=self.season_move("season_transplant")), \
+                mock.patch.object(steps, "season_step", return_value=step) as season_step, \
+                mock.patch.object(steps, "slave_step", side_effect=AssertionError("the loop ran")):
+            got = c.do_write(self.status(), frozenset(), CURRENT)
+        self.assertEqual(got[0], "ok", got)
+        self.assertEqual(season_step.call_args.args[:5], (self.master, self.before, A, B, None))
+        pend = pair.load(self.pair_path).pending
+        self.assertEqual((pend.role, pend.recipe), ("slave", "season_slave"))
+        self.assertEqual(pend.b_digest, overlay.club_digest(self.written_block, B))   # B is the master's
+
+    def test_do_write_of_the_carry_is_the_masters_and_the_slave_holds(self):
+        reason = self.season_move("season_carry", "master")
+        c = self.season_ctl("master", "season_carry")
+        carried = bytearray(self.master)
+        carried[layout.player_off(5) + 0x20] ^= 1                  # a master block that differs
+        step = steps.Step(steps.SEASON_CARRY, bytes(carried), gate.verdict([]))
+        with mock.patch.object(giro, "season_move", return_value=reason), \
+                mock.patch.object(steps, "season_carry_step", return_value=step) as carry:
+            got = c.do_write(self.status("master"), frozenset(), CURRENT)
+        self.assertEqual(got[0], "ok", got)
+        self.assertEqual(pair.load(self.pair_path).pending.recipe, "season_carry")
+        self.assertEqual(carry.call_args.args[:4], (self.master, self.before, A, B))
+        # the slave loaded in the same move: the loop's own step (a hold), never the carry
+        c = self.season_ctl("slave", "season_carry")
+        none = steps.Step("none", None, gate.verdict([]))
+        with mock.patch.object(giro, "season_move", return_value=reason), \
+                mock.patch.object(steps, "season_carry_step", side_effect=AssertionError("wrong world")), \
+                mock.patch.object(steps, "slave_step", return_value=none):
+            self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("nothing", []))
+
+    def test_a_blocked_season_move_runs_no_season_step(self):
+        c = self.season_ctl("slave", "")
+        blocked = giro.Move("master", "", False, None, None, "season_change_unproven")
+        none = steps.Step("none", None, gate.verdict([]))
+        with mock.patch.object(giro, "season_move", return_value=blocked), \
+                mock.patch.object(steps, "season_step", side_effect=AssertionError("blocked move")), \
+                mock.patch.object(steps, "slave_step", return_value=none):
+            self.assertEqual(c.do_write(self.status(), frozenset(), CURRENT), ("nothing", []))
+
+    def test_the_stages_of_the_season_moves(self):
+        tr, ca = steps.SEASON_SLAVE, steps.SEASON_CARRY
+        step = lambda recipe: steps.Step(recipe, self.written_block, gate.verdict([]))
+        W, T, R, V, S = (syncchain.WRITE, syncchain.TABLES, syncchain.RELOAD, syncchain.VERIFY, syncchain.SWITCH)
+        cases = (("slave", "season_transplant", tr, True, [(W, "slave"), (T, "slave"), (R, "slave"), (V, "slave")]),
+                 ("slave", "season_transplant", tr, False, [(W, "slave"), (R, "slave"), (V, "slave")]),
+                 ("master", "season_transplant", tr, True, [(S, "slave"), (W, "slave"), (T, "slave"), (R, "slave"), (V, "slave")]),
+                 ("master", "season_carry", ca, True, [(W, "master"), (R, "master"), (V, "master")]),
+                 ("slave", "season_carry", ca, True, [(S, "master"), (W, "master"), (R, "master"), (V, "master")]))
+        for role, reason, recipe, table_copy, want in cases:
+            with self.subTest(role=role, reason=reason, tables=table_copy):
+                c = self.season_ctl(role, reason)
+                move = self.season_move(reason, "master" if reason == "season_carry" else "slave")
+                with mock.patch.object(giro, "next_move", return_value=move), \
+                        mock.patch.object(steps, "season_step", return_value=step(recipe)), \
+                        mock.patch.object(steps, "season_carry_step", return_value=step(recipe)), \
+                        mock.patch.object(proven, "TABLE_COPY", table_copy), \
+                        mock.patch.object(appsync.SyncController, "_master_tables_photographed", return_value=True):
+                    got = c.preflight(self.status(role), CURRENT)
+                self.assertEqual((got.stop, [(x.kind, x.role) for x in got.stages]), ("", want))
+
+    def test_a_season_step_stop_gives_no_stages(self):
+        c = self.season_ctl("slave", "season_transplant")
+        stop = steps.Step(steps.NONE, None, gate.verdict([gate.Finding("season_no_tables", gate.STOP)]))
+        with mock.patch.object(giro, "next_move", return_value=self.season_move("season_transplant")), \
+                mock.patch.object(steps, "season_step", return_value=stop):
+            got = c.preflight(self.status("slave"), CURRENT)
+        self.assertEqual((got.stages, got.stop), ((), synctext.finding(stop.verdict.findings[0], names())))
+        self.assertIn("classifiche", got.stop)
+
+    def test_the_season_write_is_the_base_after_change_for_one_league_only(self):
+        """Task 18: `base_after_change` when both legs are verified. Same league (one leg): the
+        season write alone; different leagues: not yet (the master leg sets it)."""
+        live = stp.noisy(self.written_block, self.noise)
+        for same, want in ((True, True), (False, False)):
+            with self.subTest(same_league=same):
+                c = self.pending_ready(live, recipe="season_slave")
+                with mock.patch.object(appsync.matches, "league_of",
+                                       side_effect=lambda block, club: 0x12 if same or club == A else 0x11):
+                    self.assertEqual(c.do_verify(self.status(), CURRENT)[0], "ok")
+                p = pair.load(self.pair_path)
+                self.assertEqual((p.base_sha256 == hashlib.sha256(self.written_block).hexdigest(),
+                                  p.base_after_change), (True, want))
+        # a later loop's base is not after the change
+        c = self.pending_ready(live)
+        self.born(pending=self.pending, base_after_change=True)
+        self.assertEqual(self.controller().do_verify(self.status(), CURRENT)[0], "ok")
+        self.assertFalse(pair.load(self.pair_path).base_after_change)
+
+    def test_the_master_leg_is_checked_after_its_reload(self):
+        c = self.ctl(self.master, "master", self.before)
+        self.born(base_sha256="e" * 64, bases=((9, "e" * 64),), base_date=D(2027, 7, 1))
+        c = self.controller()
+        with mock.patch.object(steps, "league_check", return_value=[]):
+            self.assertEqual(c._master_leg_verified(["x"], CURRENT), ("ok", ["x", synctext.VERIFIED]))
+        self.assertTrue(pair.load(self.pair_path).base_after_change)
+        bad = [gate.Finding("league_not_equal", gate.STOP, (0x11,))]
+        with mock.patch.object(steps, "league_check", return_value=bad), \
+                mock.patch.object(appsync, "season_sync_copy", return_value=9):
+            got = c._master_leg_verified([], CURRENT)
+        text = synctext.blocked("league_not_equal", names(), (0x11,), 9)
+        self.assertEqual(got, ("failed", [text]))
+        self.assertIn("copia n. 9", text)
+        p = pair.load(self.pair_path)
+        self.assertEqual((p.blocked, appsync.decode_detail(p.blocked_detail)), ("league_not_equal", ((0x11,), 9)))
+
+    def test_the_masters_step_gets_after_change(self):
+        for flag in (False, True):
+            with self.subTest(after_change=flag):
+                self.born(b_digest="old", base_after_change=flag)
+                c = self.ctl(self.master, "master", self.before)
+                none = steps.Step("none", None, gate.verdict([]))
+                with mock.patch.object(steps, "master_step", return_value=none) as m_step:
+                    c.do_write(self.status("master"), frozenset(), CURRENT)
+                self.assertIs(m_step.call_args.kwargs["after_change"], flag)
+
+    def test_a_season_write_waits_for_its_tables_like_a_loop(self):
+        pend = pair.Pending("slave", "season_slave", "f" * 64, 1, 12, "d")
+        self.assertEqual(appsync.tables_due(pend), appsync.DUE)
+        self.assertEqual(appsync.tables_due(dataclasses.replace(pend, region_sha256="a" * 64)), appsync.COPIED)
+        self.assertEqual(appsync.tables_due(dataclasses.replace(pend, recipe="season_carry")), "")
+        self.assertEqual(appsync.tables_due(dataclasses.replace(pend, recipe="season_master", role="master")), "")
+
 
 SHA_X = "c" * 64
 NOISE = [layout.POINTER[0] + 2, layout.player_off(5) + layout.PLAYER_FLAGS_REL]   # a reload's

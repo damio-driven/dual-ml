@@ -24,7 +24,7 @@ from dataclasses import dataclass
 
 from dualml import (advisor, blockmap, config, fileio, monitor, pair, syncchain, synctext,
                     syncwrite, worldstate)
-from dualml.sync import (SyncError, birthcheck, clubs, deals, gate, giro, layout as L, overlay, proven,
+from dualml.sync import (SyncError, birthcheck, clubs, deals, gate, giro, layout as L, matches, overlay, proven,
                          standings, steps, transplant, usertables, verify)
 
 READ_FAILED = "blocco del mondo caricato non leggibile"
@@ -87,7 +87,7 @@ def pending_digest(step: steps.Step, b: int | None) -> str | None:
     (the digest skips the reload's player byte) and the club B the master
     holds (ruling F1). A loop that kept the slave's club B: None. Any other
     step: its own digest (the master's step at an equal date)."""
-    if step.recipe == steps.LOOP_SLAVE:
+    if step.recipe in (steps.LOOP_SLAVE, steps.SEASON_SLAVE):      # T14: B is the master's after the change
         if step.keep_b or step.block is None or b is None:
             return None
         return overlay.club_digest(step.block, b)
@@ -106,12 +106,14 @@ def backup_numbers(store) -> list[int] | None:
 SYNC_COPY_STOPS = ("season_master_past_meeting", "season_past_meeting")
 
 
-def season_sync_copy(p: pair.Pair, base_date: datetime.date | None, backups) -> int | None:
+def season_sync_copy(p: pair.Pair, base_date: datetime.date | None, backups,
+                     days=((6, 30),)) -> int | None:
     """T12 review S4: the copy recorded with the 30/06 base of the pair, the last one made before
     the write of the passage (`Pair.bases`' version of the current base), when the base is dated
     30/06 and the copy is still listed; None otherwise. The two season stops that ask for a restore
-    name it."""
-    if base_date is None or (base_date.month, base_date.day) != (6, 30) or p.base_sha256 is None:
+    name it. T14: with `days` ((7, 1),) the copy of the season block's base (dated 01/07): the last
+    one made before the slave's season write, the one `league_not_equal` asks to restore."""
+    if base_date is None or (base_date.month, base_date.day) not in days or p.base_sha256 is None:
         return None
     versions = [v for v, sha in p.bases if sha == p.base_sha256]
     listed = backup_numbers(backups)
@@ -127,14 +129,16 @@ def newest_backup(store) -> int | None:
     return max(numbers) if numbers else None
 
 
-def with_new_base(p: pair.Pair, store, block: bytes, version: int | None, backups) -> pair.Pair:
+def with_new_base(p: pair.Pair, store, block: bytes, version: int | None, backups,
+                  after_change: bool = False) -> pair.Pair:
     """`p` with `block` as its base (ruling R10), saved in the base store `store`
     (which may raise; None: no base is kept, the pair then has none), recorded with
-    backup `version`; the entries no listed backup needs are dropped."""
+    backup `version`; the entries no listed backup needs are dropped. `after_change` (T14): the
+    block is the season block of a verified `season_slave` write (`Pair.base_after_change`)."""
     if store is None:
         return dataclasses.replace(p, base_sha256=None, bases=(), base_date=None)
     return pair.with_base(p, store.save(block), version, backup_numbers(backups),
-                          date=blockmap.current_date(block))
+                          date=blockmap.current_date(block), after_change=after_change)
 
 
 def prune_bases(p: pair.Pair, store) -> None:
@@ -426,23 +430,30 @@ DUE, COPIED = "due", "copied"
 
 def tables_due(pend: pair.Pending | None) -> str:
     """Whether the pending write waits for the master's tables: DUE when it is the
-    slave's transplant ("loop_slave") with no tables yet, COPIED when its tables are
-    already written, "" when there is no transplant to complete."""
-    if pend is None or pend.role != "slave" or pend.recipe != steps.LOOP_SLAVE:
+    slave's transplant ("loop_slave", T14: or the season change's "season_slave") with no tables
+    yet, COPIED when its tables are already written, "" when there is no transplant to complete."""
+    if pend is None or pend.role != "slave" or pend.recipe not in (steps.LOOP_SLAVE, steps.SEASON_SLAVE):
         return ""
     return DUE if pend.region_sha256 is None else COPIED
 
 
-def master_region(snaps, sha: str | None) -> bytes | None:
+def master_region(snaps, sha: str | None, role: str = "master") -> bytes | None:
     """The master's region photograph, only when it belongs to the master's save file
-    `sha` (the save file of the master photograph the transplant used)."""
-    info = snaps.region_info("master")
+    `sha` (the save file of the master photograph the transplant used). T14: `role` "slave" the
+    slave's, for a season step predicted while the master is loaded."""
+    info = snaps.region_info(role)
     if info is None or sha is None or info.save_sha256 != sha:
         return None
-    found = snaps.load_region("master")
+    found = snaps.load_region(role)
     if found is None or found[1].save_sha256 != sha:
         return None
     return found[0]
+
+
+# T14, Task 18: the turn-rule moves whose step is a season step, and the world each is written in
+# (giro.season_move rows 3c and 3f; the transplant lands in the slave, T12 review M5)
+SEASON_STEP_ROLE = {"season_carry": "master", "season_transplant": "slave",
+                    "season_master_league": "master"}
 
 
 @dataclass(frozen=True)
@@ -1654,6 +1665,63 @@ class SyncController:
         return {"base_date": blockmap.current_date(base) if base is not None else self.pair.base_date,
                 "born_on": self.pair.born_on}
 
+    def _master_kw(self, base: bytes | None) -> dict:
+        """`_known` and, for the master's step, T14's `after_change` (`Pair.base_after_change`)."""
+        return {**self._known(base), "after_change": self.pair.base_after_change}
+
+    def _season_reason(self, master: bytes, slave: bytes, base: bytes | None) -> str:
+        """T14: the reason of the season-change move the two worlds are in now (`giro.season_move`
+        rows 3c and 3f with `proven.SEASON_CHANGE`), "" for none, a blocked one, or any other row.
+        The write recomputes it from fresh blocks, as it recomputes the step."""
+        p = self.pair
+        m = giro.season_move(master, slave, p.a, p.b, base, season_change=proven.SEASON_CHANGE,
+                             b_digest=p.b_digest, **self._known(base))
+        return m.reason if m is not None and not m.blocked else ""
+
+    def _season_step(self, reason: str, loaded: str, master: bytes, slave: bytes,
+                     current: dict[str, str | None], base: bytes | None) -> steps.Step:
+        """T14: the step of a season move (`SEASON_STEP_ROLE`), on the two worlds as given: the
+        master's carry, the slave's season step (the master's region photograph of its save file
+        in `current`; the slave's region: the live one when the slave is loaded, else its
+        photograph), the master leg. A region that cannot be found gives None to the step, which
+        stops `season_no_tables`."""
+        p = self.pair
+        if reason == "season_carry":
+            return steps.season_carry_step(master, slave, p.a, p.b, base, p.deals)
+        if reason == "season_master_league":
+            return steps.season_master_step(master, slave, p.a, p.b)
+        found = self.mon.read_region() if loaded == "slave" else None
+        sreg = found[1] if found is not None else (
+            None if loaded == "slave" else master_region(self.snaps, current.get("slave"), "slave"))
+        return steps.season_step(master, slave, p.a, p.b, base, master_region(self.snaps, current.get("master")),
+                                 sreg, p.deals)
+
+    def _season_preflight(self, move: giro.Move, loaded: str, master: bytes, slave: bytes,
+                          names: synctext.Names, base: bytes | None,
+                          current: dict[str, str | None]) -> Preflight:
+        """T14: the stages of a season move. The world of its step loaded: WRITE, then (the
+        transplant, with `proven.TABLE_COPY` and the master's tables photographed) TABLES, RELOAD,
+        VERIFY; the other world loaded: SWITCH first, the step predicted on the photographs."""
+        role = SEASON_STEP_ROLE[move.reason]
+        step = self._season_step(move.reason, loaded, master, slave, current, base)
+        stop = _step_stop(step, names)
+        if stop:
+            return Preflight((), stop=stop)
+        if step.block is None:
+            if loaded == role:
+                return Preflight(())
+            return Preflight((), stop=self._error("the %s has nothing to write" % move.reason))
+        tables, notes = False, ()
+        if move.reason == "season_transplant" and proven.TABLE_COPY:
+            tables = self._master_tables_photographed()
+            if not tables:
+                notes = (synctext.finding(gate.Finding("tables_no_photo", gate.NOTE), names),)
+        asks = [f for f in step.verdict.findings if f.kind == gate.ASK]
+        plan = (syncchain.plan(loaded, loaded, True, False, tables) if loaded == role
+                else syncchain.plan(loaded, role, False, tables, False))
+        return Preflight(plan, question=synctext.question(asks, names) if asks else "",
+                         accepted=frozenset(f.code for f in asks), notes=notes)
+
     def _sync_copy(self, move: giro.Move, base: bytes | None) -> int | None:
         """T12 review S4: the copy number the restore stops of the season name (`season_sync_copy`)."""
         if move.blocked not in SYNC_COPY_STOPS:
@@ -1661,13 +1729,17 @@ class SyncController:
         return season_sync_copy(self.pair, self._known(base)["base_date"], self.backups)
 
     def _new_base(self, p: pair.Pair, pend: pair.Pending, written: bytes) -> pair.Pair:
-        """`p` once `pend` is verified: a slave write of recipe "loop_slave" or
-        "birth_slave" makes its written block the base, recorded with the pending's
-        backup version (saved in the base store, which may raise); any other write
-        keeps the pair's."""
-        if pend.recipe not in (steps.LOOP_SLAVE, BIRTH_SLAVE):
+        """`p` once `pend` is verified: a slave write of recipe "loop_slave",
+        "birth_slave" or (T14) "season_slave" makes its written block the base, recorded with the
+        pending's backup version (saved in the base store, which may raise); the season write's
+        base is marked `base_after_change`; any other write keeps the pair's."""
+        if pend.recipe not in (steps.LOOP_SLAVE, BIRTH_SLAVE, steps.SEASON_SLAVE):
             return p
-        return with_new_base(p, self.base, written, pend.version, self.backups)
+        # Task 18: `base_after_change` is True when both legs are verified: a same-league pair has
+        # one leg (the season write); a different-league pair's master leg sets it (`do_verify`)
+        after = (pend.recipe == steps.SEASON_SLAVE and p.a is not None and p.b is not None
+                 and matches.league_of(written, p.a) == matches.league_of(written, p.b))
+        return with_new_base(p, self.base, written, pend.version, self.backups, after_change=after)
 
     def _unreadable(self, detail: str) -> advisor.SyncView:
         return advisor.SyncView(blocked=synctext.blocked("unreadable", self._names(), (detail,)))
@@ -1830,8 +1902,12 @@ class SyncController:
         # the step of the loaded world: the master's always (it runs on arrival and
         # before leaving), the slave's only while the slave is the world to be in
         step = None
-        if loaded == "master":
-            step = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals, **self._known(base))
+        season_role = SEASON_STEP_ROLE.get(move.reason)
+        if season_role is not None:                  # T14: the season step, in its own world only
+            if loaded == season_role:
+                step = self._season_step(move.reason, loaded, master, slave, current, base)
+        elif loaded == "master":
+            step = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals, **self._master_kw(base))
         elif loaded == "slave" and move.world == "slave":
             step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base, pending_deals=p.deals,
                                        **self._known(base))
@@ -1939,10 +2015,12 @@ class SyncController:
             if move.blocked:
                 return Preflight((), stop=synctext.blocked(move.blocked, names, move.data, None,
                                                            self._sync_copy(move, base)))
+            if move.reason in SEASON_STEP_ROLE:      # T14, Task 18: the season chain
+                return self._season_preflight(move, loaded, master, slave, names, base, current)
             target = move.world
             here = None
             if loaded == "master":
-                here = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals, **self._known(base))
+                here = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals, **self._master_kw(base))
             elif target == "slave":
                 here = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base,
                                         pending_deals=p.deals, **self._known(base))
@@ -1968,7 +2046,7 @@ class SyncController:
                     stop = self._deal_stop(there, "slave", after, slave, names, handed)
                 else:                       # leaving the slave: it is saved as it is
                     there = steps.master_step(master, after, p.a, p.b, base, pending_deals=p.deals,
-                                              **self._known(base))
+                                              **self._master_kw(base))
                     stop = self._deal_stop(there, "master", master, after, names)
                 stop = stop or _step_stop(there, names)
                 if stop:
@@ -2066,8 +2144,11 @@ class SyncController:
             master, slave = (live, photo) if role == "master" else (photo, live)
             names = self._names(master)
             base = self._base()
-            if role == "master":
-                step = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals, **self._known(base))
+            reason = self._season_reason(master, slave, base)
+            if SEASON_STEP_ROLE.get(reason) == role:     # T14: the season step of this world
+                step = self._season_step(reason, role, master, slave, current, base)
+            elif role == "master":
+                step = steps.master_step(master, slave, p.a, p.b, base, pending_deals=p.deals, **self._master_kw(base))
             else:
                 step = steps.slave_step(master, slave, p.a, p.b, p.b_digest, base, pending_deals=p.deals,
                                        **self._known(base))
@@ -2546,6 +2627,8 @@ class SyncController:
                 # F-4: the known change of the load the check accepted (R65), in the Registro
                 lines += synctext.reload_notes(check.notes)
                 lines += event_lines(events, names, p.a, p.b)
+                if pend.recipe == steps.SEASON_MASTER:
+                    return self._master_leg_verified(lines, current)
                 if pend.recipe == steps.LOOP_SLAVE:
                     return OK, lines + [synctext.transplant_done(names, date,
                                                                  tables=pend.region_sha256 is not None)]
@@ -2553,6 +2636,24 @@ class SyncController:
             return FAILED, synctext.reload_notes(check.notes) + [self._block_reload(check, pend)]
         except Exception as e:
             return FAILED, [self._failed(e)]
+
+    def _master_leg_verified(self, lines: list[str], current: dict[str, str | None]) -> tuple[str, list[str]]:
+        """T14, Task 18 row 3f: the master leg's reload checked good; now the proof that the master
+        holds the slave's league (`steps.league_check`, byte for byte, after the reload). Equal:
+        `base_after_change` (both legs verified). Not equal: the pair is blocked `league_not_equal`
+        with the copy of the season write to restore (no world may advance)."""
+        p = self.pair
+        photo = self._photograph("slave", current.get("slave"))
+        if photo is None:
+            return FAILED, lines + [self._no_snapshot("slave")]
+        found = steps.league_check(self._read_live(), photo, p.b)
+        if found:
+            version = season_sync_copy(p, p.base_date, self.backups, days=((7, 1),))
+            self._set_pair(dataclasses.replace(p, blocked="league_not_equal",
+                                               blocked_detail=encode_detail(found[0].data, version)))
+            return FAILED, lines + [synctext.blocked("league_not_equal", self._names(), found[0].data, version)]
+        self._set_pair(dataclasses.replace(p, base_after_change=True))
+        return OK, lines + [synctext.VERIFIED]
 
     def _birth_verified(self, role: str, live: bytes, date, sha: str, written: bytes,
                         pend: pair.Pending) -> tuple[str, list[str]]:

@@ -290,6 +290,28 @@ class PairFileTests(unittest.TestCase):
             json.dump(raw, f)
         self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
 
+    def test_base_after_change_round_trip_old_files_and_with_base(self):
+        """T14, Task 18: `base_after_change` is True only for the base of a verified season write; the
+        next base, a restore and a file of before the field give False; a bad value is a broken file."""
+        p = pair.with_base(pair.Pair(a=3, b=7, born=True), S1, 10, date=datetime.date(2027, 7, 1),
+                           after_change=True)
+        self.assertTrue(p.base_after_change)
+        pair.save(p, self.path)
+        self.assertEqual(pair.load(self.path), p)
+        with open(self.path, encoding="utf-8") as f:
+            raw = json.load(f)
+        self.assertIs(raw["base_after_change"], True)
+        self.assertFalse(pair.with_base(p, S2, 20).base_after_change)                    # a later loop's base
+        self.assertFalse(pair.after_restore(p, 15, newest=16).base_after_change)
+        del raw["base_after_change"]
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        self.assertFalse(pair.load(self.path).base_after_change)
+        raw["base_after_change"] = "yes"
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        self.assertEqual(pair.load_checked(self.path), (pair.Pair(), True))
+
     def test_with_base_sets_the_date_and_a_restore_clears_it(self):
         d = datetime.date(2027, 6, 30)
         p = pair.with_base(pair.Pair(a=3, b=7, born=True), S1, 10, date=d)

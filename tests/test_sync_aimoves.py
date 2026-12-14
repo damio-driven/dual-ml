@@ -310,6 +310,33 @@ class StepTest(unittest.TestCase):
         self.assertEqual(step.b_digest, overlay.club_digest(s0, B))
         self.assertEqual(overlay.club_digest(step.block, B), step.b_digest)
 
+    def test_after_the_change_the_undo_waits_for_the_switch(self):
+        """T14, Task 18 (S-5): `after_change` (the base is the season block): with `SEASON_CHANGE` off
+        the moves are the stop `ai_move_after_change` (count), nothing undone, no block; the
+        acceptance flag or the switch on undo them as with any base; without `after_change`
+        nothing changes."""
+        master, slave, base = ai_world()
+        m0, s0 = bytes(master), bytes(slave)
+        plain = steps.master_step(m0, s0, A, B, base)
+        self.assertEqual(plain.recipe, "return_b")
+        with mock.patch.object(steps.proven, "SEASON_CHANGE", False):
+            off = steps.master_step(m0, s0, A, B, base, after_change=True)
+            flag = steps.master_step(m0, s0, A, B, base, after_change=True, accept_season=True)
+        self.assertEqual((off.recipe, off.block, codes(off.verdict.findings)),
+                         ("none", None, [("ai_move_after_change", gate.STOP, (2,))]))
+        self.assertEqual((flag.recipe, flag.block), (plain.recipe, plain.block))
+        with mock.patch.object(steps.proven, "SEASON_CHANGE", True):
+            on = steps.master_step(m0, s0, A, B, base, after_change=True)
+        self.assertEqual((on.recipe, on.block), (plain.recipe, plain.block))
+
+    def test_after_the_change_only_the_same_date_is_stopped(self):
+        """The master behind the slave keeps its note `ai_moves_waiting` and `return_b`."""
+        master, slave, base = ai_world(D(2026, 8, 1), SAME)
+        with mock.patch.object(steps.proven, "SEASON_CHANGE", False):
+            step = steps.master_step(bytes(master), bytes(slave), A, B, base, after_change=True)
+        self.assertEqual((step.recipe, codes(step.verdict.findings)[0]),
+                         ("return_b", ("ai_moves_waiting", gate.NOTE, (2, SAME))))
+
     def test_master_step_checks_the_cup_hole_on_the_undone_block(self):
         master, slave, base = ai_world()
         hole = gate.Finding("cup_hole", gate.STOP, ((5497,), SAME, "master"))

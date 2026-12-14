@@ -156,6 +156,9 @@ class Pair:
     # know it when the base file is gone (None: not known; files of before the field, and after
     # a restore: the base's own block says it while it can be read)
     base_date: datetime.date | None = None
+    # T14, Task 18: True when the base came from a verified `season_slave` write (the season block);
+    # False again when a later `loop_slave` or `birth_slave` write is verified, and after a restore
+    base_after_change: bool = False
     # the deals between the two clubs the user recorded (Task 10), and the number of
     # the next one; files of before the deals: () and 1
     deals: tuple[Deal, ...] = ()
@@ -315,26 +318,29 @@ def _base_below(bases, version: int) -> str | None:
 
 
 def with_base(p: Pair, sha: str, version: int | None, listed=None,
-              date: datetime.date | None = None) -> Pair:
+              date: datetime.date | None = None, after_change: bool = False) -> Pair:
     """`p` with the base `sha`, produced by a write made after backup `version` (the
     newest one then), as its current base. Entries of `version` or later are replaced.
     `version` None (no backup at all): the base is current but no restore can tell
     which base its files hold, so every entry goes (fail closed). `listed`: the
     numbers of the backups that still exist (None or empty: not known, nothing
-    pruned); `date`: the date of the base block (T12 review S1; None: not known). Only a
+    pruned); `date`: the date of the base block (T12 review S1; None: not known);
+    `after_change`: the base is the season block of a verified `season_slave` write (T14). Only a
     prefix is pruned (ruling R16): the entries below the one the
     oldest listed backup needs (the one with the greatest version below it); from
     that entry up everything is kept, markers included, so a copy missing from the
     listing for a moment (its meta.json locked) never loses its base."""
     marks = prune_marks(p.restores, listed)
     if version is None:
-        return dataclasses.replace(p, base_sha256=sha, bases=(), restores=marks, base_date=date)
+        return dataclasses.replace(p, base_sha256=sha, bases=(), restores=marks, base_date=date,
+                                   base_after_change=after_change)
     bases = tuple(e for e in p.bases if e[0] < version) + ((version, sha),)
     if listed:
         below = [i for i, e in enumerate(bases) if e[0] < min(listed)]
         if below:
             bases = bases[below[-1]:]
-    return dataclasses.replace(p, base_sha256=sha, bases=bases, restores=marks, base_date=date)
+    return dataclasses.replace(p, base_sha256=sha, bases=bases, restores=marks, base_date=date,
+                               base_after_change=after_change)
 
 
 def prune_marks(marks: tuple[RestoreMark, ...], listed) -> tuple[RestoreMark, ...]:
@@ -1030,11 +1036,18 @@ def _pair_from_dict(d) -> Pair:
                 born_version=_opt(d, "born_version", _is_int),
                 base_sha256=_opt(d, "base_sha256", _str),
                 base_date=_date_from(_opt(d, "base_date", _str)),
+                base_after_change=_after_change_from(d.get("base_after_change", False)),
                 bases=_bases_from(d.get("bases")), deals=deals, next_deal=next_deal,
                 restores=_marks_from(d.get("restores"), next_deal,
                                      d.get("digest_unit") == DIGEST_UNIT),
                 binding=_binding_from(d.get("binding")),
                 prova_mark=_prova_mark_from(d.get("test_pair")))
+
+
+def _after_change_from(raw) -> bool:
+    if not isinstance(raw, bool):
+        raise TypeError("base_after_change must be a boolean")
+    return raw
 
 
 def _date_from(raw: str | None) -> datetime.date | None:
@@ -1194,6 +1207,7 @@ def save(p: Pair, path: str) -> None:
         "born_version": p.born_version, "digest_unit": p.digest_unit,
         "base_sha256": p.base_sha256,
         "base_date": None if p.base_date is None else p.base_date.isoformat(),
+        "base_after_change": p.base_after_change,
         "bases": [[v, sha] for v, sha in p.bases],
         "deals": [_deal_to_dict(x) for x in p.deals], "next_deal": p.next_deal,
         "restores": [_mark_to_dict(m) for m in p.restores],

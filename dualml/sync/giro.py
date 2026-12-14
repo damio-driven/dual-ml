@@ -327,7 +327,7 @@ def season_move(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
         may advance (the owner presses «Stagione successiva» there), or, with the switch off,
         blocked `season_change_unproven`, data ("master",) (the master changed, T12 review M4).
     3c. Both in the same season with a base of an older season (the changes done, the season
-        block not written): both on 01/07 -> master, `season_transplant`, no advance (switch off:
+        block not written): both on 01/07 -> slave (T14, M5: the write lands in the slave), `season_transplant`, no advance (switch off:
         blocked `season_change_unproven`); a world past 01/07 -> blocked `season_past_meeting`,
         data = the worlds' names ("master", "slave").
     3f. A different-league pair with the base of the meeting (the verified season write) whose
@@ -389,7 +389,7 @@ def season_move(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
             carry = False                       # the season step stops with the reason
         if carry:                               # R187 (c): the slave's agreements into the master first
             return move("master", "season_carry", False)
-        return move("master", "season_transplant", False)
+        return move("slave", "season_transplant", False)             # T14 M5: the write lands in the slave
     if base_date == first and matches.league_of(master, a) != matches.league_of(slave, b) \
             and not season.league_equal(master, slave, b):                   # 3f
         if dm > first:

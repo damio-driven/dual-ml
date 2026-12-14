@@ -206,8 +206,17 @@ def _slave_day_first(master: bytes, slave: bytes, a: int, b: int, base: bytes | 
 
 def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None = None,
                 pending_deals: Sequence[deals.Deal] = (), *, accept_b_market: bool = False,
-                base_date: datetime.date | None = None, born_on: datetime.date | None = None) -> Step:
+                base_date: datetime.date | None = None, born_on: datetime.date | None = None,
+                after_change: bool = False, accept_season: bool = False) -> Step:
     """The step of the master (`master` = the live block, `slave` = the other world).
+
+    T14, Task 18 (undo after the change, S-5): `after_change` is `Pair.base_after_change` - the
+    base is the season block of a verified `season_slave` write. At one date the master AI's moves
+    are then undone with that base as with any base, but never before the switch says so: with
+    `proven.SEASON_CHANGE` off (and no `accept_season`, the acceptance-only `syncstep ...
+    --prova-stagione`) they are the stop `ai_move_after_change` (count), no undo, no block; stops
+    of the classification keep their own codes and come first, and a master behind or ahead of the
+    slave keeps `ai_moves_waiting` / `ai_move_jump`.
 
     `pending_deals`: every deal of the pair (Task 13); none gives the step as before.
     A deal in `master_written` (written in the master, waiting for the slave): at
@@ -321,6 +330,9 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
             if (there.recipe, there.block, there.verdict) == (NONE, None, meet):
                 return Step(NONE, None, meet)
             return _stop(NONE, [gate.Finding("b_market_jump", gate.STOP, (len(bought), dm))])
+        if after_change and dm == ds and moves and not (proven.SEASON_CHANGE or accept_season):
+            # T14 (S-5): an undo after a season change has never run on the game
+            return _stop(NONE, [gate.Finding("ai_move_after_change", gate.STOP, (len(moves),))])
         notes = list(loan_notes) + list(found.notes)        # M6 re-check: told, nothing carried
         start = master
         if moves:
