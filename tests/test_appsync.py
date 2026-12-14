@@ -3952,6 +3952,13 @@ class F3ViewTest(SyncCodesShownTest):
                     view, _ = self.master_view(steps.Step(steps.RETURN_B, block, gate.verdict([waiting])), reason)
                     self.assertTrue(view.text.endswith(" " + line))
         self.assertNotIn("b_market_waiting", appsync.TOLD_NOTES)
+        # M6 review D1: the turn rule's market reasons already say it: not told twice
+        for reason in ("b_market_meet", "b_market_carry"):
+            for block in (None, b"x"):
+                with self.subTest(reason=reason, block=block is not None):
+                    view, _ = self.master_view(steps.Step(steps.RETURN_B, block, gate.verdict([waiting])), reason)
+                    self.assertNotIn(line, view.text)
+        self.assertIn("b_market_meet", appsync.TOLD_NOTES)
 
     def test_text_160_is_not_said_twice_with_the_meet_reason(self):
         # m1: the `ai_moves_meet` sentence (master behind) already says the moves and the date

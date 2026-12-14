@@ -124,17 +124,46 @@ def _window(day: datetime.date) -> bool:
     return day.month in (1, 7, 8)
 
 
-def ai_moves_count(master: bytes, slave: bytes, a: int, b: int, base: bytes | None,
-                   pending_deals: Sequence[deals.Deal] = ()) -> int:
-    """F-3 `n` (design sec 2.1): the AI moves `aimoves.classify` finds with the pair's base,
+def move_counts(master: bytes, slave: bytes, a: int, b: int, base: bytes | None,
+                pending_deals: Sequence[deals.Deal] = ()) -> tuple[int, int]:
+    """(the AI moves, club B's market moves) `aimoves.differences` finds with the pair's base,
     the players of `aimoves.loan_ends` (its notes and stops) and of the deals
-    (`deals.explained`) left out, as `steps.slave_step` does. Classify's stops are not
-    read; without a base there are no moves. A raise propagates (SyncError)."""
+    (`deals.explained`) left out, as `steps.slave_step` does. The stops are not read; without
+    a base there is neither. A raise propagates (SyncError)."""
     left, notes, stops = aimoves.loan_ends(master, slave, a, b)
     out = left | frozenset(f.data[0] for f in notes + stops)
-    moves, _ = aimoves.classify(master, slave, base, a, b,
+    found = aimoves.differences(master, slave, base, a, b,
                                 explained=deals.explained(pending_deals) | out)
-    return len(moves)
+    return len(found.ai), len(found.market)
+
+
+def ai_moves_count(master: bytes, slave: bytes, a: int, b: int, base: bytes | None,
+                   pending_deals: Sequence[deals.Deal] = ()) -> int:
+    """F-3 `n` (design sec 2.1): the AI moves of `move_counts`. Club B's market moves
+    (R167) never enter `n` (b-market-design.md sec 4.1)."""
+    return move_counts(master, slave, a, b, base, pending_deals)[0]
+
+
+def market_count(master: bytes, slave: bytes, a: int, b: int, base: bytes | None,
+                 pending_deals: Sequence[deals.Deal] = ()) -> int:
+    """M6 review D1 (R167): club B's market moves of `move_counts`, waiting for the master's
+    carry at one date."""
+    return move_counts(master, slave, a, b, base, pending_deals)[1]
+
+
+def _loop_due(slave: bytes, a: int, b: int, base: bytes | None,
+              pending_deals: Sequence[deals.Deal] = ()) -> int:
+    """M6 review point 3 item 6: club B's market moves of the slave that the base (the world
+    the slave last received) does not hold yet: `aimoves.differences` with the base in the
+    master's place (its lists are B's as the slave last received them). 0 without a base or
+    on a raise."""
+    if base is None:
+        return 0
+    try:
+        return len(aimoves.differences(base, slave, base, a, b,
+                                       explained=deals.explained(pending_deals)).market)
+    except SyncError:
+        return 0
 
 
 class Leg(NamedTuple):
@@ -331,6 +360,15 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
        unplayed match in the master's block or `stop` is strictly before it (note
        4, F17), else data = (the date of that match,).
 
+    R167 (M6 review D1): club B's market moves pending (`move_counts`, one classification
+    per advice, never part of `n`) are read like the AI's moves: at one date, right after
+    row M0's AI line, master `b_market_carry`, no advance, data (count,); then, club B
+    returned (`b_digest`) while the base lacks the slave's market (`_loop_due`), slave
+    `b_market_loop`, no advance, data (count,): the loop before any world advances; G1
+    rank 1 with no AI move gives `b_market_meet` (count, ds); W1 with no AI move,
+    `b_market_meet` (count, dm[, dc]); rows 7 and 8 wait as for the AI's moves (row 8's
+    data gets the market count third when there is one).
+
     Rows 1-3 (2b included) give world "master" and an empty reason: no world is to be played.
     Plan decision 4's alternative row ("same date -> slave, `slave_leads`",
     between 8 and 9) is not implemented.
@@ -352,12 +390,21 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
     loan_stops = aimoves.loan_ends(master, slave, a, b)[2]
     cache: dict = {}
 
+    def counts() -> tuple[int, int]:
+        """`n` and club B's market moves, one classification per advice, counted only when a
+        row reads them (rows 1-3 and the deal rows keep their priority over a classification
+        that raises)."""
+        if "counts" not in cache:
+            cache["counts"] = move_counts(master, slave, a, b, base, pending_deals)
+            cache["n"] = cache["counts"][0]
+        return cache["counts"]
+
     def moves() -> int:
-        """`n`, counted only when a row reads it (rows 1-3 and the deal rows keep their
-        priority over a classification that raises)."""
-        if "n" not in cache:
-            cache["n"] = ai_moves_count(master, slave, a, b, base, pending_deals)
-        return cache["n"]
+        return counts()[0]
+
+    def bought() -> int:
+        """M6 review D1 (R167): club B's market moves, never part of `n`."""
+        return counts()[1]
 
     def get_leg() -> Leg | None:
         if "leg" not in cache:
@@ -403,6 +450,8 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
         lived = gate.lived_day_crossed(ds, stop)
         if dm <= ds < stop and moves() > 0:                   # 1 (dm > ds: W1 decided)
             term = (ds, "ai_moves_meet", (moves(), ds))
+        elif dm <= ds < stop and bought() > 0:                  # 1, R167 (M6 D1): B's market
+            term = (ds, "b_market_meet", (bought(), ds))
         elif lived is not None:                                 # 2
             term = (lived, "boundary", (lived,))
         elif days:                                              # 3
@@ -445,6 +494,16 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
     # M0 (F-3): the moves are undone at one date, by the master's passage
     if dm == ds and moves() > 0:
         return move("master", "ai_moves_undo", False, data=(moves(),))
+    # M0, R167 (M6 review D1): club B's market is carried at one date, by the master's passage
+    if dm == ds and bought() > 0:
+        return move("master", "b_market_carry", False, data=(bought(),))
+    # M6 review point 3 item 6: club B returned with the market carried, the base without it:
+    # the slave's loop before any world advances (else the master's AI may move a carried
+    # player first: `market_master_moved`)
+    if dm == ds and b_digest is not None and b_digest == overlay.club_digest(slave, b):
+        due = _loop_due(slave, a, b, base, pending_deals)
+        if due:
+            return move("slave", "b_market_loop", False, data=(due,))
     # C (F-3): after a clash, by the advice
     leg = get_leg()
     if leg is not None:
@@ -455,6 +514,8 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
     if dm > ds:
         if (u is None or u >= dm) and moves() > 0:                              # W1
             return slave_move("ai_moves_meet", (moves(), dm) + dc_part)
+        if (u is None or u >= dm) and bought() > 0:                             # W1, R167
+            return slave_move("b_market_meet", (bought(), dm) + dc_part)
         lived = gate.lived_day_crossed(ds, dm)
         days = sorted((f.data[1], f.data[0]) for f in loan_stops if ds <= f.data[1] < dm)
         if lived is not None and (not days or lived <= days[0][0]):            # W2, F wins a tie
@@ -495,11 +556,14 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
             break
     # 7 (F-3: waits for the meeting while moves wait with the master behind)
     latest = _latest_played(slave, b)
-    if latest is not None and latest.comp != league and latest.date >= ds and not (dm < ds and moves() > 0):
+    if (latest is not None and latest.comp != league and latest.date >= ds
+            and not (dm < ds and (moves() > 0 or bought() > 0))):
         return slave_move("cup_day")
     # 8 (F-3: B's match on the slave's day while moves wait, the master not past it)
-    if dm < ds and eff is not None and eff.date == ds and stop <= ds and moves() > 0:
-        return move("slave", "b_match_meet", False, data=(ds, moves()))
+    if dm < ds and eff is not None and eff.date == ds and stop <= ds and (moves() > 0 or bought() > 0):
+        # R167 (M6 D1): club B's market waits the same way; its count third, only when there is one
+        return move("slave", "b_match_meet", False,
+                    data=(ds, moves()) + ((bought(),) if bought() else ()))
     if eff is not None and eff.date <= stop:
         return slave_move("b_match_first")
     # 9

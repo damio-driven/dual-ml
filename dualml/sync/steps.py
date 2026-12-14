@@ -277,9 +277,15 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
             # and a change made to club B in the slave after the master's write stops the
             # delivery (`b_not_returned`) instead of being blessed here
             return Step(NONE, None, gate.verdict([]))
-        if bought and dm > ds:
+        if bought and dm > ds and not moves:
             # R167 (design sec 4.1): carried only at one date; a jump would put the moved
-            # records into a world whose clubs' lists lack them (v1: no carry later)
+            # records into a world whose clubs' lists lack them (v1: no carry later). M6 D1:
+            # the mirror of the slave's walk note (the turn rule's W1), else the stop. With
+            # the AI's moves too their branch below answers (a note or a stop, never a write)
+            there = slave_step(master, slave, a, b, None, base, pending_deals)
+            meet = gate.verdict([gate.Finding("b_market_meet", gate.NOTE, (len(bought), dm))])
+            if (there.recipe, there.block, there.verdict) == (NONE, None, meet):
+                return Step(NONE, None, meet)
             return _stop(NONE, [gate.Finding("b_market_jump", gate.STOP, (len(bought), dm))])
         notes = list(loan_notes)
         start = master
@@ -387,7 +393,9 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
     them first, a stop of its own, never read as a stale digest). Ruling R167: club B's
     market moves (`aimoves.differences`) stop `b_market_jump` (count, the master's date)
     when the master is later, else `b_market_to_carry` (count): the master's step carries
-    them first, at one date.
+    them first, at one date. M6 review D1: with the master later and the turn rule's walk
+    to meet (`ai_moves_meet` or `b_market_meet`), the market moves alone give the note
+    `b_market_meet` (count, dm), nothing written; the master's step mirrors that note.
     After those stops (ruling R66: they keep their priority), F-2 (R69 (1)): a jump
     across a lived day F (`ds <= F < dm`) that the turn rule sends the slave to live
     alone (`_lives_day_alone`) gives recipe "none", no block, and a note
@@ -451,12 +459,15 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
         found = aimoves.differences(master, slave, base, a, b,
                                     explained=deals.explained(pending_deals) | ended)
         moves, bought, stops = found.ai, found.market, found.stops
-        if stops or bought or (moves and not (dm > ds and meet)):
+        # M6 review D1: the turn rule sends the slave to walk to the master's date (W1)
+        walk_meets = (dm > ds and walk is not None and not walk.blocked
+                      and walk.reason in ("ai_moves_meet", "b_market_meet"))
+        if stops or (bought and not walk_meets) or (moves and not (dm > ds and meet)):
             moved = []
             if moves:
                 moved = [gate.Finding("ai_move_jump", gate.STOP, (len(moves),)) if dm > ds
                          else gate.Finding("ai_moves_to_undo", gate.STOP, (len(moves),))]
-            if bought:
+            if bought and not walk_meets:
                 # R167 (design sec 4.1): the master carries B's market first, at one date
                 moved.append(gate.Finding("b_market_jump", gate.STOP, (len(bought), dm)) if dm > ds
                              else gate.Finding("b_market_to_carry", gate.STOP, (len(bought),)))
@@ -467,6 +478,11 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
             differ = gate.loans_moved(master, base, slave, a, b, deals.explained(pending_deals) | ended)
             if differ:
                 return _stop(recipe, held + differ)
+        if bought and not moves:
+            # M6 review D1: club B's market waits for the walk to the master's date: a note,
+            # nothing written (the slave plays on alone; no loop)
+            return Step(NONE, None, gate.verdict([gate.Finding("b_market_meet", gate.NOTE,
+                                                               (len(bought), dm))]))
         if moves:
             # F-3 (Part 3.5): the turn rule sends the slave to meet the moves (W1): the walk's dry
             # probe, its block discarded; the note when it stops only for the jump itself

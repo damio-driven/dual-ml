@@ -84,6 +84,7 @@ GATE = {
     "market_master_moved": (gate.STOP, (88,)),
     "market_not_b_deal": (gate.STOP, (88, C_TOK)),
     "b_market_not_proven": (gate.STOP, (5,)),
+    "b_market_meet": (gate.NOTE, (5, D(2026, 8, 27))),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -176,6 +177,40 @@ class MarketTextTest(unittest.TestCase):
                          "nella master è pronto ma non ancora acceso, finché non sarà provato sul gioco. "
                          "Nessuna scrittura: la coppia resta a questa data; se non vuoi aspettare, "
                          "ripristina una copia di sicurezza della slave di prima degli affari.")
+
+    def test_m6_d1_turn_rule_reasons(self):
+        self.assertEqual(T.reason(move("b_market_carry", data=(2,)), N),
+                         "Nella slave Benevento ha fatto affari con altri club (2 giocatori) e i due "
+                         "mondi sono allo stesso giorno: premi «Esegui passaggio» (dalla slave il "
+                         "programma passa prima alla master); il passaggio nella master li porta. "
+                         "Non avanzare.")
+        self.assertEqual(T.reason(move("b_market_loop", "slave", False, data=(2,)), N),
+                         "Gli affari di Benevento con altri club sono già nella master: premi «Esegui "
+                         "passaggio» per portare il mondo della master nella slave prima di avanzare. "
+                         "Non avanzare in nessuno dei due mondi.")
+        self.assertEqual(T.reason(move("b_market_meet", "slave", data=(1, D(2026, 9, 24))), N,
+                                  master_date=D(2026, 9, 20)),
+                         "Nella slave Benevento ha fatto affari con altri club (1 giocatore): si "
+                         "portano nella master con i due mondi fermi nello stesso giorno. La master "
+                         "non deve superare il 24/09/2026: avanza prima con Benevento fino alla "
+                         "prossima fermata.")
+        self.assertEqual(T.reason(move("b_market_meet", "slave", data=(2, D(2026, 9, 27))), N,
+                                  master_date=D(2026, 9, 27)),
+                         "Nella slave Benevento ha fatto affari con altri club (2 giocatori) e la "
+                         "master è già al 27/09/2026: avanza con Benevento senza salto. Gli affari si "
+                         "portano nella master nel primo giorno in cui il gioco si ferma in tutti e "
+                         "due i mondi.")
+        self.assertEqual(T.reason(move("b_match_meet", "slave", False, data=(D(2026, 9, 26), 0, 1)), N),
+                         "Benevento gioca il 26/09/2026: gioca la partita nella slave. Dopo la partita "
+                         "il gioco va avanti da solo fino alla prossima fermata: lì segui il consiglio. "
+                         "Gli affari di Benevento con altri club si portano nella master nel primo "
+                         "giorno in cui il gioco si ferma in tutti e due i mondi.")
+        self.assertIn("Le mosse della IA su Benevento si annullano nel primo giorno",
+                      T.reason(move("b_match_meet", "slave", False, data=(D(2026, 9, 26), 2, 1)), N))
+        self.assertEqual(self.f("b_market_meet"),
+                         "Per ora non porto nulla: gli affari di Benevento con altri club arrivano "
+                         "nella master quando i due mondi saranno fermi nello stesso giorno.")
+        self.assertLessEqual({"b_market_carry", "b_market_loop"}, T.PRESS_REASONS)
 
     def test_short_data_does_not_raise(self):
         for code in T.MARKET_CODES:

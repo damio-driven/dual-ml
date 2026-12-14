@@ -833,6 +833,92 @@ class MovesTest(unittest.TestCase):
         self.assertNotEqual(fmove(master, slave, base=base).reason, "cup_day")
 
 
+def with_market(master, slave):
+    """`with_moves`' squads with no AI move: the slave's user sold 78 to C after the base (one
+    market move, R167). Returns the base (the slave before the sale)."""
+    for block in (master, slave):
+        syncfake.put_player(block, 5, 77, B)
+        syncfake.put_player(block, 6, 78, B)
+        syncfake.put_player(block, 8, 88, C)
+        syncfake.put_squad(block, B, [(5, 77), (6, 78)])
+        syncfake.put_squad(block, C, [(8, 88)])
+    base = bytes(slave)
+    syncfake.put_player(slave, 6, 78, C)
+    struct.pack_into("<HBB", slave, layout.player_off(6) + layout.PLAYER_JOINED, 2026, 9, 1)
+    syncfake.put_squad(slave, B, [(5, 77)])
+    syncfake.put_squad(slave, C, [(8, 88), (6, 78)])
+    return base
+
+
+class MarketMovesTest(unittest.TestCase):
+    """M6 review D1 (R167): club B's market moves pending in the turn rule (M0, G1 rank 1, W1,
+    rows 7 and 8), counted apart from `n`."""
+
+    def test_the_counts_are_apart(self):
+        master, slave = at(D(2026, 9, 24), D(2026, 9, 24))
+        base = with_market(master, slave)
+        self.assertEqual(giro.ai_moves_count(bytes(master), bytes(slave), A, B, base), 0)
+        self.assertEqual(giro.market_count(bytes(master), bytes(slave), A, B, base), 1)
+        self.assertEqual(giro.market_count(bytes(master), bytes(slave), A, B, None), 0)
+
+    def test_m0_at_one_date_the_master_carries(self):
+        master, slave = at(D(2026, 9, 24), D(2026, 9, 24))
+        base = with_market(master, slave)
+        self.assertEqual(rw(fmove(master, slave, base=base)),
+                         ("master", "b_market_carry", False, "", (1,)))
+        # the AI's moves too: their row first (the master's step does both in one pass)
+        syncfake.put_player(master, 8, 88, B)
+        syncfake.put_squad(master, B, [(5, 77), (6, 78), (8, 88)])
+        syncfake.put_squad(master, C, [])
+        self.assertEqual(rw(fmove(master, slave, base=base))[:2], ("master", "ai_moves_undo"))
+
+    def test_after_the_carry_the_slave_loops_before_any_advance(self):
+        # review point 3 item 6 (against D2): club B returned (the digest) while the base still
+        # lacks the slave's deals: the slave's press (the loop) comes first
+        master, slave = at(D(2026, 9, 24), D(2026, 9, 24))
+        base = with_market(master, slave)
+        carried = bytearray(master)
+        for lo, hi in [layout.player_own_range(6)]:
+            carried[lo:hi] = slave[lo:hi]
+        syncfake.put_squad(carried, B, [(5, 77)])
+        syncfake.put_squad(carried, C, [(8, 88), (6, 78)])
+        self.assertEqual(giro.market_count(bytes(carried), bytes(slave), A, B, base), 0)
+        self.assertEqual(rw(fmove(carried, slave, digest_of(slave), base)),
+                         ("slave", "b_market_loop", False, "", (1,)))
+        # without the digest, or once the loop made the slave's world the base: as before
+        self.assertNotEqual(fmove(carried, slave, None, base).reason, "b_market_loop")
+        self.assertEqual(rw(fmove(carried, slave, digest_of(slave), bytes(slave))),
+                         rw(fmove(carried, slave, digest_of(slave))))
+
+    def test_g1_master_behind_stops_at_the_slaves_date(self):
+        # off-window (V2's term 4 silent): only the market moves hold the master back
+        master, slave = at(D(2026, 9, 20), D(2026, 9, 24), {B_LEAGUE[5]: D(2026, 9, 28)})
+        base = with_market(master, slave)
+        self.assertEqual(rw(fmove(master, slave, base=base)),
+                         ("slave", "b_market_meet", True, "", (1, D(2026, 9, 24))))
+        self.assertEqual(rw(fmove(master, slave)), ("master", "master_catches_up", True, "", ()))
+
+    def test_w1_master_ahead_the_slave_walks(self):
+        master, slave = at(D(2026, 9, 27), D(2026, 9, 24))
+        base = with_market(master, slave)
+        self.assertEqual(rw(fmove(master, slave, base=base)),
+                         ("slave", "b_market_meet", True, "", (1, D(2026, 9, 27))))
+
+    def test_row_7_waits_for_the_meeting(self):
+        master, slave = at(D(2026, 9, 20), D(2026, 9, 24), {B_LEAGUE[5]: D(2026, 9, 28)})
+        cup((master, slave), B_CUP, D(2026, 9, 24), B, C)
+        loop.play(slave, B_CUP, 1, 0)
+        self.assertEqual(move(master, slave).reason, "cup_day")
+        base = with_market(master, slave)
+        self.assertNotEqual(fmove(master, slave, base=base).reason, "cup_day")
+
+    def test_row_8_b_match_on_the_slaves_day_meets(self):
+        master, slave = at(D(2026, 9, 20), D(2026, 9, 26))
+        base = with_market(master, slave)
+        self.assertEqual(rw(fmove(master, slave, base=base)),
+                         ("slave", "b_match_meet", False, "", (D(2026, 9, 26), 0, 1)))
+
+
 class BarrierTest(unittest.TestCase):
     """G1's terms 2-4, W2, the guard and `+ dc` (T7, T8, T9, T11, T12, T16, T17, T21)."""
 

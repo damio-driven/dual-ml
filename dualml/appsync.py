@@ -50,8 +50,9 @@ def _step_stop(step: steps.Step | None, names: synctext.Names) -> str:
 # (R79 (6): the turn's sentence already says the slave's) and (F-3, text 160) `ai_moves_waiting`,
 # the master behind with moves waiting, which the view shows also when the master's step has a
 # block (`SyncController._compute`; `told_notes`' rule unchanged)
-# R167: `b_market_waiting` (club B's deals with third clubs waiting for the same date) as text 160
-TOLD_NOTES = ("slave_day_first", "slave_lives_day", "ai_moves_meet")
+# R167: `b_market_waiting` (club B's deals with third clubs waiting for the same date) as text 160;
+# M6 review D1: `b_market_meet`, the walk to meet club B's market, told as `ai_moves_meet`
+TOLD_NOTES = ("slave_day_first", "slave_lives_day", "ai_moves_meet", "b_market_meet")
 VIEW_NOTES = ("slave_day_first", "ai_moves_waiting", "b_market_waiting")
 ALWAYS_VIEW_NOTES = ("ai_moves_waiting", "b_market_waiting")
 
@@ -1801,6 +1802,8 @@ class SyncController:
         # m1: the `ai_moves_meet` sentence already says the moves waiting and the date the master
         # must not pass, which is all text 160 says: not told twice
         said = ("ai_moves_waiting",) if move.reason == "ai_moves_meet" else ()
+        if move.reason in ("b_market_meet", "b_market_carry"):
+            said += ("b_market_waiting",)    # M6 D1: the reason says it already
         notes = told_notes(step, names, tuple(c for c in VIEW_NOTES if c not in said))
         if step is not None and step.block is not None and step.verdict.kind != gate.STOP:
             # F-3 text 160 (controller's ruling of 09/12): the master behind with moves waiting

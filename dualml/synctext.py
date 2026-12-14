@@ -92,7 +92,7 @@ SYNC_NEEDED = "Sincronizzazione necessaria prima di giocare: premi «Esegui pass
 # window shows such a reason in place of SYNC_NEEDED when the loaded world's step writes
 # (stage 24 D-c). Not "clash": its day text asks for the press after the match
 PRESS_REASONS = frozenset({"ai_moves_undo", "return_before_clash", "clash_jump",
-                           "deal_to_write", "deal_to_slave"})
+                           "deal_to_write", "deal_to_slave", "b_market_carry", "b_market_loop"})
 # F-11 (stage 23, D23; proposed, the owner decides: T4): the advice shown while a chain runs, in
 # place of one that says to press «Esegui passaggio» (the button is off until the chain ends)
 CHAIN_RUNNING = "Passaggio in corso: aspetta la fine, non serve premere niente."
@@ -875,15 +875,40 @@ def reason(move: giro.Move, n: Names, jump: tuple | None = None,
                 "prossima fermata%s." % (_moved(_at(d, 0)), n.b,
                                          "si rimette" if one else "si rimettono",
                                          _date(_at(d, 1, None)), n.b, _dc(d, 2)))
-    if r == "b_match_meet":                  # (ds, n); F-3 row 8
+    if r == "b_match_meet":                  # (ds, n[, market]); F-3 row 8, R167
         # stage 24 D-f / D-b: the slave's date (the advice shows in the master too, where
         # «oggi» is not B's day); after the match the game goes on by itself to its next
         # stop, so the worlds meet on a later common stop, not when the master reaches ds
-        return ("%s gioca il %s: gioca la partita nella slave. Dopo la partita il gioco va "
-                "avanti da solo fino alla prossima fermata: lì segui il consiglio. %s della IA su "
-                "%s si %s nel primo giorno in cui il gioco si ferma in tutti e due i mondi."
-                % (n.b, _date(_at(d, 0, None)), "La mossa" if _one(_at(d, 1)) else "Le mosse",
-                   n.b, "annulla" if _one(_at(d, 1)) else "annullano"))
+        text = ("%s gioca il %s: gioca la partita nella slave. Dopo la partita il gioco va "
+                "avanti da solo fino alla prossima fermata: lì segui il consiglio."
+                % (n.b, _date(_at(d, 0, None))))
+        if _at(d, 1, 0) != 0:
+            text += (" %s della IA su %s si %s nel primo giorno in cui il gioco si ferma in tutti "
+                     "e due i mondi." % ("La mossa" if _one(_at(d, 1)) else "Le mosse", n.b,
+                                         "annulla" if _one(_at(d, 1)) else "annullano"))
+        if _at(d, 2, 0):                     # M6 review D1, text 211
+            text += (" Gli affari di %s con altri club si portano nella master nel primo giorno "
+                     "in cui il gioco si ferma in tutti e due i mondi." % n.b)
+        return text
+    if r == "b_market_carry":                # (count,); R167 row M0 (M6 review D1), text 209
+        return ("Nella slave %s ha fatto affari con altri club (%s) e i due mondi sono allo "
+                "stesso giorno: premi «Esegui passaggio» (dalla slave il programma passa prima alla "
+                "master); il passaggio nella master li porta. Non avanzare."
+                % (n.b, _moved(_at(d, 0))))
+    if r == "b_market_loop":                 # (count,); M6 review point 3 item 6, text 210
+        return ("Gli affari di %s con altri club sono già nella master: premi «Esegui passaggio» "
+                "per portare il mondo della master nella slave prima di avanzare. Non avanzare in "
+                "nessuno dei due mondi." % n.b)
+    if r == "b_market_meet":                 # (count, date[, dc]); R167 W1 / G1 rank 1, text 211
+        if master_date is not None and _at(d, 1, None) == master_date:
+            return ("Nella slave %s ha fatto affari con altri club (%s) e la master è già al %s: "
+                    "avanza con %s senza salto%s. Gli affari si portano nella master nel primo "
+                    "giorno in cui il gioco si ferma in tutti e due i mondi."
+                    % (n.b, _moved(_at(d, 0)), _date(_at(d, 1, None)), n.b, _dc(d, 2)))
+        return ("Nella slave %s ha fatto affari con altri club (%s): si portano nella master con i "
+                "due mondi fermi nello stesso giorno. La master non deve superare il %s: avanza "
+                "prima con %s fino alla prossima fermata%s."
+                % (n.b, _moved(_at(d, 0)), _date(_at(d, 1, None)), n.b, _dc(d, 2)))
     if r == "loan_end_first":                # (d, player[, dc]); F-3 W2 / G1 rank 3
         return ("Il prestito di %s finisce il %s: la slave deve passare quel giorno prima della "
                 "master. Avanza con %s fino al giorno dopo%s." % (n.player(_at(d, 1)),
@@ -1777,6 +1802,9 @@ def finding(f: gate.Finding, n: Names) -> str:
                 "della master ha spostato giocatori di %s. Nessuna scrittura: ripristina la "
                 "copia di sicurezza di prima che l'affare fosse scritto nella master."
                 % (_at(d, 0), n.b))
+    if c == "b_market_meet":                 # (n, dm); M6 review D1: the walk's note, both steps
+        return ("Per ora non porto nulla: gli affari di %s con altri club arrivano nella master "
+                "quando i due mondi saranno fermi nello stesso giorno." % n.b)
     if c in MARKET_CODES:                    # R167: club B's market with third clubs
         return _market(c, d, n)
     if c == "loan_differs":                  # (player, owner club); rulings R66 (2), R67

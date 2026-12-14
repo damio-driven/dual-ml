@@ -736,14 +736,19 @@ class StepsTest(unittest.TestCase):
         self.assertEqual(clubs.squad(step.block, B), [(5, 77), (6, 78), (9, 90)])
         self.assertEqual(clubs.squad(step.block, C), [(8, 88)])
 
-    def test_master_later_stops(self):
+    def test_master_later_the_slave_walks(self):
+        # M6 review D1: the turn rule's W1 sends the slave to walk to the master's date: both
+        # steps give the note `b_market_meet` (count, dm), nothing written
         master, slave, base = self.sold_world(D(2026, 8, 27), SAME)
-        with unittest.mock.patch.object(returnb, "place_cup_winners") as recipe:
-            step = steps.master_step(master, slave, A, B, base, accept_b_market=True)
-        recipe.assert_not_called()
-        self.assertEqual(step, steps.Step("none", None, gate.verdict(
-            [gate.Finding("b_market_jump", gate.STOP, (1, D(2026, 8, 27)))])))
-        step = steps.slave_step(master, slave, A, B, None, base)
+        self.assertEqual(giro.next_move(master, slave, A, B, None, (), base).reason, "b_market_meet")
+        note = steps.Step("none", None, gate.verdict([gate.Finding("b_market_meet", gate.NOTE, (1, D(2026, 8, 27)))]))
+        self.assertEqual(steps.master_step(master, slave, A, B, base, accept_b_market=True), note)
+        self.assertEqual(steps.slave_step(master, slave, A, B, None, base), note)
+        # a turn rule that says otherwise: the stop as before
+        stop = steps.Step("none", None, gate.verdict([gate.Finding("b_market_jump", gate.STOP, (1, D(2026, 8, 27)))]))
+        with unittest.mock.patch.object(steps, "_walk", return_value=(None, None)):
+            self.assertEqual(steps.master_step(master, slave, A, B, base, accept_b_market=True), stop)
+            step = steps.slave_step(master, slave, A, B, None, base)
         self.assertEqual((step.block, codes(step.verdict.findings)),
                          (None, [("b_market_jump", gate.STOP, (1, D(2026, 8, 27)))]))
 
