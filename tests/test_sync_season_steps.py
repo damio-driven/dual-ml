@@ -174,6 +174,26 @@ class Real20eTest(unittest.TestCase):
         self.assertEqual(([c for c, _ in codes(off)], off.block), (["b_market_not_proven"], None))
         self.assertIsNotNone(on.block)
 
+    def test_minor_5_a_base_file_gone_the_date_kept(self):
+        """T12 re-check minor 5: both worlds at 30/06, the base block gone but its date kept by the
+        pair: the turn rule offers the master's change (the slave's sync was done and verified)."""
+        m, s = dump20("e_M_0630"), dump20("e_S_0630_synced")
+        if m is None:
+            self.skipTest("e_M_0630 not available")
+        digest = steps.overlay.club_digest(s, WREXHAM)
+        move = giro.next_move(m, s, ROMA, WREXHAM, digest, base=None, base_date=D(2027, 6, 30))
+        self.assertEqual((move.world, move.reason, move.blocked), ("master", "season_master_change", ""))
+
+    def test_without_the_base_a_difference_in_B_s_squad_is_a_named_stop(self):
+        """The transplant needs the base to tell the departures from the master AI's moves: with the base
+        file gone, `ai_move_no_base`, nothing written (the carry and the season step alike)."""
+        for step in (steps.season_carry_step(self.master, self.slave, ROMA, WREXHAM, None),
+                     self.season_with_no_base()):
+            self.assertEqual((step.block, [c for c, _ in codes(step)]), (None, ["ai_move_no_base"]))
+
+    def season_with_no_base(self):
+        return steps.season_step(self.master, self.slave, ROMA, WREXHAM, None, self.mreg, self.sreg)
+
     def test_the_carry_needs_one_date(self):
         later = dump20("e_M_first")
         if later is None:

@@ -408,13 +408,22 @@ class SeasonChangeRowsTest(unittest.TestCase):
         dated 30/06, a stale or missing digest, or no base at all: `season_unsynced`, whatever the
         switch says."""
         master, slave, digest = pair_at(MEET, END)
-        cases = (("base 29/06", digest, D(2027, 6, 29)), ("no base", digest, None),
+        cases = (("base 29/06", digest, D(2027, 6, 29)),
                  ("stale digest", "old", END), ("no digest", None, END))
         for switch in (False, True):
             for what, dig, base_date in cases:
                 with self.subTest(what=what, season_change=switch):
                     m = smove(master, slave, dig, base_date=base_date, season_change=switch)
                     self.assertEqual((m.world, m.blocked, m.may_advance), ("master", "season_unsynced", False))
+
+    def test_the_master_changed_with_no_base_date_says_so_not_unsynced(self):
+        """T12 re-check minor 4 (ii): with the base date lost (a restore, the base file gone) the cause
+        is not known, so the stop is `season_base_unknown`, never the claim that the return was missed."""
+        master, slave, digest = pair_at(MEET, END)
+        for switch in (False, True):
+            with self.subTest(season_change=switch):
+                m = smove(master, slave, digest, base_date=None, season_change=switch)
+                self.assertEqual((m.world, m.blocked, m.may_advance), ("master", "season_base_unknown", False))
 
     def test_the_synced_pair_goes_on_to_the_change(self):
         master, slave, digest = pair_at(MEET, END)
@@ -705,22 +714,25 @@ class SackingAdviceTest(unittest.TestCase):
     """T12 review S5: the advice line shows when a world is on 26/06 and up to the change."""
     LINE = synctext.SACKING_ADVICE_26_06
 
-    def test_a_world_on_a_day_from_26_06_to_30_06_gets_the_line(self):
-        for day in (D(2027, 6, 26), D(2027, 6, 27), D(2027, 6, 28), D(2027, 6, 29), END):
+    def test_a_world_on_26_06_or_27_06_gets_the_line(self):
+        for day in (D(2027, 6, 26), D(2027, 6, 27)):
             for dm, ds in ((day, D(2027, 5, 1)), (D(2027, 5, 1), day)):
                 with self.subTest(dm=dm, ds=ds):
                     self.assertEqual(synctext.with_sacking_advice("Avanza.", dm, ds), "Avanza. " + self.LINE)
 
-    def test_no_line_before_26_06_or_after_30_06(self):
-        for dm, ds in ((D(2027, 6, 25), D(2027, 6, 25)), (MEET, MEET), (D(2027, 10, 10), D(2027, 10, 10)),
+    def test_no_line_before_26_06_or_once_28_06_is_reached(self):
+        """T12 re-check minor 3: on 28/06 and after, with no sacking, the line would be stale."""
+        for dm, ds in ((D(2027, 6, 25), D(2027, 6, 25)), (D(2027, 6, 28), D(2027, 6, 29)), (END, END),
+                       (MEET, MEET), (D(2027, 10, 10), D(2027, 10, 10)),
                        (D(2026, 8, 1), D(2026, 12, 20))):
             with self.subTest(dm=dm, ds=ds):
                 self.assertEqual(synctext.with_sacking_advice("Avanza.", dm, ds), "Avanza.")
 
     def test_no_second_line_and_none_without_a_text(self):
-        once = synctext.with_sacking_advice("Avanza.", END, END)
-        self.assertEqual(synctext.with_sacking_advice(once, END, END), once)
-        self.assertEqual(synctext.with_sacking_advice("", END, END), self.LINE)
+        day = D(2027, 6, 27)
+        once = synctext.with_sacking_advice("Avanza.", day, day)
+        self.assertEqual(synctext.with_sacking_advice(once, day, day), once)
+        self.assertEqual(synctext.with_sacking_advice("", day, day), self.LINE)
 
     @needs20("0724_20270626_s", "0699_20270626_s")
     def test_on_the_real_pair_at_26_06_the_move_text_gets_the_line(self):
@@ -761,10 +773,11 @@ class SeasonTextsTest(unittest.TestCase):
             "La master è passata alla nuova stagione mentre la slave non era al 30/06"))
         self.assertIn("nella slave non premere «Stagione successiva»", synctext.blocked("season_change_unproven", N))
         self.assertEqual(synctext.reason(giro.Move("master", "season_transplant", False, None, None), N),
-                         "Cambio stagione: Benevento riceve il mondo della nuova stagione della master.")
+                         "Cambio stagione: con la slave caricata premi «Esegui passaggio», così Benevento riceve il "
+                         "mondo della nuova stagione della master. Non premere «Stagione successiva».")
         self.assertEqual(synctext.reason(giro.Move("master", "season_master_league", False, None, None), N),
-                         "Carica la master senza farla avanzare: DualML scrive il calendario del campionato "
-                         "di Benevento nell'ordine della slave.")
+                         "Con la master caricata, senza farla avanzare, premi «Esegui passaggio»: DualML scrive "
+                         "nella master il calendario del campionato di Benevento nell'ordine della slave.")
 
     def test_restore_texts_name_the_copy_by_number_and_say_ripristina_for_both_slots(self):
         for code, data in (("season_master_past_meeting", (MEET,)), ("season_past_meeting", ("slave",)),

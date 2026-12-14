@@ -1651,13 +1651,16 @@ class SyncController:
         p = self.pair
         if self.broken or self.unreadable or self.foreign or not p.born or p.base_date is not None:
             return
+        kept = self.unsaved
         try:
             block = self._base()
             date = blockmap.current_date(block) if block is not None else None
             if date is not None:
                 self._set_pair(dataclasses.replace(p, base_date=date))
         except Exception:
-            pass
+            # T12 re-check minor 1: quiet on failure: the date stays in memory (`_set_pair` decided it)
+            # and a file that could not be written for this alone is no «non salvata» stop
+            self.unsaved = kept
 
     def _known(self, base: bytes | None) -> dict:
         """T12 review S1: what the pair knows about the season, for the turn rule and the steps:

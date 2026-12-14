@@ -1030,9 +1030,10 @@ SACKING_ADVICE_26_06 = ("Se il filmato del 26/06 parla del tuo curriculum, il 28
 
 
 def with_sacking_advice(text: str, *dates) -> str:
-    """T12 review S5: `text` with the 26/06 advice line while a world stands on a day from 26/06
-    to 30/06 (the film seen, the season not yet changed); once only, also with no text."""
-    shown = any((6, 26) <= (d.month, d.day) <= (6, 30) for d in dates if d is not None)
+    """T12 review S5 / re-check minor 3 (T14): `text` with the 26/06 advice line while a world
+    stands on 26/06 or 27/06 (the film seen, the 28/06 verdict not yet reached: after it the line
+    would be stale, and a sacking is the stop `sacked`); once only, also with no text."""
+    shown = any((6, 26) <= (d.month, d.day) <= (6, 27) for d in dates if d is not None)
     if not shown or SACKING_ADVICE_26_06 in text:
         return text
     return (text + " " + SACKING_ADVICE_26_06) if text else SACKING_ADVICE_26_06

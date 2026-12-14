@@ -141,6 +141,8 @@ def _advise_view(cfg: config.Config, sync: SyncView, lr: str, saved: bool,
             # stage 24 D-c: a reason that asks for the press itself (161, 167, 169, the deals')
             # says why, as `stato` does; any other reason gives way to the generic sentence
             text = sync.text if sync.press_asked else synctext.SYNC_NEEDED
+            if synctext.SACKING_ADVICE_26_06 in sync.text and synctext.SACKING_ADVICE_26_06 not in text:
+                text += " " + synctext.SACKING_ADVICE_26_06     # T12 re-check minor 2: not lost
             return Advice(SYNC, text, lr)
         return Advice(PLAY, sync.text, lr)
     lw, tw = _world(cfg, lr), _world(cfg, t)

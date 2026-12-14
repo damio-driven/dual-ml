@@ -359,7 +359,9 @@ def season_move(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
             return move("master", "", False, "season_skipped_change", (dm, ds))
         if dm > meeting:
             return move("master", "", False, "season_master_past_meeting", (dm,))
-        if base_date is None or base_date < end or (
+        if base_date is None:                                # T12 re-check minor 4 (ii): cause not known
+            return move("master", "", False, "season_base_unknown")
+        if base_date < end or (
                 b_digest is not _NO_CHECK and (b_digest is None or b_digest != overlay.club_digest(slave, b))):
             return move("master", "", False, "season_unsynced")
         if not season_change:

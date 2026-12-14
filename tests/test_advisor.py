@@ -589,6 +589,21 @@ class SyncViewTest(unittest.TestCase):
                                  ad.Advice(ad.BLOCKED, "Fermo."))
         self.assertEqual((ad.SYNC, ad.BLOCKED), ("sincronizza", "fermo"))
 
+    def test_the_26_06_line_is_kept_when_a_step_is_due(self):
+        """T12 re-check minor 2: a step due shows SYNC_NEEDED in place of the reason; the 26/06 advice
+        line the view carries is not lost with it (and not told twice)."""
+        s = state(D(2026, 8, 4), D(2026, 8, 1))
+        line = synctext.SACKING_ADVICE_26_06
+        for text, want in ((self.REASON + " " + line, synctext.SYNC_NEEDED + " " + line),
+                           (self.REASON, synctext.SYNC_NEEDED)):
+            with self.subTest(text=text[-20:]):
+                view = ad.SyncView(world="master", text=text, step_needed=True)
+                a = ad.advise(CFG, s, CUR, loaded("master", D(2026, 8, 4)), True, sync=view)
+                self.assertEqual(a, ad.Advice(ad.SYNC, want, "master"))
+        asked = ad.SyncView(world="master", text=self.REASON + " " + line, step_needed=True, press_asked=True)
+        a = ad.advise(CFG, s, CUR, loaded("master", D(2026, 8, 4)), True, sync=asked)
+        self.assertEqual(a.text.count(line), 1)
+
     def test_sync_kind_when_a_step_is_needed(self):
         s = state(D(2026, 8, 4), D(2026, 8, 1))
         view = ad.SyncView(world="master", text=self.REASON, step_needed=True)

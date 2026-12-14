@@ -142,6 +142,24 @@ class ControllerTest(unittest.TestCase):
         self.born()
         self.assertIsNone(self.make().pair.base_date)
 
+    def test_a_base_date_that_cannot_be_saved_is_no_unsaved_stop(self):
+        """T12 re-check minor 1: the first start fills `base_date` quietly. A pair file that cannot be
+        written for it alone leaves the date in memory and no «non salvata» stop."""
+        block = bytearray(syncfake.blank_block())
+        syncfake.set_date(block, D(2027, 6, 29))
+        sha = pair.base_store(pair.WrittenStore(os.path.join(self.dir, "sync"))).save(bytes(block))
+        self.born(base_sha256=sha, bases=((3, sha),))
+        real = pair.save
+
+        def save(p, path):                       # only the write that carries the date fails
+            if p.base_date is not None:
+                raise OSError("locked")
+            return real(p, path)
+        with mock.patch.object(pair, "save", save):
+            c = self.make()
+        self.assertEqual((c.unsaved, c.pair.base_date), ("", D(2027, 6, 29)))
+        self.assertIsNone(pair.load(self.pair_path).base_date)              # not on disk yet
+
     def test_view_records_timings(self):
         self.born()
         c = self.make(FakeMonitor(bytes(syncfake.blank_block())), FakeSnaps(slave=(b"s", SHA_S)))

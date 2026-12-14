@@ -16,6 +16,22 @@ N = T.Names("Milan", "Benevento", {A_TOK: "Milan", B_TOK: "Benevento", C_TOK: "T
 GATE = {
     "sync_error": (gate.STOP, ("boom",)),
     "sacked": (gate.STOP, ("slave",)),
+    # T14, Task 18 / 18a
+    "promotions_differ": (gate.STOP, (0x11, 0x12)),
+    "season_tables_moved": (gate.STOP, (3,)),
+    "season_no_tables": (gate.STOP, ()),
+    "season_past_meeting": (gate.STOP, (D(2027, 7, 2), D(2027, 7, 1))),
+    "ai_move_at_change": (gate.STOP, (88,)),
+    "ai_move_after_change": (gate.STOP, (2,)),
+    "season_carry_missing": (gate.STOP, (88, 78)),
+    "season_case_unseen": (gate.STOP, ("slave", B_TOK)),
+    "league_case_changed": (gate.STOP, (True,)),
+    "playoffs_not_covered": (gate.STOP, ("slave",)),
+    "coach_changed_club": (gate.STOP, ("master", C_TOK)),
+    "league_not_equal": (gate.STOP, (0x11,)),
+    "season_list_shape": (gate.STOP, (A_TOK, 0x12)),
+    "season_not_masters_draw": (gate.STOP, (B_TOK, 0x11)),
+    "season_received": (gate.NOTE, (D(2027, 7, 1), 0x11)),
     "moved_player": (gate.STOP, (8, 88, A_TOK, C_TOK)),
     "clash_in_slave": (gate.STOP, (5,)),
     "match_returned": (gate.NOTE, (7, D(2026, 9, 19), A_TOK, B_TOK, 1, 0)),
@@ -231,6 +247,42 @@ class TextTest(unittest.TestCase):
             else:
                 self.assertTrue(text, code)
                 self.assertNotIn("Dettaglio tecnico: " + code, text, code)
+
+    def test_T14_texts_say_what_is_not_done_and_what_to_do(self):
+        """The owner's page: a stop that ends the pair says «finisce»; the others say that nothing was
+        written; the date stop names both dates; the copy of the league stop is named when known."""
+        f = lambda code, data=None: T.finding(gate.Finding(code, GATE[code][0], GATE[code][1] if data is None else data), N)
+        for code in ("season_case_unseen", "league_case_changed", "playoffs_not_covered", "coach_changed_club"):
+            with self.subTest(code):
+                self.assertIn("finisce", f(code))
+        for code in ("promotions_differ", "season_tables_moved", "season_no_tables", "ai_move_at_change",
+                     "ai_move_after_change", "season_carry_missing", "season_list_shape",
+                     "season_not_masters_draw", "season_past_meeting"):
+            with self.subTest(code):
+                self.assertIn("Nessuna scrittura", f(code))
+        self.assertIn("2 campionati", f("promotions_differ"))
+        self.assertIn("3 classifiche", f("season_tables_moved"))
+        self.assertIn("02/07/2027", f("season_past_meeting"))
+        self.assertIn("01/07/2027", f("season_past_meeting"))
+        self.assertIn(N.b, f("playoffs_not_covered"))
+        self.assertIn(N.a, f("coach_changed_club"))
+        self.assertIn(N.b, f("season_received"))
+        self.assertIn("«Esegui passaggio»", f("season_carry_missing"))
+        # league_not_equal: the copy number when known, never a blank
+        self.assertIn("copia n. 9", T.blocked("league_not_equal", N, (0x11,), 9))
+        self.assertIn("l'ultima copia", T.blocked("league_not_equal", N, (0x11,), None))
+        # the turn rule and the step say the same words
+        for code in T.SEASON18_STOPS:
+            with self.subTest(code):
+                self.assertEqual(T.blocked(code, N, GATE[code][1]), T.finding(gate.Finding(code, gate.STOP, GATE[code][1]), N))
+
+    def test_T14_season_reasons_ask_for_the_press(self):
+        for reason, world in (("season_carry", "master"), ("season_transplant", "slave"),
+                              ("season_master_league", "master")):
+            with self.subTest(reason):
+                self.assertIn(reason, T.PRESS_REASONS)
+                text = T.reason(move(reason, world, False), N)
+                self.assertIn("«Esegui passaggio»", text)
 
     def test_unknown_gate_code_gives_the_sync_error_text(self):
         text = T.finding(gate.Finding("no_such_code", gate.STOP), N)
