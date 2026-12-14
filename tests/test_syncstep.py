@@ -2095,8 +2095,8 @@ def prova_said(out):
 class DealUsageTest(SyncStepCase):
     def test_usage_names_the_deal_commands(self):
         self.assertEqual(syncstep.USAGE, (
-            "Uso: python -m dualml.syncstep stato | esegui [--si] [--prova-passi-6-7] "
-            "[--prova-affari [--conferma-slot N]] | "
+            "Uso: python -m dualml.syncstep stato [--prova-stagione] | esegui [--si] [--prova-passi-6-7] "
+            "[--prova-stagione] [--prova-affari [--conferma-slot N]] | "
             "verifica | fotografa | nascita [--si] [--coppia-di-prova [--conferma-slot N]] | "
             "tabelle [--si] [--prova-tabelle] | misura [--volte N] | "
             "affare cessione GIOCATORE --costo N --ingaggio N --anni N [--si] [--prova-affari "
