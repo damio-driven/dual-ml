@@ -409,6 +409,19 @@ class DifferencesTest(unittest.TestCase):
         syncfake.put_squad(master, E, [])
         self.assertEqual(diff(master, slave, base), aimoves.Differences((), (), ()))
 
+    def test_d4_an_ex_b_free_agent_signed_by_the_slaves_ai_is_no_transit(self):
+        # M6 review D4: 90 left B in an earlier cycle (+0x130 B in every world); the slave's AI
+        # E signs him after the base, keeping +0x130: not told from B's deal, a stop
+        master, slave, base = market_world()
+        for block in (master, slave, base):
+            put_prev(block, 9, B)
+        syncfake.put_player(slave, 9, 90, E)
+        put_prev(slave, 9, B)
+        put_joined(slave, 9, D(2026, 8, 15))
+        syncfake.put_squad(slave, E, [(9, 90)])
+        self.assertEqual(diff(master, slave, base),
+                         aimoves.Differences((), (), (gate.Finding("market_not_b_deal", gate.STOP, (90, E)),)))
+
     def test_half_written_moves_wait(self):
         master, slave, base = market_world()
         sold(slave, 6, 78, C, [(5, 77)], [(8, 88)])               # C's list not yet written

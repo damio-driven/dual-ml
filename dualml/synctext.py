@@ -1538,7 +1538,7 @@ def _forgotten(n: Names, player) -> tuple | None:
 # deals with third clubs made in the slave, carried into the master
 MARKET_CODES = ("b_market_waiting", "market_carried", "market_not_carried", "market_clash_a",
                 "market_half_written", "market_full", "market_future", "b_market_to_carry",
-                "b_market_jump", "deal_waits_b_market", "market_master_moved")
+                "b_market_jump", "deal_waits_b_market", "market_master_moved", "market_not_b_deal")
 
 
 def _market_carried(d: tuple, n: Names) -> str:
@@ -1603,6 +1603,11 @@ def _market(c: str, d: tuple, n: Names) -> str:
                 "mondi non sono d'accordo e DualML non sceglie al posto tuo. Nessuna scrittura: "
                 "ripristina una copia di sicurezza della master di prima di quello spostamento."
                 % n.player(_at(d, 0)))
+    if c == "market_not_b_deal":             # (player, club); M6 review D4, text 207
+        return ("Nella slave %s è passato a %s, ma non riesco a capire se l'affare è di %s o "
+                "della IA: nessuna scrittura. Per continuare ripristina una copia di sicurezza "
+                "della slave di prima di quel trasferimento."
+                % (n.player(_at(d, 0)), n.club(_at(d, 1, None)), n.b))
     # deal_waits_b_market: (number, count); the mirror of `deal_waits_ai_moves` (R66 (3))
     return ("L'affare n. %s è scritto nella master e aspetta la slave, ma intanto nella slave %s "
             "ha fatto affari con altri club. Nessuna scrittura: ripristina la copia di sicurezza di "

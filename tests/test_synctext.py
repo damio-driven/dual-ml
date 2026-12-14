@@ -82,6 +82,7 @@ GATE = {
     "b_market_jump": (gate.STOP, (5, D(2026, 8, 27))),
     "deal_waits_b_market": (gate.STOP, (3, 5)),
     "market_master_moved": (gate.STOP, (88,)),
+    "market_not_b_deal": (gate.STOP, (88, C_TOK)),
 }
 SILENT = {"friendly_stays", "table_recomputed"}
 
@@ -161,6 +162,12 @@ class MarketTextTest(unittest.TestCase):
                          "slave: i due mondi non sono d'accordo e DualML non sceglie al posto tuo. "
                          "Nessuna scrittura: ripristina una copia di sicurezza della master di prima di "
                          "quello spostamento.")
+
+    def test_m6_not_b_deal(self):
+        self.assertEqual(self.f("market_not_b_deal"),
+                         "Nella slave Giulio Vinciati è passato a Torino, ma non riesco a capire se "
+                         "l'affare è di Benevento o della IA: nessuna scrittura. Per continuare "
+                         "ripristina una copia di sicurezza della slave di prima di quel trasferimento.")
 
     def test_short_data_does_not_raise(self):
         for code in T.MARKET_CODES:

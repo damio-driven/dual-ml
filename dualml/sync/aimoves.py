@@ -202,7 +202,8 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
       is B, joined after the base's date, at a club other than A and B, the player in no
       B list of the three worlds and not explained, his club or joined date differing
       from the master's: a market move "transit"; M6 D2 as in row 8 (the same club with
-      the master's record not older: nothing).
+      the master's record not older: nothing); M6 D4: the master's record with +0x130 B too
+      gives a stop `market_not_b_deal` (player, club in the slave), never a carry.
     Each market candidate is judged by `_market` (refusals `user_clubs_deal`,
     `market_clash_a`, `market_half_written`). Without a base no market move is found
     (rows 6-9 cannot be told from the master AI's moves: `classify`'s `ai_move_no_base`).
@@ -256,6 +257,11 @@ def differences(master: bytes, slave: bytes, base: bytes | None, a: int, b: int,
         if club_m != a and not _later(slave, master, slot):
             if club_m != club_s:        # M6 D2: the master's world moved him after the slave's deal
                 stops.append(gate.Finding("market_master_moved", gate.STOP, (pid,)))
+            continue
+        if struct.unpack_from("<I", master, p + L.PLAYER_PREV_CLUB)[0] == b:
+            # M6 review D4: an ex-B player in the master too; the slave's move may be its AI's
+            # (a free-agent signing keeps +0x130): no carry, a stop (fail closed)
+            stops.append(gate.Finding("market_not_b_deal", gate.STOP, (pid, club_s)))
             continue
         judge(slot, pid, TRANSIT)
     return Differences(moves, tuple(market), tuple(stops))
