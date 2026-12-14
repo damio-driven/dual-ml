@@ -11,7 +11,7 @@ from typing import Sequence
 
 from dualml import blockmap
 from dualml.sync import (SyncError, aimoves, bmatches, clubs, cups, deals, gate, giro, layout as L,
-                         market, matches, overlay, proven, returnb, transplant, turns, verify)
+                         market, matches, overlay, proven, returnb, season, transplant, turns, verify)
 
 NONE, RETURN_B, PLACE_CUP, LOOP_SLAVE = "none", "return_b", "place_cup", "loop_slave"
 DEAL = "deal"            # the master's write of a deal between the two user clubs (Task 13)
@@ -79,6 +79,16 @@ def _market_carried(moves: tuple[aimoves.MarketMove, ...]) -> list[gate.Finding]
     per market move carried."""
     return [gate.Finding("market_carried", gate.NOTE, (m.player, m.kind, m.club_master, m.club_slave))
             for m in moves]
+
+
+def _sacked_stop(master: bytes, slave: bytes) -> list[gate.Finding]:
+    """T12, Task 15 light: a world whose coach was sacked (the slave's first) is the stop
+    `sacked` (role,), the first thing either step looks at: the pair ends there and nothing is
+    written, nothing read from the regions."""
+    for role, world in (("slave", slave), ("master", master)):
+        if season.sacked(world):
+            return [gate.Finding("sacked", gate.STOP, (role,))]
+    return []
 
 
 def _master_written(pending_deals: Sequence[deals.Deal]) -> list[deals.Deal]:
@@ -232,6 +242,9 @@ def master_step(master: bytes, slave: bytes, a: int, b: int, base: bytes | None 
     recipe = NONE
     try:
         overlay.check_pair(master, slave, a, b)
+        sacked = _sacked_stop(master, slave)
+        if sacked:
+            return _stop(NONE, sacked)
         dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
         written = _master_written(pending_deals)
         if written and dm != ds:
@@ -422,6 +435,9 @@ def slave_step(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None
     held: list[gate.Finding] = []      # R76 (A-I-3): R40's stops held for the lived day
     try:
         overlay.check_pair(master, slave, a, b)
+        sacked = _sacked_stop(master, slave)
+        if sacked:
+            return _stop(NONE, sacked)
         dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
         written = _master_written(pending_deals)
         # R76 (A-I-4): a written deal is checked before `dm < ds` (the slave ahead too)

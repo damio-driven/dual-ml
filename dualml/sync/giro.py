@@ -12,7 +12,7 @@ from typing import NamedTuple, Sequence
 
 from dualml import blockmap
 from dualml.sync import (SyncError, aimoves, bmatches, cups, deals, gate, layout as L, matches, overlay,
-                         proven, returnb, standings, turns)
+                         proven, returnb, season, standings, turns)
 
 
 @dataclass(frozen=True)
@@ -382,8 +382,17 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
 
     Whatever the row, a `done` loan with an option ending within 30 days of the master's
     date (`deals.option_due`) gives `warning` "option_due", `warning_data` = (number,
-    player, loan end) of the first (plan L603).
+    player, loan end) of the first (plan L603). Else (T12, Task 15 light, Q5 = B) a club
+    `layout.SACKING_WARN_LEFT` league matches from its league's end gives `warning`
+    "objective_reminder", `warning_data` = (role, left), the slave's club first (`season`).
+
+    First of all (before every row, T12): the pair is checked, then the coach's sacked flag of
+    each world (the slave's first): blocked `sacked`, data = (role,), the pair ends there.
     """
+    overlay.check_pair(master, slave, a, b)
+    for role, world in (("slave", slave), ("master", master)):
+        if season.sacked(world):
+            return Move("master", "", False, None, turns.next_stop(master), "sacked", (role,))
     passed = turns.master_passed_b_match(master, slave, a, b)     # checks the pair
     world, league, _ = bmatches.master_world(master, slave, a, b)
     dm, ds = blockmap.current_date(master), blockmap.current_date(slave)
@@ -392,7 +401,8 @@ def next_move(master: bytes, slave: bytes, a: int, b: int, b_digest: str | None,
     b_match = eff.date if eff is not None else None
     end = datetime.date(standings.season_year(min(dm, ds)) + 1, *L.SEASON_LAST_DAY)
     due = deals.option_due(pending_deals, dm)
-    warn = ("option_due", due[0]) if due else ("", ())
+    remind = season.objective_reminder(master, slave, a, b)
+    warn = (("option_due", due[0]) if due else ("objective_reminder", remind) if remind else ("", ()))
     early = ahead(master, slave, a, b, pending_deals)
     loan_stops = aimoves.loan_ends(master, slave, a, b)[2]
     cache: dict = {}

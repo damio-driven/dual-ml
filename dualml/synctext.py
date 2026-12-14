@@ -634,6 +634,8 @@ def blocked(code: str, n: Names, data: tuple = (), version: int | None = None) -
                 "nella master. %s" % _RESTORE)
     if code == "season_end":
         return "Fine stagione: il cambio di stagione non è ancora gestito. Non avanzare oltre."
+    if code == "sacked":                     # (role,); T12, Task 15 light: the pair ends
+        return SACKED_TEXT.format(club=n.b if _at(data, 0) == "slave" else n.a)
     if code == "b_fixture_conflict":
         return ("Il calendario di %s è diverso nei due mondi e la master non può avanzare "
                 "senza superare una sua partita. Nessuna scrittura: serve un controllo." % n.b)
@@ -847,6 +849,24 @@ def _moved(count) -> str:
     return "%s %s" % (count, "giocatore" if _one(count) else "giocatori")
 
 
+# T12, Task 15 light (R142 G6, R143 choice 3, Q5 = B): the generic advice about the objective.
+# DualML never reads the objective, never answers the season-start question, never names a rule
+# it has not seen. DRAFT wordings for the owner's reading list.
+SACKING_ADVICE_26_06 = ("Se il filmato del 26/06 parla del tuo curriculum, il 28/06 l'allenatore viene "
+                        "esonerato e la coppia finisce. In quel mondo, a campionato finito, non c'è "
+                        "più niente da fare.")
+OBJECTIVE_ADVICE = ("Dopo il cambio il gioco ti fa la domanda sull'obiettivo della nuova stagione "
+                    "(«Che ne dici di tentare…?»). Rispondi tu, in ciascun mondo: DualML non risponde "
+                    "mai e non tocca gli obiettivi della slave.")
+OBJECTIVE_REMINDER = ("Mancano {left} partite alla fine del campionato di {club}: ricorda l'obiettivo "
+                      "che la dirigenza ti ha dato per questa stagione (può cambiare durante l'anno). "
+                      "DualML non può leggerlo. Il giudizio arriva con il filmato del 26/06.")
+SACKED_TEXT = ("ATTENZIONE: l'allenatore di {club} è stato esonerato: la coppia finisce qui. Rigiocare "
+               "le ultime partite di campionato serve solo se l'esonero dipende dalla classifica: "
+               "nelle prove la Roma è stata esonerata anche al primo e al terzo posto. DualML non "
+               "riscrive mai nulla per salvare l'allenatore.")
+
+
 def reason(move: giro.Move, n: Names, jump: tuple | None = None,
            master_date: datetime.date | None = None) -> str:
     """The sentence for a turn-rule move: its blocked text, else its reason's. `jump`:
@@ -969,6 +989,18 @@ def reason(move: giro.Move, n: Names, jump: tuple | None = None,
     if r == "deal_to_slave":                 # (number,); R45, the second press
         return ("Affare n. %s scritto nella master: premi «Esegui passaggio» per portarlo nella "
                 "slave. Non avanzare in nessuno dei due mondi." % _at(move.data, 0))
+    if r == "season_sync":                   # T12, Task 16: both worlds at 30/06, the normal passage
+        return ("Fine stagione: prima i due mondi si allineano al 30/06 con il passaggio normale. "
+                "Non premere «Stagione successiva» in nessuno dei due. %s" % SACKING_ADVICE_26_06)
+    if r == "season_align":                  # the master waits at 30/06
+        return ("Fine stagione: porta la slave fino al 30/06 e fermati lì, senza premere «Stagione "
+                "successiva». %s" % SACKING_ADVICE_26_06)
+    if r == "season_master_change":          # DRAFT objective advice
+        return ("Nella master premi «Stagione successiva»: il gioco si ferma da solo al 01/07. Salva "
+                "lì e non avanzare. %s" % OBJECTIVE_ADVICE)
+    if r == "season_slave_change":           # (01/07,)
+        return ("Nella slave premi «Stagione successiva»: si ferma al 01/07; salva lì e non "
+                "avanzare. %s" % OBJECTIVE_ADVICE)
     return _error(r or "reason")
 
 
@@ -980,6 +1012,9 @@ def warning(move: giro.Move, n: Names) -> str:
     if w == "option_due":                    # (number, player, loan end); plan L619
         return ("Il prestito di %s con diritto di riscatto finisce il %s: se vuoi esercitarlo, "
                 "fallo prima." % (n.player(_at(d, 1)), _date(_at(d, 2, None))))
+    if w == "objective_reminder":            # (role, left); T12, Q5 = B: generic, nothing is read
+        club = n.b if _at(d, 0) == "slave" else n.a
+        return OBJECTIVE_REMINDER.format(left=_at(d, 1), club=club)
     return _error(w)
 
 
@@ -1651,7 +1686,7 @@ def finding(f: gate.Finding, n: Names) -> str:
         return clash_leg_ask(f, n)
     if c in ("master_played_b", "clash_in_slave"):
         return blocked(c, n)
-    if c in CLASH_STOPS:                     # F-3: the same text as the turn rule's
+    if c in CLASH_STOPS or c == "sacked":    # F-3: the same text as the turn rule's
         return blocked(c, n, d)
     if c == "ai_moves_meet":                 # (n, dm); F-3: the walk's note, both steps
         return ("Per ora non porto nulla: %s della IA su %s si %s quando i due mondi saranno "

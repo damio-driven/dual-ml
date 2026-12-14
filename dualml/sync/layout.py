@@ -445,6 +445,14 @@ PREV_ROWS_REL = 0x6DC             # previous table, after its row count (seen)
 SCORERS_REL = 0xAD8               # 40 rows (proven)
 ASSISTS_REL = 0xE04               # 40 rows (proven)
 SEASON_FIRST_MONTH = 7            # season year = year if month >= 7 else year - 1 (inferred)
+# T12, Task 15 (light): the sacked flag of the user coach's club spell. Not in the reference;
+# read only. Bit 0x80 set in the six sackings of stages 12-16 and in every 20c/20k sacked world
+# (dump), clear in the kept worlds (stage 17 at 28/06 and 30/06; stage 20 `e_M_0630`,
+# `k_M_obs_0630`). The only product use: the stop that ends the pair, before any region read.
+SPELL_SACKED_OFF = 0x17B579B
+SPELL_SACKED_BIT = 0x80
+# Q5 = B (owner, 06/12): the generic objective reminder starts at this many league matches left
+SACKING_WARN_LEFT = 8
 
 
 def table_block_off(index: int) -> int:

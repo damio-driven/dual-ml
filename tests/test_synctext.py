@@ -15,6 +15,7 @@ N = T.Names("Milan", "Benevento", {A_TOK: "Milan", B_TOK: "Benevento", C_TOK: "T
 # every code of Task 4's table, with the data shape the gate gives
 GATE = {
     "sync_error": (gate.STOP, ("boom",)),
+    "sacked": (gate.STOP, ("slave",)),
     "moved_player": (gate.STOP, (8, 88, A_TOK, C_TOK)),
     "clash_in_slave": (gate.STOP, (5,)),
     "match_returned": (gate.NOTE, (7, D(2026, 9, 19), A_TOK, B_TOK, 1, 0)),
